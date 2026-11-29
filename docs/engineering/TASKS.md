@@ -257,6 +257,8 @@ IMP-P7-001–010 are In review in [PR #23](https://github.com/Kenule-Africa/Dayp
 | IMP-P8-013 | Implement mock provider. | Backlog |
 | IMP-P8-014 | Implement Nuvion adapter for confirmed capabilities. | Backlog |
 
+Phase 8 handoff direction: OnSwitch is DEYPAY's selected primary infrastructure provider (DEYPAY-managed custodial wallet infrastructure, Solana primary network, Polygon support, USDC and USDT, secure private-key capture/storage/signing, provider-independent adapters, deposit monitoring/reconciliation, and future NGN on-ramp/off-ramp services), while Nuvion and ImportaPay are preserved as alternative providers. All IMP-P8-001–014 tasks remain Backlog and unassigned; documented capabilities are not production-approved.
+
 ## Phase 9 · STABLECOIN DEPOSITS (§22)
 
 | Task ID | Roadmap task | Status |
