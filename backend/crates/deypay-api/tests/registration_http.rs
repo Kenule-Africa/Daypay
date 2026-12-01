@@ -24,6 +24,8 @@ mod login_sessions;
 mod password_recovery;
 #[path = "cases/profile_http.rs"]
 mod profile_http;
+#[path = "cases/provider_webhook_http.rs"]
+mod provider_webhook_http;
 #[path = "cases/registration_admission.rs"]
 mod registration_admission;
 #[path = "cases/transfer_http.rs"]

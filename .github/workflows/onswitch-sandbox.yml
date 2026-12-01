@@ -1,0 +1,36 @@
+name: OnSwitch sandbox acceptance
+# IMP-P8-013. Real requests to the OnSwitch sandbox with the rotated sandbox
+# service key. Manually dispatched only: never on pushes, pull requests or
+# forks, and never a required check. The key comes only from the protected
+# `onswitch-sandbox` environment, which must hold nothing for production.
+# Every request is a documented read: nothing is created, moved or signed.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: onswitch-sandbox
+  cancel-in-progress: false
+
+jobs:
+  sandbox:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: onswitch-sandbox
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare stable Rust
+        run: rustup default stable
+      # Compile without the key, so no build script or dependency can read it.
+      - name: Build the acceptance test
+        working-directory: backend
+        run: cargo test --locked -p deypay-infrastructure --test onswitch_sandbox --no-run
+      - name: Run read-only acceptance against the OnSwitch sandbox
+        working-directory: backend
+        env:
+          ONSWITCH_SANDBOX_SERVICE_KEY: ${{ secrets.ONSWITCH_SANDBOX_SERVICE_KEY }}
+        run: cargo test --locked -p deypay-infrastructure --test onswitch_sandbox -- --ignored --nocapture --test-threads=1

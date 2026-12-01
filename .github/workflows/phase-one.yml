@@ -32,12 +32,14 @@ jobs:
           docker compose exec -T postgres sh -ec 'PGPASSWORD="$DEYPAY_DB_PASSWORD" psql -X -h 127.0.0.1 -U deypay_app -d deypay -f /opt/deypay/verify.psql'
       - name: Resolve and verify the Rust workspace
         working-directory: backend
+        # bash -o pipefail: a failure inside `| tee` still fails the step.
+        shell: bash
         run: |
           cargo fmt --all -- --check
           cargo fetch
-          cargo clippy --locked --workspace --all-targets -- -D warnings
-          cargo build --locked --workspace
-          cargo test --locked --workspace
+          cargo clippy --locked --workspace --all-targets -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/rust.log"
+          cargo build --locked --workspace 2>&1 | tee -a "$RUNNER_TEMP/rust.log"
+          cargo test --locked --workspace 2>&1 | tee -a "$RUNNER_TEMP/rust.log"
       - name: Check live HTTP, PostgreSQL readiness, worker lifecycle and outages
         run: node --env-file=.env --test scripts/backend-health.test.mjs
       - name: Check persistence against disposable PostgreSQL
@@ -47,10 +49,13 @@ jobs:
           source ../.env
           export DATABASE_URL="postgresql://postgres:${POSTGRES_PASSWORD}@127.0.0.1:5432/postgres"
           unset POSTGRES_PASSWORD DEYPAY_DB_PASSWORD
-          cargo clippy --locked -p deypay-infrastructure --all-targets --features postgres-tests -- -D warnings
-          cargo test --locked -p deypay-infrastructure --features postgres-tests --test persistence --test registration --test ledger --test wallets --test transfers
-          cargo clippy --locked -p deypay-api --all-targets --features postgres-tests -- -D warnings
-          cargo test --locked -p deypay-api --features postgres-tests --test registration_http --test email_verification
+          cargo clippy --locked -p deypay-infrastructure --all-targets --features postgres-tests -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/rust.log"
+          cargo test --locked -p deypay-infrastructure --features postgres-tests --test persistence --test registration --test ledger --test wallets --test transfers --test providers 2>&1 | tee -a "$RUNNER_TEMP/rust.log"
+          cargo clippy --locked -p deypay-api --all-targets --features postgres-tests -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/rust.log"
+          cargo test --locked -p deypay-api --features postgres-tests --test registration_http --test email_verification 2>&1 | tee -a "$RUNNER_TEMP/rust.log"
+      - name: Publish Rust compiler errors and test panics as annotations
+        if: failure()
+        run: node scripts/annotate-rust-failures.mjs "$RUNNER_TEMP/rust.log"
       - name: Require the resolved dependency lockfile in the reviewed commit
         run: git diff --exit-code -- backend/Cargo.lock
       - name: Stop disposable services

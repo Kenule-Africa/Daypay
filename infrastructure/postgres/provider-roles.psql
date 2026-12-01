@@ -1,0 +1,28 @@
+-- Cluster administrator prerequisite for migration 202612010001 (Phase 8
+-- provider framework). Creates the NOLOGIN provider roles. Safe to rerun.
+--   deypay_provider_owner     owns the provider functions; granted to no login
+--   deypay_provider_worker    the provider worker login: claims provider jobs,
+--                             processes verified webhooks, records status checks
+--   deypay_provider_webhooks  the dedicated webhook listener login: records
+--                             authenticated webhooks, nothing else
+-- Grant each runtime role only to its own dedicated login, never to the
+-- customer API login (deypay_app) or to a ledger login.
+DO $$
+DECLARE
+    wanted text;
+BEGIN
+    FOREACH wanted IN ARRAY ARRAY['deypay_provider_owner','deypay_provider_worker','deypay_provider_webhooks'] LOOP
+        IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = wanted) THEN
+            BEGIN
+                EXECUTE format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', wanted);
+            EXCEPTION WHEN duplicate_object OR unique_violation THEN
+                NULL; -- created concurrently
+            END;
+        END IF;
+    END LOOP;
+    IF EXISTS (SELECT FROM pg_catalog.pg_roles
+               WHERE rolname IN ('deypay_provider_owner','deypay_provider_worker','deypay_provider_webhooks')
+                 AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolcanlogin)) THEN
+        RAISE EXCEPTION 'Unsafe pre-existing provider role';
+    END IF;
+END $$;

@@ -3,6 +3,7 @@ mod legal;
 pub mod login;
 pub mod password_recovery;
 pub mod profile;
+pub mod provider_webhooks;
 pub mod registration;
 mod registration_config;
 pub mod sessions;
