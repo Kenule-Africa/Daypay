@@ -1,5 +1,19 @@
 # Engineering progress
 
+## 2026-12-02 · PR #27 review remediation
+
+[PR #27](https://github.com/Kenule-Africa/Daypay/pull/27) was reviewed at `d09e305`. Two changes follow from the review.
+
+- **Missing `data` is invalid (Copilot finding, P2).** The OnSwitch envelope decoded a missing `data` field exactly like an explicit `data: null`, so a payment status answer without `data` became a weak NOT_FOUND observation. The decoding boundary in `backend/crates/deypay-infrastructure/src/onswitch.rs` now keeps the two apart, and callers must handle each case:
+  - missing `data`: `InvalidResponse`, for both the payment lookup and the asset catalogue;
+  - explicit `data: null`: still the conservative NOT_FOUND for a payment lookup, and `InvalidResponse` for the asset catalogue, which is a documented array;
+  - a valid object: the existing documented status handling;
+  - malformed or inconsistent data: `InvalidResponse`.
+  Regression tests cover the decoding boundary directly, the payment lookup and the asset catalogue.
+- **Merge conflict with `main`.** `main` had added `.github/workflows/onswitch-sandbox.yml` separately (PRs #25 and #26), so the manual sandbox workflow can be dispatched. Both sides held the same text, with CRLF line endings on `main`. `main` was merged into the branch normally, keeping `main`'s validated file byte for byte, so the PR no longer changes it. History was not rewritten.
+
+IMP-P8-013 stays Blocked until a real sandbox request authenticates. Wallet creation, key custody and financial operations remain unimplemented.
+
 ## 2026-12-01 · OnSwitch sandbox acceptance: HTTP 401, credential or account issue
 
 The owner dispatched "OnSwitch sandbox acceptance" on `5f40320` ([run 46589936398](https://github.com/Kenule-Africa/Daypay/actions/runs/46589936398)). The build step passed in 51 s. The acceptance step failed at its first request: `GET /asset` returned `ProviderError { kind: Authentication, delivery: Answered, http_status: Some(401) }`.

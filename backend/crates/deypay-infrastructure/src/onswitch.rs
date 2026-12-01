@@ -19,8 +19,8 @@ use deypay_application::providers::{
 use deypay_common::config::Environment;
 use hmac::{Hmac, Mac};
 use reqwest::header::{HeaderMap, HeaderValue};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::{fmt, time::Duration};
@@ -180,9 +180,10 @@ impl OnSwitch {
     /// `GET /asset` (`api-reference/miscellaneous/get-assets.md`).
     pub async fn assets(&self) -> Result<Vec<ProviderAsset>, ProviderError> {
         let response = self.http.get("/asset", &[]).await?;
-        let records = parse::<Vec<AssetRecord>>(&response)?
-            .data
-            .ok_or_else(|| invalid(&response))?;
+        // The catalogue is a documented array: a missing or null `data` is not the contract.
+        let Payload::Present(records) = parse::<Vec<AssetRecord>>(&response)? else {
+            return Err(invalid(&response));
+        };
         records
             .into_iter()
             .map(|record| record.into_asset().ok_or_else(|| invalid(&response)))
@@ -198,15 +199,20 @@ impl OnSwitch {
             .http
             .get("/payment/status", &[("reference", reference.as_str())])
             .await?;
-        // The schema allows `data: null` without saying what it means: weak
-        // evidence only, never proof that nothing was executed.
-        let Some(payment) = parse::<PaymentRecord>(&response)?.data else {
-            return Ok(StatusReport {
-                observation: Observation::NotFound,
-                provider_status: None,
-                external_reference: None,
-                evidence_sha256: response.sha256,
-            });
+        let payment = match parse::<PaymentRecord>(&response)? {
+            Payload::Present(payment) => payment,
+            // The schema allows `data: null` without saying what it means:
+            // weak evidence only, never proof that nothing was executed.
+            Payload::Null => {
+                return Ok(StatusReport {
+                    observation: Observation::NotFound,
+                    provider_status: None,
+                    external_reference: None,
+                    evidence_sha256: response.sha256,
+                });
+            }
+            // An answer without `data` is not the documented contract.
+            Payload::Missing => return Err(invalid(&response)),
         };
         if !payment.reference.eq_ignore_ascii_case(&reference) {
             return Err(invalid(&response));
@@ -312,11 +318,32 @@ fn credentials(key: &ServiceKey) -> Result<HeaderMap, &'static str> {
     Ok(headers)
 }
 
-/// The response envelope every documented operation shares.
+/// The response envelope every documented operation shares. `data` keeps an
+/// absent field (`None`) apart from an explicit `null` (`Some(None)`).
 #[derive(Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
 struct Envelope<T> {
     success: bool,
-    data: Option<T>,
+    #[serde(default, deserialize_with = "present")]
+    data: Option<Option<T>>,
+}
+
+/// Called only when `data` is present, so a missing field stays `None`.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// What a successful response carried in `data`.
+enum Payload<T> {
+    /// No `data` field: not the documented contract.
+    Missing,
+    /// An explicit `data: null`.
+    Null,
+    Present(T),
 }
 
 #[derive(Deserialize)]
@@ -366,7 +393,9 @@ struct PaymentRecord {
     status: String,
 }
 
-fn parse<T: DeserializeOwned>(response: &ProviderResponse) -> Result<Envelope<T>, ProviderError> {
+/// Decodes a successful answer. A body that is not the documented envelope,
+/// or whose `data` is not the documented shape, is an invalid response.
+fn parse<T: DeserializeOwned>(response: &ProviderResponse) -> Result<Payload<T>, ProviderError> {
     if let Some(failure) = response.failure(RequestKind::Read) {
         return Err(failure);
     }
@@ -378,7 +407,11 @@ fn parse<T: DeserializeOwned>(response: &ProviderResponse) -> Result<Envelope<T>
                 .with_status(response.status.as_u16()),
         );
     }
-    Ok(envelope)
+    Ok(match envelope.data {
+        None => Payload::Missing,
+        Some(None) => Payload::Null,
+        Some(Some(data)) => Payload::Present(data),
+    })
 }
 
 fn invalid(response: &ProviderResponse) -> ProviderError {
@@ -848,6 +881,21 @@ mod tests {
                 answer("200 OK", "not json"),
                 ProviderErrorKind::InvalidResponse,
             ),
+            // Without `data` the answer is not the contract: never NOT_FOUND.
+            (
+                answer(
+                    "200 OK",
+                    r#"{"success":true,"status":200,"message":"ok","timestamp":"2026-04-18T14:22:08.631Z"}"#,
+                ),
+                ProviderErrorKind::InvalidResponse,
+            ),
+            (
+                answer(
+                    "200 OK",
+                    r#"{"success":true,"status":200,"message":"ok","timestamp":"2026-04-18T14:22:08.631Z","data":"COMPLETED"}"#,
+                ),
+                ProviderErrorKind::InvalidResponse,
+            ),
             (
                 answer(
                     "200 OK",
@@ -874,6 +922,61 @@ mod tests {
             let (result, _) = lookup(canned).await;
             let error = result.unwrap_err();
             assert_eq!((error.kind, error.delivery), (kind, Delivery::Answered));
+        }
+    }
+
+    #[test]
+    fn the_envelope_keeps_a_missing_data_field_apart_from_null() {
+        let decode = |body: &str| {
+            let response = ProviderResponse {
+                status: reqwest::StatusCode::OK,
+                body: body.as_bytes().to_vec(),
+                sha256: [0; 32],
+                retry_after_seconds: None,
+            };
+            parse::<PaymentRecord>(&response).map(|payload| match payload {
+                Payload::Missing => "missing",
+                Payload::Null => "null",
+                Payload::Present(_) => "present",
+            })
+        };
+        assert_eq!(decode(r#"{"success":true,"message":"ok"}"#), Ok("missing"));
+        assert_eq!(decode(r#"{"success":true,"data":null}"#), Ok("null"));
+        assert_eq!(
+            decode(r#"{"success":true,"data":{"reference":"r","status":"COMPLETED"}}"#),
+            Ok("present")
+        );
+        // A `data` value that is not the documented object is malformed.
+        for body in [
+            r#"{"success":true,"data":"COMPLETED"}"#,
+            r#"{"success":true,"data":{"status":"COMPLETED"}}"#,
+            r#"{"data":null}"#,
+        ] {
+            assert_eq!(
+                decode(body).map_err(|error| error.kind),
+                Err(ProviderErrorKind::InvalidResponse),
+                "{body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_asset_catalogue_requires_its_documented_data() {
+        for body in [
+            r#"{"success":true,"status":200,"message":"ok","timestamp":"2026-04-18T14:22:08.631Z"}"#,
+            r#"{"success":true,"status":200,"message":"ok","timestamp":"2026-04-18T14:22:08.631Z","data":null}"#,
+        ] {
+            let (origin, server) = serve_once(Some(answer("200 OK", body)));
+            let error = OnSwitch::on_loopback(origin, &key())
+                .supported_assets()
+                .await
+                .unwrap_err();
+            server.join().unwrap();
+            assert_eq!(
+                (error.kind, error.delivery),
+                (ProviderErrorKind::InvalidResponse, Delivery::Answered),
+                "{body}"
+            );
         }
     }
 
