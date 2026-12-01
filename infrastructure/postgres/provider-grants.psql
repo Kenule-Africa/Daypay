@@ -1,0 +1,196 @@
+-- Apply after migration 202612010001 and provider-roles.psql (and again after
+-- any later provider migration), as a DBA or a migration administrator that
+-- owns the provider objects and may SET ROLE to deypay_provider_owner. The
+-- verification at the end aborts the whole transaction if any rule below does
+-- not hold.
+--
+-- The provider worker and the webhook listener execute only their fixed
+-- functions. Neither writes or reads a table directly, neither reaches the
+-- ledger, and the registries and the environment declaration stay DBA-only.
+-- Workflow functions (create, release, cancel, claim and record submissions,
+-- capability decisions) are granted with the workflow that uses them.
+BEGIN;
+GRANT USAGE ON SCHEMA integrations TO deypay_provider_owner;
+GRANT SELECT ON integrations.provider_environment, integrations.provider_capabilities TO deypay_provider_owner;
+GRANT SELECT (id, provider_code, enabled, lifecycle_status) ON integrations.providers TO deypay_provider_owner;
+GRANT SELECT, INSERT, UPDATE ON integrations.provider_operations, integrations.webhook_events, integrations.jobs
+    TO deypay_provider_owner;
+GRANT SELECT, INSERT ON integrations.provider_operation_transitions TO deypay_provider_owner;
+
+-- Only the Phase 8 routines change owner; the schema's other functions keep theirs.
+GRANT CREATE ON SCHEMA integrations TO deypay_provider_owner;
+ALTER FUNCTION integrations.declared_environment() OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.require_environment(text) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.provider_transition_allowed(text,text) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.provider_observation_decision(text,text) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.guard_provider_operation() OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.record_provider_operation_transition() OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.flag_provider_operation(uuid,text,text,text,bytea) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.schedule_provider_status_check(uuid,integer) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.capability_decision(uuid,text,uuid,uuid) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.eligible_providers(text,uuid,uuid) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.create_provider_operation(text,text,text,text,uuid,integer,text,text,uuid,uuid)
+    OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.release_provider_operation(uuid) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.cancel_provider_operation(uuid,text) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.claim_provider_submission(uuid,integer) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.record_provider_submission(uuid,uuid,text,text,text,text,bytea) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.expire_provider_submissions(integer) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.observe_provider_operation(uuid,text,text,text,bytea,text) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.record_provider_webhook(text,text,text,text,text,text,text,text,jsonb)
+    OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.abandon_provider_job(text,uuid) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.claim_provider_job(text,text[],integer) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.process_provider_webhook(uuid,uuid) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.provider_status_target(uuid,uuid) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.record_provider_status_check(uuid,uuid,text,text,text,bytea,integer)
+    OWNER TO deypay_provider_owner;
+REVOKE CREATE ON SCHEMA integrations FROM deypay_provider_owner;
+
+GRANT USAGE ON SCHEMA integrations TO deypay_provider_webhooks, deypay_provider_worker;
+GRANT EXECUTE ON FUNCTION integrations.record_provider_webhook(text,text,text,text,text,text,text,text,jsonb)
+    TO deypay_provider_webhooks;
+GRANT EXECUTE ON FUNCTION
+    integrations.claim_provider_job(text,text[],integer),
+    integrations.process_provider_webhook(uuid,uuid),
+    integrations.provider_status_target(uuid,uuid),
+    integrations.record_provider_status_check(uuid,uuid,text,text,text,bytea,integer),
+    integrations.expire_provider_submissions(integer)
+TO deypay_provider_worker;
+
+DO $$
+DECLARE
+    v_routines constant regprocedure[] := ARRAY[
+        'integrations.declared_environment()',
+        'integrations.require_environment(text)',
+        'integrations.provider_transition_allowed(text,text)',
+        'integrations.provider_observation_decision(text,text)',
+        'integrations.guard_provider_operation()',
+        'integrations.record_provider_operation_transition()',
+        'integrations.flag_provider_operation(uuid,text,text,text,bytea)',
+        'integrations.schedule_provider_status_check(uuid,integer)',
+        'integrations.capability_decision(uuid,text,uuid,uuid)',
+        'integrations.eligible_providers(text,uuid,uuid)',
+        'integrations.create_provider_operation(text,text,text,text,uuid,integer,text,text,uuid,uuid)',
+        'integrations.release_provider_operation(uuid)',
+        'integrations.cancel_provider_operation(uuid,text)',
+        'integrations.claim_provider_submission(uuid,integer)',
+        'integrations.record_provider_submission(uuid,uuid,text,text,text,text,bytea)',
+        'integrations.expire_provider_submissions(integer)',
+        'integrations.observe_provider_operation(uuid,text,text,text,bytea,text)',
+        'integrations.record_provider_webhook(text,text,text,text,text,text,text,text,jsonb)',
+        'integrations.abandon_provider_job(text,uuid)',
+        'integrations.claim_provider_job(text,text[],integer)',
+        'integrations.process_provider_webhook(uuid,uuid)',
+        'integrations.provider_status_target(uuid,uuid)',
+        'integrations.record_provider_status_check(uuid,uuid,text,text,text,bytea,integer)']::regprocedure[];
+    v_routine_oids oid[];
+    v_runtime text[];
+    v_offending text;
+BEGIN
+    v_routine_oids := ARRAY(SELECT r::oid FROM unnest(v_routines) AS r);
+    -- Only roles that exist; privilege functions fail on unknown roles.
+    v_runtime := ARRAY(SELECT c.name FROM unnest(ARRAY['deypay_app','deypay_auth','deypay_wallet_provisioner',
+            'deypay_ledger_poster','deypay_ledger_evidence','deypay_ledger_controller','deypay_ledger_reader',
+            'deypay_provider_worker','deypay_provider_webhooks']) AS c(name)
+        WHERE EXISTS (SELECT FROM pg_roles r WHERE r.rolname = c.name));
+
+    -- No runtime role writes provider records, the registries or the environment.
+    SELECT string_agg(r.name || ' → ' || c.oid::regclass::text, ', ') INTO v_offending
+    FROM pg_class c CROSS JOIN unnest(v_runtime) AS r(name)
+    WHERE c.oid IN ('integrations.provider_operations'::regclass, 'integrations.provider_operation_transitions'::regclass,
+                    'integrations.webhook_events'::regclass, 'integrations.jobs'::regclass,
+                    'integrations.provider_environment'::regclass, 'integrations.providers'::regclass,
+                    'integrations.provider_capabilities'::regclass)
+      AND (has_table_privilege(r.name, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE')
+           OR has_any_column_privilege(r.name, c.oid, 'INSERT,UPDATE'));
+    IF v_offending IS NOT NULL THEN
+        RAISE EXCEPTION 'A runtime role can write provider tables directly: %', v_offending;
+    END IF;
+
+    -- The provider roles read no table at all: they see only what their functions return.
+    SELECT string_agg(r.name || ' → ' || c.oid::regclass::text, ', ') INTO v_offending
+    FROM pg_class c CROSS JOIN unnest(ARRAY['deypay_provider_worker','deypay_provider_webhooks']) AS r(name)
+    WHERE c.relkind IN ('r','p','v','m')
+      AND c.relnamespace IN ('integrations'::regnamespace, 'ledger'::regnamespace, 'operations'::regnamespace,
+                             'wallets'::regnamespace, 'payments'::regnamespace, 'identity'::regnamespace,
+                             'customers'::regnamespace, 'compliance'::regnamespace, 'audit'::regnamespace)
+      AND (has_table_privilege(r.name, c.oid, 'SELECT') OR has_any_column_privilege(r.name, c.oid, 'SELECT'));
+    IF v_offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Provider runtime roles must not read tables directly: %', v_offending;
+    END IF;
+
+    -- The owner keeps history append-only, leaves the registries and the
+    -- environment to the DBA and never reaches ledger, payment or customer data.
+    IF has_table_privilege('deypay_provider_owner', 'integrations.provider_operation_transitions', 'UPDATE,DELETE,TRUNCATE')
+       OR has_table_privilege('deypay_provider_owner', 'integrations.provider_environment', 'INSERT,UPDATE,DELETE,TRUNCATE')
+       OR has_table_privilege('deypay_provider_owner', 'integrations.providers', 'INSERT,UPDATE,DELETE,TRUNCATE')
+       OR has_any_column_privilege('deypay_provider_owner', 'integrations.providers', 'INSERT,UPDATE')
+       OR has_table_privilege('deypay_provider_owner', 'integrations.provider_capabilities', 'INSERT,UPDATE,DELETE,TRUNCATE') THEN
+        RAISE EXCEPTION 'The provider owner must keep history append-only and leave registries to the DBA';
+    END IF;
+    SELECT string_agg(c.oid::regclass::text, ', ') INTO v_offending FROM pg_class c
+    WHERE c.relkind IN ('r','p')
+      AND c.relnamespace IN ('ledger'::regnamespace, 'operations'::regnamespace, 'payments'::regnamespace,
+                             'identity'::regnamespace, 'customers'::regnamespace, 'compliance'::regnamespace)
+      AND (has_table_privilege('deypay_provider_owner', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+           OR has_any_column_privilege('deypay_provider_owner', c.oid, 'SELECT,INSERT,UPDATE'));
+    IF v_offending IS NOT NULL THEN
+        RAISE EXCEPTION 'The provider owner must not touch ledger, payment or customer tables: %', v_offending;
+    END IF;
+
+    IF EXISTS (SELECT FROM pg_proc p WHERE p.oid = ANY (v_routine_oids)
+               AND p.proowner <> 'deypay_provider_owner'::regrole) THEN
+        RAISE EXCEPTION 'Provider routines must belong to deypay_provider_owner';
+    END IF;
+    IF EXISTS (SELECT FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+               WHERE p.oid = ANY (v_routine_oids) AND a.grantee = 0) THEN
+        RAISE EXCEPTION 'Provider routines must not be executable by PUBLIC';
+    END IF;
+    SELECT string_agg(p.oid::regprocedure::text, ', ') INTO v_offending FROM pg_proc p
+    WHERE p.oid = ANY (v_routine_oids)
+      AND NOT coalesce('search_path=pg_catalog, pg_temp' = ANY (p.proconfig), false);
+    IF v_offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Provider routines must pin search_path to pg_catalog, pg_temp: %', v_offending;
+    END IF;
+
+    -- Nothing but administrators acts as the provider owner; the customer API
+    -- holds no provider role; the webhook listener and the worker are separate.
+    SELECT string_agg(r.rolname, ', ') INTO v_offending FROM pg_roles r
+    WHERE NOT r.rolsuper AND r.rolname <> 'deypay_provider_owner'
+      AND pg_has_role(r.oid, 'deypay_provider_owner', 'MEMBER')
+      AND (r.rolname = ANY (v_runtime) OR (r.rolcanlogin AND (pg_has_role(r.oid, 'deypay_provider_worker', 'MEMBER')
+           OR pg_has_role(r.oid, 'deypay_provider_webhooks', 'MEMBER'))));
+    IF v_offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Runtime logins must not act as deypay_provider_owner: %', v_offending;
+    END IF;
+    SELECT string_agg(r.rolname, ', ') INTO v_offending FROM pg_roles r
+    WHERE NOT r.rolsuper
+      AND ((r.rolname = 'deypay_app' AND (pg_has_role(r.oid, 'deypay_provider_worker', 'MEMBER')
+                OR pg_has_role(r.oid, 'deypay_provider_webhooks', 'MEMBER')))
+           OR (pg_has_role(r.oid, 'deypay_provider_worker', 'MEMBER')
+               AND pg_has_role(r.oid, 'deypay_provider_webhooks', 'MEMBER')));
+    IF v_offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Provider roles must stay separate from each other and from the customer API: %', v_offending;
+    END IF;
+
+    -- Every runtime role executes exactly its provider interface.
+    WITH allowed(role_name, routine) AS (VALUES
+        ('deypay_provider_webhooks',
+         'integrations.record_provider_webhook(text,text,text,text,text,text,text,text,jsonb)'::regprocedure),
+        ('deypay_provider_worker', 'integrations.claim_provider_job(text,text[],integer)'::regprocedure),
+        ('deypay_provider_worker', 'integrations.process_provider_webhook(uuid,uuid)'::regprocedure),
+        ('deypay_provider_worker', 'integrations.provider_status_target(uuid,uuid)'::regprocedure),
+        ('deypay_provider_worker',
+         'integrations.record_provider_status_check(uuid,uuid,text,text,text,bytea,integer)'::regprocedure),
+        ('deypay_provider_worker', 'integrations.expire_provider_submissions(integer)'::regprocedure))
+    SELECT string_agg(r.name || ' → ' || p.oid::regprocedure::text, ', ') INTO v_offending
+    FROM pg_proc p CROSS JOIN unnest(v_runtime) AS r(name)
+    WHERE p.oid = ANY (v_routine_oids)
+      AND has_function_privilege(r.name, p.oid, 'EXECUTE')
+      AND NOT EXISTS (SELECT FROM allowed a WHERE a.role_name = r.name AND a.routine::oid = p.oid);
+    IF v_offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Runtime roles may execute only their provider interface: %', v_offending;
+    END IF;
+END $$;
+COMMIT;

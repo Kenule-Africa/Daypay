@@ -2,7 +2,9 @@
 
 ## Current state
 
-- **Latest merged `main` baseline:** `90d1a518ef7478bce263af7264dd442fc6c51614` (a one-line `.gitignore` change after the PR #23 merge). PR #23 (Phase 7 internal transfers) is merged at `2f0cdfd1606062dc07b9fd03c11625efca357d19`; its final implementation head `93ce054ed3b7a912b9ca4423c60c85fa00f83a0c` passed backend and frontend Actions runs [46260639005](https://github.com/Kenule-Africa/Daypay/actions/runs/46260639005) and [46260644209](https://github.com/Kenule-Africa/Daypay/actions/runs/46260644209). No Actions run is recorded for `90d1a51` itself. Historical references:
+- **Latest merged `main` baseline:** `466e3931ca929897c0ccd5f859d9c9441cd54cfb`, the PR #24 merge (Phase 7 acceptance and Phase 8 OnSwitch documentation sync). Push run [46566985735](https://github.com/Kenule-Africa/Daypay/actions/runs/46566985735) passed. Phase 8 work in review branches from it. Historical references:
+  - `90d1a51`: a one-line `.gitignore` change after the PR #23 merge; no Actions run is recorded for it.
+  - PR #23 (Phase 7 internal transfers) merged at `2f0cdfd1606062dc07b9fd03c11625efca357d19`. Its final implementation head `93ce054ed3b7a912b9ca4423c60c85fa00f83a0c` passed backend and frontend Actions runs [46260639005](https://github.com/Kenule-Africa/Daypay/actions/runs/46260639005) and [46260644209](https://github.com/Kenule-Africa/Daypay/actions/runs/46260644209).
   - PR #22 (docs sync after PR #21) merged at `d2aa9ea`.
   - PR #21 (local development guide) merged at `e8c74754d7c6a6129751b5e6933280f5d884b48a`; push run [45973301583](https://github.com/Kenule-Africa/Daypay/actions/runs/45973301583) passed backend (13/13 steps) and frontend (11/11), with nothing skipped.
   - PR #20 (Phase 6 wallets) merged at `1386d1b`; push run [45935622358](https://github.com/Kenule-Africa/Daypay/actions/runs/45935622358) passed.
@@ -19,7 +21,7 @@
 - **Account status:** IMP-P3-002 remains In testing pending real Resend staging delivery and confirmation; IMP-P3-003 remains Deferred — Post-MVP; IMP-P3-013 is Deferred — Owner Decision. P3-008/009/012 are engineering-accepted but production authentication is not activated.
 - **Next planned work:**
   - **Phase 7 internal transfers (IMP-P7-001–010):** PR #23 is merged to `main` (merge commit `2f0cdfd`; final head `93ce054`), and the tasks are Completed — Engineering Accepted. Backend and frontend Actions passed on `93ce054` (runs above). Transfers are not production-enabled: `NoApprovedPolicy` refuses every transfer, and the financial activation gates in [BLOCKERS.md](BLOCKERS.md) remain open.
-  - **Phase 8 Provider Integration Framework is the next planned development phase** (IMP-P8-001–014, Backlog, no agent assignment yet). OnSwitch is the selected first provider. Nuvion and ImportaPay remain alternatives. No provider adapter is currently implemented, and no financial operation is production-enabled. Phase 8 will use real OnSwitch sandbox APIs for integration acceptance; no mock provider substitutes for that. Planned OnSwitch scope: DEYPAY-managed custodial wallet infrastructure, Solana as the primary network, Polygon support, USDC and USDT, secure private-key capture, storage and signing, provider-independent adapters, deposit monitoring and reconciliation, and future NGN on-ramp and off-ramp services. Documented capabilities are not production-approved, and Phase 8 implementation has not started.
+  - **Phase 8 Provider Integration Framework (Claude):** implemented on `feat/phase8-onswitch-integration` and in review. IMP-P8-001–012 and 014 are In review; IMP-P8-013 is Blocked pending the owner-configured sandbox key. See the Phase 8 section below, [PROGRESS.md](PROGRESS.md) and [BLOCKERS.md](BLOCKERS.md). OnSwitch is the selected first provider; Nuvion and ImportaPay remain alternatives. No provider, capability or financial operation is enabled, and no mock provider substitutes for real sandbox acceptance. The OnSwitch adapter implements only documented read operations and webhook verification. Wallet creation, and with it DEYPAY-managed custodial wallets and deposit addresses, stays blocked until a custody model is approved.
   - Codex's authentication environment activation remains outstanding.
   - The early account frontend milestone is merged (PR #15, #17, #19); the owner browser walkthrough is pending.
   - These are priorities, not new roadmap task IDs or evidence that deployment prerequisites are met.
@@ -79,6 +81,35 @@
     - Keep `NoApprovedPolicy` until an approved policy replaces it.
     - Record no `CUSTOMER_TRANSFER` activation until regulatory treatment, limits, step-up and fees are approved.
     - Record no `payments.recipient_lookup_policy` row until Security approves the lookup budget.
+- **Phase 8 provider framework and OnSwitch adapter (Claude):** implemented on `feat/phase8-onswitch-integration` and in review; see [PROGRESS.md](PROGRESS.md) for the task-by-task record and CI evidence. Engineering defaults pending owner confirmation are in [DECISIONS.md](DECISIONS.md) (Phase 8 provider framework).
+  - **What it does:**
+    - Provider operations follow an enforced lifecycle (CREATED → VALIDATED → READY → SUBMITTING → SUBMITTED/PENDING/UNKNOWN → CONFIRMED/FAILED/REJECTED) with append-only history.
+    - A submission is claimed with a lease before any network I/O. A lost lease makes it UNKNOWN; it is then resolved by status lookup and never sent again.
+    - Provider observations never replace stronger recorded evidence; contradictions flag the operation for review.
+    - The `deypay-provider-webhooks` listener authenticates OnSwitch webhooks (HMAC-SHA256 of the raw body), stores a minimized record once per event identity, and acknowledges only after it commits.
+    - The worker applies recorded webhooks and runs bounded status checks.
+    - Capability decisions are restriction-first and depend on the environment.
+    - Nothing writes to the ledger.
+  - **Install:** apply migration `202612010001` with the others, then `infrastructure/postgres/provider-roles.psql` (cluster administrator), then `provider-grants.psql` (DBA or migration administrator; rerun after any later provider migration). Declare the database's provider environment once: `INSERT INTO integrations.provider_environment(environment) VALUES ('sandbox')`, or `'production'` in production. Every provider function refuses work until it is declared.
+  - **Roles:**
+    - `deypay_provider_webhooks` goes only to the dedicated webhook-listener login.
+    - `deypay_provider_worker` goes only to the worker login.
+    - Never grant either to `deypay_app`, and never grant both to one login.
+    - `deypay_provider_owner` is NOLOGIN and granted to no login.
+    - Workflow functions (create, release, cancel, claim and record submissions, capability decisions) are granted to no runtime role until a workflow uses them.
+  - **Configuration** (worker and listener only; never the customer API):
+    - `ONSWITCH_ENABLED=true`.
+    - `ONSWITCH_ENVIRONMENT=sandbox|production`. It must match `APP_ENV`: production only when `APP_ENV=production`.
+    - `ONSWITCH_SERVICE_KEY` from the secret store.
+    - Optional: `ONSWITCH_TIMEOUT_SECONDS` (5–60) and `PROVIDER_JOB_LEASE_SECONDS` (30–600).
+    - OnSwitch signs webhooks with the service key, so the listener holds the same key as the worker.
+  - **Endpoint:** `POST /api/v1/webhooks/onswitch`, served only by `deypay-provider-webhooks`. Route it at the trusted HTTPS ingress, never to the customer API.
+  - **Test:** `--test providers` with the infrastructure PostgreSQL suite; `registration_http`, which includes the webhook listener cases; and the unit tests. The real sandbox acceptance runs only through the manually dispatched workflow `.github/workflows/onswitch-sandbox.yml`.
+  - **Must stay disabled:**
+    - no `integrations.provider_capabilities` row for ONSWITCH until evidence exists;
+    - ONSWITCH stays a `CANDIDATE`;
+    - no wallet creation or deposit address until custody is approved;
+    - no state-changing OnSwitch request until its idempotency and lookup contract is confirmed (see [BLOCKERS.md](BLOCKERS.md)).
 - **Local workstation environment:** Windows and Git Bash steps for starting, stopping and updating the local HTTPS stack are in [LOCAL-DEVELOPMENT.md](LOCAL-DEVELOPMENT.md). On 2026-11-27 it was brought up to `main` at `1386d1b` with migrations `202611260001` and `202611261401` and the ledger and wallet roles and grants (see [PROGRESS.md](PROGRESS.md)).
 - **Release boundary:** CI success is not PR acceptance, production deployment, provider capability evidence, legal/regulatory approval or authorization for live financial execution.
 
@@ -130,7 +161,12 @@ Next planned work is Claude's production account frontend and Codex's authentica
 5. Owner confirms the Phase 7 engineering defaults in [DECISIONS.md](DECISIONS.md) before any transfer activation. PR #23 is merged; this does not approve activation.
 6. Continue the approved financial-backend sequence, and record the assignment in [TASKS.md](TASKS.md) first.
    - Phase 7 internal transfers are merged and engineering accepted on the Phase 5 ledger and Phase 6 wallets. Activation remains blocked by the owner input below.
-   - Phase 8 delivers the provider adapters, provisioning worker, webhook verification and sandbox routing listed in [PROVIDER-CAPABILITIES.md](PROVIDER-CAPABILITIES.md#phase-8-handoff).
+   - Phase 8 delivered the shared provider framework, webhook verification and the OnSwitch read adapter; see the delivery note in [PROVIDER-CAPABILITIES.md](PROVIDER-CAPABILITIES.md#phase-8-handoff). The address-provisioning adapter and worker remain custody-blocked.
+   - Owner actions for Phase 8:
+     - review and merge the Phase 8 PR, and confirm or amend the Phase 8 engineering defaults in [DECISIONS.md](DECISIONS.md);
+     - rotate the previously shared OnSwitch sandbox key;
+     - create the protected GitHub environment `onswitch-sandbox` (required reviewers, no production secrets), store the key as `ONSWITCH_SANDBOX_SERVICE_KEY`, and dispatch "OnSwitch sandbox acceptance";
+     - obtain OnSwitch's written answers on custody and key access, idempotency, unknown-reference behaviour and status finality ([BLOCKERS.md](BLOCKERS.md)).
    - Before customer transfers can be enabled, Phase 7 needs owner input on:
      - the regulatory treatment of internal transfers (FRS §16.6);
      - the limit and eligibility rules, part of the held IMP-P4-006/007 work;

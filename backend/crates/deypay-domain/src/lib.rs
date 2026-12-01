@@ -4,5 +4,6 @@ pub mod entities;
 pub mod kyc;
 pub mod ledger;
 pub mod money;
+pub mod provider;
 pub mod units;
 pub mod wallet;

@@ -1,0 +1,1027 @@
+//! OnSwitch adapter (IMP-P8-014), built only from the official documentation
+//! at <https://docs.onswitch.xyz/>; each item names the page it follows.
+//!
+//! Sandbox and live keys use the same host (`sandbox.md`, `authentication.md`),
+//! so the key alone selects the OnSwitch environment and cannot be inspected.
+//! DEYPAY therefore binds every key to an explicitly declared environment that
+//! must match the deployment, and the database refuses callers configured for
+//! the other environment. Phase 8 implements only documented, side-effect-free
+//! operations: asset discovery, payment status lookup and webhook
+//! authentication. Wallet creation (`POST /wallet/create`) returns a raw
+//! private key and stays unimplemented until a custody model is approved; no
+//! request here moves funds.
+use crate::provider_http::{ProviderHttp, ProviderResponse, RequestKind, Timeouts};
+use deypay_application::providers::{
+    AssetCatalog, Delivery, HeaderSource, Observation, OperationReferences, OperationStatusLookup,
+    ProviderAdapter, ProviderAsset, ProviderEnvironment, ProviderError, ProviderErrorKind,
+    StatusReport, VerifiedWebhook, WebhookAuthenticator, WebhookEventType, WebhookRejection,
+};
+use deypay_common::config::Environment;
+use hmac::{Hmac, Mac};
+use reqwest::header::{HeaderMap, HeaderValue};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use std::{fmt, time::Duration};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+/// The `integrations.providers` code.
+pub const PROVIDER_CODE: &str = "ONSWITCH";
+/// One host for both environments (`authentication.md`, `sandbox.md`).
+const ORIGIN: &str = "https://api.onswitch.xyz";
+const KEY_HEADER: &str = "x-service-key";
+/// HMAC-SHA256 hex digest of the raw body (`webhook.md`).
+const SIGNATURE_HEADER: &str = "x-switch-signature";
+const PATH_SEGMENT: &str = "onswitch";
+const DEFAULT_TIMEOUTS: Timeouts = Timeouts {
+    connect: Duration::from_secs(5),
+    total: Duration::from_secs(20),
+};
+
+/// An OnSwitch service key. It authenticates API calls and, per `webhook.md`,
+/// also signs webhooks. It is never logged, serialized or copied needlessly,
+/// and its memory is cleared when dropped.
+pub struct ServiceKey(Zeroizing<String>);
+
+impl ServiceKey {
+    pub fn new(value: String) -> Result<Self, &'static str> {
+        let value = Zeroizing::new(value);
+        if value.is_empty()
+            || value.len() > 512
+            || !value.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err("Invalid ONSWITCH_SERVICE_KEY");
+        }
+        Ok(Self(value))
+    }
+
+    fn header(&self) -> Result<HeaderValue, &'static str> {
+        let mut value =
+            HeaderValue::from_str(self.0.as_str()).map_err(|_| "Invalid ONSWITCH_SERVICE_KEY")?;
+        value.set_sensitive(true);
+        Ok(value)
+    }
+
+    fn mac(&self) -> Hmac<Sha256> {
+        Hmac::<Sha256>::new_from_slice(self.0.as_bytes())
+            .expect("HMAC-SHA256 accepts any key length")
+    }
+}
+
+impl fmt::Debug for ServiceKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ServiceKey(redacted)")
+    }
+}
+
+#[derive(Debug)]
+pub struct OnSwitchConfig {
+    environment: ProviderEnvironment,
+    key: ServiceKey,
+    timeouts: Timeouts,
+}
+
+impl OnSwitchConfig {
+    pub fn from_env(deployment: Environment) -> Result<Option<Self>, &'static str> {
+        Self::read(deployment, |name| std::env::var(name).ok())
+    }
+
+    /// Disabled unless ONSWITCH_ENABLED is "true". ONSWITCH_ENVIRONMENT must be
+    /// stated explicitly and match the deployment: a production key only in a
+    /// production deployment, a sandbox key everywhere else. Changing the key
+    /// never enables anything by itself.
+    pub fn read(
+        deployment: Environment,
+        get: impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<Self>, &'static str> {
+        match get("ONSWITCH_ENABLED").as_deref() {
+            None | Some("false") => return Ok(None),
+            Some("true") => {}
+            Some(_) => return Err("Invalid ONSWITCH_ENABLED"),
+        }
+        let environment = get("ONSWITCH_ENVIRONMENT")
+            .as_deref()
+            .and_then(ProviderEnvironment::parse)
+            .ok_or("ONSWITCH_ENVIRONMENT must be sandbox or production")?;
+        let expected = match deployment {
+            Environment::Production => ProviderEnvironment::Production,
+            Environment::Local | Environment::Test | Environment::Staging => {
+                ProviderEnvironment::Sandbox
+            }
+        };
+        if environment != expected {
+            return Err("ONSWITCH_ENVIRONMENT does not match APP_ENV");
+        }
+        let key =
+            ServiceKey::new(get("ONSWITCH_SERVICE_KEY").ok_or("Missing ONSWITCH_SERVICE_KEY")?)?;
+        let total = match get("ONSWITCH_TIMEOUT_SECONDS") {
+            None => DEFAULT_TIMEOUTS.total,
+            Some(value) => value
+                .parse::<u64>()
+                .ok()
+                .filter(|seconds| (5..=60).contains(seconds))
+                .map(Duration::from_secs)
+                .ok_or("Invalid ONSWITCH_TIMEOUT_SECONDS")?,
+        };
+        Ok(Some(Self {
+            environment,
+            key,
+            timeouts: Timeouts {
+                connect: DEFAULT_TIMEOUTS.connect,
+                total,
+            },
+        }))
+    }
+
+    /// The authorized sandbox account, for the acceptance tests.
+    pub fn sandbox(key: ServiceKey) -> Self {
+        Self {
+            environment: ProviderEnvironment::Sandbox,
+            key,
+            timeouts: DEFAULT_TIMEOUTS,
+        }
+    }
+
+    pub fn environment(&self) -> ProviderEnvironment {
+        self.environment
+    }
+}
+
+/// The OnSwitch API client.
+pub struct OnSwitch {
+    http: ProviderHttp,
+    environment: ProviderEnvironment,
+}
+
+impl OnSwitch {
+    pub fn new(config: &OnSwitchConfig) -> Result<Self, &'static str> {
+        Ok(Self {
+            http: ProviderHttp::new(ORIGIN, config.timeouts, credentials(&config.key)?)?,
+            environment: config.environment,
+        })
+    }
+
+    #[cfg(test)]
+    fn on_loopback(origin: reqwest::Url, key: &ServiceKey) -> Self {
+        Self {
+            http: ProviderHttp::loopback(origin, DEFAULT_TIMEOUTS, credentials(key).unwrap()),
+            environment: ProviderEnvironment::Sandbox,
+        }
+    }
+
+    /// DEYPAY holds one OnSwitch account per environment; it is the account
+    /// scope of every OnSwitch operation and webhook.
+    pub fn account_scope(&self) -> &'static str {
+        self.environment.as_str()
+    }
+
+    /// `GET /asset` (`api-reference/miscellaneous/get-assets.md`).
+    pub async fn assets(&self) -> Result<Vec<ProviderAsset>, ProviderError> {
+        let response = self.http.get("/asset", &[]).await?;
+        // The catalogue is a documented array: a missing or null `data` is not the contract.
+        let Payload::Present(records) = parse::<Vec<AssetRecord>>(&response)? else {
+            return Err(invalid(&response));
+        };
+        records
+            .into_iter()
+            .map(|record| record.into_asset().ok_or_else(|| invalid(&response)))
+            .collect()
+    }
+
+    /// `GET /payment/status?reference=` (`api-reference/payment/get-status.md`).
+    /// The reference "must be the UUID used to create the payment"
+    /// (`guides/check-status.md`), which DEYPAY sends as its request reference.
+    pub async fn payment_status(&self, reference: Uuid) -> Result<StatusReport, ProviderError> {
+        let reference = reference.to_string();
+        let response = self
+            .http
+            .get("/payment/status", &[("reference", reference.as_str())])
+            .await?;
+        let payment = match parse::<PaymentRecord>(&response)? {
+            Payload::Present(payment) => payment,
+            // The schema allows `data: null` without saying what it means:
+            // weak evidence only, never proof that nothing was executed.
+            Payload::Null => {
+                return Ok(StatusReport {
+                    observation: Observation::NotFound,
+                    provider_status: None,
+                    external_reference: None,
+                    evidence_sha256: response.sha256,
+                });
+            }
+            // An answer without `data` is not the documented contract.
+            Payload::Missing => return Err(invalid(&response)),
+        };
+        if !payment.reference.eq_ignore_ascii_case(&reference) {
+            return Err(invalid(&response));
+        }
+        let status = status_label(&payment.status).ok_or_else(|| invalid(&response))?;
+        Ok(StatusReport {
+            observation: payment_observation(&status),
+            provider_status: Some(status),
+            external_reference: Some(reference),
+            evidence_sha256: response.sha256,
+        })
+    }
+}
+
+impl ProviderAdapter for OnSwitch {
+    fn provider_code(&self) -> &str {
+        PROVIDER_CODE
+    }
+}
+
+impl AssetCatalog for OnSwitch {
+    async fn supported_assets(&self) -> Result<Vec<ProviderAsset>, ProviderError> {
+        self.assets().await
+    }
+}
+
+impl OperationStatusLookup for OnSwitch {
+    /// Only payments are looked up in Phase 8: by the UUID DEYPAY sent as their
+    /// reference. Any other operation is reported as unsupported.
+    async fn lookup_status(
+        &self,
+        operation: &OperationReferences,
+    ) -> Result<StatusReport, ProviderError> {
+        let unsupported =
+            ProviderError::new(ProviderErrorKind::UnsupportedCapability, Delivery::NotSent);
+        let reference = operation
+            .request_reference
+            .as_deref()
+            .and_then(|text| Uuid::parse_str(text).ok())
+            .ok_or(unsupported)?;
+        self.payment_status(reference).await
+    }
+}
+
+/// Verifies OnSwitch webhooks (`webhook.md`): `x-switch-signature` carries the
+/// HMAC-SHA256 hex digest of the raw body, keyed with the service key. The
+/// `x-switch-timestamp` header is not signed and cannot stop a replay; replays
+/// are absorbed by the event identity instead.
+pub struct OnSwitchWebhooks {
+    key: ServiceKey,
+}
+
+impl OnSwitchWebhooks {
+    pub fn new(config: OnSwitchConfig) -> Self {
+        Self { key: config.key }
+    }
+}
+
+impl ProviderAdapter for OnSwitchWebhooks {
+    fn provider_code(&self) -> &str {
+        PROVIDER_CODE
+    }
+}
+
+impl WebhookAuthenticator for OnSwitchWebhooks {
+    fn path_segment(&self) -> &str {
+        PATH_SEGMENT
+    }
+
+    fn authenticate(
+        &self,
+        headers: &dyn HeaderSource,
+        body: &[u8],
+    ) -> Result<VerifiedWebhook, WebhookRejection> {
+        let signature = headers
+            .header(SIGNATURE_HEADER)
+            .ok_or(WebhookRejection::MissingSignature)?;
+        if signature.len() != 64 {
+            return Err(WebhookRejection::MalformedSignature);
+        }
+        let mut digest = [0u8; 32];
+        hex::decode_to_slice(signature, &mut digest)
+            .map_err(|_| WebhookRejection::MalformedSignature)?;
+        let mut mac = self.key.mac();
+        mac.update(body);
+        // verify_slice compares in constant time.
+        mac.verify_slice(&digest)
+            .map_err(|_| WebhookRejection::InvalidSignature)?;
+        Ok(normalize(body))
+    }
+}
+
+/// The `x-switch-signature` OnSwitch computes for `body`.
+pub fn webhook_signature(key: &ServiceKey, body: &[u8]) -> String {
+    let mut mac = key.mac();
+    mac.update(body);
+    hex::encode(mac.finalize().into_bytes())
+}
+
+fn credentials(key: &ServiceKey) -> Result<HeaderMap, &'static str> {
+    let mut headers = HeaderMap::new();
+    headers.insert(KEY_HEADER, key.header()?);
+    Ok(headers)
+}
+
+/// The response envelope every documented operation shares. `data` keeps an
+/// absent field (`None`) apart from an explicit `null` (`Some(None)`).
+#[derive(Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+struct Envelope<T> {
+    success: bool,
+    #[serde(default, deserialize_with = "present")]
+    data: Option<Option<T>>,
+}
+
+/// Called only when `data` is present, so a missing field stays `None`.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// What a successful response carried in `data`.
+enum Payload<T> {
+    /// No `data` field: not the documented contract.
+    Missing,
+    /// An explicit `data: null`.
+    Null,
+    Present(T),
+}
+
+#[derive(Deserialize)]
+struct AssetRecord {
+    id: String,
+    code: String,
+    decimals: u8,
+    address: String,
+    blockchain: Blockchain,
+    wallet_supported: Option<bool>,
+    offramp_supported: Option<bool>,
+    onramp_supported: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct Blockchain {
+    id: i64,
+    name: String,
+}
+
+impl AssetRecord {
+    fn into_asset(self) -> Option<ProviderAsset> {
+        let valid = graphic(&self.id, 64)
+            && graphic(&self.code, 16)
+            && (self.address.is_empty() || graphic(&self.address, 128))
+            && plain(&self.blockchain.name, 64);
+        if !valid {
+            return None;
+        }
+        Some(ProviderAsset {
+            provider_asset_id: self.id,
+            symbol: self.code,
+            decimals: self.decimals,
+            token_contract: self.address,
+            network_name: self.blockchain.name,
+            chain_id: self.blockchain.id,
+            wallet_supported: self.wallet_supported,
+            offramp_supported: self.offramp_supported,
+            onramp_supported: self.onramp_supported,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct PaymentRecord {
+    reference: String,
+    status: String,
+}
+
+/// Decodes a successful answer. A body that is not the documented envelope,
+/// or whose `data` is not the documented shape, is an invalid response.
+fn parse<T: DeserializeOwned>(response: &ProviderResponse) -> Result<Payload<T>, ProviderError> {
+    if let Some(failure) = response.failure(RequestKind::Read) {
+        return Err(failure);
+    }
+    let envelope: Envelope<T> =
+        serde_json::from_slice(&response.body).map_err(|_| invalid(response))?;
+    if !envelope.success {
+        return Err(
+            ProviderError::new(ProviderErrorKind::Rejected, Delivery::Answered)
+                .with_status(response.status.as_u16()),
+        );
+    }
+    Ok(match envelope.data {
+        None => Payload::Missing,
+        Some(None) => Payload::Null,
+        Some(Some(data)) => Payload::Present(data),
+    })
+}
+
+fn invalid(response: &ProviderResponse) -> ProviderError {
+    ProviderError::new(ProviderErrorKind::InvalidResponse, Delivery::Answered)
+        .with_status(response.status.as_u16())
+}
+
+/// `webhook.md` lists seven payment statuses, the OpenAPI enum four. Only
+/// COMPLETED and FAILED count as final. BLOCKED, REVERSED and anything
+/// undocumented never settle an operation: they lead to review.
+fn payment_observation(status: &str) -> Observation {
+    match status {
+        "AWAITING_DEPOSIT" | "PROCESSING" | "SCHEDULED" => Observation::InProgress,
+        "COMPLETED" => Observation::Succeeded,
+        "FAILED" => Observation::Failed,
+        "REVERSED" => Observation::Reversed,
+        _ => Observation::Indeterminate,
+    }
+}
+
+fn status_label(text: &str) -> Option<String> {
+    let valid = !text.is_empty()
+        && text.len() <= 32
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte == b'_');
+    if valid { Some(text.to_owned()) } else { None }
+}
+
+/// Printable ASCII without spaces.
+fn graphic(text: &str, max: usize) -> bool {
+    !text.is_empty() && text.len() <= max && text.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+/// Any text without control characters.
+fn plain(text: &str, max: usize) -> bool {
+    !text.is_empty() && text.len() <= max && !text.chars().any(char::is_control)
+}
+
+/// Fields kept from payment webhooks. The beneficiary (names, bank account
+/// numbers) and free-text notes are personal or irrelevant and never stored.
+const PAYMENT_FIELDS: [&str; 6] = [
+    "type",
+    "status",
+    "reference",
+    "rate",
+    "created_at",
+    "updated_at",
+];
+const PAYMENT_OBJECTS: [(&str, &[&str]); 5] = [
+    ("source", &["amount", "amount_usd", "currency", "network"]),
+    (
+        "destination",
+        &["amount", "amount_usd", "currency", "network"],
+    ),
+    (
+        "developer_fee",
+        &["amount", "amount_usd", "currency", "network"],
+    ),
+    ("deposit", &["amount", "address", "asset"]),
+    ("meta", &["hash", "explorer_url", "session_id"]),
+];
+const WALLET_FIELDS: [&str; 10] = [
+    "address", "wallet", "token", "decimals", "type", "sender", "receiver", "hash", "amount",
+    "asset",
+];
+
+fn normalize(body: &[u8]) -> VerifiedWebhook {
+    let payload_sha256: [u8; 32] = Sha256::digest(body).into();
+    let event = match serde_json::from_slice::<Value>(body) {
+        Ok(Value::Object(root)) => match root.get("data") {
+            Some(Value::Object(data)) => payment_event(data, payload_sha256),
+            _ => wallet_event(&root, payload_sha256),
+        },
+        _ => None,
+    };
+    event.unwrap_or_else(|| VerifiedWebhook {
+        identity: format!("payload:{}", hex::encode(payload_sha256)),
+        event_type: WebhookEventType::Unrecognized,
+        operation_reference: None,
+        observation: None,
+        provider_status: None,
+        data: Value::Object(Map::new()),
+        payload_sha256,
+    })
+}
+
+/// Payment webhooks wrap the payment in `data` (`webhook.md`). Identity:
+/// reference, status and update time, so each status change is one event.
+fn payment_event(data: &Map<String, Value>, payload_sha256: [u8; 32]) -> Option<VerifiedWebhook> {
+    let reference = Uuid::parse_str(data.get("reference")?.as_str()?)
+        .ok()?
+        .to_string();
+    let status = status_label(data.get("status")?.as_str()?)?;
+    let updated_at = data
+        .get("updated_at")
+        .and_then(Value::as_str)
+        .filter(|text| graphic(text, 64))
+        .unwrap_or("-");
+    let mut kept = Map::new();
+    copy_scalars(data, &mut kept, &PAYMENT_FIELDS);
+    for (name, fields) in PAYMENT_OBJECTS {
+        if let Some(Value::Object(inner)) = data.get(name) {
+            let mut copied = Map::new();
+            copy_scalars(inner, &mut copied, fields);
+            kept.insert(name.to_owned(), Value::Object(copied));
+        }
+    }
+    Some(VerifiedWebhook {
+        identity: format!("payment:{reference}:{status}:{updated_at}"),
+        event_type: WebhookEventType::PaymentStatus,
+        observation: Some(payment_observation(&status)),
+        operation_reference: Some(reference),
+        provider_status: Some(status),
+        data: Value::Object(kept),
+        payload_sha256,
+    })
+}
+
+/// Wallet webhooks are flat (`webhook.md`). Identity: wallet, direction,
+/// transaction hash, asset and base-unit amount. Wallet, direction and hash
+/// contain no ':' and the amount only digits, so identities cannot collide.
+fn wallet_event(root: &Map<String, Value>, payload_sha256: [u8; 32]) -> Option<VerifiedWebhook> {
+    let kind = root.get("type")?.as_str()?;
+    let event_type = match kind {
+        "receive" => WebhookEventType::WalletReceive,
+        "send" => WebhookEventType::WalletSend,
+        _ => return None,
+    };
+    let text = |field: &str| root.get(field).and_then(Value::as_str);
+    let wallet = text("wallet").filter(|value| graphic(value, 64) && !value.contains(':'))?;
+    let hash = text("hash").filter(|value| graphic(value, 128) && !value.contains(':'))?;
+    let asset = text("asset").filter(|value| graphic(value, 64))?;
+    let amount = match root.get("amount")? {
+        Value::Number(number) => number.as_u64()?.to_string(),
+        Value::String(digits)
+            if !digits.is_empty()
+                && digits.len() <= 78
+                && digits.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            digits.clone()
+        }
+        _ => return None,
+    };
+    let mut kept = Map::new();
+    copy_scalars(root, &mut kept, &WALLET_FIELDS);
+    Some(VerifiedWebhook {
+        identity: format!("wallet:{wallet}:{kind}:{hash}:{asset}:{amount}"),
+        event_type,
+        operation_reference: None,
+        observation: None,
+        provider_status: Some(kind.to_owned()),
+        data: Value::Object(kept),
+        payload_sha256,
+    })
+}
+
+/// Copies only scalar values of the listed fields; long or control-character
+/// strings are dropped.
+fn copy_scalars(from: &Map<String, Value>, into: &mut Map<String, Value>, fields: &[&str]) {
+    for field in fields {
+        match from.get(*field) {
+            Some(value @ (Value::Bool(_) | Value::Number(_) | Value::Null)) => {
+                into.insert((*field).to_owned(), value.clone());
+            }
+            Some(Value::String(text)) if plain(text, 256) => {
+                into.insert((*field).to_owned(), Value::String(text.clone()));
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider_http::tests::{answer, serve_once};
+
+    fn key() -> ServiceKey {
+        ServiceKey::new(String::from("test-service-key")).unwrap()
+    }
+
+    fn config(
+        values: &[(&str, &str)],
+        deployment: Environment,
+    ) -> Result<Option<OnSwitchConfig>, &'static str> {
+        OnSwitchConfig::read(deployment, |name| {
+            values
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        })
+    }
+
+    #[test]
+    fn configuration_is_explicit_and_bound_to_the_deployment() {
+        assert!(config(&[], Environment::Production).unwrap().is_none());
+        assert!(
+            config(&[("ONSWITCH_ENABLED", "false")], Environment::Local)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            config(&[("ONSWITCH_ENABLED", "yes")], Environment::Local).err(),
+            Some("Invalid ONSWITCH_ENABLED")
+        );
+        let sandbox = [
+            ("ONSWITCH_ENABLED", "true"),
+            ("ONSWITCH_ENVIRONMENT", "sandbox"),
+            ("ONSWITCH_SERVICE_KEY", "sk_test_value"),
+        ];
+        let live = [
+            ("ONSWITCH_ENABLED", "true"),
+            ("ONSWITCH_ENVIRONMENT", "production"),
+            ("ONSWITCH_SERVICE_KEY", "sk_live_value"),
+        ];
+        let loaded = config(&sandbox, Environment::Staging).unwrap().unwrap();
+        assert_eq!(loaded.environment(), ProviderEnvironment::Sandbox);
+        // The key is never shown.
+        let shown = format!("{loaded:?}");
+        assert!(!shown.contains("sk_test_value"), "{shown}");
+        // A sandbox key never serves production, nor a live key anything else.
+        for (values, deployment) in [
+            (&sandbox, Environment::Production),
+            (&live, Environment::Test),
+            (&live, Environment::Staging),
+        ] {
+            assert_eq!(
+                config(values, deployment).err(),
+                Some("ONSWITCH_ENVIRONMENT does not match APP_ENV")
+            );
+        }
+        assert!(config(&live, Environment::Production).unwrap().is_some());
+        for (values, error) in [
+            (
+                &[
+                    ("ONSWITCH_ENABLED", "true"),
+                    ("ONSWITCH_ENVIRONMENT", "sandbox"),
+                ][..],
+                "Missing ONSWITCH_SERVICE_KEY",
+            ),
+            (
+                &[
+                    ("ONSWITCH_ENABLED", "true"),
+                    ("ONSWITCH_ENVIRONMENT", "live"),
+                ][..],
+                "ONSWITCH_ENVIRONMENT must be sandbox or production",
+            ),
+            (
+                &[
+                    ("ONSWITCH_ENABLED", "true"),
+                    ("ONSWITCH_ENVIRONMENT", "sandbox"),
+                    ("ONSWITCH_SERVICE_KEY", "has space"),
+                ][..],
+                "Invalid ONSWITCH_SERVICE_KEY",
+            ),
+            (
+                &[
+                    ("ONSWITCH_ENABLED", "true"),
+                    ("ONSWITCH_ENVIRONMENT", "sandbox"),
+                    ("ONSWITCH_SERVICE_KEY", "sk_test_value"),
+                    ("ONSWITCH_TIMEOUT_SECONDS", "600"),
+                ][..],
+                "Invalid ONSWITCH_TIMEOUT_SECONDS",
+            ),
+        ] {
+            assert_eq!(config(values, Environment::Local).err(), Some(error));
+        }
+    }
+
+    struct Headers(Vec<(&'static str, String)>);
+
+    impl HeaderSource for Headers {
+        fn header(&self, name: &str) -> Option<&str> {
+            self.0
+                .iter()
+                .find(|(header, _)| *header == name)
+                .map(|(_, value)| value.as_str())
+        }
+    }
+
+    fn signed(body: &[u8]) -> Headers {
+        Headers(vec![(SIGNATURE_HEADER, webhook_signature(&key(), body))])
+    }
+
+    const PAYMENT: &str = r#"{"success":true,"message":"Payment updated","timestamp":"2026-04-18T14:22:08.631Z","data":{"status":"COMPLETED","type":"OFFRAMP","reference":"064B519B-5087-D200-0000-00000000000E","beneficiary":{"holder_type":"INDIVIDUAL","holder_name":"Ada Customer","account_number":"0123456789","bank_code":"058"},"rate":1500.5,"source":{"amount":10,"amount_usd":10,"currency":"USDT","network":"BSC"},"destination":{"amount":15005,"currency":"NGN","network":"FIAT"},"deposit":{"amount":10,"address":"0xabc","asset":"bsc:usdt","note":["Send only USDT"]},"meta":{"hash":"0xdef","session_id":"S1","explorer_url":"https://bscscan.com/tx/0xdef"},"created_at":"2026-04-18T14:20:00.000Z","updated_at":"2026-04-18T14:22:08.000Z"}}"#;
+
+    const WALLET: &str = r#"{"address":"0x5c4c0b5e2d3f6a1b8e9d7c6b5a4f3e2d1c0b9a8f","wallet":"65f1c2a9b8e7d6c5b4a39281","token":"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913","decimals":6,"type":"receive","sender":"0x1111111111111111111111111111111111111111","receiver":"0x5c4c0b5e2d3f6a1b8e9d7c6b5a4f3e2d1c0b9a8f","hash":"0xabc123","amount":100000000,"asset":"base:usdc"}"#;
+
+    #[test]
+    fn webhooks_are_authenticated_over_the_raw_body_and_minimized() {
+        let webhooks = OnSwitchWebhooks { key: key() };
+        let body = PAYMENT.as_bytes();
+        let event = webhooks.authenticate(&signed(body), body).unwrap();
+        assert_eq!(event.event_type, WebhookEventType::PaymentStatus);
+        assert_eq!(
+            event.identity,
+            "payment:064b519b-5087-d200-0000-00000000000e:COMPLETED:2026-04-18T14:22:08.000Z"
+        );
+        assert_eq!(event.observation, Some(Observation::Succeeded));
+        assert_eq!(
+            event.operation_reference.as_deref(),
+            Some("064b519b-5087-d200-0000-00000000000e")
+        );
+        assert_eq!(event.payload_sha256, <[u8; 32]>::from(Sha256::digest(body)));
+        // Personal data and free text never reach the inbox.
+        let kept = event.data.to_string();
+        assert!(
+            !kept.contains("Ada") && !kept.contains("0123456789") && !kept.contains("Send only"),
+            "{kept}"
+        );
+        assert_eq!(event.data["meta"]["hash"], "0xdef");
+        assert_eq!(event.data["destination"]["currency"], "NGN");
+
+        // An upper-case digest is the same signature.
+        let upper = Headers(vec![(
+            SIGNATURE_HEADER,
+            webhook_signature(&key(), body).to_uppercase(),
+        )]);
+        assert!(webhooks.authenticate(&upper, body).is_ok());
+        // Missing, malformed, forged and tampered deliveries are refused.
+        let other = ServiceKey::new(String::from("another-key")).unwrap();
+        let tampered = PAYMENT.replace("COMPLETED", "FAILED");
+        for (headers, payload, rejection) in [
+            (Headers(vec![]), body, WebhookRejection::MissingSignature),
+            (
+                Headers(vec![(SIGNATURE_HEADER, String::from("abc"))]),
+                body,
+                WebhookRejection::MalformedSignature,
+            ),
+            (
+                Headers(vec![(SIGNATURE_HEADER, "zz".repeat(32))]),
+                body,
+                WebhookRejection::MalformedSignature,
+            ),
+            (
+                Headers(vec![(SIGNATURE_HEADER, webhook_signature(&other, body))]),
+                body,
+                WebhookRejection::InvalidSignature,
+            ),
+            (
+                signed(body),
+                tampered.as_bytes(),
+                WebhookRejection::InvalidSignature,
+            ),
+        ] {
+            assert_eq!(
+                webhooks.authenticate(&headers, payload).err(),
+                Some(rejection)
+            );
+        }
+    }
+
+    #[test]
+    fn wallet_movements_and_unknown_shapes_get_stable_identities() {
+        let webhooks = OnSwitchWebhooks { key: key() };
+        let wallet = webhooks
+            .authenticate(&signed(WALLET.as_bytes()), WALLET.as_bytes())
+            .unwrap();
+        assert_eq!(wallet.event_type, WebhookEventType::WalletReceive);
+        assert_eq!(
+            wallet.identity,
+            "wallet:65f1c2a9b8e7d6c5b4a39281:receive:0xabc123:base:usdc:100000000"
+        );
+        assert_eq!(
+            (wallet.observation, wallet.operation_reference),
+            (None, None)
+        );
+        assert_eq!(wallet.data["amount"], 100_000_000);
+        assert_eq!(wallet.provider_status.as_deref(), Some("receive"));
+
+        let bodies: [&[u8]; 4] = [
+            b"not json",
+            br#"{"event":"something.new"}"#,
+            br#"{"data":{"reference":"not-a-uuid","status":"COMPLETED"}}"#,
+            br#"{"wallet":"w:1","type":"receive","hash":"0x1","amount":1,"asset":"base:usdc"}"#,
+        ];
+        for body in bodies {
+            let event = webhooks.authenticate(&signed(body), body).unwrap();
+            assert_eq!(event.event_type, WebhookEventType::Unrecognized);
+            assert_eq!(
+                event.identity,
+                format!("payload:{}", hex::encode(Sha256::digest(body)))
+            );
+            assert_eq!(event.data, serde_json::json!({}));
+        }
+    }
+
+    #[test]
+    fn payment_statuses_settle_only_when_final() {
+        for (status, observation) in [
+            ("AWAITING_DEPOSIT", Observation::InProgress),
+            ("PROCESSING", Observation::InProgress),
+            ("SCHEDULED", Observation::InProgress),
+            ("COMPLETED", Observation::Succeeded),
+            ("FAILED", Observation::Failed),
+            ("REVERSED", Observation::Reversed),
+            ("BLOCKED", Observation::Indeterminate),
+            ("SOMETHING_NEW", Observation::Indeterminate),
+        ] {
+            assert_eq!(payment_observation(status), observation, "{status}");
+        }
+        assert_eq!(status_label("completed"), None);
+        assert_eq!(status_label("COMPLETED"), Some(String::from("COMPLETED")));
+    }
+
+    const REFERENCE: Uuid = Uuid::from_u128(0x064b519b_5087_d200_0000_00000000000e);
+
+    async fn lookup(answer: String) -> (Result<StatusReport, ProviderError>, String) {
+        let (origin, server) = serve_once(Some(answer));
+        let result = OnSwitch::on_loopback(origin, &key())
+            .payment_status(REFERENCE)
+            .await;
+        (result, server.join().unwrap())
+    }
+
+    fn payment(status: &str, reference: &str) -> String {
+        format!(
+            r#"{{"success":true,"status":200,"message":"ok","timestamp":"2026-04-18T14:22:08.631Z","data":{{"status":"{status}","type":"OFFRAMP","reference":"{reference}"}}}}"#
+        )
+    }
+
+    #[tokio::test]
+    async fn payment_status_lookups_follow_the_documented_contract() {
+        let (result, request) = lookup(answer(
+            "200 OK",
+            &payment("COMPLETED", &REFERENCE.to_string()),
+        ))
+        .await;
+        assert!(
+            request.starts_with(&format!(
+                "GET /payment/status?reference={REFERENCE} HTTP/1.1"
+            )),
+            "{request}"
+        );
+        let lowercase = request.to_ascii_lowercase();
+        assert!(lowercase.contains("x-service-key: test-service-key"));
+        assert!(lowercase.contains("accept: application/json"));
+        let report = result.unwrap();
+        assert_eq!(
+            (
+                report.observation,
+                report.provider_status.as_deref(),
+                report.external_reference
+            ),
+            (
+                Observation::Succeeded,
+                Some("COMPLETED"),
+                Some(REFERENCE.to_string())
+            )
+        );
+
+        let (result, _) = lookup(answer(
+            "200 OK",
+            r#"{"success":true,"status":200,"message":"ok","timestamp":"2026-04-18T14:22:08.631Z","data":null}"#,
+        ))
+        .await;
+        assert_eq!(result.unwrap().observation, Observation::NotFound);
+
+        let foreign = Uuid::from_u128(7).to_string();
+        for (canned, kind) in [
+            (
+                answer("200 OK", &payment("COMPLETED", &foreign)),
+                ProviderErrorKind::InvalidResponse,
+            ),
+            (
+                answer("200 OK", "not json"),
+                ProviderErrorKind::InvalidResponse,
+            ),
+            // Without `data` the answer is not the contract: never NOT_FOUND.
+            (
+                answer(
+                    "200 OK",
+                    r#"{"success":true,"status":200,"message":"ok","timestamp":"2026-04-18T14:22:08.631Z"}"#,
+                ),
+                ProviderErrorKind::InvalidResponse,
+            ),
+            (
+                answer(
+                    "200 OK",
+                    r#"{"success":true,"status":200,"message":"ok","timestamp":"2026-04-18T14:22:08.631Z","data":"COMPLETED"}"#,
+                ),
+                ProviderErrorKind::InvalidResponse,
+            ),
+            (
+                answer(
+                    "200 OK",
+                    r#"{"success":false,"message":"nope","timestamp":"2026-04-18T14:22:08.631Z","data":null}"#,
+                ),
+                ProviderErrorKind::Rejected,
+            ),
+            (
+                answer(
+                    "400 Bad Request",
+                    r#"{"success":false,"message":"reference is invalid","timestamp":"2026-04-18T14:22:08.631Z","data":null}"#,
+                ),
+                ProviderErrorKind::InvalidRequest,
+            ),
+            (
+                answer("401 Unauthorized", "{}"),
+                ProviderErrorKind::Authentication,
+            ),
+            (
+                answer("503 Service Unavailable", "{}"),
+                ProviderErrorKind::Unavailable,
+            ),
+        ] {
+            let (result, _) = lookup(canned).await;
+            let error = result.unwrap_err();
+            assert_eq!((error.kind, error.delivery), (kind, Delivery::Answered));
+        }
+    }
+
+    #[test]
+    fn the_envelope_keeps_a_missing_data_field_apart_from_null() {
+        let decode = |body: &str| {
+            let response = ProviderResponse {
+                status: reqwest::StatusCode::OK,
+                body: body.as_bytes().to_vec(),
+                sha256: [0; 32],
+                retry_after_seconds: None,
+            };
+            parse::<PaymentRecord>(&response).map(|payload| match payload {
+                Payload::Missing => "missing",
+                Payload::Null => "null",
+                Payload::Present(_) => "present",
+            })
+        };
+        assert_eq!(decode(r#"{"success":true,"message":"ok"}"#), Ok("missing"));
+        assert_eq!(decode(r#"{"success":true,"data":null}"#), Ok("null"));
+        assert_eq!(
+            decode(r#"{"success":true,"data":{"reference":"r","status":"COMPLETED"}}"#),
+            Ok("present")
+        );
+        // A `data` value that is not the documented object is malformed.
+        for body in [
+            r#"{"success":true,"data":"COMPLETED"}"#,
+            r#"{"success":true,"data":{"status":"COMPLETED"}}"#,
+            r#"{"data":null}"#,
+        ] {
+            assert_eq!(
+                decode(body).map_err(|error| error.kind),
+                Err(ProviderErrorKind::InvalidResponse),
+                "{body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_asset_catalogue_requires_its_documented_data() {
+        for body in [
+            r#"{"success":true,"status":200,"message":"ok","timestamp":"2026-04-18T14:22:08.631Z"}"#,
+            r#"{"success":true,"status":200,"message":"ok","timestamp":"2026-04-18T14:22:08.631Z","data":null}"#,
+        ] {
+            let (origin, server) = serve_once(Some(answer("200 OK", body)));
+            let error = OnSwitch::on_loopback(origin, &key())
+                .supported_assets()
+                .await
+                .unwrap_err();
+            server.join().unwrap();
+            assert_eq!(
+                (error.kind, error.delivery),
+                (ProviderErrorKind::InvalidResponse, Delivery::Answered),
+                "{body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn lookups_are_asset_discovery_and_payment_references_only() {
+        let body = r#"{"success":true,"status":200,"message":"Assets fetched successfully","timestamp":"2026-04-18T14:22:08.631Z","data":[{"id":"solana:usdc","name":"USD Coin","code":"USDC","decimals":6,"address":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","blockchain":{"id":10000,"name":"Solana"},"offramp_supported":true,"onramp_supported":false,"swap_supported":true,"wallet_supported":true}]}"#;
+        let (origin, server) = serve_once(Some(answer("200 OK", body)));
+        let assets = OnSwitch::on_loopback(origin, &key())
+            .supported_assets()
+            .await
+            .unwrap();
+        assert!(server.join().unwrap().starts_with("GET /asset HTTP/1.1"));
+        assert_eq!(
+            assets,
+            vec![ProviderAsset {
+                provider_asset_id: String::from("solana:usdc"),
+                symbol: String::from("USDC"),
+                decimals: 6,
+                token_contract: String::from("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"),
+                network_name: String::from("Solana"),
+                chain_id: 10000,
+                wallet_supported: Some(true),
+                offramp_supported: Some(true),
+                onramp_supported: Some(false),
+            }]
+        );
+
+        // Only a UUID request reference can be looked up; nothing is sent otherwise.
+        let unreachable = reqwest::Url::parse("http://127.0.0.1:9/").unwrap();
+        let client = OnSwitch::on_loopback(unreachable, &key());
+        let operation = OperationReferences {
+            operation_id: Uuid::from_u128(1),
+            provider_code: String::from(PROVIDER_CODE),
+            account_scope: String::from("sandbox"),
+            operation_type: String::from("WALLET_TRANSFER"),
+            request_reference: None,
+            external_reference: Some(String::from("0xhash")),
+            correlation_id: Uuid::from_u128(2),
+        };
+        let error = client.lookup_status(&operation).await.unwrap_err();
+        assert_eq!(
+            (error.kind, error.delivery),
+            (ProviderErrorKind::UnsupportedCapability, Delivery::NotSent)
+        );
+        assert_eq!(client.provider_code(), PROVIDER_CODE);
+        assert_eq!(client.account_scope(), "sandbox");
+    }
+}

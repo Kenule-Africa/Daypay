@@ -60,26 +60,32 @@ New requests go to the first provider. A pending request is submitted only while
 | Nuvion | Webhooks and status lookup | Pending confirmation | Signature scheme, replay window and lookup-by-reference unverified; required before any adapter can report outcomes. |
 | ImportaPay | Deposit address provisioning | Pending confirmation | Not inspected in this cycle; retained as an alternative candidate. |
 
-### OnSwitch capability register · 2026-11-29
+### OnSwitch capability register · reviewed 2026-12-01
 
-Every OnSwitch row is `PENDING_CONFIRMATION`. The owner direction states intended scope only. No OnSwitch document, sandbox response or contract has been reviewed and recorded here, so no row is `DOCUMENTED`, `SANDBOX_TESTED`, `CONTRACTUALLY_APPROVED` or `PRODUCTION_ENABLED`. Each row needs an evidence reference, date, reviewer and exact scope before it advances. Sandbox evidence must come from real OnSwitch sandbox requests (IMP-P8-013).
+On 2026-11-29 every row was `PENDING_CONFIRMATION`. On 2026-12-01 Claude (engineering, IMP-P8-014) read the official OnSwitch documentation at <https://docs.onswitch.xyz/>. A row is `DOCUMENTED` only where a named page states the behaviour; the page is the evidence reference.
 
-| Capability | Stage | Intended scope or open question |
+- `DOCUMENTED` is documentation-level evidence only. It does not verify DEYPAY's account, sandbox behaviour or any contract.
+- No row is `TECHNICALLY_VERIFIED`, `SANDBOX_TESTED`, `CONTRACTUALLY_APPROVED` or `PRODUCTION_ENABLED`.
+- Sandbox evidence must come from real OnSwitch sandbox requests (IMP-P8-013, Blocked until the owner configures the sandbox key).
+- No capability row is written to `integrations.provider_capabilities`; only the DBA writes those, under change control.
+
+| Capability | Stage | Evidence (docs.onswitch.xyz page) and open questions |
 |---|---|---|
-| Nigerian customer eligibility | `PENDING_CONFIRMATION` | Confirm which Nigerian retail customers OnSwitch accepts and any exclusions. |
-| Sandbox authentication and access | `PENDING_CONFIRMATION` | Sandbox credentials, permitted capabilities and authentication method are not verified. Credentials stay outside Git. |
-| Wallet creation | `PENDING_CONFIRMATION` | DEYPAY-managed custodial wallets. Creation API behavior is unverified. |
-| Private-key delivery and custody responsibilities | `PENDING_CONFIRMATION` | DEYPAY intends to manage key capture, storage and signing. Whether OnSwitch delivers keys, and who holds custody, is unverified. Security review is outstanding. |
-| USDC and USDT | `PENDING_CONFIRMATION` | Planned initial assets. Token contracts and decimals per network are unverified. |
-| Solana and Polygon | `PENDING_CONFIRMATION` | Solana is the preferred initial network; Polygon is planned. Network availability, finality and limits are unverified. |
-| Deposit addresses | `PENDING_CONFIRMATION` | Address assignment, memo/tag handling and per-customer ownership are unverified. |
-| Deposits and webhooks | `PENDING_CONFIRMATION` | Deposit event delivery, webhook signature scheme, replay window and delivery semantics are unverified. |
-| External withdrawals | `PENDING_CONFIRMATION` | Submission reference, finality and settlement evidence are unverified. |
-| Provider operation lookup | `PENDING_CONFIRMATION` | Lookup by DEYPAY reference after an ambiguous submission is unverified. Required for recovery. |
-| Idempotency | `PENDING_CONFIRMATION` | Key scope, retention window and replay guarantees are unverified. |
-| NGN off-ramp | `PENDING_CONFIRMATION` | Planned future service. Collection, payout and settlement terms are unverified. |
-| Fees | `PENDING_CONFIRMATION` | Commercial fee schedule and fee asset are unverified. |
-| Reconciliation | `PENDING_CONFIRMATION` | Statement format, cutoffs, clearing and finality are unverified. Reconciliation must not force-match provider statements. |
+| Nigerian customer eligibility | `PENDING_CONFIRMATION` | `NG`/`NGN` appear in the off-ramp country and currency enums (`api-reference/offramp/initiate.md`). Nothing states which Nigerian retail customers DEYPAY may serve. |
+| Sandbox authentication and access | `DOCUMENTED` | `authentication.md`, `sandbox.md`: header `x-service-key`. Sandbox and live keys are distinct and "not interchangeable", but both use the same host `https://api.onswitch.xyz`, and the sandbox runs on "Mainnet (Simulated)". Nothing documents how a key reveals its environment, so DEYPAY binds each key to an explicitly declared environment. DEYPAY's own sandbox access is unverified (IMP-P8-013). Implemented in `onswitch.rs`. |
+| Wallet creation | `DOCUMENTED`, blocked | `api-reference/wallet/create-wallet.md`: `POST /wallet/create` returns `id`, an `address` map per chain and `private_key` "only returned on creation". **Not implemented:** custody-blocked (next row). |
+| Private-key delivery and custody responsibilities | `DOCUMENTED`, blocked | `create-wallet.md`, `wallet.md`: the wallet is described as "non-custodial"; the raw key is returned once and can be re-exported with `POST /wallet/export`. Open questions: whether OnSwitch retains key material, how one `private_key` controls both the EVM and the Solana address, and DEYPAY's signing authority. `POST /wallet/transfer` takes no key, so the service key alone moves funds. Custody, security and legal review are required (DEC-004). |
+| USDC and USDT | `DOCUMENTED` | `stablecoins.md` and the OpenAPI `AssetCode` enum: `solana:usdc` (`EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`), `solana:usdt` (`Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB`), `polygon:usdc` (`0x3c499c542cef5e3811e1192ce70d8cc03d5c3359`) and `polygon:usdt` (`0xc2132d05d31c914a87c6611c10748aeb04b58e8f`). Per-asset `wallet_supported`, `offramp_supported` and `onramp_supported` flags come from `GET /asset` at runtime (`api-reference/miscellaneous/get-assets.md`, implemented). |
+| Solana and Polygon | `DOCUMENTED` | `wallet.md`: Solana (chain id 10000) and Polygon (137) support USDC and USDT. Finality, confirmation counts and limits are not documented. |
+| Deposit addresses | `DOCUMENTED`, blocked | Wallet addresses come from wallet creation (custody-blocked). Off-ramp deposit addresses are "one-time use only" with a 30-minute expiry (`offramp/initiate.md`), so they are not customer deposit addresses. |
+| Deposits and webhooks | `DOCUMENTED` | `webhook.md`: `x-switch-signature` is the HMAC-SHA256 hex digest of the raw body, keyed with the service key. `x-switch-timestamp` is not signed and no replay window is documented. Any 2xx acknowledges, and delivery is retried up to 3 times. Wallet events carry `type` `receive`/`send`, hash, asset and a base-unit amount. Verification is implemented; real signed delivery is unverified, because it needs a wallet or a payment. |
+| External withdrawals | `DOCUMENTED`, not implemented | `api-reference/wallet/transfer-funds.md`: `POST /wallet/transfer` (`wallet_id`, `asset`, `recipient`, `amount`) accepts no caller reference. An uncertain outcome can therefore not be looked up by DEYPAY's reference. Phase 10 needs a provider idempotency or lookup guarantee before automating it. |
+| Provider operation lookup | `DOCUMENTED` | `api-reference/payment/get-status.md`: `GET /payment/status?reference=<uuid>`, where the reference "must be the UUID used to create the payment" (`guides/check-status.md`). `api-reference/wallet/lookup-transaction.md` covers `GET /wallet/{wallet_id}/transaction/{reference}`. The answer for an unknown reference is undocumented. The status enums conflict: `webhook.md` lists seven, the OpenAPI enum four. Payment lookup is implemented. |
+| Idempotency | `PENDING_CONFIRMATION` | Not documented. Payments accept a caller `reference` UUID, but replay and conflict behaviour is undocumented. Treated as unsupported: no state-changing OnSwitch request is automated. |
+| Error contract and rate limits | `PENDING_CONFIRMATION` | Only the 400 `BadRequest` shape (`success`, `message`, `timestamp`, `data`) is documented; no codes and no 401/403/404/429/5xx contract. Rate limits are not documented. The adapter classifies by HTTP status, conservatively. |
+| NGN off-ramp | `DOCUMENTED`, not implemented | `offramp/initiate.md`: NGN bank beneficiaries (`holder_type`, `holder_name`, `account_number`, `bank_code`). Statuses AWAITING_DEPOSIT, PROCESSING, COMPLETED, FAILED, REVERSED, SCHEDULED and BLOCKED (`webhook.md`). Later phase. |
+| Fees | `PENDING_CONFIRMATION` | Developer-fee mechanics and a wallet transfer fee estimate (`POST /wallet/fee`) are documented. OnSwitch's commercial fee schedule is not. |
+| Reconciliation | `PENDING_CONFIRMATION` | History endpoints exist (`/payment/history`, `/wallet/{wallet_id}/transactions`, `/webhook/history`), but no statement, cutoff or settlement format is documented. Reconciliation must not force-match provider statements. |
 
 ### Canonical interface
 
@@ -117,3 +123,20 @@ Before OnSwitch (the selected first provider), Nuvion or ImportaPay can provisio
 8. Reconciliation of provider address lists against `wallets.wallet_addresses`.
 
 Each capability is then advanced through the stages above with recorded evidence.
+
+**Phase 8 delivery (2026-12-01, in review).** The shared framework is in place:
+
+- canonical errors and capability ports;
+- the secure transport, with credentials isolated per environment;
+- an enforced operation lifecycle;
+- restriction-first, environment-aware capability decisions (`integrations.capability_decision`, `integrations.eligible_providers`);
+- a verified-webhook inbox behind the dedicated `deypay-provider-webhooks` listener (item 3);
+- durable worker jobs and status polling.
+
+The OnSwitch adapter covers the documented, side-effect-free operations.
+
+Items 1, 2, 4, 5 and 8 are **not delivered for OnSwitch**: its only address source is wallet creation, which returns a raw private key and stays blocked until a custody model is approved. Items 6 and 7 remain open.
+
+Phase 6 address routing (`wallets.eligible_address_providers`, production rows only) is unchanged. It should converge on `integrations.capability_decision` when an address adapter exists.
+
+Switching rules are unchanged. An OnSwitch operation is looked up only with OnSwitch, by the reference DEYPAY recorded, and an uncertain one is never sent again.

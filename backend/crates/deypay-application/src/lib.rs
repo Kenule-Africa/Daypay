@@ -9,6 +9,7 @@ pub mod login;
 pub mod password_recovery;
 pub mod passwords;
 pub mod profile;
+pub mod providers;
 pub mod registration;
 pub mod repositories;
 pub mod transfers;

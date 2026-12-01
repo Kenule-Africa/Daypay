@@ -6,6 +6,7 @@ use deypay_common::{
 };
 use deypay_infrastructure::{
     database, email_verification::VerificationWorker, password_recovery::RecoveryWorker,
+    providers::ProviderWorker,
 };
 use std::error::Error;
 
@@ -21,19 +22,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let shutdown = shutdown_signal()?;
     let verification = VerificationWorker::from_env(settings.environment)?;
     let recovery = RecoveryWorker::from_env(settings.environment)?;
-    if verification.is_none() && recovery.is_none() {
+    // Provider jobs (IMP-P8-011): verified webhooks and status checks.
+    let providers = ProviderWorker::from_env(settings.environment, pool.clone())?;
+    if verification.is_none() && recovery.is_none() && providers.is_none() {
         tracing::info!("Worker connected; no job handlers registered");
         shutdown.await;
     } else {
         tracing::info!(
             verification = verification.is_some(),
             password_reset = recovery.is_some(),
-            "Worker connected; email handlers active"
+            providers = providers.is_some(),
+            "Worker connected; job handlers active"
         );
         tokio::pin!(shutdown);
         loop {
-            // Each handler processes at most one email per tick. A failing
-            // handler never blocks the other one.
+            // Each handler processes at most one job per tick. A failing
+            // handler never blocks the others.
             let mut busy = false;
             let mut failed = false;
             if let Some(worker) = &verification {
@@ -60,6 +64,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     Ok(worked) => busy |= worked,
                     Err(_) => {
                         tracing::error!("Password reset email database operation failed");
+                        failed = true;
+                    }
+                }
+            }
+            if let Some(worker) = &providers {
+                let result = tokio::select! {
+                    biased;
+                    _ = &mut shutdown => break,
+                    result = worker.tick() => result,
+                };
+                match result {
+                    Ok(worked) => busy |= worked,
+                    Err(_) => {
+                        tracing::error!("Provider job database operation failed");
                         failed = true;
                     }
                 }

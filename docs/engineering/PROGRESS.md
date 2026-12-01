@@ -1,5 +1,93 @@
 # Engineering progress
 
+## 2026-12-02 · PR #27 review remediation
+
+[PR #27](https://github.com/Kenule-Africa/Daypay/pull/27) was reviewed at `d09e305`. Two changes follow from the review.
+
+- **Missing `data` is invalid (Copilot finding, P2).** The OnSwitch envelope decoded a missing `data` field exactly like an explicit `data: null`, so a payment status answer without `data` became a weak NOT_FOUND observation. The decoding boundary in `backend/crates/deypay-infrastructure/src/onswitch.rs` now keeps the two apart, and callers must handle each case:
+  - missing `data`: `InvalidResponse`, for both the payment lookup and the asset catalogue;
+  - explicit `data: null`: still the conservative NOT_FOUND for a payment lookup, and `InvalidResponse` for the asset catalogue, which is a documented array;
+  - a valid object: the existing documented status handling;
+  - malformed or inconsistent data: `InvalidResponse`.
+  Regression tests cover the decoding boundary directly, the payment lookup and the asset catalogue.
+- **Merge conflict with `main`.** `main` had added `.github/workflows/onswitch-sandbox.yml` separately (PRs #25 and #26), so the manual sandbox workflow can be dispatched. Both sides held the same text, with CRLF line endings on `main`. `main` was merged into the branch normally, keeping `main`'s validated file byte for byte, so the PR no longer changes it. History was not rewritten.
+
+IMP-P8-013 stays Blocked until a real sandbox request authenticates. Wallet creation, key custody and financial operations remain unimplemented.
+
+## 2026-12-01 · OnSwitch sandbox acceptance: HTTP 401, credential or account issue
+
+The owner dispatched "OnSwitch sandbox acceptance" on `5f40320` ([run 46589936398](https://github.com/Kenule-Africa/Daypay/actions/runs/46589936398)). The build step passed in 51 s. The acceptance step failed at its first request: `GET /asset` returned `ProviderError { kind: Authentication, delivery: Answered, http_status: Some(401) }`.
+
+**Investigation:**
+
+- **Documentation.** `authentication.md` (read directly) and `sandbox.md` document one host, `https://api.onswitch.xyz`, for both environments, the header `x-service-key` and `Accept: application/json`. The adapter sends exactly this. The host and path are constants, and the header and `Accept` value are asserted by the wire-contract unit test, which passes in CI.
+- **Live API, probed without any credential.** `GET /asset` answered HTTP 401 `{"success":false,"message":"Access key not found",…}` in each case: with no key, with a value in `x-api-key`, with a Bearer token, and with an unrecognized `x-service-key` value. Probe timings from the engineering workstation were unreliable, because its connection to the host was intermittent, so no conclusion is drawn from them.
+- **Secret.** The secret was present and well formed: an empty or malformed value fails before any request is made.
+
+**Conclusion.** OnSwitch did not accept the key stored in `ONSWITCH_SANDBOX_SERVICE_KEY`. This is a credential or account issue (wrong, rotated-away or live key, or onboarding not yet approved); no code defect was found and no code was changed. IMP-P8-013 stays Blocked, and no sandbox capability is verified. Owner actions are in [BLOCKERS.md](BLOCKERS.md).
+
+## 2026-12-01 · Phase 8 provider framework and OnSwitch adapter (in review)
+
+Claude implemented Phase 8 on `feat/phase8-onswitch-integration`, branched from `main` at `466e393` (PR #23 and PR #24 merged). IMP-P8-001–012 and 014 are In review; IMP-P8-013 is Blocked. Nothing is enabled: ONSWITCH is registered as a `CANDIDATE` with no capability row, and no state-changing OnSwitch request exists.
+
+**OnSwitch documentation review (2026-12-01).** The official pages at <https://docs.onswitch.xyz/> were read: authentication, sandbox, webhook, stablecoins, wallet, check-status, the API reference for get-assets, get-status, lookup-transaction, create-wallet, transfer-funds and offramp/initiate, and the `llms.txt` index. Only part of `openapi.json` could be read. The findings, cited per page, are in [PROVIDER-CAPABILITIES.md](PROVIDER-CAPABILITIES.md). Those that shaped the implementation:
+
+- sandbox and live keys share one host;
+- webhooks are HMAC-SHA256 of the raw body keyed with the service key, and the timestamp is not signed;
+- `POST /wallet/create` returns a raw private key;
+- idempotency, rate limits and errors other than 400 are undocumented;
+- the payment status enums conflict.
+
+| Task | Delivered | Verification |
+|---|---|---|
+| IMP-P8-001 Capability interfaces | Focused ports (`ProviderAdapter`, `AssetCatalog`, `OperationStatusLookup`, `WebhookAuthenticator`, `WebhookInbox`, `ProviderJobStore`). Restriction-first, environment-aware `integrations.capability_decision` and `integrations.eligible_providers`. | Application unit tests; PostgreSQL gating and production-approval tests |
+| IMP-P8-002 Canonical errors | `ProviderError` with a kind (14 categories) and a delivery: `NotSent`, `Answered` or `Uncertain`. Only `NotSent` is safe to resend. State-changing failures other than 400/401/403/404/422 are uncertain. | Unit tests |
+| IMP-P8-003 Operation states | Ten-state lifecycle and observation rules in `deypay_domain::provider`, enforced by a PostgreSQL trigger and decision function. A test compares Rust and SQL over every pair. | Domain unit tests; PostgreSQL lifecycle tests |
+| IMP-P8-004 HTTP foundation | `ProviderHttp`: fixed HTTPS origin, TLS verified, redirects refused, connect and total timeouts, 256 KiB answers, path guard against leaving the origin, sensitive credential headers, no retries. | Loopback wire tests |
+| IMP-P8-005 Credential isolation | `ServiceKey` (zeroized, redacted). `ONSWITCH_ENVIRONMENT` is bound to `APP_ENV`. Each database declares its environment once (`integrations.provider_environment`). The key lives only in the worker and the dedicated webhook listener. | Unit and PostgreSQL tests |
+| IMP-P8-006 Request correlation | Operation id, idempotency reference, provider request reference, provider external reference and correlation id. Creation is idempotent, and one economic operation exists per transaction leg and attempt. | PostgreSQL tests |
+| IMP-P8-007 Persistence | Migration `202612010001` extends the Phase 2 tables, adds append-only transition history, and ships `provider-roles.psql` and `provider-grants.psql` with self-verification. | PostgreSQL tests, including role boundaries |
+| IMP-P8-008 Webhook receiver | `deypay-provider-webhooks` listener with a 64 KiB body bound; it acknowledges only after the record commits and answers 503 otherwise. | HTTP tests |
+| IMP-P8-009 Webhook verification | HMAC-SHA256 over the raw body, compared in constant time; repeated or malformed signature headers are refused. | Unit and HTTP tests |
+| IMP-P8-010 Webhook inbox | `integrations.record_provider_webhook`: one record per event identity, minimized data (no beneficiary details), and its job queued in the same transaction. | PostgreSQL and HTTP tests |
+| IMP-P8-011 Durable workers | `ProviderWorker` in `deypay-worker`: leased jobs, crash recovery, bounded attempts, deferral while an operation is in flight, review on exhaustion. | PostgreSQL tests |
+| IMP-P8-012 Status polling | Bounded exponential backoff that honors `Retry-After`. Observations never downgrade a state; contradictions, reversals and indeterminate statuses go to review. | PostgreSQL tests |
+| IMP-P8-014 OnSwitch adapter | `GET /asset`, `GET /payment/status`, webhook authentication and normalization. Wallet creation is not implemented: custody is blocked. | Loopback wire-contract tests; **not sandbox-verified** |
+| IMP-P8-013 Sandbox acceptance | Read-only acceptance test and the manually dispatched `onswitch-sandbox.yml` workflow. | **Not run**: no rotated sandbox key was available, and the `onswitch-sandbox` environment does not exist yet |
+
+**CI** (push runs on this branch):
+
+- [46575578521](https://github.com/Kenule-Africa/Daypay/actions/runs/46575578521) on `e95b4a5` failed. The `providers` PostgreSQL tests failed because PostgreSQL rejects regex repetition bounds above 255 (`{1,512}`); fixed in `56b0a32`.
+- [46576540520](https://github.com/Kenule-Africa/Daypay/actions/runs/46576540520) on `56b0a32` failed. The Phase 6 registry test expected only the two earlier candidate providers; it was updated for the ONSWITCH candidate in `14b5f97`.
+- [46577273757](https://github.com/Kenule-Africa/Daypay/actions/runs/46577273757) on `14b5f977b389007bbdcfc57feca892e8d205ab7a` passed backend and frontend with no mandatory step skipped:
+  - formatting, workspace Clippy, build and tests;
+  - live HTTP, worker and outage checks;
+  - the PostgreSQL suites, including `providers` and the webhook listener cases in `registration_http`;
+  - the lockfile check.
+
+The same change also removed a possible webhook-versus-status-check deadlock found in review (`schedule_provider_status_check` no longer waits on a worker's job lock).
+
+[46578066023](https://github.com/Kenule-Africa/Daypay/actions/runs/46578066023) on `5648c17bef2edb2adf14cd06c8171a9a2efdb44d` also passed backend and frontend. The new test-results notice records 299 passed, 0 failed and 1 ignored across 26 test binaries:
+
+- `providers` PostgreSQL suite: 10 of 10 passed;
+- `registration_http`: 63 passed, including the 3 webhook listener cases;
+- infrastructure unit tests: 38 passed, including the OnSwitch and transport wire tests;
+- application unit tests: 58 passed;
+- domain unit tests: 46 passed;
+- `onswitch_sandbox`: 1 ignored, as designed (real sandbox only).
+
+**Local checks:** only `cargo fmt` and the tracking test, under the CI-first policy on the 8 GB workstation.
+
+**Not verified or blocked:**
+
+- real sandbox requests (IMP-P8-013);
+- real signed webhook delivery, which needs a wallet or a payment;
+- wallet creation, deposit addresses and custody;
+- every state-changing OnSwitch operation;
+- convergence of Phase 6 address routing on `integrations.capability_decision`.
+
+See [BLOCKERS.md](BLOCKERS.md).
+
 ## 2026-11-29 · Phase 7 merged and Phase 8 preparation
 
 - [PR #23](https://github.com/Kenule-Africa/Daypay/pull/23) (Phase 7 internal transfers) is merged into `main`. Merge commit: `2f0cdfd1606062dc07b9fd03c11625efca357d19`.

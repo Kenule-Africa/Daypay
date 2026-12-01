@@ -580,6 +580,7 @@ async fn asset_registry_is_controlled_and_audited(pool: PgPool) {
         );
     }
     // The candidate providers are recorded but neither approved nor enabled.
+    // ONSWITCH is registered by the Phase 8 migration (owner decision of 2026-11-29).
     let providers: Vec<(String, String, bool)> = sqlx::query_as(
         "SELECT provider_code, lifecycle_status, enabled FROM integrations.providers ORDER BY provider_code",
     )
@@ -590,7 +591,8 @@ async fn asset_registry_is_controlled_and_audited(pool: PgPool) {
         providers,
         vec![
             ("IMPORTAPAY".to_owned(), "CANDIDATE".to_owned(), false),
-            ("NUVION".to_owned(), "CANDIDATE".to_owned(), false)
+            ("NUVION".to_owned(), "CANDIDATE".to_owned(), false),
+            ("ONSWITCH".to_owned(), "CANDIDATE".to_owned(), false)
         ]
     );
     assert_eq!(
