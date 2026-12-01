@@ -15,8 +15,9 @@ const location = (file, line, column) =>
 let published = 0;
 for (let index = 0; index < lines.length && published < 30; index += 1) {
   const compiler = /^error(\[\w+\])?: (.*)$/.exec(lines[index]);
-  const panic = /^thread '(.+)' panicked at (.+):(\d+):(\d+):$/.exec(lines[index]);
-  if (compiler && !/^(could not compile|aborting due to)/.test(compiler[2])) {
+  // Recent toolchains print the thread id: "thread 'name' (1234) panicked at …".
+  const panic = /^thread '(.+?)'(?: \(\d+\))? panicked at (.+):(\d+):(\d+):$/.exec(lines[index]);
+  if (compiler && !/^(could not compile|aborting due to|test failed|\d+ targets? failed)/.test(compiler[2])) {
     const block = [];
     let at = null;
     for (let next = index; next < lines.length && next < index + 40; next += 1) {

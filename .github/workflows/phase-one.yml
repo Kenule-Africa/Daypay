@@ -49,10 +49,13 @@ jobs:
           source ../.env
           export DATABASE_URL="postgresql://postgres:${POSTGRES_PASSWORD}@127.0.0.1:5432/postgres"
           unset POSTGRES_PASSWORD DEYPAY_DB_PASSWORD
-          cargo clippy --locked -p deypay-infrastructure --all-targets --features postgres-tests -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/rust.log"
-          cargo test --locked -p deypay-infrastructure --features postgres-tests --test persistence --test registration --test ledger --test wallets --test transfers --test providers 2>&1 | tee -a "$RUNNER_TEMP/rust.log"
-          cargo clippy --locked -p deypay-api --all-targets --features postgres-tests -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/rust.log"
-          cargo test --locked -p deypay-api --features postgres-tests --test registration_http --test email_verification 2>&1 | tee -a "$RUNNER_TEMP/rust.log"
+          # Run every check, then fail if any failed, so one run reports all failures.
+          status=0
+          cargo clippy --locked -p deypay-infrastructure --all-targets --features postgres-tests -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
+          cargo test --locked -p deypay-infrastructure --features postgres-tests --test persistence --test registration --test ledger --test wallets --test transfers --test providers 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
+          cargo clippy --locked -p deypay-api --all-targets --features postgres-tests -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
+          cargo test --locked -p deypay-api --features postgres-tests --test registration_http --test email_verification 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
+          exit "$status"
       - name: Publish Rust compiler errors and test panics as annotations
         if: failure()
         run: node scripts/annotate-rust-failures.mjs "$RUNNER_TEMP/rust.log"

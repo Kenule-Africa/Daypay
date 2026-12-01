@@ -82,7 +82,7 @@ ALTER TABLE integrations.provider_operations
         'SUBMITTED','PENDING','UNKNOWN','CONFIRMED','FAILED','REJECTED')),
     ADD CONSTRAINT provider_operation_type_format CHECK (operation_type ~ '^[A-Z][A-Z0-9_]{2,63}$'),
     ADD CONSTRAINT provider_request_reference_format CHECK (provider_request_reference IS NULL
-        OR provider_request_reference ~ '^[!-~]{1,512}$'),
+        OR provider_request_reference ~ '^[!-~]+$'),
     ADD CONSTRAINT provider_last_error_format CHECK (last_error_code IS NULL OR last_error_code ~ '^[A-Z][A-Z0-9_]{1,63}$'),
     ADD CONSTRAINT provider_transition_cause CHECK (transition_cause IN ('CREATION','VALIDATION','RELEASE',
         'CANCELLATION','DISPATCH','SUBMISSION','LEASE_EXPIRY','STATUS_LOOKUP','WEBHOOK')),
@@ -398,10 +398,14 @@ DECLARE
     v_existing integrations.provider_operations%ROWTYPE;
     v_id uuid;
 BEGIN
-    IF NOT coalesce(p_account_scope ~ '^[!-~]{1,512}$' AND p_leg ~ '^[!-~]{1,64}$'
-            AND p_idempotency_reference ~ '^[!-~]{1,512}$' AND p_authorized_attempt > 0
+    -- PostgreSQL regular expressions bound repetitions at 255: lengths are checked separately.
+    IF NOT coalesce(p_account_scope ~ '^[!-~]+$' AND length(p_account_scope) <= 512
+            AND p_leg ~ '^[!-~]{1,64}$'
+            AND p_idempotency_reference ~ '^[!-~]+$' AND length(p_idempotency_reference) <= 512
+            AND p_authorized_attempt > 0
             AND p_operation_type ~ '^[A-Z][A-Z0-9_]{2,63}$'
-            AND (p_request_reference IS NULL OR p_request_reference ~ '^[!-~]{1,512}$'), false) THEN
+            AND (p_request_reference IS NULL
+                 OR (p_request_reference ~ '^[!-~]+$' AND length(p_request_reference) <= 512)), false) THEN
         RAISE EXCEPTION 'invalid provider operation request' USING ERRCODE = 'PV006';
     END IF;
     SELECT p.id INTO v_provider FROM integrations.providers p
@@ -553,7 +557,8 @@ BEGIN
             (p_error_code IS NULL OR p_error_code ~ '^[A-Z][A-Z0-9_]{1,63}$')
             AND (p_evidence IS NULL OR length(p_evidence) = 32)
             AND (p_observed_status IS NULL OR p_observed_status ~ '^[A-Za-z0-9_ -]{1,64}$')
-            AND (p_external_reference IS NULL OR p_external_reference ~ '^[!-~]{1,512}$'), false) THEN
+            AND (p_external_reference IS NULL
+                 OR (p_external_reference ~ '^[!-~]+$' AND length(p_external_reference) <= 512)), false) THEN
         RAISE EXCEPTION 'invalid provider submission result' USING ERRCODE = 'PV006';
     END IF;
     SELECT o.* INTO v_operation FROM integrations.provider_operations o WHERE o.id = p_operation FOR UPDATE;
@@ -662,7 +667,7 @@ ALTER TABLE integrations.webhook_events
     ADD COLUMN provider_operation_id uuid REFERENCES integrations.provider_operations,
     ADD COLUMN processing_outcome text,
     ADD CONSTRAINT webhook_operation_reference CHECK (operation_reference IS NULL
-        OR operation_reference ~ '^[!-~]{1,512}$'),
+        OR operation_reference ~ '^[!-~]+$'),
     ADD CONSTRAINT webhook_observed_status CHECK (observed_status IS NULL OR observed_status ~ '^[A-Za-z0-9_ -]{1,64}$'),
     ADD CONSTRAINT webhook_observation CHECK (observation IS NULL OR observation IN ('IN_PROGRESS','SUCCEEDED',
         'FAILED','REVERSED','INDETERMINATE','NOT_FOUND')),
@@ -688,10 +693,11 @@ DECLARE
     v_provider uuid;
     v_id uuid;
 BEGIN
-    IF NOT coalesce(p_event_identity ~ '^[!-~]{1,512}$'
+    IF NOT coalesce(p_event_identity ~ '^[!-~]+$' AND length(p_event_identity) <= 512
             AND p_payload_sha256 ~ '^[0-9a-f]{64}$'
             AND p_event_type IN ('PAYMENT_STATUS','WALLET_RECEIVE','WALLET_SEND','UNRECOGNIZED')
-            AND (p_operation_reference IS NULL OR p_operation_reference ~ '^[!-~]{1,512}$')
+            AND (p_operation_reference IS NULL
+                 OR (p_operation_reference ~ '^[!-~]+$' AND length(p_operation_reference) <= 512))
             AND (p_observed_status IS NULL OR p_observed_status ~ '^[A-Za-z0-9_ -]{1,64}$')
             AND (p_observation IS NULL OR p_observation IN ('IN_PROGRESS','SUCCEEDED','FAILED','REVERSED',
                 'INDETERMINATE','NOT_FOUND'))
@@ -899,7 +905,8 @@ BEGIN
             AND p_min_delay BETWEEN 0 AND 86400
             AND (p_evidence IS NULL OR length(p_evidence) = 32)
             AND (p_observed_status IS NULL OR p_observed_status ~ '^[A-Za-z0-9_ -]{1,64}$')
-            AND (p_external_reference IS NULL OR p_external_reference ~ '^[!-~]{1,512}$'), false) THEN
+            AND (p_external_reference IS NULL
+                 OR (p_external_reference ~ '^[!-~]+$' AND length(p_external_reference) <= 512)), false) THEN
         RAISE EXCEPTION 'invalid provider status check' USING ERRCODE = 'PV006';
     END IF;
     SELECT j.* INTO v_job FROM integrations.jobs j
