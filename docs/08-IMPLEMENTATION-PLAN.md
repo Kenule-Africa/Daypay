@@ -1232,21 +1232,28 @@ Create reusable infrastructure adapters.
 
 **IMP-P8-012:** Implement provider status polling.
 
-**IMP-P8-013:** Implement mock provider.
+**IMP-P8-013:** Real provider sandbox verification and integration acceptance.
 
-**IMP-P8-014:** Implement Nuvion adapter for confirmed capabilities.
+**IMP-P8-014:** Implement OnSwitch adapter for documented and sandbox-verified capabilities.
 
 ## Deliverables
 
 - Provider abstraction layer.
-- Mock provider.
-- Webhook infrastructure.
-- Durable operation tracking.
-- Initial Nuvion adapter.
+- Real OnSwitch sandbox adapter, production-intended and used in sandbox and production with isolated credentials and data.
+- Verified webhook infrastructure.
+- Durable provider operation tracking.
+- Secure credential isolation.
+- Provider status lookup and recovery.
+- Recorded sandbox acceptance evidence.
+
+Phase 8 does not use a mock provider as a prerequisite for acceptance. Nuvion and ImportaPay remain alternative providers and are not part of the first adapter delivery.
 
 ## Exit Criteria
 
-Provider operations can be executed and reconciled through controlled backend workflows.
+- Provider operations can be executed and reconciled through controlled backend workflows.
+- Each implemented OnSwitch operation is verified through actual authorized OnSwitch sandbox requests, with recorded evidence in the engineering records.
+- Release gates remain separate. Sandbox acceptance does not grant production enablement, contractual approval, custody approval, regulatory approval or activation of any financial operation.
+- No mock provider is a prerequisite for acceptance.
 
 ---
 

@@ -1,5 +1,16 @@
 # Engineering progress
 
+## 2026-11-29 · Phase 7 merged and Phase 8 preparation
+
+- [PR #23](https://github.com/Kenule-Africa/Daypay/pull/23) (Phase 7 internal transfers) is merged into `main`. Merge commit: `2f0cdfd1606062dc07b9fd03c11625efca357d19`.
+- Final Phase 7 head: `93ce054ed3b7a912b9ca4423c60c85fa00f83a0c`.
+- Both GitHub Actions runs on that head passed: [46260639005](https://github.com/Kenule-Africa/Daypay/actions/runs/46260639005) and [46260644209](https://github.com/Kenule-Africa/Daypay/actions/runs/46260644209).
+- IMP-P7-001–010 are Completed — Engineering Accepted.
+- Internal transfers are not production-enabled. `NoApprovedPolicy` refuses every transfer, and the activation gates in [BLOCKERS.md](BLOCKERS.md) remain open.
+- Phase 8 Provider Integration Framework (IMP-P8-001–014) is the next scheduled engineering phase. Its tasks are Backlog and unassigned; no provider adapter is implemented.
+- OnSwitch is the selected primary provider. Nuvion and ImportaPay remain alternatives. No OnSwitch capability is verified or approved (see [PROVIDER-CAPABILITIES.md](PROVIDER-CAPABILITIES.md)).
+- Planned integration acceptance is real OnSwitch sandbox testing. No mock provider is a prerequisite.
+
 ## 2026-11-27 · Phase 7 internal transfers in owner review
 
 [PR #23](https://github.com/Kenule-Africa/Daypay/pull/23) continues Claude’s two commits on `feat/claude-phase7-internal-transfers`, based on accepted `main` at `d2aa9ea`. Codex retained the eight uncommitted Phase 7 documentation edits in the original worktree.

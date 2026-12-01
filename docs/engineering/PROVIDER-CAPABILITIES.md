@@ -2,7 +2,7 @@
 
 IMP-P0-008 · Baseline 2026-11-18 · [Roadmap §§7.6 and 42](../08-IMPLEMENTATION-PLAN.md)
 
-Nuvion is the preferred candidate. Each row concerns DEYPAY’s proposed Nigerian retail **production** account. No account-specific written evidence has been recorded. Mock and sandbox results belong in separate environment-specific rows. For a different provider, create a distinct row with its entity, corridor, asset/network, recipient type and environment.
+OnSwitch is the selected first integration candidate (owner direction, 2026-11-29). Nuvion and ImportaPay remain alternatives. No OnSwitch production capability has been approved, and no capability in this register is recorded as production-enabled. The Nuvion rows below preserve the 2026-11-27 evidence. Each row concerns DEYPAY’s proposed Nigerian retail **production** account. No account-specific written evidence has been recorded. Mock and sandbox results belong in separate environment-specific rows. For a different provider, create a distinct row with its entity, corridor, asset/network, recipient type and environment.
 
 | Capability | Status | Evidence required | Review owner |
 |---|---|---|---|
@@ -31,7 +31,9 @@ On review, record the evidence reference, date, reviewer, exact scope and restri
 
 ## Provider strategy and portability · Phase 6
 
-**Direction (owner, 2026-11-27):** Nuvion is DEYPAY's first intended infrastructure integration; ImportaPay is a retained alternative. This is product direction, not capability evidence, a commercial agreement or production approval. Both are recorded in `integrations.providers` as `CANDIDATE`, neither approved nor enabled, with no capability.
+**Historical direction (owner, 2026-11-27):** Nuvion was DEYPAY's first intended infrastructure integration; ImportaPay was a retained alternative. This was product direction, not capability evidence, a commercial agreement or production approval. Both were recorded in `integrations.providers` as `CANDIDATE`, neither approved nor enabled, with no capability.
+
+**Update (owner, 2026-11-29):** OnSwitch is the selected first intended infrastructure provider and succeeds Nuvion as the first candidate. Nuvion and ImportaPay remain alternatives. This is product direction, not capability evidence, a commercial agreement or production approval. See [DECISIONS.md](DECISIONS.md) (owner provider strategy update, 2026-11-29).
 
 ### Capability stages
 
@@ -58,6 +60,27 @@ New requests go to the first provider. A pending request is submitted only while
 | Nuvion | Webhooks and status lookup | Pending confirmation | Signature scheme, replay window and lookup-by-reference unverified; required before any adapter can report outcomes. |
 | ImportaPay | Deposit address provisioning | Pending confirmation | Not inspected in this cycle; retained as an alternative candidate. |
 
+### OnSwitch capability register · 2026-11-29
+
+Every OnSwitch row is `PENDING_CONFIRMATION`. The owner direction states intended scope only. No OnSwitch document, sandbox response or contract has been reviewed and recorded here, so no row is `DOCUMENTED`, `SANDBOX_TESTED`, `CONTRACTUALLY_APPROVED` or `PRODUCTION_ENABLED`. Each row needs an evidence reference, date, reviewer and exact scope before it advances. Sandbox evidence must come from real OnSwitch sandbox requests (IMP-P8-013).
+
+| Capability | Stage | Intended scope or open question |
+|---|---|---|
+| Nigerian customer eligibility | `PENDING_CONFIRMATION` | Confirm which Nigerian retail customers OnSwitch accepts and any exclusions. |
+| Sandbox authentication and access | `PENDING_CONFIRMATION` | Sandbox credentials, permitted capabilities and authentication method are not verified. Credentials stay outside Git. |
+| Wallet creation | `PENDING_CONFIRMATION` | DEYPAY-managed custodial wallets. Creation API behavior is unverified. |
+| Private-key delivery and custody responsibilities | `PENDING_CONFIRMATION` | DEYPAY intends to manage key capture, storage and signing. Whether OnSwitch delivers keys, and who holds custody, is unverified. Security review is outstanding. |
+| USDC and USDT | `PENDING_CONFIRMATION` | Planned initial assets. Token contracts and decimals per network are unverified. |
+| Solana and Polygon | `PENDING_CONFIRMATION` | Solana is the preferred initial network; Polygon is planned. Network availability, finality and limits are unverified. |
+| Deposit addresses | `PENDING_CONFIRMATION` | Address assignment, memo/tag handling and per-customer ownership are unverified. |
+| Deposits and webhooks | `PENDING_CONFIRMATION` | Deposit event delivery, webhook signature scheme, replay window and delivery semantics are unverified. |
+| External withdrawals | `PENDING_CONFIRMATION` | Submission reference, finality and settlement evidence are unverified. |
+| Provider operation lookup | `PENDING_CONFIRMATION` | Lookup by DEYPAY reference after an ambiguous submission is unverified. Required for recovery. |
+| Idempotency | `PENDING_CONFIRMATION` | Key scope, retention window and replay guarantees are unverified. |
+| NGN off-ramp | `PENDING_CONFIRMATION` | Planned future service. Collection, payout and settlement terms are unverified. |
+| Fees | `PENDING_CONFIRMATION` | Commercial fee schedule and fee asset are unverified. |
+| Reconciliation | `PENDING_CONFIRMATION` | Statement format, cutoffs, clearing and finality are unverified. Reconciliation must not force-match provider statements. |
+
 ### Canonical interface
 
 `deypay_application::wallets::DepositAddressProvider` is the only provisioning port. Adapters map every provider response and transport failure onto `ProviderResult`:
@@ -82,7 +105,7 @@ They also confirm assigned addresses through `confirm_address`. No provider data
 
 ### Phase 8 handoff
 
-Before Nuvion or ImportaPay can provision addresses, Phase 8 must deliver:
+Before OnSwitch (the selected first provider), Nuvion or ImportaPay can provision addresses, Phase 8 must deliver:
 
 1. A provider adapter implementing `DepositAddressProvider` from verified documentation, with credentials kept outside Git and requests authenticated.
 2. A provider-integration worker that runs `AddressProvisioner` under a login holding only `deypay_wallet_provisioner`.

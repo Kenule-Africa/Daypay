@@ -2,7 +2,9 @@
 
 ## Current state
 
-- **Latest accepted `main` baseline:** `e8c74754d7c6a6129751b5e6933280f5d884b48a`, the PR #21 merge (local development guide). Push run [45973301583](https://github.com/Kenule-Africa/Daypay/actions/runs/45973301583) passed backend (13/13 steps) and frontend (11/11), with nothing skipped. Before it:
+- **Latest merged `main` baseline:** `90d1a518ef7478bce263af7264dd442fc6c51614` (a one-line `.gitignore` change after the PR #23 merge). PR #23 (Phase 7 internal transfers) is merged at `2f0cdfd1606062dc07b9fd03c11625efca357d19`; its final implementation head `93ce054ed3b7a912b9ca4423c60c85fa00f83a0c` passed backend and frontend Actions runs [46260639005](https://github.com/Kenule-Africa/Daypay/actions/runs/46260639005) and [46260644209](https://github.com/Kenule-Africa/Daypay/actions/runs/46260644209). No Actions run is recorded for `90d1a51` itself. Historical references:
+  - PR #22 (docs sync after PR #21) merged at `d2aa9ea`.
+  - PR #21 (local development guide) merged at `e8c74754d7c6a6129751b5e6933280f5d884b48a`; push run [45973301583](https://github.com/Kenule-Africa/Daypay/actions/runs/45973301583) passed backend (13/13 steps) and frontend (11/11), with nothing skipped.
   - PR #20 (Phase 6 wallets) merged at `1386d1b`; push run [45935622358](https://github.com/Kenule-Africa/Daypay/actions/runs/45935622358) passed.
   - PR #19 merged at `a9bf52b`; push run [45905528166](https://github.com/Kenule-Africa/Daypay/actions/runs/45905528166) passed.
   - PR #18 (Phase 5 ledger) merged at `5ddb1c1`; push run [45905299130](https://github.com/Kenule-Africa/Daypay/actions/runs/45905299130) passed.
@@ -16,8 +18,8 @@
 - **Accepted Phase 4 work:** IMP-P4-001–004 remain completed and engineering-accepted. PR #10's IMP-P4-002 persistence work is a follow-up, not a reopening of the accepted task.
 - **Account status:** IMP-P3-002 remains In testing pending real Resend staging delivery and confirmation; IMP-P3-003 remains Deferred — Post-MVP; IMP-P3-013 is Deferred — Owner Decision. P3-008/009/012 are engineering-accepted but production authentication is not activated.
 - **Next planned work:**
-  - Phase 7 internal transfers (IMP-P7-001–010) are In review in [PR #23](https://github.com/Kenule-Africa/Daypay/pull/23) (implementation completed and CI-verified on `f8c9fac618d51abc12e510a35a1c44f3fe0dc608`; engineering acceptance awaits owner review/merge; production approval and financial activation remain separate blocked gates). Phase 8 provider-framework foundations (IMP-P8-001–014) come next in the approved schedule (order 3); no agent assignment is recorded yet.
-  - **Phase 8 provider direction (OnSwitch):** OnSwitch is DEYPAY's selected primary infrastructure provider. Planned integration scope: DEYPAY-managed custodial wallet infrastructure, Solana as the primary blockchain network, Polygon support, USDC and USDT, secure private-key capture, storage, and signing, provider-independent adapters, deposit monitoring and reconciliation, and future NGN on-ramp and off-ramp services. Nuvion and ImportaPay are preserved as alternative providers. Documented provider capabilities are not production-approved; Phase 8 is not implemented in this PR.
+  - **Phase 7 internal transfers (IMP-P7-001–010):** PR #23 is merged to `main` (merge commit `2f0cdfd`; final head `93ce054`), and the tasks are Completed — Engineering Accepted. Backend and frontend Actions passed on `93ce054` (runs above). Transfers are not production-enabled: `NoApprovedPolicy` refuses every transfer, and the financial activation gates in [BLOCKERS.md](BLOCKERS.md) remain open.
+  - **Phase 8 Provider Integration Framework is the next planned development phase** (IMP-P8-001–014, Backlog, no agent assignment yet). OnSwitch is the selected first provider. Nuvion and ImportaPay remain alternatives. No provider adapter is currently implemented, and no financial operation is production-enabled. Phase 8 will use real OnSwitch sandbox APIs for integration acceptance; no mock provider substitutes for that. Planned OnSwitch scope: DEYPAY-managed custodial wallet infrastructure, Solana as the primary network, Polygon support, USDC and USDT, secure private-key capture, storage and signing, provider-independent adapters, deposit monitoring and reconciliation, and future NGN on-ramp and off-ramp services. Documented capabilities are not production-approved, and Phase 8 implementation has not started.
   - Codex's authentication environment activation remains outstanding.
   - The early account frontend milestone is merged (PR #15, #17, #19); the owner browser walkthrough is pending.
   - These are priorities, not new roadmap task IDs or evidence that deployment prerequisites are met.
@@ -56,7 +58,7 @@
     - `CUSTOMER_CREDIT` and the other activations until approval;
     - granting the provisioner role until an authenticated adapter exists;
     - deposits, transfers and withdrawals.
-- **Phase 7 internal transfers (Claude → Codex):** IMP-P7-001–010 are In review in [PR #23](https://github.com/Kenule-Africa/Daypay/pull/23) on `feat/claude-phase7-internal-transfers`. See [PROGRESS.md](PROGRESS.md) for the lookup diagnosis, task assessment and CI evidence. Transfers stay disabled.
+- **Phase 7 internal transfers (Claude → Codex):** IMP-P7-001–010 are Completed — Engineering Accepted through merged [PR #23](https://github.com/Kenule-Africa/Daypay/pull/23) (branch `feat/claude-phase7-internal-transfers`, final head `93ce054`, merge commit `2f0cdfd`). See [PROGRESS.md](PROGRESS.md) for the lookup diagnosis, task assessment and CI evidence. Transfers stay disabled.
   - **What it does:**
     - Customers find a recipient by exact username, review terms the server binds to the session, confirm, and send once.
     - One PostgreSQL transaction records the business transaction, consumes the single-use proof, posts the balanced journal through `ledger.transfer_between_customers`, completes the transfer, stores the idempotent result and queues `INTERNAL_TRANSFER_COMPLETED` for both parties.
@@ -125,9 +127,9 @@ Next planned work is Claude's production account frontend and Codex's authentica
 2. Codex owns authentication environment activation. Verify and record live configuration/secrets custody, PostgreSQL connectivity and roles, HTTPS ingress/routing, approved admission policies and monitoring. Keep authentication disabled/fail-closed until applicable gates are cleared.
 3. Keep IMP-P3-002 In testing until authorized real Resend staging delivery and confirmation are recorded. CI does not establish external delivery. Local token generation, redemption and HTTPS sign-in were exercised on the workstation with the [local outbox example](LOCAL-EMAIL-VERIFICATION.md) on 2026-11-26. That is not delivery evidence. The sign-in redirect and Windows startup fixes merged in PR #17. `next dev` still exposes request cookies by design of Next.js 15.5, so signed-in testing should use a production build. The owner browser walkthrough is pending: run it through `https://127.0.0.2:8443` as described in [LOCAL-DEVELOPMENT.md](LOCAL-DEVELOPMENT.md). See [PROGRESS.md](PROGRESS.md).
 4. Keep PR #10 open and on hold. Do not resume KYC verification implementation until the first account UI and internal transaction validation are complete and the owner authorizes resumption.
-5. Owner reviews Phase 7 [PR #23](https://github.com/Kenule-Africa/Daypay/pull/23) and the Phase 7 engineering defaults in [DECISIONS.md](DECISIONS.md).
+5. Owner confirms the Phase 7 engineering defaults in [DECISIONS.md](DECISIONS.md) before any transfer activation. PR #23 is merged; this does not approve activation.
 6. Continue the approved financial-backend sequence, and record the assignment in [TASKS.md](TASKS.md) first.
-   - Phase 7 internal transfers are implemented on the Phase 5 ledger and Phase 6 wallets and await review.
+   - Phase 7 internal transfers are merged and engineering accepted on the Phase 5 ledger and Phase 6 wallets. Activation remains blocked by the owner input below.
    - Phase 8 delivers the provider adapters, provisioning worker, webhook verification and sandbox routing listed in [PROVIDER-CAPABILITIES.md](PROVIDER-CAPABILITIES.md#phase-8-handoff).
    - Before customer transfers can be enabled, Phase 7 needs owner input on:
      - the regulatory treatment of internal transfers (FRS §16.6);

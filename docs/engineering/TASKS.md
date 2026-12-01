@@ -45,9 +45,9 @@ Current implementation assignments are listed here. Assignment status is separat
 | Claude | IMP-P4-005 KYC API Endpoints | `feat/claude-imp-p4-005-007-kyc-controls` | Workspace: `DeyPay-claude`. PR implementation uses a `CustomerAuthenticator` port and server-derived identity; the current API binary has no trusted authenticator and KYC routes fail closed. It includes the IMP-P4-002 PostgreSQL follow-up. Further KYC verification implementation is held by owner decision. Preserve PR gaps; do not assume approved submission/document requirements. No login/session implementation. | Trusted P3-005/006 identity for any future operational API; PR10 KYC persistence and reviewed permissions; approved submission requirements and applicable compliance policy before resumption | On Hold — Owner-Directed | Draft, open and unmerged PR [#10](https://github.com/Kenule-Africa/Daypay/pull/10), head `a5ff8c3e1474f7bde4c4c06089cf10682f98c7cb`; backend/frontend CI passed in runs 45559944177 and 45559952380. Not accepted. |
 | Claude | IMP-P4-006 Customer Restriction Engine | `feat/claude-imp-p4-005-007-kyc-controls` | Workspace: `DeyPay-claude`. PR contains fail-closed restriction and central authorization foundations. No financial operation is wired or activated. Preserve code and defer further work under the owner-directed hold. | IMP-P4-001–002; approved eligibility/restriction rules before any operational use; financial work must remain blocked unless eligibility is verified | On Hold — Owner-Directed | Same draft, open and unmerged PR [#10](https://github.com/Kenule-Africa/Daypay/pull/10), head `a5ff8c3e1474f7bde4c4c06089cf10682f98c7cb`; CI passed. Not accepted. |
 | Claude | IMP-P4-007 Transaction Limit Foundation | `feat/claude-imp-p4-005-007-kyc-controls` | Workspace: `DeyPay-claude`. PR contains exact-money and limit-usage decision foundations; no thresholds are configured, usage is not persisted/consumed, and no financial operation calls them. Preserve code and defer further work under the owner-directed hold. | Approved limit thresholds, scopes/windows and eligibility requirements; coordinated implementation with IMP-P4-006 and transaction acceptance flows | On Hold — Owner-Directed | Same draft, open and unmerged PR [#10](https://github.com/Kenule-Africa/Daypay/pull/10), head `a5ff8c3e1474f7bde4c4c06089cf10682f98c7cb`; CI passed. Not accepted. |
-| Codex (continued from Claude) | IMP-P7-001–010 Internal Transfers | `feat/claude-phase7-internal-transfers` | Workspace: `DeyPay-claude`. Migrations `202611271601` and `202611271602`; `payments-roles.psql` and `payments-grants.psql` (allowlist entries in `ledger-grants.psql` and `wallet-grants.psql`); `deypay-application`, `deypay-infrastructure` and `deypay-api` `src/transfers.rs`; transfer tests; frontend `/app/payments`. | Merged Phase 5 ledger and Phase 6 wallets; the approvals in [BLOCKERS.md](BLOCKERS.md) before activation | In review | [PR #23](https://github.com/Kenule-Africa/Daypay/pull/23); CI evidence in [PROGRESS.md](PROGRESS.md) |
+| Codex (continued from Claude) | IMP-P7-001–010 Internal Transfers | `feat/claude-phase7-internal-transfers` | Workspace: `DeyPay-claude`. Migrations `202611271601` and `202611271602`; `payments-roles.psql` and `payments-grants.psql` (allowlist entries in `ledger-grants.psql` and `wallet-grants.psql`); `deypay-application`, `deypay-infrastructure` and `deypay-api` `src/transfers.rs`; transfer tests; frontend `/app/payments`. | Merged Phase 5 ledger and Phase 6 wallets; the approvals in [BLOCKERS.md](BLOCKERS.md) before activation | Completed — Engineering Accepted | [PR #23](https://github.com/Kenule-Africa/Daypay/pull/23) merged at `2f0cdfd`; final head `93ce054` passed Actions runs 46260639005 and 46260644209. Assignment complete; CI evidence in [PROGRESS.md](PROGRESS.md) |
 
-The canonical roadmap statuses are separate from assignment status. IMP-P3-007/011 are Completed — Engineering Accepted through merged PR #11; IMP-P3-010 through merged PR #12; and IMP-P3-008/009/012 through merged PR #14 at `4fc5c034385ebe34d3b4c9f10594664b923ecd50`, with backend/frontend Actions run `45810331511` passing. IMP-P3-002 remains In testing until real Resend staging delivery and confirmation are evidenced. The early account frontend (PR #15, #17, #19), the Phase 5 ledger (PR #18) and Phase 6 wallets (PR #20) are merged. Phase 7 internal transfers (IMP-P7-001–010) are assigned to Codex after the handoff and In review on `feat/claude-phase7-internal-transfers`. Phase 8 provider-framework foundations (IMP-P8-001–013), next in the approved schedule (order 3), have no agent assignment recorded yet; assign one here before work starts. Codex's authentication environment activation remains outstanding. These are priorities, not new roadmap task IDs. Live activation remains subject to [BLOCKERS.md](BLOCKERS.md). IMP-P3-013 remains deferred by owner decision; P3-003 remains Deferred — Post-MVP. IMP-P4-005/006/007 remain blocked by the owner-directed hold while PR #10 remains open and unmerged.
+The canonical roadmap statuses are separate from assignment status. IMP-P3-007/011 are Completed — Engineering Accepted through merged PR #11; IMP-P3-010 through merged PR #12; and IMP-P3-008/009/012 through merged PR #14 at `4fc5c034385ebe34d3b4c9f10594664b923ecd50`, with backend/frontend Actions run `45810331511` passing. IMP-P3-002 remains In testing until real Resend staging delivery and confirmation are evidenced. The early account frontend (PR #15, #17, #19), the Phase 5 ledger (PR #18) and Phase 6 wallets (PR #20) are merged. Phase 7 internal transfers (IMP-P7-001–010) were begun by Claude on `feat/claude-phase7-internal-transfers` and completed by Codex after the handoff; the assignment is complete and the tasks are Completed — Engineering Accepted through merged PR #23. Phase 8 Provider Integration Framework (IMP-P8-001–014), the next planned development phase in the approved schedule (order 3), has no agent assignment recorded yet; assign one here before work starts. Codex's authentication environment activation remains outstanding. These are priorities, not new roadmap task IDs. Live activation remains subject to [BLOCKERS.md](BLOCKERS.md). IMP-P3-013 remains deferred by owner decision; P3-003 remains Deferred — Post-MVP. IMP-P4-005/006/007 remain blocked by the owner-directed hold while PR #10 remains open and unmerged.
 
 ## Shared-file ownership and integration plan
 
@@ -220,18 +220,18 @@ IMP-P6-001–010 are Completed — Engineering Accepted: PR #20 (Claude, `feat/c
 
 | Task ID | Roadmap task | Status |
 |---|---|---|
-| IMP-P7-001 | Recipient resolution. | In review |
-| IMP-P7-002 | Username lookup controls. | In review |
-| IMP-P7-003 | Transfer request validation. | In review |
-| IMP-P7-004 | Customer eligibility checks. | In review |
-| IMP-P7-005 | Balance validation. | In review |
-| IMP-P7-006 | Transfer authorization. | In review |
-| IMP-P7-007 | Atomic ledger posting. | In review |
-| IMP-P7-008 | Idempotency. | In review |
-| IMP-P7-009 | Transaction history integration. | In review |
-| IMP-P7-010 | Transfer tests. | In review |
+| IMP-P7-001 | Recipient resolution. | Completed |
+| IMP-P7-002 | Username lookup controls. | Completed |
+| IMP-P7-003 | Transfer request validation. | Completed |
+| IMP-P7-004 | Customer eligibility checks. | Completed |
+| IMP-P7-005 | Balance validation. | Completed |
+| IMP-P7-006 | Transfer authorization. | Completed |
+| IMP-P7-007 | Atomic ledger posting. | Completed |
+| IMP-P7-008 | Idempotency. | Completed |
+| IMP-P7-009 | Transaction history integration. | Completed |
+| IMP-P7-010 | Transfer tests. | Completed |
 
-IMP-P7-001–010 are In review in [PR #23](https://github.com/Kenule-Africa/Daypay/pull/23). Codex continued Claude’s feature branch. The handoff assessment by task and commit-specific checks are in [PROGRESS.md](PROGRESS.md).
+IMP-P7-001–010 are Completed — Engineering Accepted through merged [PR #23](https://github.com/Kenule-Africa/Daypay/pull/23) (merge commit `2f0cdfd1606062dc07b9fd03c11625efca357d19`; final head `93ce054ed3b7a912b9ca4423c60c85fa00f83a0c`). Backend and frontend Actions passed on the final head (runs [46260639005](https://github.com/Kenule-Africa/Daypay/actions/runs/46260639005) and [46260644209](https://github.com/Kenule-Africa/Daypay/actions/runs/46260644209)). Codex continued Claude’s feature branch. Internal transfers are not production-enabled; activation remains blocked as recorded in [BLOCKERS.md](BLOCKERS.md). The handoff assessment by task and commit-specific checks are in [PROGRESS.md](PROGRESS.md).
 - **Persistence:** migration `202611271601_internal_transfers.sql` adds `payments.internal_transfers`, the recipient-lookup budget and the payments functions. Grants are in `infrastructure/postgres/payments-roles.psql` and `payments-grants.psql`, with allowlist entries in `ledger-grants.psql` and `wallet-grants.psql`.
 - **Functional:** recipient resolution by exact username, the two-step transaction authorization (API §20.6), atomic execution through `ledger.transfer_between_customers`, idempotency, shared references, participant-scoped history and the `/app/payments` pages.
 - **Tests:** `backend/crates/deypay-infrastructure/tests/transfers.rs`, `backend/crates/deypay-api/tests/cases/transfer_http.rs`, application and API unit tests, and the frontend payment tests.
@@ -254,8 +254,16 @@ IMP-P7-001–010 are In review in [PR #23](https://github.com/Kenule-Africa/Dayp
 | IMP-P8-010 | Implement webhook inbox. | Backlog |
 | IMP-P8-011 | Implement durable worker processing. | Backlog |
 | IMP-P8-012 | Implement provider status polling. | Backlog |
-| IMP-P8-013 | Implement mock provider. | Backlog |
-| IMP-P8-014 | Implement Nuvion adapter for confirmed capabilities. | Backlog |
+| IMP-P8-013 | Real provider sandbox verification and integration acceptance. | Backlog |
+| IMP-P8-014 | Implement OnSwitch adapter for documented and sandbox-verified capabilities. | Backlog |
+
+Provider direction for Phase 8:
+
+- OnSwitch is the selected first provider. Nuvion and ImportaPay remain alternatives.
+- Provider integration will use actual OnSwitch sandbox APIs.
+- No mock provider will substitute for real sandbox acceptance.
+- The same production-intended adapter is used in sandbox and production, with isolated credentials and data.
+- Phase 8 implementation has not started.
 
 Phase 8 handoff direction: OnSwitch is DEYPAY's selected primary infrastructure provider (DEYPAY-managed custodial wallet infrastructure, Solana primary network, Polygon support, USDC and USDT, secure private-key capture/storage/signing, provider-independent adapters, deposit monitoring/reconciliation, and future NGN on-ramp/off-ramp services), while Nuvion and ImportaPay are preserved as alternative providers. All IMP-P8-001–014 tasks remain Backlog and unassigned; documented capabilities are not production-approved.
 
