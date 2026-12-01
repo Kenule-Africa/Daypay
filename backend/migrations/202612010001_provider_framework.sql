@@ -272,16 +272,22 @@ END;
 $$;
 
 -- Arms the operation's status check, or re-arms a finished one. A check that
--- is already queued or running keeps its schedule.
+-- is queued or running keeps its schedule. This never waits for a job row a
+-- worker holds (it may itself be waiting for the operation's row), so a
+-- webhook and a status check of one operation cannot deadlock.
 CREATE FUNCTION integrations.schedule_provider_status_check(p_operation uuid, p_delay_seconds integer) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    INSERT INTO integrations.jobs AS j (job_type, execution_key, payload, max_attempts, available_at)
+    INSERT INTO integrations.jobs(job_type, execution_key, payload, max_attempts, available_at)
     VALUES ('PROVIDER_STATUS_CHECK', p_operation::text, jsonb_build_object('subject', p_operation), 40,
         clock_timestamp() + make_interval(secs => p_delay_seconds))
-    ON CONFLICT (job_type, execution_key) DO UPDATE
-        SET status = 'PENDING', attempts = 0, available_at = excluded.available_at, last_error = NULL
-        WHERE j.status IN ('SUCCEEDED','DEAD_LETTER');
+    ON CONFLICT (job_type, execution_key) DO NOTHING;
+    UPDATE integrations.jobs j SET status = 'PENDING', attempts = 0, last_error = NULL,
+        available_at = clock_timestamp() + make_interval(secs => p_delay_seconds)
+    WHERE j.id = (SELECT f.id FROM integrations.jobs f
+                  WHERE f.job_type = 'PROVIDER_STATUS_CHECK' AND f.execution_key = p_operation::text
+                    AND f.status IN ('SUCCEEDED','DEAD_LETTER')
+                  FOR UPDATE SKIP LOCKED);
 END;
 $$;
 
