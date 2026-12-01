@@ -59,6 +59,9 @@ jobs:
       - name: Publish Rust compiler errors and test panics as annotations
         if: failure()
         run: node scripts/annotate-rust-failures.mjs "$RUNNER_TEMP/rust.log"
+      - name: Publish every Rust test binary's result as a notice
+        if: always()
+        run: node scripts/summarize-rust-tests.mjs "$RUNNER_TEMP/rust.log"
       - name: Require the resolved dependency lockfile in the reviewed commit
         run: git diff --exit-code -- backend/Cargo.lock
       - name: Stop disposable services
