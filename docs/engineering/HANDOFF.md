@@ -2,7 +2,9 @@
 
 ## Current state
 
-- **Latest merged `main` baseline:** `90d1a518ef7478bce263af7264dd442fc6c51614` (a one-line `.gitignore` change after the PR #23 merge). PR #23 (Phase 7 internal transfers) is merged at `2f0cdfd1606062dc07b9fd03c11625efca357d19`; its final implementation head `93ce054ed3b7a912b9ca4423c60c85fa00f83a0c` passed backend and frontend Actions runs [46260639005](https://github.com/Kenule-Africa/Daypay/actions/runs/46260639005) and [46260644209](https://github.com/Kenule-Africa/Daypay/actions/runs/46260644209). No Actions run is recorded for `90d1a51` itself. Historical references:
+- **Latest merged `main` baseline:** `466e3931ca929897c0ccd5f859d9c9441cd54cfb`, the PR #24 merge (Phase 7 acceptance and Phase 8 OnSwitch documentation sync). Push run [46566985735](https://github.com/Kenule-Africa/Daypay/actions/runs/46566985735) passed. Phase 8 work in review branches from it. Historical references:
+  - `90d1a51`: a one-line `.gitignore` change after the PR #23 merge; no Actions run is recorded for it.
+  - PR #23 (Phase 7 internal transfers) merged at `2f0cdfd1606062dc07b9fd03c11625efca357d19`. Its final implementation head `93ce054ed3b7a912b9ca4423c60c85fa00f83a0c` passed backend and frontend Actions runs [46260639005](https://github.com/Kenule-Africa/Daypay/actions/runs/46260639005) and [46260644209](https://github.com/Kenule-Africa/Daypay/actions/runs/46260644209).
   - PR #22 (docs sync after PR #21) merged at `d2aa9ea`.
   - PR #21 (local development guide) merged at `e8c74754d7c6a6129751b5e6933280f5d884b48a`; push run [45973301583](https://github.com/Kenule-Africa/Daypay/actions/runs/45973301583) passed backend (13/13 steps) and frontend (11/11), with nothing skipped.
   - PR #20 (Phase 6 wallets) merged at `1386d1b`; push run [45935622358](https://github.com/Kenule-Africa/Daypay/actions/runs/45935622358) passed.

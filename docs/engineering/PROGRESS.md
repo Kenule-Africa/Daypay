@@ -41,6 +41,15 @@ Claude implemented Phase 8 on `feat/phase8-onswitch-integration`, branched from 
 
 The same change also removed a possible webhook-versus-status-check deadlock found in review (`schedule_provider_status_check` no longer waits on a worker's job lock).
 
+[46578066023](https://github.com/Kenule-Africa/Daypay/actions/runs/46578066023) on `5648c17bef2edb2adf14cd06c8171a9a2efdb44d` also passed backend and frontend. The new test-results notice records 299 passed, 0 failed and 1 ignored across 26 test binaries:
+
+- `providers` PostgreSQL suite: 10 of 10 passed;
+- `registration_http`: 63 passed, including the 3 webhook listener cases;
+- infrastructure unit tests: 38 passed, including the OnSwitch and transport wire tests;
+- application unit tests: 58 passed;
+- domain unit tests: 46 passed;
+- `onswitch_sandbox`: 1 ignored, as designed (real sandbox only).
+
 **Local checks:** only `cargo fmt` and the tracking test, under the CI-first policy on the 8 GB workstation.
 
 **Not verified or blocked:**
