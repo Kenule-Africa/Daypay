@@ -1,5 +1,17 @@
 # Engineering progress
 
+## 2026-12-01 · OnSwitch sandbox acceptance: HTTP 401, credential or account issue
+
+The owner dispatched "OnSwitch sandbox acceptance" on `5f40320` ([run 46589936398](https://github.com/Kenule-Africa/Daypay/actions/runs/46589936398)). The build step passed in 51 s. The acceptance step failed at its first request: `GET /asset` returned `ProviderError { kind: Authentication, delivery: Answered, http_status: Some(401) }`.
+
+**Investigation:**
+
+- **Documentation.** `authentication.md` (read directly) and `sandbox.md` document one host, `https://api.onswitch.xyz`, for both environments, the header `x-service-key` and `Accept: application/json`. The adapter sends exactly this. The host and path are constants, and the header and `Accept` value are asserted by the wire-contract unit test, which passes in CI.
+- **Live API, probed without any credential.** `GET /asset` answered HTTP 401 `{"success":false,"message":"Access key not found",…}` in each case: with no key, with a value in `x-api-key`, with a Bearer token, and with an unrecognized `x-service-key` value. Probe timings from the engineering workstation were unreliable, because its connection to the host was intermittent, so no conclusion is drawn from them.
+- **Secret.** The secret was present and well formed: an empty or malformed value fails before any request is made.
+
+**Conclusion.** OnSwitch did not accept the key stored in `ONSWITCH_SANDBOX_SERVICE_KEY`. This is a credential or account issue (wrong, rotated-away or live key, or onboarding not yet approved); no code defect was found and no code was changed. IMP-P8-013 stays Blocked, and no sandbox capability is verified. Owner actions are in [BLOCKERS.md](BLOCKERS.md).
+
 ## 2026-12-01 · Phase 8 provider framework and OnSwitch adapter (in review)
 
 Claude implemented Phase 8 on `feat/phase8-onswitch-integration`, branched from `main` at `466e393` (PR #23 and PR #24 merged). IMP-P8-001–012 and 014 are In review; IMP-P8-013 is Blocked. Nothing is enabled: ONSWITCH is registered as a `CANDIDATE` with no capability row, and no state-changing OnSwitch request exists.
