@@ -20,7 +20,12 @@ Code:
 | Custody operators | Personal logins bound in `ledger.operator_logins`, granted `deypay_custody_controller` | Freeze, suspend, revoke; request, approve, reject and revoke custody actions | Read tables, take signing decisions, or see key material. |
 | Database administrator | Migration owner | Register root keys and signing activations; run the restore quarantine | Hold root keys: they never enter PostgreSQL. |
 
-Why a separate signer process: decrypting a key needs the root-key protector. If the public API held that capability, an API compromise (or an injected query) would reach every customer key. The signer has no network listener and no HTTP client, runs under its own identity, and is the only process that would be given protector credentials. All signer functions are `SECURITY DEFINER` routines owned by the NOLOGIN `deypay_custody_owner`, and each pins `search_path` to `pg_catalog, pg_temp`. Key material is returned only for work claimed in the same transaction (transaction-local `custody.signing` and `custody.job` settings).
+Why a separate signer process: decrypting a key needs the root-key protector. If the public API held that capability, an API compromise (or an injected query) would reach every customer key. The signer has no network listener and no HTTP client, runs under its own identity, and is the only process that would be given protector credentials. All signer functions are `SECURITY DEFINER` routines owned by the NOLOGIN `deypay_custody_owner`, and each pins `search_path` to `pg_catalog, pg_temp`. Key material is returned only in two cases:
+
+- for an authorization that may be signed now, where `custody.signable` re-runs every check under the freeze lock in the caller's transaction;
+- for an approved custody job locked by that transaction.
+
+No function relies on a session or transaction setting, which a login could set itself.
 
 ## 2. Key protection
 

@@ -1975,6 +1975,26 @@ async fn freezes_survive_restarts_and_resist_bypass(pool: PgPool) {
         restarted.sign(blocked, &SIGNER).await.unwrap(),
         SigningOutcome::Deferred(reason) if reason == "signing is frozen"
     ));
+    // A signer login cannot talk its way past the gate: whatever it sets in
+    // its own transaction, recording or releasing material re-runs every check.
+    let id = blocked.get();
+    for sql in [
+        format!(
+            "SELECT set_config('custody.signing', '{id}', true); SELECT custody.record_signature('{id}', '\\x01')"
+        ),
+        format!(
+            "SELECT set_config('custody.signing', '{id}', true); SELECT * FROM custody.signing_material('{id}')"
+        ),
+    ] {
+        assert_eq!(
+            sqlstate(&world.pool, "deypay_custody_signer", &sql)
+                .await
+                .as_deref(),
+            Some("CU010"),
+            "{sql}"
+        );
+    }
+    assert_eq!(world.status(blocked).await, "AUTHORIZED");
     let lift = format!("UPDATE custody.freezes SET lifted_at = now() WHERE id = '{freeze}'");
     for (role, sql) in [
         ("deypay_custody_signer", lift.as_str()),

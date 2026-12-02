@@ -589,15 +589,13 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
         p_parameters)::text, 'UTF8')), 'hex');
 $$;
 
--- The approved custody-signer job of this transaction, locked.
+-- An approved custody-signer job of one of these actions, locked until the
+-- caller's transaction ends. Its approved status is the only key to the work.
 CREATE FUNCTION custody.claimed_job(p_approval uuid, p_actions text[]) RETURNS custody.approvals
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     job custody.approvals%ROWTYPE;
 BEGIN
-    IF p_approval IS NULL OR current_setting('custody.job', true) IS DISTINCT FROM p_approval::text THEN
-        RAISE EXCEPTION 'this custody job was not claimed in this transaction' USING ERRCODE = 'CU010';
-    END IF;
     SELECT * INTO job FROM custody.approvals a WHERE a.id = p_approval FOR UPDATE;
     IF NOT FOUND OR job.status <> 'APPROVED' OR NOT (job.action = ANY (p_actions)) THEN
         RAISE EXCEPTION 'this custody job is not an approved %', array_to_string(p_actions, ' or ')
@@ -614,7 +612,6 @@ BEGIN
     WHERE a.id = p_job.id;
     PERFORM custody.audit('SYSTEM', NULL, 'CUSTODY_' || p_job.action || '_' || p_status, 'custody.approval', p_job.id,
         p_reason, jsonb_build_object('target_id', p_job.target_id, 'component', 'custody-signer'));
-    PERFORM set_config('custody.job', '', true);
 END;
 $$;
 
@@ -653,7 +650,7 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'unknown network' USING ERRCODE = 'CU002';
     END IF;
-    IF p_algorithm IS DISTINCT FROM CASE family WHEN 'SOLANA' THEN 'ED25519' WHEN 'EVM' THEN 'SECP256K1' END THEN
+    IF p_algorithm IS DISTINCT FROM (CASE family WHEN 'SOLANA' THEN 'ED25519' WHEN 'EVM' THEN 'SECP256K1' END) THEN
         RAISE EXCEPTION 'a % network does not use % keys', family, p_algorithm USING ERRCODE = 'CU001';
     END IF;
     canonical := wallets.canonical_address(family, p_address);
@@ -751,7 +748,6 @@ BEGIN
     IF NOT FOUND THEN
         RETURN;
     END IF;
-    PERFORM set_config('custody.job', job.id::text, true);
     RETURN QUERY SELECT job.id, job.action, job.target_id, job.parameters;
 END;
 $$;
@@ -917,17 +913,16 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     LIMIT least(greatest(coalesce(p_limit, 0), 0), 100);
 $$;
 
--- The signing decision. It holds the freeze lock shared and the authorization
--- exclusively until the caller's transaction ends, so the checks still hold
--- when the signature is recorded in the same transaction. Returns SIGN, DEFER
--- (blocked for now: retried until the authorization expires), REFUSED or
--- EXPIRED (both recorded as final) or UNAVAILABLE (unknown, already decided,
--- or being decided by another signer).
-CREATE FUNCTION custody.begin_signing(p_authorization uuid) RETURNS TABLE(decision text, reason text)
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+-- Every signing check (checks 1–13 and 15; the callers check 14, duplicate
+-- consumption) for an authorization the caller has locked while holding the
+-- freeze lock: SIGN, DEFER (blocked for now: retried until the authorization
+-- expires), REFUSED or EXPIRED, with the reason.
+CREATE FUNCTION custody.signing_verdict(p_request custody.signing_authorizations)
+RETURNS TABLE(verdict text, verdict_reason text)
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 #variable_conflict use_column
 DECLARE
-    request custody.signing_authorizations%ROWTYPE;
+    request custody.signing_authorizations%ROWTYPE := p_request;
     wallet_key custody.wallet_keys%ROWTYPE;
     proof record;
     payment record;
@@ -940,19 +935,6 @@ DECLARE
     outcome text;
     explanation text;
 BEGIN
-    PERFORM set_config('custody.signing', '', true);
-    -- Serialize with freezes, suspensions, revocations and dual-controlled changes.
-    PERFORM 1 FROM custody.signing_control c WHERE c.singleton FOR SHARE;
-    SELECT * INTO request FROM custody.signing_authorizations s WHERE s.id = p_authorization FOR UPDATE SKIP LOCKED;
-    IF NOT FOUND THEN
-        RETURN QUERY SELECT 'UNAVAILABLE'::text, 'unknown or being decided by another signer'::text;
-        RETURN;
-    END IF;
-    -- 14 duplicate consumption
-    IF request.status <> 'AUTHORIZED' THEN
-        RETURN QUERY SELECT 'UNAVAILABLE'::text, ('already ' || lower(request.status))::text;
-        RETURN;
-    END IF;
     -- 13 expiry
     IF request.expires_at <= clock_timestamp() THEN
         outcome := 'EXPIRED';
@@ -1076,11 +1058,60 @@ BEGIN
         END IF;
     END IF;
 
-    IF outcome IS NULL THEN
-        PERFORM set_config('custody.signing', request.id::text, true);
-        RETURN QUERY SELECT 'SIGN'::text, NULL::text;
+    RETURN QUERY SELECT coalesce(outcome, 'SIGN'), explanation;
+END;
+$$;
+
+-- The authorization, locked until the caller's transaction ends together with
+-- the freeze lock, if it may be signed now; raises otherwise. Every function
+-- that releases key material or records a signature passes through here, so
+-- none relies on what an earlier call in the transaction decided.
+CREATE FUNCTION custody.signable(p_authorization uuid) RETURNS custody.signing_authorizations
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    request custody.signing_authorizations%ROWTYPE;
+    decided text;
+BEGIN
+    PERFORM 1 FROM custody.signing_control c WHERE c.singleton FOR SHARE;
+    SELECT * INTO request FROM custody.signing_authorizations s WHERE s.id = p_authorization FOR UPDATE;
+    IF NOT FOUND OR request.status <> 'AUTHORIZED' THEN
+        RAISE EXCEPTION 'this authorization is not awaiting signing' USING ERRCODE = 'CU010';
+    END IF;
+    SELECT v.verdict INTO decided FROM custody.signing_verdict(request) v;
+    IF decided IS DISTINCT FROM 'SIGN' THEN
+        RAISE EXCEPTION 'this authorization may not be signed now' USING ERRCODE = 'CU010';
+    END IF;
+    RETURN request;
+END;
+$$;
+
+-- The signing decision. It holds the freeze lock shared and the authorization
+-- exclusively until the caller's transaction ends, so a freeze, suspension or
+-- revocation cannot commit before the signature is recorded in the same
+-- transaction. Returns SIGN, DEFER, REFUSED or EXPIRED (both recorded as
+-- final) or UNAVAILABLE (unknown, already decided, or being decided by
+-- another signer).
+CREATE FUNCTION custody.begin_signing(p_authorization uuid) RETURNS TABLE(decision text, reason text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
+DECLARE
+    request custody.signing_authorizations%ROWTYPE;
+    outcome text;
+    explanation text;
+BEGIN
+    -- Serialize with freezes, suspensions, revocations and dual-controlled changes.
+    PERFORM 1 FROM custody.signing_control c WHERE c.singleton FOR SHARE;
+    SELECT * INTO request FROM custody.signing_authorizations s WHERE s.id = p_authorization FOR UPDATE SKIP LOCKED;
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT 'UNAVAILABLE'::text, 'unknown or being decided by another signer'::text;
         RETURN;
     END IF;
+    -- 14 duplicate consumption
+    IF request.status <> 'AUTHORIZED' THEN
+        RETURN QUERY SELECT 'UNAVAILABLE'::text, ('already ' || lower(request.status))::text;
+        RETURN;
+    END IF;
+    SELECT v.verdict, v.verdict_reason INTO outcome, explanation FROM custody.signing_verdict(request) v;
     IF outcome IN ('REFUSED','EXPIRED') THEN
         UPDATE custody.signing_authorizations s SET status = outcome, decided_at = now(), decision_reason = explanation
         WHERE s.id = request.id;
@@ -1092,8 +1123,8 @@ BEGIN
 END;
 $$;
 
--- The intent and sealed key of the authorization this transaction's
--- begin_signing approved; nothing else is released.
+-- The intent and sealed key of an authorization that may be signed now (every
+-- check re-run in this transaction); nothing else is ever released.
 CREATE FUNCTION custody.signing_material(p_authorization uuid)
 RETURNS TABLE(transaction_id uuid, operation_type text, chain_family text, chain_identifier text,
               token_contract text, token_decimals smallint, source_address text, recipient_address text,
@@ -1102,10 +1133,9 @@ RETURNS TABLE(transaction_id uuid, operation_type text, chain_family text, chain
               wrapped_dek bytea, root_key_id uuid, protector text, key_reference text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 #variable_conflict use_column
+DECLARE
+    request custody.signing_authorizations%ROWTYPE := custody.signable(p_authorization);
 BEGIN
-    IF p_authorization IS NULL OR current_setting('custody.signing', true) IS DISTINCT FROM p_authorization::text THEN
-        RAISE EXCEPTION 'signing was not approved for this authorization in this transaction' USING ERRCODE = 'CU010';
-    END IF;
     RETURN QUERY
     SELECT s.transaction_id, s.operation_type, n.chain_family, n.chain_identifier::text, m.token_contract::text,
            m.token_decimals, s.source_address, s.recipient_address, s.amount_minor::text, s.fee_minor::text,
@@ -1116,64 +1146,54 @@ BEGIN
     JOIN custody.root_keys r ON r.id = k.root_key_id
     JOIN wallets.networks n ON n.id = s.network_id
     JOIN wallets.asset_networks m ON m.id = s.asset_network_id
-    WHERE s.id = p_authorization;
+    WHERE s.id = request.id;
 END;
 $$;
 
 -- Consumes the authorization with the payload the signer built from its
--- intent. Only the transaction whose decision was SIGN may record it, once.
+-- intent, once, and only if it may still be signed: every check runs again in
+-- this transaction, under the freeze lock.
 CREATE FUNCTION custody.record_signature(p_authorization uuid, p_signed_payload bytea) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    current_status text;
+    request custody.signing_authorizations%ROWTYPE;
 BEGIN
-    IF p_authorization IS NULL OR current_setting('custody.signing', true) IS DISTINCT FROM p_authorization::text THEN
-        RAISE EXCEPTION 'signing was not approved for this authorization in this transaction' USING ERRCODE = 'CU010';
-    END IF;
     IF p_signed_payload IS NULL OR length(p_signed_payload) NOT BETWEEN 1 AND 65536 THEN
         RAISE EXCEPTION 'a signed payload is required' USING ERRCODE = 'CU001';
     END IF;
-    SELECT s.status INTO current_status FROM custody.signing_authorizations s WHERE s.id = p_authorization FOR UPDATE;
-    IF current_status IS DISTINCT FROM 'AUTHORIZED' THEN
-        RAISE EXCEPTION 'the authorization was already decided' USING ERRCODE = 'CU008';
-    END IF;
+    request := custody.signable(p_authorization);
     UPDATE custody.signing_authorizations s SET status = 'SIGNED', decided_at = now(), decision_reason = 'signed',
         signed_payload = p_signed_payload, signed_payload_sha256 = sha256(p_signed_payload),
         signed_by_login = session_user
-    WHERE s.id = p_authorization;
-    PERFORM set_config('custody.signing', '', true);
-    PERFORM custody.audit('SYSTEM', NULL, 'CUSTODY_SIGNED', 'custody.signing_authorization', p_authorization, NULL,
+    WHERE s.id = request.id;
+    PERFORM custody.audit('SYSTEM', NULL, 'CUSTODY_SIGNED', 'custody.signing_authorization', request.id, NULL,
         jsonb_build_object('signed_payload_sha256', encode(sha256(p_signed_payload), 'hex'),
             'component', 'custody-signer'));
     RETURN 'SIGNED';
 END;
 $$;
 
--- The key approved for signing in this transaction failed authentication or
--- no longer controls its address: it stops signing and needs recovery. The
+-- The key of an authorization being signed failed authentication or no
+-- longer controls its address: it stops signing and needs recovery. The
 -- authorization stays undecided and expires unless the key is recovered.
 CREATE FUNCTION custody.report_signing_key_failure(p_authorization uuid, p_failure text) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    failed_key uuid;
+    request custody.signing_authorizations%ROWTYPE;
     failed_lifecycle text;
 BEGIN
-    IF p_authorization IS NULL OR current_setting('custody.signing', true) IS DISTINCT FROM p_authorization::text THEN
-        RAISE EXCEPTION 'signing was not approved for this authorization in this transaction' USING ERRCODE = 'CU010';
-    END IF;
     IF NOT custody.printable(p_failure, 500) THEN
         RAISE EXCEPTION 'a failure description is required' USING ERRCODE = 'CU001';
     END IF;
-    SELECT s.wallet_key_id INTO failed_key FROM custody.signing_authorizations s WHERE s.id = p_authorization;
-    SELECT k.lifecycle INTO failed_lifecycle FROM custody.wallet_keys k WHERE k.id = failed_key FOR UPDATE;
-    PERFORM set_config('custody.signing', '', true);
+    request := custody.signable(p_authorization);
+    SELECT k.lifecycle INTO failed_lifecycle FROM custody.wallet_keys k WHERE k.id = request.wallet_key_id FOR UPDATE;
     IF custody.key_transition_allowed(failed_lifecycle, 'RECOVERY_REQUIRED') THEN
         PERFORM custody.set_actor('CUSTODY_SIGNER', NULL, NULL, p_failure);
-        UPDATE custody.wallet_keys k SET lifecycle = 'RECOVERY_REQUIRED' WHERE k.id = failed_key;
+        UPDATE custody.wallet_keys k SET lifecycle = 'RECOVERY_REQUIRED' WHERE k.id = request.wallet_key_id;
         failed_lifecycle := 'RECOVERY_REQUIRED';
     END IF;
-    PERFORM custody.audit('SYSTEM', NULL, 'CUSTODY_KEY_INTEGRITY_FAILURE', 'custody.wallet_key', failed_key, p_failure,
-        jsonb_build_object('authorization_id', p_authorization, 'component', 'custody-signer'));
+    PERFORM custody.audit('SYSTEM', NULL, 'CUSTODY_KEY_INTEGRITY_FAILURE', 'custody.wallet_key', request.wallet_key_id,
+        p_failure, jsonb_build_object('authorization_id', request.id, 'component', 'custody-signer'));
     RETURN failed_lifecycle;
 END;
 $$;
