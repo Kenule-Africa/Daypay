@@ -136,6 +136,34 @@ Decisions:
 - A key that fails authentication during signing moves to `RECOVERY_REQUIRED`.
 - A lost commit is reported as uncertain and never re-signed elsewhere.
 
+**Serialization with revocation and cancellation (CUS-REV-001, PR #29 review).**
+
+The problem: the decision used to read the customer proof and the withdrawal without locking them. A proof revocation or withdrawal cancellation could therefore commit between that read and the signature's commit.
+
+The fix: both rows are now read only through `payments.lock_execution_authorization`.
+
+- It is owned by the payments owner, which already updates both rows.
+- It takes `FOR SHARE` row locks: on the withdrawal, then on its proof. They are held until the deciding transaction ends.
+- `authorize_signing`, `begin_signing` and every re-check in `signing_material` and `record_signature` go through it.
+- Any revocation or status change is an `UPDATE` of one of those rows, so it conflicts with the lock:
+  - if the change commits first, the decision sees it and refuses (`authorize_signing` raises `CU007`);
+  - if the decision locks first, the change waits until the signature is committed or the decision rolls back.
+- No function revokes a proof or cancels a withdrawal before Phase 10, so the tests make those changes as the payments owner, on separate connections.
+
+**Lock order in a signing transaction:**
+
+1. `custody.signing_control` (shared);
+2. the authorization row;
+3. the withdrawal row;
+4. its proof row;
+5. the key row.
+
+Phase 10 code that changes both a withdrawal and its proof must lock the withdrawal first. A cancellation that waited behind a recorded signature must then keep that signed authorization from ever being broadcast.
+
+**The fencing boundary.** Today the protector unwrap and the test-only chain signer run inside this transaction, bounded by its 10 s statement and 30 s idle timeouts. If a later signer computes a signature after releasing these locks, `record_signature` stays the fence: it re-runs every check under the locks and records nothing if any fails. A signature computed in the meantime must then be discarded and never leave the signer. These locks do not protect cryptographic work done outside the transaction.
+
+**Not lock-serialized.** Wallet and account restrictions (for example a newly inserted account restriction) are re-checked at recording, but they are not lock-serialized. Use a custody freeze for an immediate, serialized stop.
+
 What a signature is and is not:
 
 - A chain signer builds the transaction from the authorized intent. It never signs caller-supplied bytes, and there is no signing API.
@@ -200,6 +228,7 @@ What a signature is and is not:
 | Private-key export | Any interface | Key exfiltration | **Implemented:** no export action, function or column | — | — | A compromised signer with the protector |
 | Replay | Authorization or proof reuse | Double withdrawal | **Implemented:** proof is single use (Phase 7); one authorization per transaction and per proof; consumed in the signing transaction | Status history | — | — |
 | Concurrent duplicate requests | Two signers or operators | Double signature or decision | **Implemented:** `SKIP LOCKED` row lock and status; approval row lock (tested) | — | — | — |
+| Revocation or cancellation racing a signature (CUS-REV-001) | Proof or withdrawal changed while a decision is in progress | Signature recorded after its authorization was withdrawn | **Implemented:** decisions lock the withdrawal and proof rows `FOR SHARE` until they commit; both orders tested on separate connections. **Prerequisite:** Phase 10 locks the withdrawal before the proof | — | — | A signature computed outside the locked transaction by a future signer; restriction changes are re-checked, not lock-serialized |
 | Wallet ownership substitution | Import with another customer's address | Key bound to wrong owner | **Implemented:** key must derive the address; address must be the importing customer's memo-free deposit address; AAD binds customer and record | CU004/CU005 refusals | — | — |
 | Cross-network key misuse | Key reused on another family | Wrong-chain signing | **Implemented:** algorithm per family, refused before any write; AAD binds network | CU001 | — | — |
 | Malicious provider responses | OnSwitch data | Wrong address or key | **Implemented:** key/address derivation check; import disabled for OnSwitch | — | — | Provider still controls its own keys |
@@ -222,7 +251,7 @@ What a signature is and is not:
 
 1. Apply migrations, then the role scripts in order: `ledger-roles`, `wallet-roles`, `payments-roles`, `provider-roles`, `custody-roles`.
 2. Apply the grant scripts in order: `ledger-grants`, `wallet-grants`, `payments-grants`, `provider-grants`, `custody-grants`. Each script aborts if its rules do not hold.
-3. Create the signer login, `CREATE ROLE <login> LOGIN ... IN ROLE deypay_custody_signer`, and never grant it any other DEYPAY role.
+3. Create the signer login, `CREATE ROLE <login> LOGIN ... IN ROLE deypay_custody_signer`, and never grant it any other DEYPAY role. Set `statement_timeout` and `idle_in_transaction_session_timeout` on that login (`ALTER ROLE <login> SET ...`). A stalled or hostile signer session then cannot hold the proof and withdrawal locks and delay revocations.
 4. Create the root key in the KMS or HSM (never generated by deployment), then register its reference: `INSERT INTO custody.root_keys(protector, key_reference, approval_reference) ...`.
 5. Grant operators their roles and bind their logins.
 

@@ -1,5 +1,39 @@
 # Engineering progress
 
+## 2026-12-02 · PR #29 review remediation: CUS-REV-001 (signing concurrency)
+
+**Finding.** CUS-REV-001 (Copilot, P2/Medium) on [PR #29](https://github.com/Kenule-Africa/Daypay/pull/29) at `682e199`. `custody.signing_verdict` read the customer proof and the withdrawal without locking them.
+
+**Root cause.** The reads were plain READ COMMITTED reads. A proof revocation or withdrawal cancellation could commit between them and the signature's commit. The re-check inside `record_signature` narrowed that window but did not close it. Chain signing is disabled, so no funds were at risk, but the transaction-bound authorization guarantee did not hold.
+
+**Fix.** Migration `202612020001`, which is not yet on `main`, was corrected in place.
+
+- **New payments interface.** `payments.lock_execution_authorization` is owned by `deypay_payments_owner`, which already updates both rows.
+  - It reads the withdrawal and then its proof `FOR SHARE`, holding both locks until the caller's transaction ends.
+  - `signing_verdict` and `authorize_signing` read both rows only through it. So do `begin_signing`, `signing_material` and `record_signature`, which call the verdict.
+- **How races resolve.** Any revocation or status change is an `UPDATE` of a locked row:
+  - if the change commits first, the decision refuses (`CU007` at authorization);
+  - if the decision locks first, the change waits for the signature's commit.
+- **Grants.**
+  - The custody owner's direct `SELECT` on `payments.transactions`, `identity.transaction_proofs` and `identity.verification_challenges` was removed, and `custody-grants.psql` now verifies it is absent.
+  - `payments-grants.psql` allowlists the new interface for the custody owner only, and its checks now cover the custody roles.
+- **Lock order** in a signing transaction:
+  1. the freeze control (shared);
+  2. the authorization;
+  3. the withdrawal;
+  4. the proof;
+  5. the key.
+
+  Phase 10 must lock a withdrawal before its proof. [CUSTODY.md](CUSTODY.md) §4 records this order, the fencing boundary and the remaining limitations.
+
+**Tests.** `signing_and_proof_revocation_are_serialized` and `signing_and_withdrawal_cancellation_are_serialized` each run on independent connections, coordinated by PostgreSQL's lock graph (`pg_blocking_pids`) rather than timing. Each covers three orders:
+
+- the change commits first: the authorization is refused, and the signature is refused and recorded;
+- the change holds its row first: the decision waits, then refuses;
+- the decision holds the rows first: the change waits until the signature commits, a second signer gets `UNAVAILABLE`, and the authorization is consumed once.
+
+The grants test also proves that no runtime role can call the interface.
+
 ## 2026-12-02 · Secure custody foundation (in review; nothing activated)
 
 Owner-directed assignment on `feat/deypay-secure-custody`, branched from `main` at `7b0a6e5` (PR #27 merged). Design, threat model and operations guide: [CUSTODY.md](CUSTODY.md).
