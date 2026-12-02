@@ -32,6 +32,17 @@ Do not load all specifications or the whole repository by default. Use targeted 
 - Do not claim completion or passing tests without executing and recording the relevant checks. Distinguish type checking, compilation, runtime tests, simulations, provider approval, and live activation.
 - Before completion, inspect the diff, update only directly related documentation and tracking evidence, and leave an actionable handoff. Keep final reports concise.
 
+## Full-stack development standards (effective Phase 9)
+
+These standards apply to all contributors, including Claude, Copilot, Codex and human developers.
+
+- For customer-facing features that require both backend and frontend work, plan and deliver them as one vertical feature: the Rust backend, required PostgreSQL persistence and authenticated API contracts, and corresponding Next.js experience must agree and be tested together. Do not defer the frontend to an unrelated future workstream. Document any necessary prerequisite or exception. Infrastructure-only work with no legitimate UI remains backend-only; do not invent product scope to satisfy this standard.
+- Mobile-first design is mandatory. Start with realistic small-screen layouts, readable content, usable touch targets and forms, and no horizontal overflow. Desktop must be intentionally composed for desktop use, with appropriate navigation, content width and density; do not merely stretch or enlarge the mobile layout. Validate relevant phone, tablet, laptop and desktop widths.
+- Preserve the approved DeyPay identity and minimalist, premium, professional visual direction. Follow the established [UI design rules](docs/frontend/01-UI-DESIGN-RULES.md) and [frontend engineering rules](docs/frontend/02-FRONTEND-ENGINEERING-RULES.md); do not introduce a competing design system or unsupported brand, trust or financial claims.
+- Use actual approved API contracts and backend capabilities. The interface must accurately represent loading, empty, error, unavailable, pending and successful states as applicable. Never present fabricated balances, transactions, quotes, addresses or financial outcomes as real; unavailable capabilities must remain clearly unavailable.
+- Preserve the existing Rust modular-monolith, PostgreSQL and Next.js architecture. Prefer cohesive modules and existing workers; isolate a process when security, long-running work, reliability or independently justified scaling requires it. Consider query and network costs without claiming unmeasured performance. Do not add microservices or deployment complexity without demonstrated need, and never trade financial integrity or security for performance.
+- A feature requiring both sides is fully complete only when its backend, frontend and integration acceptance are all satisfied: authorization and financial controls; responsive, accessible UI and required states; real API integration; focused automated tests; applicable GitHub Actions checks; updated documentation; and recorded blockers. Report partial delivery honestly. Follow [Test Strategy §50](docs/07-TEST-STRATEGY.md#50-acceptance-criteria-and-final-definition).
+
 ## Parallel coding-agent coordination
 
 - One coding agent owns one active roadmap task. Codex and Claude use separate worktrees and feature branches:

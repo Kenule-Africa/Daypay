@@ -1,14 +1,14 @@
-# DEYPAY — Frontend Engineering Rules for Claude
+# DEYPAY — Frontend Engineering Rules
 
 **Status:** Owner-directed implementation foundation  
-**Scope:** Existing `frontend/` Next.js application; real product implementation
+**Scope:** Existing `frontend/` Next.js application; applies to all contributors and agents
 
 ## 1. Source of truth and timing
 
 - Reuse the existing **Next.js / React / TypeScript** application in `frontend/`. Do not scaffold a second app or replace the framework without owner approval.
 - Read `AGENTS.md`, `docs/01-FRS.md`, `docs/04-API-SPECIFICATION.md`, `docs/08-IMPLEMENTATION-PLAN.md`, and the current engineering handoff before making implementation changes.
-- **Frontend implementation begins only after the required authentication/account backend is merged, tested, and engineering-accepted.** Planning and documentation may happen earlier.
-- Preserve the owner-approved sequence: account frontend first, then real financial infrastructure and features in dependency order. KYC verification remains on hold; MFA and phone OTP remain deferred.
+- For the initial account frontend, follow the approved authentication/account API prerequisites. From Phase 9 onward, implement the frontend alongside the backend for any customer-facing feature that requires both; document genuine prerequisites or exceptions rather than treating frontend delivery as a separate future workstream. Planning and documentation may happen earlier.
+- Preserve the accepted account frontend milestone and implement financial capabilities in their approved dependency order. KYC verification remains on hold; MFA and phone OTP remain deferred.
 
 ## 2. Component and styling foundation
 
@@ -60,7 +60,7 @@ Use Next.js route groups/layouts where beneficial. Prefer small feature modules 
 
 ## 7. Implementation quality and collaboration
 
-- Claude owns the frontend implementation within its approved task/branch. Do not modify backend functionality or engineering tracking files unless separately authorized.
+- The assigned implementation owner works only within the approved task and branch. Coordinate backend or engineering-tracking changes with their owners; do not modify them without authorization.
 - Keep implementation reviewable: modular code, meaningful naming, minimal dependencies, clear component boundaries, and tests for actual behavior.
 - Run applicable `npm` install/lockfile validation, lint, typecheck, build, and tests. Add tests for authentication redirects, protected routes, account flows, responsive behavior where practical, and accessibility-critical interactions.
 - Test against the actual integrated backend in an authorized local/test environment. Test fixtures may exercise real code; mock business behavior must never be presented as production functionality.
