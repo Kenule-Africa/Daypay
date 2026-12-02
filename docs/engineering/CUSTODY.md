@@ -106,7 +106,7 @@ Customers authorize through DEYPAY exactly as for internal transfers (Phase 7, u
 2. The workflow consumes the resulting proof when it accepts the withdrawal and reserves funds.
 3. It then calls `custody.authorize_signing`, which checks that the proof was consumed accepting exactly that `payments.transactions` row for exactly those terms. The call is idempotent on the transaction, and the authorization expires with the proof (no new lifetime is invented).
 
-No OTP or PIN is added.
+No OTP or PIN is added. The contract is mechanism-independent: custody checks the consumed proof's binding, never the challenge type. A transaction PIN, passkey or step-up confirmation adopted later under an approved policy will produce the same bound proof.
 
 `custody.begin_signing` re-checks everything inside the signer's transaction, and the authorization is consumed by `custody.record_signature` in that same transaction. The 15 checks are:
 

@@ -14,7 +14,7 @@ Owner-directed assignment on `feat/deypay-secure-custody`, branched from `main` 
   - administrator signing activations;
   - transaction-bound signing authorizations;
   - dual-controlled approvals;
-  - 41 functions with pinned search paths.
+  - 43 functions with pinned search paths.
 - `custody-roles.psql` and `custody-grants.psql`, with self-verifying isolation checks.
 - Custody entries in the ledger and wallet allowlists.
 - Domain custody rules.
@@ -35,7 +35,15 @@ Owner-directed assignment on `feat/deypay-secure-custody`, branched from `main` 
 - targeted `cargo check` and `cargo clippy -- -D warnings` of `deypay-custody` with `postgres-tests`, covering the library, binary, unit and integration-test targets, with no warnings;
 - the CI dependency-boundary checks: the API, worker, infrastructure and application crates do not link `deypay-custody`, and a default build excludes `test-key-protector`.
 
-No test was run locally. The full suite, including the new PostgreSQL custody tests, runs on GitHub Actions. Results are recorded here only after the run for the exact commit completes.
+No test was run locally.
+
+**GitHub Actions** (push runs, workflow "Phase 1 verification"):
+
+| Run | Commit | Result |
+|---|---|---|
+| [46787012683](https://github.com/Kenule-Africa/Daypay/actions/runs/46787012683) | `deef913` | **Failed.** The migration did not apply: PL/pgSQL ends an `IF` condition at the first `THEN`, so a `CASE` inside one must be parenthesized. Every PostgreSQL suite failed at setup. Formatting, workspace clippy, the build, unit tests, the live health checks and the frontend passed. |
+| [46788817872](https://github.com/Kenule-Africa/Daypay/actions/runs/46788817872) | `43be33d` | **Failed.** The migration applied and every existing suite passed. Ten of sixteen custody scenarios passed; the six that sign failed on a column name in the signing gate's query. This commit also fixed a self-review finding: the signer functions no longer trust a transaction setting a signer login could forge. |
+| [46790253206](https://github.com/Kenule-Africa/Daypay/actions/runs/46790253206) | `fc2f19c` | **Passed.** Backend and frontend jobs both succeeded. 337 tests passed, 0 failed, 1 ignored (the opt-in OnSwitch sandbox test), including `custody` 16/16 and custody unit tests 14/14. The ledger, wallet, transfer, provider, persistence, registration and API suites all passed. The dependency-boundary step and the lockfile check passed. |
 
 ## 2026-12-02 · PR #27 review remediation
 
