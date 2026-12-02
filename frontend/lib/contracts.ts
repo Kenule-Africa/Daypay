@@ -199,3 +199,37 @@ export type Transaction = {
   created_at: string;
   completed_at: string | null;
 };
+
+// Deposit APIs (API §§19.6–19.7, 38; backend deypay-api deposits.rs). A
+// deposit is never part of a balance until it is credited; balances come only
+// from the wallet APIs.
+export type DepositStage =
+  | "detected"
+  | "confirming"
+  | "checking"
+  | "credited"
+  | "under_review"
+  | "failed"
+  | "reversed";
+
+export type Deposit = {
+  id: string;
+  reference: string;
+  type: "deposit";
+  status: TransactionStatus;
+  stage: DepositStage;
+  asset: string;
+  /** Exact decimal string; null only while an unrepresentable amount is under review. */
+  amount: string | null;
+  network: string;
+  network_name: string;
+  chain_family: "evm" | "solana";
+  transaction_hash: string;
+  address: string;
+  memo: string | null;
+  confirmations: number | null;
+  required_confirmations: number | null;
+  detected_at: string;
+  credited_at: string | null;
+  updated_at: string;
+};

@@ -143,6 +143,7 @@ struct World {
     evidence: PgDepositEvidence,
     inbox: PgWebhookInbox,
     jobs: PgProviderJobs,
+    worker: PgPool,
     usdc: Uuid,
     onswitch: Uuid,
     compliance: Uuid,
@@ -269,6 +270,7 @@ async fn setup(pool: PgPool) -> World {
             ProviderEnvironment::Sandbox,
             60,
         ),
+        worker: acting_as(&pool, "deypay_provider_worker"),
         usdc,
         onswitch,
         compliance: operators[0],
@@ -414,7 +416,13 @@ impl World {
             return String::from("DUPLICATE_DELIVERY");
         }
         let job = self.jobs.claim(&["ONSWITCH"]).await.unwrap().unwrap();
-        self.jobs.process_webhook(&job).await.unwrap()
+        // The worker's call, made directly so a failure reports the database error.
+        sqlx::query_scalar("SELECT integrations.process_provider_webhook($1, $2)")
+            .bind(job.id)
+            .bind(job.lease)
+            .fetch_one(&self.worker)
+            .await
+            .unwrap()
     }
 
     async fn chain(

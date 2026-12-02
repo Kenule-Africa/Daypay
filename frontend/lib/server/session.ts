@@ -5,7 +5,8 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
-import type { Preferences, Profile, Transaction, Wallet, WalletDetail } from "../contracts";
+import type { Deposit, Preferences, Profile, Transaction, Wallet, WalletDetail } from "../contracts";
+import { isDepositId } from "../deposits";
 import { isTransactionId } from "../transfers";
 import { isWalletId } from "../wallets";
 
@@ -158,4 +159,33 @@ export async function loadTransaction(id: string): Promise<TransactionState> {
   if (result?.status !== 200) return { state: "unavailable" };
   const data = (result.body as { data?: Transaction }).data;
   return data?.id ? { state: "ok", transaction: data } : { state: "unavailable" };
+}
+
+export type DepositsState = { state: "ok"; deposits: Deposit[]; next: string | null } | { state: "unavailable" };
+export type DepositState = { state: "ok"; deposit: Deposit } | { state: "not_found" } | { state: "unavailable" };
+
+/**
+ * One page of the customer's deposits, newest first, including pending and
+ * held ones. None of them is part of a balance until it is credited.
+ */
+export async function loadDeposits(cursor?: string): Promise<DepositsState> {
+  const after = cursor && isDepositId(cursor) ? `&cursor=${cursor.toLowerCase()}` : "";
+  const result = await customerRead(`/api/v1/deposits?limit=20${after}`);
+  if (result === "expired") leaveExpired("/app/deposits");
+  if (result?.status !== 200) return { state: "unavailable" };
+  const body = result.body as { data?: unknown; meta?: { next_cursor?: unknown } };
+  if (!Array.isArray(body.data)) return { state: "unavailable" };
+  const next = typeof body.meta?.next_cursor === "string" ? body.meta.next_cursor : null;
+  return { state: "ok", deposits: body.data as Deposit[], next };
+}
+
+/** One of the customer's deposits. */
+export async function loadDeposit(id: string): Promise<DepositState> {
+  if (!isDepositId(id)) return { state: "not_found" };
+  const result = await customerRead(`/api/v1/deposits/${id.toLowerCase()}`);
+  if (result === "expired") leaveExpired(`/app/deposits/${id}`);
+  if (result?.status === 404) return { state: "not_found" };
+  if (result?.status !== 200) return { state: "unavailable" };
+  const data = (result.body as { data?: Deposit }).data;
+  return data?.id ? { state: "ok", deposit: data } : { state: "unavailable" };
 }
