@@ -1,5 +1,7 @@
--- Apply after migration 202612020001, custody-roles.psql, ledger-grants.psql and
--- wallet-grants.psql (and again after any later custody migration), as a DBA or
+-- Apply after migration 202612020001, custody-roles.psql, ledger-grants.psql,
+-- wallet-grants.psql and payments-grants.psql (which makes
+-- payments.lock_execution_authorization the payments owner's), and again after
+-- any later custody migration, as a DBA or
 -- a migration administrator that owns the custody objects and may SET ROLE to
 -- deypay_custody_owner. The verification at the end aborts the whole
 -- transaction if any rule below does not hold.
@@ -27,22 +29,18 @@ GRANT SELECT (id, asset_id, network_id, token_contract, token_decimals, status, 
 GRANT SELECT (id, enabled, suspended_at) ON wallets.assets TO deypay_custody_owner;
 GRANT SELECT (id, status) ON identity.users TO deypay_custody_owner;
 GRANT SELECT (user_id, active) ON compliance.account_restrictions TO deypay_custody_owner;
-GRANT SELECT (id, user_id, challenge_id, expires_at, revoked_at, consumed_at, accepted_transaction_id)
-    ON identity.transaction_proofs TO deypay_custody_owner;
-GRANT SELECT (id, operation_type, binding_version, binding_digest) ON identity.verification_challenges
-    TO deypay_custody_owner;
-GRANT SELECT (id, user_id, transaction_type, status, source_asset_id, source_amount_minor, fee_asset_id,
-    fee_amount_minor) ON payments.transactions TO deypay_custody_owner;
 GRANT INSERT (actor_type, actor_id, action, resource_type, resource_id, reason, metadata) ON audit.audit_events
     TO deypay_custody_owner;
--- Address rules, wallet restrictions, asset holds and the operator binding;
--- nothing that moves value.
+-- Address rules, wallet restrictions, asset holds, the operator binding, and
+-- the withdrawal and customer proof behind a decision, read only through the
+-- payments interface that locks them (CUS-REV-001); nothing that moves value.
 GRANT EXECUTE ON FUNCTION
     wallets.canonical_address(text,text),
     wallets.base58_byte_length(text),
     wallets.restrictions(uuid),
     ledger.asset_controls(uuid),
-    ledger.authenticated_operator(uuid,text)
+    ledger.authenticated_operator(uuid,text),
+    payments.lock_execution_authorization(uuid,uuid)
 TO deypay_custody_owner;
 
 GRANT CREATE ON SCHEMA custody TO deypay_custody_owner;
@@ -172,10 +170,22 @@ BEGIN
                         'wallets.base58_byte_length(text)'::regprocedure::oid,
                         'wallets.restrictions(uuid)'::regprocedure::oid,
                         'ledger.asset_controls(uuid)'::regprocedure::oid,
-                        'ledger.authenticated_operator(uuid,text)'::regprocedure::oid)
+                        'ledger.authenticated_operator(uuid,text)'::regprocedure::oid,
+                        'payments.lock_execution_authorization(uuid,uuid)'::regprocedure::oid)
       AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE a.grantee = 0);
     IF offending IS NOT NULL THEN
-        RAISE EXCEPTION 'The custody owner may execute only its five foreign functions: %', offending;
+        RAISE EXCEPTION 'The custody owner may execute only its six foreign functions: %', offending;
+    END IF;
+    -- CUS-REV-001: the withdrawal and the customer proof are read only through
+    -- the locking interface, so every decision holds their rows until it ends.
+    SELECT string_agg(c.oid::regclass::text, ', ') INTO offending FROM pg_class c
+    WHERE c.oid IN ('payments.transactions'::regclass, 'identity.transaction_proofs'::regclass,
+                    'identity.verification_challenges'::regclass)
+      AND (has_table_privilege('deypay_custody_owner', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+           OR has_any_column_privilege('deypay_custody_owner', c.oid, 'SELECT,INSERT,UPDATE'));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'The custody owner must read withdrawals and proofs only through their locking interface: %',
+            offending;
     END IF;
 
     -- Custody routines belong to the owner, are not executable by PUBLIC and

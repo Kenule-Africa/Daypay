@@ -465,6 +465,45 @@ CREATE TRIGGER no_approval_delete BEFORE DELETE OR TRUNCATE ON custody.approvals
     FOR EACH STATEMENT EXECUTE FUNCTION audit.reject_mutation();
 
 ---------------------------------------------------------------------------
+-- Payments interface for execution decisions (owned by deypay_payments_owner
+-- after payments-grants.psql; granted to deypay_custody_owner by
+-- custody-grants.psql). The payments owner already updates both rows.
+---------------------------------------------------------------------------
+-- CUS-REV-001. Locks the financial transaction, then the customer proof
+-- accepted for it, FOR SHARE until the caller's transaction ends, and returns
+-- their state. Any change to either row (a proof revocation, a status change
+-- such as a withdrawal cancellation) is an UPDATE, which conflicts with these
+-- locks: it waits until the caller's decision commits or rolls back, and a
+-- decision that locks after such a change committed reads its result. Code
+-- that changes both rows must lock the transaction before the proof, as here.
+CREATE FUNCTION payments.lock_execution_authorization(p_transaction uuid, p_proof uuid)
+RETURNS TABLE(transaction_user_id uuid, transaction_type text, transaction_status text, source_asset_id uuid,
+              source_amount_minor numeric, fee_asset_id uuid, fee_amount_minor numeric, proof_user_id uuid,
+              proof_revoked_at timestamptz, proof_consumed_at timestamptz, proof_expires_at timestamptz,
+              accepted_transaction_id uuid, operation_type text, binding_version integer, binding_digest text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
+DECLARE
+    payment record;
+    proof record;
+BEGIN
+    SELECT t.user_id, t.transaction_type, t.status::text AS status, t.source_asset_id,
+           t.source_amount_minor::numeric AS source_amount_minor, t.fee_asset_id,
+           t.fee_amount_minor::numeric AS fee_amount_minor INTO payment
+    FROM payments.transactions t WHERE t.id = p_transaction FOR SHARE OF t;
+    SELECT p.user_id, p.revoked_at, p.consumed_at, p.expires_at, p.accepted_transaction_id, c.operation_type,
+           c.binding_version, c.binding_digest INTO proof
+    FROM identity.transaction_proofs p JOIN identity.verification_challenges c ON c.id = p.challenge_id
+    WHERE p.id = p_proof FOR SHARE OF p;
+    RETURN QUERY SELECT payment.user_id, payment.transaction_type, payment.status, payment.source_asset_id,
+        payment.source_amount_minor, payment.fee_asset_id, payment.fee_amount_minor, proof.user_id,
+        proof.revoked_at, proof.consumed_at, proof.expires_at, proof.accepted_transaction_id, proof.operation_type,
+        proof.binding_version, proof.binding_digest;
+END;
+$$;
+REVOKE ALL ON FUNCTION payments.lock_execution_authorization(uuid,uuid) FROM PUBLIC;
+
+---------------------------------------------------------------------------
 -- Internal helpers (owned by deypay_custody_owner; never granted)
 ---------------------------------------------------------------------------
 -- Declares who performs this transaction's lifecycle changes, for the history.
@@ -924,8 +963,7 @@ LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     request custody.signing_authorizations%ROWTYPE := p_request;
     wallet_key custody.wallet_keys%ROWTYPE;
-    proof record;
-    payment record;
+    authorization_state record;
     network record;
     mapping record;
     ceiling_minor numeric;
@@ -948,36 +986,34 @@ BEGIN
         outcome := 'REFUSED';
         explanation := 'the authorization no longer matches its binding';
     END IF;
-    -- 9 customer authorization and 12 revocation
+    -- 9 customer authorization, 12 revocation, and 3 customer, 1 operation, 7 amount and 8 fee:
+    -- the reserved withdrawal and its customer proof, locked FOR SHARE until this transaction
+    -- ends, so no revocation or cancellation commits between this read and the decision's
+    -- commit (CUS-REV-001).
     IF outcome IS NULL THEN
-        SELECT p.user_id, p.revoked_at, p.consumed_at, p.accepted_transaction_id, c.operation_type,
-               c.binding_version, c.binding_digest INTO proof
-        FROM identity.transaction_proofs p JOIN identity.verification_challenges c ON c.id = p.challenge_id
-        WHERE p.id = request.customer_proof_id;
-        IF NOT FOUND OR proof.user_id <> request.customer_id OR proof.consumed_at IS NULL
-           OR proof.accepted_transaction_id IS DISTINCT FROM request.transaction_id
-           OR proof.operation_type IS DISTINCT FROM request.operation_type OR proof.binding_version IS DISTINCT FROM 1
-           OR proof.binding_digest IS DISTINCT FROM request.binding_digest THEN
+        SELECT * INTO authorization_state
+        FROM payments.lock_execution_authorization(request.transaction_id, request.customer_proof_id);
+        IF authorization_state.proof_user_id IS NULL OR authorization_state.proof_user_id <> request.customer_id
+           OR authorization_state.proof_consumed_at IS NULL
+           OR authorization_state.accepted_transaction_id IS DISTINCT FROM request.transaction_id
+           OR authorization_state.operation_type IS DISTINCT FROM request.operation_type
+           OR authorization_state.binding_version IS DISTINCT FROM 1
+           OR authorization_state.binding_digest IS DISTINCT FROM request.binding_digest THEN
             outcome := 'REFUSED';
             explanation := 'the customer authorization does not match';
-        ELSIF proof.revoked_at IS NOT NULL THEN
+        ELSIF authorization_state.proof_revoked_at IS NOT NULL THEN
             outcome := 'REFUSED';
             explanation := 'the customer authorization was revoked';
-        END IF;
-    END IF;
-    -- 3 customer, 1 operation, 7 amount, 8 fee: the reserved withdrawal itself.
-    IF outcome IS NULL THEN
-        SELECT t.user_id, t.transaction_type, t.status, t.source_asset_id, t.source_amount_minor, t.fee_asset_id,
-               t.fee_amount_minor INTO payment
-        FROM payments.transactions t WHERE t.id = request.transaction_id;
-        IF NOT FOUND OR payment.user_id <> request.customer_id OR payment.transaction_type <> request.operation_type
-           OR payment.source_asset_id IS DISTINCT FROM request.asset_id
-           OR payment.source_amount_minor IS DISTINCT FROM request.amount_minor
-           OR coalesce(payment.fee_amount_minor, 0) <> request.fee_minor
-           OR (payment.fee_asset_id IS NOT NULL AND payment.fee_asset_id <> request.asset_id) THEN
+        ELSIF authorization_state.transaction_user_id IS NULL
+           OR authorization_state.transaction_user_id <> request.customer_id
+           OR authorization_state.transaction_type <> request.operation_type
+           OR authorization_state.source_asset_id IS DISTINCT FROM request.asset_id
+           OR authorization_state.source_amount_minor IS DISTINCT FROM request.amount_minor
+           OR coalesce(authorization_state.fee_amount_minor, 0) <> request.fee_minor
+           OR (authorization_state.fee_asset_id IS NOT NULL AND authorization_state.fee_asset_id <> request.asset_id) THEN
             outcome := 'REFUSED';
             explanation := 'the financial transaction does not match the authorization';
-        ELSIF payment.status <> 'RESERVED' THEN
+        ELSIF authorization_state.transaction_status <> 'RESERVED' THEN
             outcome := 'REFUSED';
             explanation := 'the withdrawal is no longer awaiting signing';
         END IF;
@@ -1212,8 +1248,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock
 DECLARE
     digest text;
     existing custody.signing_authorizations%ROWTYPE;
-    proof record;
-    payment record;
+    authorization_state record;
     wallet record;
     mapping record;
     recipient_network record;
@@ -1241,18 +1276,19 @@ BEGIN
         RETURN QUERY SELECT existing.id, existing.status, true;
         RETURN;
     END IF;
-    -- The customer's proof: consumed accepting this transaction, bound to these terms, not revoked.
-    SELECT p.user_id, p.revoked_at, p.consumed_at, p.accepted_transaction_id, p.expires_at, c.operation_type,
-           c.binding_version, c.binding_digest INTO proof
-    FROM identity.transaction_proofs p JOIN identity.verification_challenges c ON c.id = p.challenge_id
-    WHERE p.id = p_proof;
-    IF NOT FOUND OR proof.user_id <> p_customer OR proof.consumed_at IS NULL
-       OR proof.accepted_transaction_id IS DISTINCT FROM p_transaction OR proof.revoked_at IS NOT NULL
-       OR proof.operation_type IS DISTINCT FROM p_operation OR proof.binding_version IS DISTINCT FROM 1
-       OR proof.binding_digest IS DISTINCT FROM digest THEN
+    -- The reserved withdrawal and the customer's proof, locked FOR SHARE until this transaction
+    -- ends (CUS-REV-001): consumed accepting this transaction, bound to these terms, not revoked.
+    SELECT * INTO authorization_state FROM payments.lock_execution_authorization(p_transaction, p_proof);
+    IF authorization_state.proof_user_id IS NULL OR authorization_state.proof_user_id <> p_customer
+       OR authorization_state.proof_consumed_at IS NULL
+       OR authorization_state.accepted_transaction_id IS DISTINCT FROM p_transaction
+       OR authorization_state.proof_revoked_at IS NOT NULL
+       OR authorization_state.operation_type IS DISTINCT FROM p_operation
+       OR authorization_state.binding_version IS DISTINCT FROM 1
+       OR authorization_state.binding_digest IS DISTINCT FROM digest THEN
         RAISE EXCEPTION 'the customer did not authorize exactly this withdrawal' USING ERRCODE = 'CU007';
     END IF;
-    IF proof.expires_at <= clock_timestamp() THEN
+    IF authorization_state.proof_expires_at <= clock_timestamp() THEN
         RAISE EXCEPTION 'the customer authorization has expired' USING ERRCODE = 'CU007';
     END IF;
     -- The reserved withdrawal itself.
@@ -1261,17 +1297,15 @@ BEGIN
     IF wallet.id IS NULL OR wallet.user_id <> p_customer OR mapping.id IS NULL OR mapping.asset_id <> wallet.asset_id THEN
         RAISE EXCEPTION 'the wallet and token do not match' USING ERRCODE = 'CU001';
     END IF;
-    SELECT t.user_id, t.transaction_type, t.status, t.source_asset_id, t.source_amount_minor, t.fee_asset_id,
-           t.fee_amount_minor INTO payment
-    FROM payments.transactions t WHERE t.id = p_transaction;
-    IF NOT FOUND OR payment.user_id <> p_customer OR payment.transaction_type <> p_operation
-       OR payment.source_asset_id IS DISTINCT FROM wallet.asset_id
-       OR payment.source_amount_minor IS DISTINCT FROM p_amount_minor
-       OR coalesce(payment.fee_amount_minor, 0) <> p_fee_minor
-       OR (payment.fee_asset_id IS NOT NULL AND payment.fee_asset_id <> wallet.asset_id) THEN
+    IF authorization_state.transaction_user_id IS NULL OR authorization_state.transaction_user_id <> p_customer
+       OR authorization_state.transaction_type <> p_operation
+       OR authorization_state.source_asset_id IS DISTINCT FROM wallet.asset_id
+       OR authorization_state.source_amount_minor IS DISTINCT FROM p_amount_minor
+       OR coalesce(authorization_state.fee_amount_minor, 0) <> p_fee_minor
+       OR (authorization_state.fee_asset_id IS NOT NULL AND authorization_state.fee_asset_id <> wallet.asset_id) THEN
         RAISE EXCEPTION 'the transaction does not match the withdrawal intent' USING ERRCODE = 'CU007';
     END IF;
-    IF payment.status <> 'RESERVED' THEN
+    IF authorization_state.transaction_status <> 'RESERVED' THEN
         RAISE EXCEPTION 'only a withdrawal with reserved funds is signed' USING ERRCODE = 'CU007';
     END IF;
     -- The recipient is a canonical address on the token's network, which takes no memo.
@@ -1293,7 +1327,7 @@ BEGIN
         amount_minor, fee_minor, binding_digest, expires_at)
     VALUES (p_operation, p_transaction, p_proof, p_customer, p_wallet, wallet_key.id, mapping.network_id,
         wallet.asset_id, p_asset_network, wallet_key.address, p_recipient, p_amount_minor, p_fee_minor, digest,
-        proof.expires_at)
+        authorization_state.proof_expires_at)
     RETURNING id INTO created;
     PERFORM custody.audit('SYSTEM', NULL, 'CUSTODY_SIGNING_AUTHORIZED', 'custody.signing_authorization', created, NULL,
         jsonb_build_object('transaction_id', p_transaction, 'wallet_key_id', wallet_key.id,

@@ -5,6 +5,9 @@
 //! are generated for each run and thrown away (never customer keys); root keys
 //! exist only inside the test-only software protector. The chain signer is the
 //! test-only binding-digest signer: no chain transaction builder exists.
+//! Proof revocations and withdrawal status changes are made as
+//! deypay_payments_owner, the role that owns those rows' workflow: no function
+//! revokes a proof or cancels a withdrawal before Phase 10.
 use deypay_custody::database::verify_signer_login;
 use deypay_custody::keys::{self, KeyFormat, parse_key};
 use deypay_custody::protector::ProtectorError;
@@ -26,14 +29,18 @@ use uuid::Uuid;
 
 const LEDGER_GRANTS: &str = include_str!("../../../../infrastructure/postgres/ledger-grants.psql");
 const WALLET_GRANTS: &str = include_str!("../../../../infrastructure/postgres/wallet-grants.psql");
+const PAYMENTS_GRANTS: &str =
+    include_str!("../../../../infrastructure/postgres/payments-grants.psql");
 const CUSTODY_GRANTS: &str =
     include_str!("../../../../infrastructure/postgres/custody-grants.psql");
-const SCRIPTS: [&str; 6] = [
+const SCRIPTS: [&str; 8] = [
     include_str!("../../../../infrastructure/postgres/ledger-roles.psql"),
     include_str!("../../../../infrastructure/postgres/wallet-roles.psql"),
+    include_str!("../../../../infrastructure/postgres/payments-roles.psql"),
     include_str!("../../../../infrastructure/postgres/custody-roles.psql"),
     LEDGER_GRANTS,
     WALLET_GRANTS,
+    PAYMENTS_GRANTS,
     CUSTODY_GRANTS,
 ];
 const MAKER: &str = "custody_maker_login";
@@ -680,7 +687,12 @@ async fn custody_is_unreachable_except_through_each_roles_own_functions(pool: Pg
     let world = setup(pool).await;
     // Rerunning the ledger and wallet scripts after the custody grants keeps
     // their allowlists exact.
-    for script in [LEDGER_GRANTS, WALLET_GRANTS, CUSTODY_GRANTS] {
+    for script in [
+        LEDGER_GRANTS,
+        WALLET_GRANTS,
+        PAYMENTS_GRANTS,
+        CUSTODY_GRANTS,
+    ] {
         sqlx::raw_sql(script).execute(&world.pool).await.unwrap();
     }
     let api_exists: bool = scalar(
@@ -717,6 +729,8 @@ async fn custody_is_unreachable_except_through_each_roles_own_functions(pool: Pg
                 "SELECT * FROM custody.authorize_signing('{key}', '{key}', 'WITHDRAWAL', '{key}', '{key}', '{key}', 'x', 1, 0)"
             ),
             "SELECT custody.quarantine_after_restore('restore')".to_owned(),
+            // Only custody functions may lock a withdrawal and its proof.
+            format!("SELECT * FROM payments.lock_execution_authorization('{key}', '{key}')"),
         ] {
             assert_eq!(sqlstate(&world.pool, role, &sql).await.as_deref(), Some("42501"), "{role}: {sql}");
         }
@@ -2113,4 +2127,202 @@ async fn a_sealed_key_moved_to_another_record_fails_authentication(pool: PgPool)
     assert_eq!(world.lifecycle(alices).await, "RECOVERY_REQUIRED");
     assert_eq!(world.lifecycle(bobs).await, "ACTIVE");
     assert_eq!(world.status(authorization).await, "AUTHORIZED");
+}
+
+/// Waits until backend `waiting` is blocked by backend `holder` in
+/// PostgreSQL's lock graph: coordination by lock state, not by timing.
+async fn wait_until_blocked(pool: &PgPool, waiting: i32, holder: i32) {
+    for _ in 0..400 {
+        let blocked: bool = sqlx::query_scalar("SELECT $2 = ANY (pg_blocking_pids($1))")
+            .bind(waiting)
+            .bind(holder)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        if blocked {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("backend {waiting} never waited for backend {holder}");
+}
+
+/// A change to the authorization state behind a signing decision, made by
+/// the payments owner on its own connection (CUS-REV-001).
+#[derive(Clone, Copy, Debug)]
+enum Competitor {
+    RevokeProof,
+    CancelWithdrawal,
+}
+
+impl Competitor {
+    fn sql(self) -> &'static str {
+        match self {
+            Self::RevokeProof => {
+                "UPDATE identity.transaction_proofs SET revoked_at = clock_timestamp() WHERE id = $1"
+            }
+            Self::CancelWithdrawal => {
+                "UPDATE payments.transactions SET status = 'CANCELLED', updated_at = clock_timestamp()
+                 WHERE id = $1"
+            }
+        }
+    }
+
+    fn refusal(self) -> &'static str {
+        match self {
+            Self::RevokeProof => "the customer authorization was revoked",
+            Self::CancelWithdrawal => "the withdrawal is no longer awaiting signing",
+        }
+    }
+
+    /// The proof or the withdrawal this competitor changes.
+    async fn row(self, world: &World, authorization: SigningAuthorizationId) -> Uuid {
+        let column = match self {
+            Self::RevokeProof => "customer_proof_id",
+            Self::CancelWithdrawal => "transaction_id",
+        };
+        sqlx::query_scalar(&format!(
+            "SELECT {column} FROM custody.signing_authorizations WHERE id = $1"
+        ))
+        .bind(authorization.get())
+        .fetch_one(&world.pool)
+        .await
+        .unwrap()
+    }
+}
+
+async fn pid(connection: &mut sqlx::PgConnection) -> i32 {
+    sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(connection)
+        .await
+        .unwrap()
+}
+
+/// Both orders of a signing decision racing `competitor`, each through
+/// independent connections.
+async fn signing_serializes_with(world: World, competitor: Competitor) {
+    let (alice, _, _) = world.signing_customer("alice@custody.test").await;
+    world.activate(world.solana, "100000000").await;
+    let payments = acting_as(&world.pool, "deypay_payments_owner");
+
+    // A. The change commits first: neither a new authorization nor a signature follows.
+    let recipient = solana_key().address;
+    let withdrawal = world.withdrawal(alice, &recipient, AMOUNT, 300.0).await;
+    let changed = match competitor {
+        Competitor::RevokeProof => withdrawal.1,
+        Competitor::CancelWithdrawal => withdrawal.0,
+    };
+    sqlx::query(competitor.sql())
+        .bind(changed)
+        .execute(&payments)
+        .await
+        .unwrap();
+    assert_eq!(
+        world.authorize(alice, withdrawal, &recipient, AMOUNT).await,
+        Err("CU007".to_owned())
+    );
+    let first = world.authorized(alice).await;
+    let row = competitor.row(&world, first).await;
+    sqlx::query(competitor.sql())
+        .bind(row)
+        .execute(&payments)
+        .await
+        .unwrap();
+    assert_eq!(
+        world.sign(first).await,
+        SigningOutcome::Refused(competitor.refusal().to_owned())
+    );
+    assert_eq!(world.status(first).await, "REFUSED");
+
+    // A'. The change holds its row first: the decision waits for it, then sees it.
+    let second = world.authorized(alice).await;
+    let row = competitor.row(&world, second).await;
+    let mut changing = payments.begin().await.unwrap();
+    let changing_pid = pid(&mut changing).await;
+    sqlx::query(competitor.sql())
+        .bind(row)
+        .execute(&mut *changing)
+        .await
+        .unwrap();
+    let mut deciding = world.signer.acquire().await.unwrap();
+    let deciding_pid = pid(&mut deciding).await;
+    let decision = tokio::spawn(async move {
+        sqlx::query_as::<_, (String, Option<String>)>(
+            "SELECT decision, reason FROM custody.begin_signing($1)",
+        )
+        .bind(second.get())
+        .fetch_one(&mut *deciding)
+        .await
+    });
+    wait_until_blocked(&world.pool, deciding_pid, changing_pid).await;
+    changing.commit().await.unwrap();
+    let (outcome, reason) = decision.await.unwrap().unwrap();
+    assert_eq!(
+        (outcome.as_str(), reason.as_deref()),
+        ("REFUSED", Some(competitor.refusal()))
+    );
+    assert_eq!(world.status(second).await, "REFUSED");
+
+    // B. The decision holds the rows first: the change waits until the
+    // signature is recorded and committed, then proceeds; a second signer
+    // cannot take the same authorization meanwhile.
+    let third = world.authorized(alice).await;
+    let row = competitor.row(&world, third).await;
+    let mut signing = world.signer.begin().await.unwrap();
+    let signing_pid = pid(&mut signing).await;
+    let decided: String = sqlx::query_scalar("SELECT decision FROM custody.begin_signing($1)")
+        .bind(third.get())
+        .fetch_one(&mut *signing)
+        .await
+        .unwrap();
+    assert_eq!(decided, "SIGN");
+    let mut competing = payments.acquire().await.unwrap();
+    let competing_pid = pid(&mut competing).await;
+    let sql = competitor.sql();
+    let change = tokio::spawn(async move {
+        sqlx::query(sql)
+            .bind(row)
+            .execute(&mut *competing)
+            .await
+            .map(|done| done.rows_affected())
+    });
+    wait_until_blocked(&world.pool, competing_pid, signing_pid).await;
+    assert!(!change.is_finished());
+    let rival: String = sqlx::query_scalar("SELECT decision FROM custody.begin_signing($1)")
+        .bind(third.get())
+        .fetch_one(&world.signer)
+        .await
+        .unwrap();
+    assert_eq!(
+        rival, "UNAVAILABLE",
+        "another signer cannot take the authorization"
+    );
+    sqlx::query("SELECT custody.record_signature($1, $2)")
+        .bind(third.get())
+        .bind(&b"payload"[..])
+        .execute(&mut *signing)
+        .await
+        .unwrap();
+    signing.commit().await.unwrap();
+    assert_eq!(
+        change.await.unwrap().unwrap(),
+        1,
+        "the change proceeds after the signature"
+    );
+    assert_eq!(world.status(third).await, "SIGNED");
+    // The authorization was consumed once; a later decision finds it decided.
+    assert!(matches!(
+        world.sign(third).await,
+        SigningOutcome::Unavailable(reason) if reason == "already signed"
+    ));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn signing_and_proof_revocation_are_serialized(pool: PgPool) {
+    signing_serializes_with(setup(pool).await, Competitor::RevokeProof).await;
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn signing_and_withdrawal_cancellation_are_serialized(pool: PgPool) {
+    signing_serializes_with(setup(pool).await, Competitor::CancelWithdrawal).await;
 }
