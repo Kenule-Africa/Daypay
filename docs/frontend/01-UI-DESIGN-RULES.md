@@ -2,7 +2,7 @@
 
 **Status:** Owner-directed design foundation  
 **Applies to:** Landing page, authentication, account app, and all future DEYPAY frontend screens  
-**Owner of frontend implementation:** Claude
+**Implementation ownership:** The active task assignment
 
 ## 1. Product design direction
 

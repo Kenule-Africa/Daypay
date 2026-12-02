@@ -1176,7 +1176,7 @@ Verify balances, fees and statuses when features are implemented.
 
 ## 31.5 Responsiveness
 
-Test mobile and desktop independently.
+Design mobile-first and test mobile and desktop independently. Check relevant small-phone, standard-phone, large-phone, tablet, laptop and desktop widths for overflow and usable interactions. Confirm desktop composition is purpose-built rather than a stretched or enlarged mobile layout.
 
 ## 31.6 Accessibility
 
@@ -1761,6 +1761,7 @@ The DEYPAY testing strategy is satisfied when:
 14. Recovery procedures are tested.
 15. GitHub CI provides reliable evidence.
 16. Production release remains independently verified.
+17. For customer-facing features requiring both backend and frontend work, the real API integration, authorization, financial states, responsive UI, accessibility and applicable success, pending, empty, loading, error and unavailable states are accepted together. A feature is not end-to-end complete while either required side or their integration remains unfinished.
 
 ---
 

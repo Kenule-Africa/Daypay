@@ -1296,6 +1296,8 @@ Enable verified blockchain deposits.
 
 Only verified eligible deposits create customer spendable balances.
 
+For customer-facing Phase 9 scope that requires a frontend, apply the vertical full-stack standards in [AGENTS.md](../AGENTS.md) and the acceptance criteria in [Test Strategy §50](07-TEST-STRATEGY.md#50-acceptance-criteria-and-final-definition). Implement the corresponding frontend with the backend using approved requirements and real API capabilities; do not invent UI scope for infrastructure-only work. This clarification does not mark Phase 9 complete or authorize deposits, provider activation or production release.
+
 ---
 
 # 23. PHASE 10 — EXTERNAL STABLECOIN WITHDRAWALS
