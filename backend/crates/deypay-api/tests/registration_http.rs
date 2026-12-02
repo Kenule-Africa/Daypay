@@ -16,6 +16,8 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use tower::ServiceExt;
 
+#[path = "cases/deposit_http.rs"]
+mod deposit_http;
 #[path = "cases/email_verification_acceptance.rs"]
 mod email_verification_acceptance;
 #[path = "cases/login_sessions.rs"]

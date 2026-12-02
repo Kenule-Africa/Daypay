@@ -1,3 +1,4 @@
+pub mod deposits;
 pub mod email_verification;
 mod legal;
 pub mod login;

@@ -69,7 +69,8 @@ DO $$
 DECLARE
     candidates CONSTANT text[] := ARRAY['deypay_app','deypay_wallet_provisioner','deypay_ledger_poster',
         'deypay_ledger_evidence','deypay_ledger_controller','deypay_ledger_reader','deypay_payments_owner',
-        'deypay_custody_owner','deypay_custody_signer','deypay_custody_controller'];
+        'deypay_custody_owner','deypay_custody_signer','deypay_custody_controller','deypay_deposits_owner',
+        'deypay_deposit_processor','deypay_deposit_observer'];
     runtime text[];
     offending text;
 BEGIN
@@ -165,7 +166,11 @@ BEGIN
         -- Custody (custody-grants.psql): address rules and wallet restrictions.
         ('deypay_custody_owner', 'wallets.canonical_address(text,text)'),
         ('deypay_custody_owner', 'wallets.base58_byte_length(text)'),
-        ('deypay_custody_owner', 'wallets.restrictions(uuid)'))
+        ('deypay_custody_owner', 'wallets.restrictions(uuid)'),
+        -- Deposits (deposit-grants.psql): the locked receiving rule and address forms.
+        ('deypay_deposits_owner', 'wallets.lock_receive_blocker(uuid,uuid)'),
+        ('deypay_deposits_owner', 'wallets.canonical_address(text,text)'),
+        ('deypay_deposits_owner', 'wallets.base58_byte_length(text)'))
     SELECT string_agg(r.name || ' → ' || p.oid::regprocedure::text, ', ') INTO offending
     FROM pg_proc p CROSS JOIN unnest(runtime) AS r(name)
     WHERE p.pronamespace = 'wallets'::regnamespace

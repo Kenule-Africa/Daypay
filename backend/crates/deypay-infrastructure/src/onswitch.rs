@@ -558,6 +558,11 @@ fn wallet_event(root: &Map<String, Value>, payload_sha256: [u8; 32]) -> Option<V
     };
     let mut kept = Map::new();
     copy_scalars(root, &mut kept, &WALLET_FIELDS);
+    if event_type == WebhookEventType::WalletReceive
+        && let Some(transfer) = incoming_transfer(root, wallet, hash, asset, &amount)
+    {
+        kept.insert(String::from("transfer"), transfer);
+    }
     Some(VerifiedWebhook {
         identity: format!("wallet:{wallet}:{kind}:{hash}:{asset}:{amount}"),
         event_type,
@@ -567,6 +572,67 @@ fn wallet_event(root: &Map<String, Value>, payload_sha256: [u8; 32]) -> Option<V
         data: Value::Object(kept),
         payload_sha256,
     })
+}
+
+/// IMP-P9-002: the canonical incoming transfer of a `receive` wallet event
+/// (`webhook.md`): the chain label of `asset` (`polygon` in `polygon:usdc`),
+/// the token contract, the receiving address, the transaction hash, the
+/// base-unit amount, the decimals when sent, and the OnSwitch wallet. DEYPAY
+/// maps the chain label to its own network and checks everything against its
+/// registries. OnSwitch sends no log or instruction index and no finality
+/// evidence, so the result is an observation only, never grounds for a
+/// credit. Missing or inconsistent fields leave it out, and the event is kept
+/// for review instead.
+fn incoming_transfer(
+    root: &Map<String, Value>,
+    wallet: &str,
+    hash: &str,
+    asset: &str,
+    amount: &str,
+) -> Option<Value> {
+    let text = |field: &str| {
+        root.get(field)
+            .and_then(Value::as_str)
+            .filter(|value| graphic(value, 128))
+    };
+    let (chain, _) = asset.split_once(':')?;
+    let chain_valid = (1..=32).contains(&chain.len())
+        && chain
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        && chain.as_bytes()[0].is_ascii_alphanumeric();
+    let token = text("token")?;
+    let receiver = text("receiver")?;
+    // `address` is the wallet's own address; it must be the receiver.
+    if let Some(address) = text("address") {
+        let same = address == receiver
+            || (address.starts_with("0x") && address.eq_ignore_ascii_case(receiver));
+        if !same {
+            return None;
+        }
+    }
+    let mut transfer = Map::new();
+    match root.get("decimals") {
+        None | Some(Value::Null) => {}
+        Some(value) => {
+            let decimals = value.as_u64().filter(|d| *d <= 36)?;
+            transfer.insert(String::from("decimals"), Value::from(decimals));
+        }
+    }
+    if !chain_valid {
+        return None;
+    }
+    for (name, value) in [
+        ("network", chain),
+        ("token", token),
+        ("recipient", receiver),
+        ("tx_hash", hash),
+        ("amount", amount),
+        ("external_wallet", wallet),
+    ] {
+        transfer.insert(String::from(name), Value::String(value.to_owned()));
+    }
+    Some(Value::Object(transfer))
 }
 
 /// Copies only scalar values of the listed fields; long or control-character
@@ -782,6 +848,39 @@ mod tests {
         );
         assert_eq!(wallet.data["amount"], 100_000_000);
         assert_eq!(wallet.provider_status.as_deref(), Some("receive"));
+        // IMP-P9-002: the canonical transfer for the deposit pipeline.
+        assert_eq!(
+            wallet.data["transfer"],
+            serde_json::json!({
+                "network": "base",
+                "token": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+                "recipient": "0x5c4c0b5e2d3f6a1b8e9d7c6b5a4f3e2d1c0b9a8f",
+                "tx_hash": "0xabc123",
+                "amount": "100000000",
+                "decimals": 6,
+                "external_wallet": "65f1c2a9b8e7d6c5b4a39281",
+            })
+        );
+        // An outgoing movement, or a receive whose receiver is not the wallet's
+        // address, carries no transfer and is kept for review.
+        for body in [
+            WALLET.replace(r#""type":"receive""#, r#""type":"send""#),
+            WALLET.replace(
+                r#""receiver":"0x5c4c0b5e2d3f6a1b8e9d7c6b5a4f3e2d1c0b9a8f""#,
+                r#""receiver":"0x2222222222222222222222222222222222222222""#,
+            ),
+            WALLET.replace(r#""decimals":6"#, r#""decimals":"6""#),
+            WALLET.replace(r#""asset":"base:usdc""#, r#""asset":"usdc""#),
+            WALLET.replace(
+                r#","token":"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913""#,
+                "",
+            ),
+        ] {
+            let event = webhooks
+                .authenticate(&signed(body.as_bytes()), body.as_bytes())
+                .unwrap();
+            assert!(event.data.get("transfer").is_none(), "{body}");
+        }
 
         let bodies: [&[u8]; 4] = [
             b"not json",

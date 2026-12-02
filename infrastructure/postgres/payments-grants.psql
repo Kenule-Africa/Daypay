@@ -70,7 +70,8 @@ DO $$
 DECLARE
     candidates CONSTANT text[] := ARRAY['deypay_app','deypay_auth','deypay_wallet_provisioner',
         'deypay_ledger_poster','deypay_ledger_evidence','deypay_ledger_controller','deypay_ledger_reader',
-        'deypay_custody_owner','deypay_custody_signer','deypay_custody_controller'];
+        'deypay_custody_owner','deypay_custody_signer','deypay_custody_controller',
+        'deypay_deposit_processor','deypay_deposit_observer'];
     runtime text[];
     offending text;
 BEGIN

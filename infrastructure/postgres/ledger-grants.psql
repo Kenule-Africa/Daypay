@@ -26,6 +26,12 @@ GRANT SELECT (user_id, role_id, revoked_at) ON audit.admin_assignments TO deypay
 GRANT SELECT (role_id, permission_id) ON audit.role_permissions TO deypay_ledger_owner;
 GRANT SELECT (id, permission_code) ON audit.admin_permissions TO deypay_ledger_owner;
 GRANT SELECT (id, transaction_id, is_financial) ON integrations.provider_operations TO deypay_ledger_owner;
+-- Deposit reconciliation (operations.reconcile_deposits) reads deposit records; it never writes them.
+GRANT SELECT (id, user_id, asset_id, status, review_reason, amount_minor, credit_event_key, credit_journal_id,
+    credited_at, detected_at, finality_status, screening_status, credit_blocker) ON payments.deposits
+    TO deypay_ledger_owner;
+GRANT SELECT (id, source, disposition, evidence_sha256, observed_at, recorded_at, network_id, tx_hash,
+    amount_base_units, attributed_user_id) ON payments.deposit_observations TO deypay_ledger_owner;
 GRANT INSERT (actor_type, actor_id, action, resource_type, resource_id, reason, metadata) ON audit.audit_events
     TO deypay_ledger_owner;
 GRANT INSERT (aggregate_type, aggregate_id, event_type, payload) ON integrations.outbox_events TO deypay_ledger_owner;
@@ -90,18 +96,20 @@ GRANT EXECUTE ON FUNCTION
     operations.record_balance_evidence(uuid,uuid,text,text,bytea,timestamptz),
     operations.record_transaction_evidence(uuid,text,uuid,uuid,text,text,text,bytea,timestamptz),
     operations.complete_reconciliation(uuid,text[],uuid),
-    operations.update_case(uuid,text,uuid,text,text,uuid)
+    operations.update_case(uuid,text,uuid,text,text,uuid),
+    operations.reconcile_deposits(uuid,interval)
 TO deypay_ledger_controller;
 
 GRANT SELECT ON ALL TABLES IN SCHEMA ledger, operations TO deypay_ledger_reader;
 
 DO $$
 DECLARE
-    -- The wallet, payments and custody roles (wallet-roles.psql,
-    -- payments-roles.psql, custody-roles.psql) are checked once they exist.
+    -- The wallet, payments, custody and deposit roles (wallet-roles.psql,
+    -- payments-roles.psql, custody-roles.psql, deposit-roles.psql) are checked once they exist.
     candidates CONSTANT text[] := ARRAY['deypay_app','deypay_ledger_poster','deypay_ledger_evidence',
         'deypay_ledger_controller','deypay_ledger_reader','deypay_wallet_owner','deypay_wallet_provisioner',
-        'deypay_payments_owner','deypay_custody_owner','deypay_custody_signer','deypay_custody_controller'];
+        'deypay_payments_owner','deypay_custody_owner','deypay_custody_signer','deypay_custody_controller',
+        'deypay_deposits_owner','deypay_deposit_processor','deypay_deposit_observer'];
     runtime text[];
     offending text;
 BEGIN
@@ -212,6 +220,7 @@ BEGIN
         ('deypay_ledger_controller', 'operations.record_transaction_evidence(uuid,text,uuid,uuid,text,text,text,bytea,timestamptz)'),
         ('deypay_ledger_controller', 'operations.complete_reconciliation(uuid,text[],uuid)'),
         ('deypay_ledger_controller', 'operations.update_case(uuid,text,uuid,text,text,uuid)'),
+        ('deypay_ledger_controller', 'operations.reconcile_deposits(uuid,interval)'),
         -- Wallet functions (wallet-grants.psql): zero-balance account opening,
         -- balance reads, hold/activation state and the operator binding.
         ('deypay_wallet_owner', 'ledger.open_customer_accounts(uuid)'),
@@ -225,7 +234,13 @@ BEGIN
         -- Custody functions (custody-grants.psql): asset holds and the operator
         -- binding; the custody signer and operators reach no ledger function.
         ('deypay_custody_owner', 'ledger.asset_controls(uuid)'),
-        ('deypay_custody_owner', 'ledger.authenticated_operator(uuid,text)'))
+        ('deypay_custody_owner', 'ledger.authenticated_operator(uuid,text)'),
+        -- Deposit functions (deposit-grants.psql): the deposit credit, the
+        -- reversal lookup and the operator binding; the deposit worker and
+        -- chain observer reach no ledger function.
+        ('deypay_deposits_owner', 'ledger.credit_deposit(text,uuid,uuid,text,text,uuid,uuid)'),
+        ('deypay_deposits_owner', 'ledger.reversal_of(uuid)'),
+        ('deypay_deposits_owner', 'ledger.authenticated_operator(uuid,text)'))
     SELECT string_agg(r.name || ' → ' || p.oid::regprocedure::text, ', ') INTO offending
     FROM pg_proc p CROSS JOIN unnest(runtime) AS r(name)
     WHERE p.pronamespace IN ('ledger'::regnamespace, 'operations'::regnamespace)

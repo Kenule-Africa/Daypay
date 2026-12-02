@@ -1,0 +1,29 @@
+-- Cluster administrator prerequisite for migration 202612021001 (Phase 9
+-- stablecoin deposits). Creates the NOLOGIN deposit roles. Safe to rerun.
+--   deypay_deposits_owner     owns the deposit functions; granted to no login
+--   deypay_deposit_processor  the deposit worker login: credits final, cleared,
+--                             eligible deposits through the ledger
+--   deypay_deposit_observer   a chain-evidence process login: records inclusion,
+--                             finality and absence evidence; never credits
+-- Grant each runtime role only to its own dedicated login. Never grant either
+-- to the customer API login (deypay_app), never both to one login, and never
+-- the processor to an operator (deypay_ledger_controller) login.
+DO $$
+DECLARE
+    wanted text;
+BEGIN
+    FOREACH wanted IN ARRAY ARRAY['deypay_deposits_owner','deypay_deposit_processor','deypay_deposit_observer'] LOOP
+        IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = wanted) THEN
+            BEGIN
+                EXECUTE format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', wanted);
+            EXCEPTION WHEN duplicate_object OR unique_violation THEN
+                NULL; -- created concurrently
+            END;
+        END IF;
+    END LOOP;
+    IF EXISTS (SELECT FROM pg_catalog.pg_roles
+               WHERE rolname IN ('deypay_deposits_owner','deypay_deposit_processor','deypay_deposit_observer')
+                 AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolcanlogin)) THEN
+        RAISE EXCEPTION 'Unsafe pre-existing deposit role';
+    END IF;
+END $$;

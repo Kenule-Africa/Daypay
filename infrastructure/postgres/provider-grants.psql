@@ -92,7 +92,8 @@ BEGIN
     -- Only roles that exist; privilege functions fail on unknown roles.
     v_runtime := ARRAY(SELECT c.name FROM unnest(ARRAY['deypay_app','deypay_auth','deypay_wallet_provisioner',
             'deypay_ledger_poster','deypay_ledger_evidence','deypay_ledger_controller','deypay_ledger_reader',
-            'deypay_provider_worker','deypay_provider_webhooks']) AS c(name)
+            'deypay_provider_worker','deypay_provider_webhooks','deypay_deposit_processor',
+            'deypay_deposit_observer']) AS c(name)
         WHERE EXISTS (SELECT FROM pg_roles r WHERE r.rolname = c.name));
 
     -- No runtime role writes provider records, the registries or the environment.
