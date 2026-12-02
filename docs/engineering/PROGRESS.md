@@ -34,6 +34,19 @@
 
 The grants test also proves that no runtime role can call the interface.
 
+**CI on `0a88170`.** Two runs, both of which passed:
+
+- push run [46980476099](https://github.com/Kenule-Africa/Daypay/actions/runs/46980476099);
+- pull-request run [46980489977](https://github.com/Kenule-Africa/Daypay/actions/runs/46980489977), which tests the merge with current `main`.
+
+In both, the backend and frontend jobs succeeded, as did the release-boundary step and the lockfile check.
+
+- **Totals:** 339 passed, 0 failed, 1 ignored (the opt-in OnSwitch sandbox test).
+- **Custody:** `custody` 18/18 (both new race tests and every earlier freeze, authorization and forged-setting test) and custody unit tests 14/14.
+- **Existing suites:** ledger 18, wallets 9, transfers 6, providers 10, persistence 16 and the API suites.
+
+PR #29 reports `mergeable` with state `clean`. No test was run locally.
+
 ## 2026-12-02 · Secure custody foundation (in review; nothing activated)
 
 Owner-directed assignment on `feat/deypay-secure-custody`, branched from `main` at `7b0a6e5` (PR #27 merged). Design, threat model and operations guide: [CUSTODY.md](CUSTODY.md).
