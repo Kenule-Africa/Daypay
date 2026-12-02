@@ -723,10 +723,12 @@ impl<P: KeyProtector> Vault<P> {
             }
         }
         let row = sqlx::query(
+            // The key columns are named as stored_key reads them: the key's
+            // address is the authorization's source address.
             "SELECT transaction_id, operation_type, chain_family, chain_identifier, token_contract, token_decimals,
-                    source_address, recipient_address, amount_minor, fee_minor, binding_digest, wallet_key_id,
-                    customer_id, network_id, algorithm, 'ACTIVE' AS lifecycle, encryption_version, nonce, ciphertext,
-                    wrapped_dek, root_key_id, protector, key_reference
+                    source_address, source_address AS address, recipient_address, amount_minor, fee_minor,
+                    binding_digest, wallet_key_id, customer_id, network_id, algorithm, 'ACTIVE' AS lifecycle,
+                    encryption_version, nonce, ciphertext, wrapped_dek, root_key_id, protector, key_reference
              FROM custody.signing_material($1)",
         )
         .bind(authorization.get())
