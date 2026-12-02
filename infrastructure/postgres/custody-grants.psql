@@ -1,0 +1,252 @@
+-- Apply after migration 202612020001, custody-roles.psql, ledger-grants.psql and
+-- wallet-grants.psql (and again after any later custody migration), as a DBA or
+-- a migration administrator that owns the custody objects and may SET ROLE to
+-- deypay_custody_owner. The verification at the end aborts the whole
+-- transaction if any rule below does not hold.
+--
+-- The customer API (deypay_app) reaches nothing in the custody schema. The
+-- custody signer and custody operators execute only their fixed functions and
+-- read no table. Root keys and signing activations are written only by the
+-- database administrator; key-transition history is append-only.
+BEGIN;
+GRANT USAGE ON SCHEMA custody, wallets, identity, compliance, payments, ledger, audit TO deypay_custody_owner;
+GRANT SELECT, UPDATE (status, status_changed_at) ON custody.root_keys TO deypay_custody_owner;
+GRANT SELECT, INSERT, UPDATE ON custody.wallet_keys, custody.freezes, custody.signing_authorizations,
+    custody.approvals TO deypay_custody_owner;
+GRANT SELECT, INSERT ON custody.key_transitions TO deypay_custody_owner;
+GRANT SELECT, UPDATE ON custody.signing_control TO deypay_custody_owner;
+GRANT SELECT ON custody.signing_activations TO deypay_custody_owner;
+-- Read-only views of the wallet, identity and withdrawal facts the checks need.
+GRANT SELECT (id, user_id, asset_id, status) ON wallets.wallet_profiles TO deypay_custody_owner;
+GRANT SELECT (id, wallet_profile_id, asset_network_id, network_id, provider_id, address, memo_tag, status, created_at)
+    ON wallets.wallet_addresses TO deypay_custody_owner;
+GRANT SELECT (id, chain_family, chain_identifier, enabled, withdrawals_enabled, memo_required) ON wallets.networks
+    TO deypay_custody_owner;
+GRANT SELECT (id, asset_id, network_id, token_contract, token_decimals, status, withdrawal_enabled)
+    ON wallets.asset_networks TO deypay_custody_owner;
+GRANT SELECT (id, enabled, suspended_at) ON wallets.assets TO deypay_custody_owner;
+GRANT SELECT (id, status) ON identity.users TO deypay_custody_owner;
+GRANT SELECT (user_id, active) ON compliance.account_restrictions TO deypay_custody_owner;
+GRANT SELECT (id, user_id, challenge_id, expires_at, revoked_at, consumed_at, accepted_transaction_id)
+    ON identity.transaction_proofs TO deypay_custody_owner;
+GRANT SELECT (id, operation_type, binding_version, binding_digest) ON identity.verification_challenges
+    TO deypay_custody_owner;
+GRANT SELECT (id, user_id, transaction_type, status, source_asset_id, source_amount_minor, fee_asset_id,
+    fee_amount_minor) ON payments.transactions TO deypay_custody_owner;
+GRANT INSERT (actor_type, actor_id, action, resource_type, resource_id, reason, metadata) ON audit.audit_events
+    TO deypay_custody_owner;
+-- Address rules, wallet restrictions, asset holds and the operator binding;
+-- nothing that moves value.
+GRANT EXECUTE ON FUNCTION
+    wallets.canonical_address(text,text),
+    wallets.base58_byte_length(text),
+    wallets.restrictions(uuid),
+    ledger.asset_controls(uuid),
+    ledger.authenticated_operator(uuid,text)
+TO deypay_custody_owner;
+
+GRANT CREATE ON SCHEMA custody TO deypay_custody_owner;
+DO $$
+DECLARE
+    routine regprocedure;
+BEGIN
+    FOR routine IN SELECT p.oid::regprocedure FROM pg_proc p WHERE p.pronamespace = 'custody'::regnamespace LOOP
+        EXECUTE format('ALTER FUNCTION %s OWNER TO deypay_custody_owner', routine);
+    END LOOP;
+END $$;
+REVOKE CREATE ON SCHEMA custody FROM deypay_custody_owner;
+
+GRANT USAGE ON SCHEMA custody TO deypay_custody_signer, deypay_custody_controller;
+GRANT EXECUTE ON FUNCTION
+    custody.active_root_key(),
+    custody.begin_key_import(uuid,uuid,text,text,text),
+    custody.complete_key_import(uuid,bytea,bytea,bytea,uuid),
+    custody.claim_custody_job(),
+    custody.job_key_material(uuid),
+    custody.complete_data_key_rotation(uuid,integer,bytea,bytea,bytea,uuid),
+    custody.complete_recovery_verification(uuid),
+    custody.fail_custody_job(uuid,text,uuid),
+    custody.rewrap_batch(uuid,integer),
+    custody.record_rewrap(uuid,uuid,bytea),
+    custody.finish_root_rewrap(uuid),
+    custody.signing_candidates(text[],integer),
+    custody.begin_signing(uuid),
+    custody.signing_material(uuid),
+    custody.record_signature(uuid,bytea),
+    custody.report_signing_key_failure(uuid,text)
+TO deypay_custody_signer;
+GRANT EXECUTE ON FUNCTION
+    custody.place_freeze(text,uuid,text,uuid),
+    custody.suspend_key_signing(uuid,text,uuid),
+    custody.revoke_signing_authorization(uuid,text,uuid),
+    custody.request_approval(text,uuid,text,integer,uuid),
+    custody.decide_approval(uuid,boolean,text,text,uuid),
+    custody.revoke_approval(uuid,text,uuid),
+    custody.open_approvals(uuid)
+TO deypay_custody_controller;
+-- custody.authorize_signing is granted with the withdrawal workflow that will
+-- call it; custody.quarantine_after_restore stays with the administrator.
+
+DO $$
+DECLARE
+    candidates CONSTANT text[] := ARRAY['deypay_app','deypay_auth','deypay_wallet_owner','deypay_wallet_provisioner',
+        'deypay_ledger_poster','deypay_ledger_evidence','deypay_ledger_controller','deypay_ledger_reader',
+        'deypay_payments_owner','deypay_provider_owner','deypay_provider_worker','deypay_provider_webhooks',
+        'deypay_custody_signer','deypay_custody_controller'];
+    runtime text[];
+    offending text;
+BEGIN
+    -- Only roles that exist; privilege functions fail on unknown roles.
+    runtime := ARRAY(SELECT c.name FROM unnest(candidates) AS c(name)
+                     WHERE EXISTS (SELECT FROM pg_roles r WHERE r.rolname = c.name));
+
+    -- No runtime role reads or writes a custody table, and the customer API
+    -- cannot even reach the schema.
+    SELECT string_agg(r.name || ' → ' || c.oid::regclass::text, ', ') INTO offending
+    FROM pg_class c CROSS JOIN unnest(runtime) AS r(name)
+    WHERE c.relnamespace = 'custody'::regnamespace AND c.relkind IN ('r','p','v','m')
+      AND (has_table_privilege(r.name, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+           OR has_any_column_privilege(r.name, c.oid, 'SELECT,INSERT,UPDATE,REFERENCES'));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'A runtime role can reach custody tables directly: %', offending;
+    END IF;
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'deypay_app')
+       AND (has_schema_privilege('deypay_app', 'custody', 'USAGE')
+            OR has_schema_privilege('deypay_app', 'custody', 'CREATE')) THEN
+        RAISE EXCEPTION 'The customer API role must not reach the custody schema';
+    END IF;
+
+    -- The signer and the operators read no table of any schema: only what
+    -- their functions return.
+    SELECT string_agg(r.name || ' → ' || c.oid::regclass::text, ', ') INTO offending
+    FROM pg_class c CROSS JOIN unnest(ARRAY['deypay_custody_signer','deypay_custody_controller']) AS r(name)
+    WHERE c.relkind IN ('r','p','v','m')
+      AND c.relnamespace IN ('custody'::regnamespace, 'wallets'::regnamespace, 'identity'::regnamespace,
+                             'payments'::regnamespace, 'ledger'::regnamespace, 'operations'::regnamespace,
+                             'customers'::regnamespace, 'compliance'::regnamespace, 'audit'::regnamespace,
+                             'integrations'::regnamespace)
+      AND (has_table_privilege(r.name, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+           OR has_any_column_privilege(r.name, c.oid, 'SELECT,INSERT,UPDATE'));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Custody runtime roles must not read or write tables directly: %', offending;
+    END IF;
+
+    -- The owner never registers root keys or signing activations, keeps the
+    -- history append-only, deletes nothing and reaches other modules read-only.
+    IF has_table_privilege('deypay_custody_owner', 'custody.root_keys', 'INSERT,DELETE,TRUNCATE')
+       OR has_any_column_privilege('deypay_custody_owner', 'custody.root_keys', 'INSERT')
+       OR has_column_privilege('deypay_custody_owner', 'custody.root_keys', 'key_reference', 'UPDATE')
+       OR has_column_privilege('deypay_custody_owner', 'custody.root_keys', 'protector', 'UPDATE')
+       OR has_table_privilege('deypay_custody_owner', 'custody.signing_activations', 'INSERT,UPDATE,DELETE,TRUNCATE')
+       OR has_any_column_privilege('deypay_custody_owner', 'custody.signing_activations', 'INSERT,UPDATE')
+       OR has_table_privilege('deypay_custody_owner', 'custody.key_transitions', 'UPDATE,DELETE,TRUNCATE') THEN
+        RAISE EXCEPTION 'The custody owner must leave root keys and activations to the DBA and history append-only';
+    END IF;
+    SELECT string_agg(c.oid::regclass::text, ', ') INTO offending FROM pg_class c
+    WHERE c.relnamespace = 'custody'::regnamespace AND c.relkind IN ('r','p')
+      AND has_table_privilege('deypay_custody_owner', c.oid, 'DELETE,TRUNCATE');
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'The custody owner must not delete custody records: %', offending;
+    END IF;
+    SELECT string_agg(c.oid::regclass::text, ', ') INTO offending FROM pg_class c
+    WHERE c.relkind IN ('r','p')
+      AND c.relnamespace IN ('wallets'::regnamespace, 'identity'::regnamespace, 'payments'::regnamespace,
+                             'compliance'::regnamespace, 'customers'::regnamespace, 'integrations'::regnamespace)
+      AND (has_table_privilege('deypay_custody_owner', c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE')
+           OR has_any_column_privilege('deypay_custody_owner', c.oid, 'INSERT,UPDATE'));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'The custody owner must not write wallet, identity, payment or customer tables: %', offending;
+    END IF;
+    SELECT string_agg(c.oid::regclass::text, ', ') INTO offending FROM pg_class c
+    WHERE c.relkind IN ('r','p') AND c.relnamespace IN ('ledger'::regnamespace, 'operations'::regnamespace)
+      AND (has_table_privilege('deypay_custody_owner', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+           OR has_any_column_privilege('deypay_custody_owner', c.oid, 'SELECT,INSERT,UPDATE'));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'The custody owner must not read or write ledger tables: %', offending;
+    END IF;
+    SELECT string_agg(p.oid::regprocedure::text, ', ') INTO offending FROM pg_proc p
+    WHERE p.pronamespace IN ('ledger'::regnamespace, 'operations'::regnamespace, 'wallets'::regnamespace,
+                             'payments'::regnamespace, 'integrations'::regnamespace, 'identity'::regnamespace)
+      AND has_function_privilege('deypay_custody_owner', p.oid, 'EXECUTE')
+      AND p.oid NOT IN ('wallets.canonical_address(text,text)'::regprocedure::oid,
+                        'wallets.base58_byte_length(text)'::regprocedure::oid,
+                        'wallets.restrictions(uuid)'::regprocedure::oid,
+                        'ledger.asset_controls(uuid)'::regprocedure::oid,
+                        'ledger.authenticated_operator(uuid,text)'::regprocedure::oid)
+      AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE a.grantee = 0);
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'The custody owner may execute only its five foreign functions: %', offending;
+    END IF;
+
+    -- Custody routines belong to the owner, are not executable by PUBLIC and
+    -- pin their search path.
+    IF EXISTS (SELECT FROM pg_proc p WHERE p.pronamespace = 'custody'::regnamespace
+               AND p.proowner <> 'deypay_custody_owner'::regrole) THEN
+        RAISE EXCEPTION 'Custody routines must belong to deypay_custody_owner';
+    END IF;
+    IF EXISTS (SELECT FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+               WHERE p.pronamespace = 'custody'::regnamespace AND a.grantee = 0) THEN
+        RAISE EXCEPTION 'Custody routines must not be executable by PUBLIC';
+    END IF;
+    SELECT string_agg(p.oid::regprocedure::text, ', ') INTO offending FROM pg_proc p
+    WHERE p.pronamespace = 'custody'::regnamespace
+      AND NOT coalesce('search_path=pg_catalog, pg_temp' = ANY (p.proconfig), false);
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Custody routines must pin search_path to pg_catalog, pg_temp: %', offending;
+    END IF;
+
+    -- Memberships: nothing but administrators acts as the owner; the customer
+    -- API holds no custody role; no login is both signer and operator.
+    SELECT string_agg(r.rolname, ', ') INTO offending FROM pg_roles r
+    WHERE NOT r.rolsuper AND r.rolname <> 'deypay_custody_owner'
+      AND pg_has_role(r.oid, 'deypay_custody_owner', 'MEMBER')
+      AND (r.rolname = ANY (runtime) OR (r.rolcanlogin AND (pg_has_role(r.oid, 'deypay_custody_signer', 'MEMBER')
+           OR pg_has_role(r.oid, 'deypay_custody_controller', 'MEMBER'))));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Runtime logins must not act as deypay_custody_owner: %', offending;
+    END IF;
+    SELECT string_agg(r.rolname, ', ') INTO offending FROM pg_roles r
+    WHERE NOT r.rolsuper
+      AND ((r.rolname = 'deypay_app' AND (pg_has_role(r.oid, 'deypay_custody_signer', 'MEMBER')
+                OR pg_has_role(r.oid, 'deypay_custody_controller', 'MEMBER')))
+           OR (pg_has_role(r.oid, 'deypay_custody_signer', 'MEMBER')
+               AND pg_has_role(r.oid, 'deypay_custody_controller', 'MEMBER')));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Custody roles must stay separate from each other and from the customer API: %', offending;
+    END IF;
+
+    -- Every runtime role executes exactly its custody interface.
+    WITH allowed(role_name, routine) AS (VALUES
+        ('deypay_custody_signer', 'custody.active_root_key()'::regprocedure),
+        ('deypay_custody_signer', 'custody.begin_key_import(uuid,uuid,text,text,text)'),
+        ('deypay_custody_signer', 'custody.complete_key_import(uuid,bytea,bytea,bytea,uuid)'),
+        ('deypay_custody_signer', 'custody.claim_custody_job()'),
+        ('deypay_custody_signer', 'custody.job_key_material(uuid)'),
+        ('deypay_custody_signer', 'custody.complete_data_key_rotation(uuid,integer,bytea,bytea,bytea,uuid)'),
+        ('deypay_custody_signer', 'custody.complete_recovery_verification(uuid)'),
+        ('deypay_custody_signer', 'custody.fail_custody_job(uuid,text,uuid)'),
+        ('deypay_custody_signer', 'custody.rewrap_batch(uuid,integer)'),
+        ('deypay_custody_signer', 'custody.record_rewrap(uuid,uuid,bytea)'),
+        ('deypay_custody_signer', 'custody.finish_root_rewrap(uuid)'),
+        ('deypay_custody_signer', 'custody.signing_candidates(text[],integer)'),
+        ('deypay_custody_signer', 'custody.begin_signing(uuid)'),
+        ('deypay_custody_signer', 'custody.signing_material(uuid)'),
+        ('deypay_custody_signer', 'custody.record_signature(uuid,bytea)'),
+        ('deypay_custody_signer', 'custody.report_signing_key_failure(uuid,text)'),
+        ('deypay_custody_controller', 'custody.place_freeze(text,uuid,text,uuid)'),
+        ('deypay_custody_controller', 'custody.suspend_key_signing(uuid,text,uuid)'),
+        ('deypay_custody_controller', 'custody.revoke_signing_authorization(uuid,text,uuid)'),
+        ('deypay_custody_controller', 'custody.request_approval(text,uuid,text,integer,uuid)'),
+        ('deypay_custody_controller', 'custody.decide_approval(uuid,boolean,text,text,uuid)'),
+        ('deypay_custody_controller', 'custody.revoke_approval(uuid,text,uuid)'),
+        ('deypay_custody_controller', 'custody.open_approvals(uuid)'))
+    SELECT string_agg(r.name || ' → ' || p.oid::regprocedure::text, ', ') INTO offending
+    FROM pg_proc p CROSS JOIN unnest(runtime) AS r(name)
+    WHERE p.pronamespace = 'custody'::regnamespace
+      AND has_function_privilege(r.name, p.oid, 'EXECUTE')
+      AND NOT EXISTS (SELECT 1 FROM allowed a WHERE a.role_name = r.name AND a.routine::oid = p.oid);
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Runtime roles may execute only their custody interface: %', offending;
+    END IF;
+END $$;
+COMMIT;

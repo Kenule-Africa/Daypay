@@ -97,11 +97,11 @@ GRANT SELECT ON ALL TABLES IN SCHEMA ledger, operations TO deypay_ledger_reader;
 
 DO $$
 DECLARE
-    -- The wallet and payments roles (wallet-roles.psql, payments-roles.psql)
-    -- are checked once they exist.
+    -- The wallet, payments and custody roles (wallet-roles.psql,
+    -- payments-roles.psql, custody-roles.psql) are checked once they exist.
     candidates CONSTANT text[] := ARRAY['deypay_app','deypay_ledger_poster','deypay_ledger_evidence',
         'deypay_ledger_controller','deypay_ledger_reader','deypay_wallet_owner','deypay_wallet_provisioner',
-        'deypay_payments_owner'];
+        'deypay_payments_owner','deypay_custody_owner','deypay_custody_signer','deypay_custody_controller'];
     runtime text[];
     offending text;
 BEGIN
@@ -221,7 +221,11 @@ BEGIN
         -- Payments functions (payments-grants.psql): the customer transfer and
         -- activation state.
         ('deypay_payments_owner', 'ledger.transfer_between_customers(text,uuid,uuid,uuid,text,uuid,text,uuid,uuid)'),
-        ('deypay_payments_owner', 'ledger.asset_controls(uuid)'))
+        ('deypay_payments_owner', 'ledger.asset_controls(uuid)'),
+        -- Custody functions (custody-grants.psql): asset holds and the operator
+        -- binding; the custody signer and operators reach no ledger function.
+        ('deypay_custody_owner', 'ledger.asset_controls(uuid)'),
+        ('deypay_custody_owner', 'ledger.authenticated_operator(uuid,text)'))
     SELECT string_agg(r.name || ' → ' || p.oid::regprocedure::text, ', ') INTO offending
     FROM pg_proc p CROSS JOIN unnest(runtime) AS r(name)
     WHERE p.pronamespace IN ('ledger'::regnamespace, 'operations'::regnamespace)
