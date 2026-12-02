@@ -1,5 +1,42 @@
 # Engineering progress
 
+## 2026-12-02 · Secure custody foundation (in review; nothing activated)
+
+Owner-directed assignment on `feat/deypay-secure-custody`, branched from `main` at `7b0a6e5` (PR #27 merged). Design, threat model and operations guide: [CUSTODY.md](CUSTODY.md).
+
+**Implemented:**
+
+- Migration `202612020001_secure_custody.sql`, with:
+  - root-key references;
+  - the envelope-encrypted vault (`custody.wallet_keys`);
+  - append-only lifecycle history;
+  - freezes and the freeze lock;
+  - administrator signing activations;
+  - transaction-bound signing authorizations;
+  - dual-controlled approvals;
+  - 41 functions with pinned search paths.
+- `custody-roles.psql` and `custody-grants.psql`, with self-verifying isolation checks.
+- Custody entries in the ledger and wallet allowlists.
+- Domain custody rules.
+- The `deypay-custody` crate: key formats and the key-to-address check; XChaCha20-Poly1305 envelopes; zeroizing secrets; the protector boundary; import, custody jobs and the signing gate.
+- The `deypay-custody-signer` binary, which fails closed.
+- Phase 7 transfers, the ledger and the provider framework are unchanged.
+
+**Disabled:**
+
+- No production root-key protector, chain transaction builder or signing activation exists.
+- OnSwitch key import stays disabled.
+- `custody.authorize_signing` is granted to no runtime role.
+
+**Verification.** Local checks only:
+
+- `cargo fmt --all -- --check`;
+- `cargo metadata` resolved the lockfile, adding 27 packages without changing an existing version;
+- targeted `cargo check` and `cargo clippy -- -D warnings` of `deypay-custody` with `postgres-tests`, covering the library, binary, unit and integration-test targets, with no warnings;
+- the CI dependency-boundary checks: the API, worker, infrastructure and application crates do not link `deypay-custody`, and a default build excludes `test-key-protector`.
+
+No test was run locally. The full suite, including the new PostgreSQL custody tests, runs on GitHub Actions. Results are recorded here only after the run for the exact commit completes.
+
 ## 2026-12-02 · PR #27 review remediation
 
 [PR #27](https://github.com/Kenule-Africa/Daypay/pull/27) was reviewed at `d09e305`. Two changes follow from the review.

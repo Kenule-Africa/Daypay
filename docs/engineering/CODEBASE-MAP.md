@@ -15,6 +15,7 @@ Rust workspace: [`backend/Cargo.toml`](../../backend/Cargo.toml)
 | `deypay-api` | `backend/crates/deypay-api/` | HTTP/API entry point |
 | `deypay-worker` | `backend/crates/deypay-worker/` | Background processing entry point |
 | `deypay-common` | `backend/crates/deypay-common/` | Shared configuration and runtime utilities |
+| `deypay-custody` | `backend/crates/deypay-custody/` | Custody vault, key import and the isolated `deypay-custody-signer` binary; no other crate depends on it |
 
 ## Navigation
 
@@ -49,6 +50,17 @@ Rust workspace: [`backend/Cargo.toml`](../../backend/Cargo.toml)
   - tests: `backend/crates/deypay-infrastructure/tests/providers.rs` and `backend/crates/deypay-api/tests/cases/provider_webhook_http.rs`;
   - read-only sandbox acceptance: `backend/crates/deypay-infrastructure/tests/onswitch_sandbox.rs` and `.github/workflows/onswitch-sandbox.yml`.
   - No other provider adapter exists. Wallet creation and deposit-address provisioning through OnSwitch are custody-blocked; see [BLOCKERS.md](BLOCKERS.md).
+- Secure custody foundation (owner-directed 2026-12-02, in review on `feat/deypay-secure-custody`; nothing activated). Design, threat model and operations guide: [CUSTODY.md](CUSTODY.md).
+  - lifecycle, algorithms, actions and typed identities: `backend/crates/deypay-domain/src/custody.rs`;
+  - key formats and the key-to-address check: `backend/crates/deypay-custody/src/keys.rs`;
+  - XChaCha20-Poly1305 envelope and bindings: `envelope.rs`;
+  - zeroizing secrets: `secret.rs`;
+  - root-key protector boundary, fail-closed selection and the test-only software protector: `protector.rs`;
+  - import, custody jobs, the signing gate and the signer loop: `vault.rs`;
+  - test-only chain signer: `testing.rs`;
+  - signer binary: `src/bin/deypay-custody-signer.rs`;
+  - schema and SECURITY DEFINER functions: `backend/migrations/202612020001_secure_custody.sql`, with `infrastructure/postgres/custody-roles.psql` and `custody-grants.psql`;
+  - tests: `backend/crates/deypay-custody/tests/custody.rs`, plus unit tests beside the source.
 - Backend tests include Rust unit tests beside source, registration HTTP tests in `backend/crates/deypay-api/tests/registration_http.rs`, SQLx persistence tests in `backend/crates/deypay-infrastructure/tests/`, and live service checks in `scripts/backend-health.test.mjs`.
 
 ## Open pull requests — pending merge only
