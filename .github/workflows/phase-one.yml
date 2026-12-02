@@ -55,7 +55,37 @@ jobs:
           cargo test --locked --no-fail-fast -p deypay-infrastructure --features postgres-tests --test persistence --test registration --test ledger --test wallets --test transfers --test providers 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
           cargo clippy --locked -p deypay-api --all-targets --features postgres-tests -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
           cargo test --locked --no-fail-fast -p deypay-api --features postgres-tests --test registration_http --test email_verification 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
+          # Secure custody: the vault, signing gate, dual control and freezes
+          # against the production migrations and grants. The test-only key
+          # protector is compiled only here, never into a release build.
+          cargo clippy --locked -p deypay-custody --all-targets --features postgres-tests -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
+          cargo test --locked --no-fail-fast -p deypay-custody --features postgres-tests --test custody 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
           exit "$status"
+      - name: Prove release builds exclude the test-only key protector and the API excludes custody
+        working-directory: backend
+        shell: bash
+        run: |
+          # The public API, the worker and the webhook listener must not link the custody crate.
+          self="$(cargo tree --locked -p deypay-custody -e normal --prefix none --depth 0)"
+          if ! grep -q '^deypay-custody ' <<<"$self"; then
+            echo "::error::the dependency check cannot see deypay-custody"; exit 1
+          fi
+          for package in deypay-api deypay-worker deypay-infrastructure deypay-application; do
+            tree="$(cargo tree --locked -p "$package" -e normal --prefix none)"
+            if grep -q '^deypay-custody ' <<<"$tree"; then
+              echo "::error::$package depends on deypay-custody"; exit 1
+            fi
+          done
+          # A default (release) signer build never contains the software
+          # protector; the control proves the check sees it when it is enabled.
+          features="$(cargo tree --locked -p deypay-custody -e normal -f '{p} {f}' --depth 0)"
+          if grep -q 'test-key-protector' <<<"$features"; then
+            echo "::error::a default build enables test-key-protector"; exit 1
+          fi
+          control="$(cargo tree --locked -p deypay-custody -e normal -f '{p} {f}' --depth 0 --features postgres-tests)"
+          if ! grep -q 'test-key-protector' <<<"$control"; then
+            echo "::error::the feature check cannot see test-key-protector"; exit 1
+          fi
       - name: Publish Rust compiler errors and test panics as annotations
         if: failure()
         run: node scripts/annotate-rust-failures.mjs "$RUNNER_TEMP/rust.log"

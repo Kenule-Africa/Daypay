@@ -1,5 +1,97 @@
 # Engineering progress
 
+## 2026-12-02 · PR #29 review remediation: CUS-REV-001 (signing concurrency)
+
+**Finding.** CUS-REV-001 (Copilot, P2/Medium) on [PR #29](https://github.com/Kenule-Africa/Daypay/pull/29) at `682e199`. `custody.signing_verdict` read the customer proof and the withdrawal without locking them.
+
+**Root cause.** The reads were plain READ COMMITTED reads. A proof revocation or withdrawal cancellation could commit between them and the signature's commit. The re-check inside `record_signature` narrowed that window but did not close it. Chain signing is disabled, so no funds were at risk, but the transaction-bound authorization guarantee did not hold.
+
+**Fix.** Migration `202612020001`, which is not yet on `main`, was corrected in place.
+
+- **New payments interface.** `payments.lock_execution_authorization` is owned by `deypay_payments_owner`, which already updates both rows.
+  - It reads the withdrawal and then its proof `FOR SHARE`, holding both locks until the caller's transaction ends.
+  - `signing_verdict` and `authorize_signing` read both rows only through it. So do `begin_signing`, `signing_material` and `record_signature`, which call the verdict.
+- **How races resolve.** Any revocation or status change is an `UPDATE` of a locked row:
+  - if the change commits first, the decision refuses (`CU007` at authorization);
+  - if the decision locks first, the change waits for the signature's commit.
+- **Grants.**
+  - The custody owner's direct `SELECT` on `payments.transactions`, `identity.transaction_proofs` and `identity.verification_challenges` was removed, and `custody-grants.psql` now verifies it is absent.
+  - `payments-grants.psql` allowlists the new interface for the custody owner only, and its checks now cover the custody roles.
+- **Lock order** in a signing transaction:
+  1. the freeze control (shared);
+  2. the authorization;
+  3. the withdrawal;
+  4. the proof;
+  5. the key.
+
+  Phase 10 must lock a withdrawal before its proof. [CUSTODY.md](CUSTODY.md) §4 records this order, the fencing boundary and the remaining limitations.
+
+**Tests.** `signing_and_proof_revocation_are_serialized` and `signing_and_withdrawal_cancellation_are_serialized` each run on independent connections, coordinated by PostgreSQL's lock graph (`pg_blocking_pids`) rather than timing. Each covers three orders:
+
+- the change commits first: the authorization is refused, and the signature is refused and recorded;
+- the change holds its row first: the decision waits, then refuses;
+- the decision holds the rows first: the change waits until the signature commits, a second signer gets `UNAVAILABLE`, and the authorization is consumed once.
+
+The grants test also proves that no runtime role can call the interface.
+
+**CI on `0a88170`.** Two runs, both of which passed:
+
+- push run [46980476099](https://github.com/Kenule-Africa/Daypay/actions/runs/46980476099);
+- pull-request run [46980489977](https://github.com/Kenule-Africa/Daypay/actions/runs/46980489977), which tests the merge with current `main`.
+
+In both, the backend and frontend jobs succeeded, as did the release-boundary step and the lockfile check.
+
+- **Totals:** 339 passed, 0 failed, 1 ignored (the opt-in OnSwitch sandbox test).
+- **Custody:** `custody` 18/18 (both new race tests and every earlier freeze, authorization and forged-setting test) and custody unit tests 14/14.
+- **Existing suites:** ledger 18, wallets 9, transfers 6, providers 10, persistence 16 and the API suites.
+
+PR #29 reports `mergeable` with state `clean`. No test was run locally.
+
+## 2026-12-02 · Secure custody foundation (in review; nothing activated)
+
+Owner-directed assignment on `feat/deypay-secure-custody`, branched from `main` at `7b0a6e5` (PR #27 merged). Design, threat model and operations guide: [CUSTODY.md](CUSTODY.md).
+
+**Implemented:**
+
+- Migration `202612020001_secure_custody.sql`, with:
+  - root-key references;
+  - the envelope-encrypted vault (`custody.wallet_keys`);
+  - append-only lifecycle history;
+  - freezes and the freeze lock;
+  - administrator signing activations;
+  - transaction-bound signing authorizations;
+  - dual-controlled approvals;
+  - 43 functions with pinned search paths.
+- `custody-roles.psql` and `custody-grants.psql`, with self-verifying isolation checks.
+- Custody entries in the ledger and wallet allowlists.
+- Domain custody rules.
+- The `deypay-custody` crate: key formats and the key-to-address check; XChaCha20-Poly1305 envelopes; zeroizing secrets; the protector boundary; import, custody jobs and the signing gate.
+- The `deypay-custody-signer` binary, which fails closed.
+- Phase 7 transfers, the ledger and the provider framework are unchanged.
+
+**Disabled:**
+
+- No production root-key protector, chain transaction builder or signing activation exists.
+- OnSwitch key import stays disabled.
+- `custody.authorize_signing` is granted to no runtime role.
+
+**Verification.** Local checks only:
+
+- `cargo fmt --all -- --check`;
+- `cargo metadata` resolved the lockfile, adding 27 packages without changing an existing version;
+- targeted `cargo check` and `cargo clippy -- -D warnings` of `deypay-custody` with `postgres-tests`, covering the library, binary, unit and integration-test targets, with no warnings;
+- the CI dependency-boundary checks: the API, worker, infrastructure and application crates do not link `deypay-custody`, and a default build excludes `test-key-protector`.
+
+No test was run locally.
+
+**GitHub Actions** (push runs, workflow "Phase 1 verification"):
+
+| Run | Commit | Result |
+|---|---|---|
+| [46787012683](https://github.com/Kenule-Africa/Daypay/actions/runs/46787012683) | `deef913` | **Failed.** The migration did not apply: PL/pgSQL ends an `IF` condition at the first `THEN`, so a `CASE` inside one must be parenthesized. Every PostgreSQL suite failed at setup. Formatting, workspace clippy, the build, unit tests, the live health checks and the frontend passed. |
+| [46788817872](https://github.com/Kenule-Africa/Daypay/actions/runs/46788817872) | `43be33d` | **Failed.** The migration applied and every existing suite passed. Ten of sixteen custody scenarios passed; the six that sign failed on a column name in the signing gate's query. This commit also fixed a self-review finding: the signer functions no longer trust a transaction setting a signer login could forge. |
+| [46790253206](https://github.com/Kenule-Africa/Daypay/actions/runs/46790253206) | `fc2f19c` | **Passed.** Backend and frontend jobs both succeeded. 337 tests passed, 0 failed, 1 ignored (the opt-in OnSwitch sandbox test), including `custody` 16/16 and custody unit tests 14/14. The ledger, wallet, transfer, provider, persistence, registration and API suites all passed. The dependency-boundary step and the lockfile check passed. |
+
 ## 2026-12-02 · PR #27 review remediation
 
 [PR #27](https://github.com/Kenule-Africa/Daypay/pull/27) was reviewed at `d09e305`. Two changes follow from the review.

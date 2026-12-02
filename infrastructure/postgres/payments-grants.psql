@@ -69,7 +69,8 @@ TO deypay_app;
 DO $$
 DECLARE
     candidates CONSTANT text[] := ARRAY['deypay_app','deypay_auth','deypay_wallet_provisioner',
-        'deypay_ledger_poster','deypay_ledger_evidence','deypay_ledger_controller','deypay_ledger_reader'];
+        'deypay_ledger_poster','deypay_ledger_evidence','deypay_ledger_controller','deypay_ledger_reader',
+        'deypay_custody_owner','deypay_custody_signer','deypay_custody_controller'];
     runtime text[];
     offending text;
 BEGIN
@@ -146,7 +147,10 @@ BEGIN
         ('deypay_app', 'payments.confirm_transfer_authorization(uuid,text,uuid,text)'),
         ('deypay_app', 'payments.execute_internal_transfer(uuid,text,text,text,uuid,text,text,text)'),
         ('deypay_app', 'payments.customer_transactions(uuid,uuid,integer)'),
-        ('deypay_app', 'payments.customer_transaction(uuid,uuid)'))
+        ('deypay_app', 'payments.customer_transaction(uuid,uuid)'),
+        -- Custody (custody-grants.psql): the locked withdrawal and proof behind
+        -- a signing decision (CUS-REV-001).
+        ('deypay_custody_owner', 'payments.lock_execution_authorization(uuid,uuid)'))
     SELECT string_agg(r.name || ' → ' || p.oid::regprocedure::text, ', ') INTO offending
     FROM pg_proc p CROSS JOIN unnest(runtime) AS r(name)
     WHERE p.pronamespace = 'payments'::regnamespace

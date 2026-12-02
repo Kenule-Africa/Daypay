@@ -6,6 +6,7 @@ members = [
     "crates/deypay-common",
     "crates/deypay-api",
     "crates/deypay-worker",
+    "crates/deypay-custody",
 ]
 resolver = "3"
 

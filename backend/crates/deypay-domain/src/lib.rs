@@ -1,5 +1,6 @@
 //! Entities, value objects and financial invariants.
 
+pub mod custody;
 pub mod entities;
 pub mod kyc;
 pub mod ledger;

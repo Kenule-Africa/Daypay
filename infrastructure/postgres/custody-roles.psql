@@ -1,0 +1,31 @@
+-- Cluster administrator prerequisite for migration 202612020001 (secure
+-- custody foundation). Creates the NOLOGIN custody roles. Safe to rerun.
+--   deypay_custody_owner       owns the custody functions; granted to no login
+--   deypay_custody_signer      the isolated custody signer's dedicated login:
+--                              key imports, signing decisions and approved
+--                              custody jobs, nothing else
+--   deypay_custody_controller  custody operators' personal logins, each bound
+--                              in ledger.operator_logins: freezes, suspensions,
+--                              revocations and dual-controlled requests
+-- Never grant a custody role to the customer API login (deypay_app), to a
+-- ledger, wallet, payments or provider login, and never both runtime roles
+-- to one login.
+DO $$
+DECLARE
+    wanted text;
+BEGIN
+    FOREACH wanted IN ARRAY ARRAY['deypay_custody_owner','deypay_custody_signer','deypay_custody_controller'] LOOP
+        IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = wanted) THEN
+            BEGIN
+                EXECUTE format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', wanted);
+            EXCEPTION WHEN duplicate_object OR unique_violation THEN
+                NULL; -- created concurrently
+            END;
+        END IF;
+    END LOOP;
+    IF EXISTS (SELECT FROM pg_catalog.pg_roles
+               WHERE rolname IN ('deypay_custody_owner','deypay_custody_signer','deypay_custody_controller')
+                 AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolcanlogin)) THEN
+        RAISE EXCEPTION 'Unsafe pre-existing custody role';
+    END IF;
+END $$;
