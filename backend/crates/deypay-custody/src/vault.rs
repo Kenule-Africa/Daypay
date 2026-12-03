@@ -429,8 +429,7 @@ impl<P: KeyProtector> Vault<P> {
         format: KeyFormat,
         key: &SecretKey,
     ) -> Result<ImportOutcome, CustodyError> {
-        self.import_on(&mut **transaction, request, format, key)
-            .await
+        self.import_on(transaction, request, format, key).await
     }
 
     async fn import_on(
