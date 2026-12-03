@@ -1,5 +1,32 @@
 # Engineering progress
 
+## 2026-12-03 · Reconciliation of merged work and current task status
+
+The verified `main` baseline is merge commit `3cccf7af79af06421c5663e1ec9be38903d6c85f` (PR #30). The working tree and `origin/main` matched this SHA before this documentation-only branch was created.
+
+### Phase 8 · PR #27
+
+PR #27 merged at `7b0a6e5`; its backend and frontend Actions checks passed on head `3eec2ad28202c0cddcd759086311754b3e6972bd` in run [46766722156](https://github.com/Kenule-Africa/Daypay/actions/runs/46766722156). Only the failure-only Rust annotation step was skipped. IMP-P8-001–012 are Completed: their interfaces, transport, persistence, webhook intake, jobs and polling implementation are merged and covered by the accepted CI suites. IMP-P8-013 remains Blocked because the manually dispatched OnSwitch acceptance workflow has no passing run. IMP-P8-014 also remains Blocked: the adapter implements `GET /asset`, `GET /payment/status` and webhook authentication, but only the owner-reported `GET /asset` success exists, outside CI; payment-status lookup and signed webhook delivery lack actual sandbox evidence required by roadmap §21.
+
+The documented P8 P2 finding (missing `data` incorrectly treated like explicit `null`) was fixed and regression-tested. The later automated GitHub review request could not run because of quota; no separate human approval is recorded in the PR review history. The owner merged the PR. This entry records the implemented task scope and CI outcome, not a claim that every adapter operation passed sandbox acceptance.
+
+### Phase 9 · PR #30
+
+PR #30 merged at `3cccf7a`; implementation head `cc89ec9c5e92bc5f0ad3c62d957da8c3253b4bb4` passed the backend and frontend jobs in Actions run [47042309427](https://github.com/Kenule-Africa/Daypay/actions/runs/47042309427). Only failure-only annotation steps did not run. The review remediation on `cacf7c1` also passed run [47039407125](https://github.com/Kenule-Africa/Daypay/actions/runs/47039407125).
+
+- Completed: IMP-P9-002, P9-003, P9-006, P9-007, P9-008 and P9-010. Their implemented ingestion, attribution, crediting, idempotency, customer status/history and failure-test scope is covered by the merged backend, PostgreSQL, HTTP and frontend checks.
+- Blocked: P9-001 has no provider address adapter; P9-004 has no approved chain-finality source; P9-005 has no approved screening provider/policy; P9-009 lacks provider-side recovery polling for missed webhooks and depends on custody-blocked OnSwitch wallets.
+- P9-REV-001 (P1/High) is remediated and tested: deposit crediting serializes against customer status and restriction changes using the per-customer eligibility guard. The separate serialization gap for internal spending and reservations remains in [BLOCKERS.md](BLOCKERS.md); transfers, reservations and withdrawals must stay disabled.
+- An automated GitHub review request for PR #30 could not run because of quota, and no separate human approval is recorded in its review history. P9-REV-001 is a documented review finding and its remediation is verified; do not infer a full independent PR approval from the owner merge.
+
+PR #29's secure-custody foundation merged at `0d06731`; the CUS-REV-001 remediation is accepted, and the final backend/frontend checks passed on head `fc2f19c394bc652bd082d322ded1c4aed5a2bd85` in run [46790253206](https://github.com/Kenule-Africa/Daypay/actions/runs/46790253206). Only failure-only annotation steps were skipped. Its automated GitHub review request also failed due to quota, with no human approval recorded. The remediation is tested, but is not evidence of a complete independent review. PR #29 adds no roadmap task ID and enables nothing. No KMS/HSM protector, real chain signing, OnSwitch key import or custody activation exists.
+
+The owner reports the OnSwitch account is verified and an authenticated `GET /asset` succeeded outside CI. This establishes account access for that read only. The sandbox acceptance workflow has no passing run; no other capability or production approval is established. PR #10 remains open, draft, unmerged and on hold.
+
+The remote branch `refactor/deypay-runtime-consolidation` exists at the PR #29 baseline. No matching PR or accepted review was found; the owner describes the work as active. It is not accepted engineering work, and this reconciliation does not modify it.
+
+The canonical snapshot in [TASKS.md](TASKS.md) now records 220 task IDs: 101 Completed, 9 Blocked, 2 In review, 1 In testing, 1 Deferred — Post-MVP and 106 Backlog. Phase 17 §30.4 and §30.7 are In progress because transfers and deposit pages/history are implemented, while address provisioning and unified transaction history remain outstanding.
+
 ## 2026-12-03 · Phase 9 review remediation: P9-REV-001 (customer restriction and credit concurrency)
 
 **Finding.** P9-REV-001 (Copilot, P1/High) on `feat/phase9-stablecoin-deposits` at `3f4d3b8`. `deposits.credit_deposit` checked customer eligibility through `wallets.lock_receive_blocker`, which locked only the wallet row.
@@ -44,7 +71,9 @@
 
 The owner reports that the OnSwitch account is verified and that an authenticated asset-catalog request (`GET /asset`) succeeded with the sandbox key. This clears the credential and account issue recorded on 2026-12-01 (HTTP 401). The check was made outside the CI workflow, so no run or evidence reference is recorded yet. Capability stages are unchanged until the "OnSwitch sandbox acceptance" workflow records its evidence. Nothing is activated.
 
-## 2026-12-03 · Phase 9 stablecoin deposits (in review; nothing activated)
+## 2026-12-03 · Phase 9 stablecoin deposits — implementation record
+
+*This implementation record predates the task-status reconciliation above. PR #30 is merged; the current per-task decisions are in [TASKS.md](TASKS.md).*
 
 **Assignment.** IMP-P9-001–010 as one full-stack delivery on `feat/phase9-stablecoin-deposits`, branched from `main` at `0d06731` (the PR #29 merge, so the secure custody foundation is accepted on `main`). Task statuses and the per-task record are in [TASKS.md](TASKS.md); engineering defaults pending owner confirmation are in [DECISIONS.md](DECISIONS.md); blockers are in [BLOCKERS.md](BLOCKERS.md).
 
@@ -198,9 +227,9 @@ The owner dispatched "OnSwitch sandbox acceptance" on `5f40320` ([run 4658993639
 
 **Conclusion.** OnSwitch did not accept the key stored in `ONSWITCH_SANDBOX_SERVICE_KEY`. This is a credential or account issue (wrong, rotated-away or live key, or onboarding not yet approved); no code defect was found and no code was changed. IMP-P8-013 stays Blocked, and no sandbox capability is verified. Owner actions are in [BLOCKERS.md](BLOCKERS.md).
 
-## 2026-12-01 · Phase 8 provider framework and OnSwitch adapter (in review)
+## 2026-12-01 · Phase 8 provider framework and OnSwitch adapter (status at implementation handoff)
 
-Claude implemented Phase 8 on `feat/phase8-onswitch-integration`, branched from `main` at `466e393` (PR #23 and PR #24 merged). IMP-P8-001–012 and 014 are In review; IMP-P8-013 is Blocked. Nothing is enabled: ONSWITCH is registered as a `CANDIDATE` with no capability row, and no state-changing OnSwitch request exists.
+At this 2026-12-01 handoff, before PR #27 was merged, IMP-P8-001–012 and 014 were In review and P8-013 was Blocked. PR #27's later merge and the reconciled statuses are recorded at the top of this file. Nothing is enabled: ONSWITCH is registered as a `CANDIDATE` with no capability row, and no state-changing OnSwitch request exists.
 
 **OnSwitch documentation review (2026-12-01).** The official pages at <https://docs.onswitch.xyz/> were read: authentication, sandbox, webhook, stablecoins, wallet, check-status, the API reference for get-assets, get-status, lookup-transaction, create-wallet, transfer-funds and offramp/initiate, and the `llms.txt` index. Only part of `openapi.json` could be read. The findings, cited per page, are in [PROVIDER-CAPABILITIES.md](PROVIDER-CAPABILITIES.md). Those that shaped the implementation:
 
@@ -794,7 +823,7 @@ The current lockfile must be regenerated against the application dependencies be
 
 2026-11-18. Local HEAD and its remote-tracking ref are `8ec19a116f034e2f546f9e55227a3d96370fe088`. That commit contains the Phase 1 implementation. At session start the only modification was the owner's updated `docs/prompt.md`.
 
-**Evidence sources.** Local results below were observed in this checkout. “Reported CI” refers to the owner's account of the latest Actions run in [the assignment](../prompt.md), interpreted against [the workflow](../../.github/workflows/phase-one.yml). The supplied report says the frontend job, Rust checks, PostgreSQL provisioning and HTTP suite passed before the Cargo.lock consistency check failed. The Actions log, tested SHA and run URL were unavailable for independent inspection. The new working-tree changes have no hosted run.
+**Evidence sources.** Local results below were observed in this checkout. “Reported CI” refers to the owner's account of the latest Actions run in [the assignment](../../prompt.md), interpreted against [the workflow](../../.github/workflows/phase-one.yml). The supplied report says the frontend job, Rust checks, PostgreSQL provisioning and HTTP suite passed before the Cargo.lock consistency check failed. The Actions log, tested SHA and run URL were unavailable for independent inspection. The new working-tree changes have no hosted run.
 
 | Task | Verdict | Evidence and remaining action |
 |---|---|---|
