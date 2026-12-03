@@ -12,7 +12,7 @@
 **Backend Framework:** Axum  
 **Primary Database:** PostgreSQL  
 **Architecture Pattern:** Modular Monolith  
-**Preferred Financial Infrastructure:** Nuvion  
+**Selected First Provider Candidate:** OnSwitch (owner direction; not approved)
 **Document Classification:** Internal – Engineering and Product  
 **Date:** 17 November 2026  
 **Related Document:** DEYPAY Functional Requirements Specification (FRS), Version 1.0
@@ -44,6 +44,10 @@ This document is intended to guide:
 The architecture described here is the implementation baseline for the DEYPAY MVP.
 
 Changes to fundamental architectural decisions must be documented through Architecture Decision Records (ADRs).
+
+## Current provider and delivery direction · 2026-11-29
+
+The owner selected OnSwitch as the first intended provider; Nuvion and ImportaPay remain alternatives. This supersedes the original Nuvion-preferred label and AD-011 below, which are retained as historical direction. The selection establishes no verified capability, custody approval, contract or production approval. Since Phase 9, customer-facing features follow the full-stack vertical-slice standards in [AGENTS.md](../AGENTS.md) and the approved [Test Strategy §50](07-TEST-STRATEGY.md#50-acceptance-criteria-and-final-definition); this supersedes the original backend-first sequencing in AD-014.
 
 ## Authority and Precedence
 
@@ -148,9 +152,9 @@ DEYPAY will maintain independent control over:
 - Compliance workflows.
 - Reconciliation.
 
-Nuvion will be integrated as an external financial infrastructure provider through a dedicated adapter.
+OnSwitch is the selected first provider candidate; Nuvion and ImportaPay remain alternatives. Integrate any provider through a dedicated adapter only after its capabilities and contractual terms are verified.
 
-The integration must not make Nuvion the owner of DEYPAY's internal application architecture.
+No provider may own DEYPAY's internal application architecture.
 
 Other providers may be introduced for Nigerian bank payments, identity verification, custody, blockchain monitoring and related services.
 
@@ -242,13 +246,13 @@ The architecture shall preserve the following decisions.
 
 **AD-010:** DEYPAY owns its internal financial ledger.
 
-**AD-011:** Nuvion is a preferred infrastructure candidate, not the application owner.
+**AD-011 (historical; superseded 2026-11-29):** Nuvion was the preferred infrastructure candidate, not the application owner. OnSwitch is now the selected first candidate; see the current-direction note above.
 
 **AD-012:** External providers are accessed through replaceable adapters.
 
 **AD-013:** The initial application is a PWA.
 
-**AD-014:** The backend is built and tested before primary frontend development.
+**AD-014 (historical sequencing; superseded for customer-facing work):** The original plan built and tested the backend before primary frontend development. Current customer-facing features are delivered as full-stack vertical slices; backend-only work remains appropriate for infrastructure without a customer interface.
 
 **AD-015:** Rust is the backend language.
 
@@ -1046,11 +1050,13 @@ An address must not be reassigned to a different customer without an explicitly 
 
 # 14. NUVION INTEGRATION ARCHITECTURE
 
+This is a legacy provider-specific proposal. OnSwitch is the selected first provider candidate; Nuvion remains an alternative. The component names below are illustrative and do not establish that Nuvion supports any listed capability.
+
 ## 14.1 Integration Boundary
 
-Nuvion must be accessed exclusively through a dedicated infrastructure adapter.
+If Nuvion is selected after capability and contract review, it must be accessed exclusively through a dedicated infrastructure adapter.
 
-The application must not scatter Nuvion-specific HTTP requests across business modules.
+The application must not scatter provider-specific HTTP requests across business modules.
 
 ## 14.2 Integration Components
 
@@ -1066,7 +1072,7 @@ Proposed components:
 - NuvionWebhookAdapter.
 - NuvionReconciliationAdapter.
 
-Validate the first complete internal transfer with simulated balances before expanding this adapter set. Implement each external capability as its workflow and provider evidence become available.
+Validate internal transfers against the production-intended implementation with isolated test data; controlled test doubles may exercise provider boundaries but must not replace business or financial logic. Implement each external capability as its workflow and verified provider evidence become available.
 
 ## 14.3 Internal Interfaces
 
@@ -2702,7 +2708,7 @@ The following require resolution during detailed design.
 
 - Which provider resolves Nigerian bank accounts?
 - Which provider executes NGN payouts?
-- Is Nuvion the primary conversion provider?
+- Which provider, if any, will execute conversion? OnSwitch is the first intended candidate, but conversion capability and approval are unverified.
 - Is separate NGN liquidity required?
 - How are failed payouts refunded?
 
@@ -2737,7 +2743,7 @@ A double-entry ledger will provide the foundation for all customer financial bal
 
 Financial operations involving external systems will use durable state machines, balance reservations, idempotency, provider status verification and reconciliation.
 
-Nuvion will be integrated as a preferred external infrastructure provider through replaceable adapters.
+OnSwitch is the selected first provider candidate, with Nuvion and ImportaPay as alternatives. This product direction does not establish verified capability, custody approval, contractual approval or production enablement; external services remain isolated behind replaceable adapters.
 
 Nigerian bank payment providers, custody infrastructure, identity verification providers and other external services will be integrated through similarly isolated interfaces.
 

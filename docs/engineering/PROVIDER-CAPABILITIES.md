@@ -66,7 +66,7 @@ On 2026-11-29 every row was `PENDING_CONFIRMATION`. On 2026-12-01 Claude (engine
 
 - `DOCUMENTED` is documentation-level evidence only. It does not verify DEYPAY's account, sandbox behaviour or any contract.
 - No row is `TECHNICALLY_VERIFIED`, `SANDBOX_TESTED`, `CONTRACTUALLY_APPROVED` or `PRODUCTION_ENABLED`.
-- Sandbox evidence must come from real OnSwitch sandbox requests (IMP-P8-013). On 2026-12-03 the owner reported the account verified and an authenticated `GET /asset` successful; the acceptance workflow run that records evidence is still to be dispatched.
+- Sandbox evidence must come from real OnSwitch sandbox requests (IMP-P8-013). On 2026-12-03 the owner reported the account verified and an authenticated `GET /asset` successful outside CI; the manually dispatched acceptance workflow has no passing run, and no other capability is established.
 - No capability row is written to `integrations.provider_capabilities`; only the DBA writes those, under change control.
 
 | Capability | Stage | Evidence (docs.onswitch.xyz page) and open questions |
@@ -78,7 +78,7 @@ On 2026-11-29 every row was `PENDING_CONFIRMATION`. On 2026-12-01 Claude (engine
 | USDC and USDT | `DOCUMENTED` | `stablecoins.md` and the OpenAPI `AssetCode` enum: `solana:usdc` (`EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`), `solana:usdt` (`Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB`), `polygon:usdc` (`0x3c499c542cef5e3811e1192ce70d8cc03d5c3359`) and `polygon:usdt` (`0xc2132d05d31c914a87c6611c10748aeb04b58e8f`). Per-asset `wallet_supported`, `offramp_supported` and `onramp_supported` flags come from `GET /asset` at runtime (`api-reference/miscellaneous/get-assets.md`, implemented). |
 | Solana and Polygon | `DOCUMENTED` | `wallet.md`: Solana (chain id 10000) and Polygon (137) support USDC and USDT. Finality, confirmation counts and limits are not documented. |
 | Deposit addresses | `DOCUMENTED`, blocked | Wallet addresses come from wallet creation (custody-blocked). Off-ramp deposit addresses are "one-time use only" with a 30-minute expiry (`offramp/initiate.md`), so they are not customer deposit addresses. |
-| Deposits and webhooks | `DOCUMENTED` | `webhook.md`: `x-switch-signature` is the HMAC-SHA256 hex digest of the raw body, keyed with the service key. `x-switch-timestamp` is not signed and no replay window is documented. Any 2xx acknowledges, and delivery is retried up to 3 times. Wallet events carry `type` `receive`/`send`, hash, asset and a base-unit amount. Verification is implemented; real signed delivery is unverified, because it needs a wallet or a payment. Phase 9 (in review) turns a verified `receive` event into a deposit observation: the adapter normalizes the network label (from `asset`), token, receiver, hash, base-unit amount, decimals and wallet, and DEYPAY maps the label through `integrations.provider_networks` (none recorded). These events carry no log or instruction index and no finality evidence, so they never ground a credit. |
+| Deposits and webhooks | `DOCUMENTED` | `webhook.md`: `x-switch-signature` is the HMAC-SHA256 hex digest of the raw body, keyed with the service key. `x-switch-timestamp` is not signed and no replay window is documented. Any 2xx acknowledges, and delivery is retried up to 3 times. Wallet events carry `type` `receive`/`send`, hash, asset and a base-unit amount. Verification is implemented; real signed delivery is unverified, because it needs a wallet or a payment. Merged Phase 9 (P9-002 Completed) turns a verified `receive` event into a deposit observation: the adapter normalizes the network label (from `asset`), token, receiver, hash, base-unit amount, decimals and wallet, and DEYPAY maps the label through `integrations.provider_networks` (none recorded). These events carry no log or instruction index and no finality evidence, so they never ground a credit. |
 | External withdrawals | `DOCUMENTED`, not implemented | `api-reference/wallet/transfer-funds.md`: `POST /wallet/transfer` (`wallet_id`, `asset`, `recipient`, `amount`) accepts no caller reference. An uncertain outcome can therefore not be looked up by DEYPAY's reference. Phase 10 needs a provider idempotency or lookup guarantee before automating it. |
 | Provider operation lookup | `DOCUMENTED` | `api-reference/payment/get-status.md`: `GET /payment/status?reference=<uuid>`, where the reference "must be the UUID used to create the payment" (`guides/check-status.md`). `api-reference/wallet/lookup-transaction.md` covers `GET /wallet/{wallet_id}/transaction/{reference}`. The answer for an unknown reference is undocumented. The status enums conflict: `webhook.md` lists seven, the OpenAPI enum four. Payment lookup is implemented. |
 | Idempotency | `PENDING_CONFIRMATION` | Not documented. Payments accept a caller `reference` UUID, but replay and conflict behaviour is undocumented. Treated as unsupported: no state-changing OnSwitch request is automated. |
@@ -124,7 +124,7 @@ Before OnSwitch (the selected first provider), Nuvion or ImportaPay can provisio
 
 Each capability is then advanced through the stages above with recorded evidence.
 
-**Phase 8 delivery (2026-12-01, in review).** The shared framework is in place:
+**Phase 8 delivery (PR #27 merged).** IMP-P8-001–012 are Completed; P8-013/014 remain blocked pending actual sandbox evidence. The shared framework is in place:
 
 - canonical errors and capability ports;
 - the secure transport, with credentials isolated per environment;
@@ -143,7 +143,7 @@ Switching rules are unchanged. An OnSwitch operation is looked up only with OnSw
 
 ### Phase 9 handoff
 
-**Phase 9 delivery (2026-12-03, in review).** Deposits consume provider evidence without trusting it for money:
+**Phase 9 delivery (PR #30 merged; nothing activated).** P9-002/003/006/007/008/010 are Completed; P9-001/004/005/009 remain Blocked. Deposits consume provider evidence without trusting it for money:
 
 - a verified OnSwitch `receive` webhook becomes an append-only observation and, when attributable, a provisional deposit;
 - identity (log or instruction index) and finality come only from an approved chain source through `ChainTransferSource`, and none is selected;

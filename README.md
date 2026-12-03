@@ -3,10 +3,10 @@
 This checkout contains:
 
 - a Rust API, the isolated sign-in service (`deypay-auth`) and a worker;
-- PostgreSQL migrations from the Phase 2 foundations through customer accounts and authentication (Phase 3), the financial ledger (Phase 5), USDC/USDT wallets (Phase 6) and internal transfers (Phase 7);
-- the Next.js customer web app with its account, wallet and payment pages.
+- PostgreSQL migrations from the Phase 2 foundations through customer accounts and authentication (Phase 3), the financial ledger (Phase 5), USDC/USDT wallets (Phase 6), internal transfers (Phase 7), provider integration (Phase 8) and stablecoin deposits (Phase 9);
+- the Next.js customer web app with its account, wallet, payment and deposit pages.
 
-No provider is connected and no financial operation is enabled. Delivery follows [the implementation roadmap](docs/08-IMPLEMENTATION-PLAN.md). Current verification evidence and outstanding setup requirements are in [the engineering handoff](docs/engineering/HANDOFF.md).
+The OnSwitch integration framework and read-only adapter are implemented, but no provider capability or financial operation is enabled. Delivery follows [the implementation roadmap](docs/08-IMPLEMENTATION-PLAN.md). Current verification evidence and outstanding setup requirements are in [the engineering handoff](docs/engineering/HANDOFF.md).
 
 ## Local development
 
@@ -99,7 +99,7 @@ The worker reuses `EMAIL_PROVIDER`, `EMAIL_FROM`, `RESEND_API_KEY` and the email
 
 ## Customer web app
 
-`frontend/` serves the landing page, registration, email verification, sign-in, password recovery and the protected `/app` account area (overview, wallets, payments, profile and photo, preferences, sessions). It calls only the implemented APIs. The wallet pages show USDC and USDT balances exactly as the ledger reports them through `/api/v1/wallets`, with wallet status, restrictions, supported networks and deposit-address state; an unavailable API shows an error, never a substitute balance. The payments pages show internal transfers from `/api/v1/transactions` and offer sending only while a wallet reports the send capability, which stays false until transfers are approved and activated. Deposits and withdrawals are shown as unavailable.
+`frontend/` serves the landing page, registration, email verification, sign-in, password recovery and the protected `/app` account area (overview, wallets, payments, deposits, profile and photo, preferences, sessions). It calls only the implemented APIs. The wallet pages show USDC and USDT balances exactly as the ledger reports them through `/api/v1/wallets`, with wallet status, restrictions, supported networks and deposit-address state; an unavailable API shows an error, never a substitute balance. The payments pages show internal transfers from `/api/v1/transactions` and offer sending only while a wallet reports the send capability, which stays false until transfers are approved and activated. The deposit pages show implemented deposit status and history, but address provisioning and crediting remain disabled pending provider, chain, compliance, custody and activation gates. Withdrawals remain unavailable.
 
 - **One HTTPS origin.** Serve the web app and both APIs from the authentication release's browser origin (`DEYPAY_LOGIN_ORIGIN`). At the ingress, route `POST /api/v1/auth/{login,refresh,logout,forgot-password,reset-password}`, `GET /api/v1/auth/sessions` and `DELETE /api/v1/auth/sessions/{id}` to `deypay-auth`, other `/api/` paths to `deypay-api`, and everything else to the web app. The browser sends same-origin requests, so the session cookie stays host-only and the Origin check applies. Route `/verify-email` and `/reset-password` to the web app; its pages follow the same fragment-token handling as the API's fallback pages.
 - **Server-side guard.** Every `/app` request forwards only the `__Host-deypay_session` cookie to `GET /api/v1/me` at `API_BASE_URL` (a private address; use TLS between hosts). A 401 redirects to sign-in, and nothing private renders or is cached. The ingress must therefore pass that one cookie, and nothing else, to the web app on page requests. Strip `Authorization` and any other cookie, and never send it to `/_next/*`. Middleware builds sign-in redirects from the forwarded `Host` and scheme, so they stay on the browser origin.
