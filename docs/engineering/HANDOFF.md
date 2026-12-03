@@ -114,6 +114,7 @@
     - no wallet creation or deposit address until custody is approved;
     - no state-changing OnSwitch request until its idempotency and lookup contract is confirmed (see [BLOCKERS.md](BLOCKERS.md)).
 - **Phase 9 stablecoin deposits (Claude):** implemented end to end on `feat/phase9-stablecoin-deposits` and in review; see [TASKS.md](TASKS.md) for task statuses and [PROGRESS.md](PROGRESS.md) for the verification record. Engineering defaults pending owner confirmation are in [DECISIONS.md](DECISIONS.md) (Phase 9 stablecoin deposits). **Nothing is activated:** no deposit can be credited until every activation prerequisite in [BLOCKERS.md](BLOCKERS.md) exists.
+  - **Review finding P9-REV-001 (P1) is remediated:** a customer restriction or status change could commit between a credit's eligibility check and its commit. Credits now take a per-customer guard (`wallets.customer_eligibility_guard`) shared, and every change to `identity.users.status` or `compliance.account_restrictions` takes it exclusively through triggers, so a restriction either commits before the decision reads it or waits for the credit to commit. Lock order in a credit: customer guard, wallet row, deposit row, ledger rows. Decisions refuse isolation levels above READ COMMITTED. The same gap in Phase 7 transfers and Phase 5 reservations (both disabled) is recorded in [BLOCKERS.md](BLOCKERS.md) for before their activation. Details and evidence: [PROGRESS.md](PROGRESS.md).
   - **What it does:**
     - A verified OnSwitch `WALLET_RECEIVE` webhook becomes an append-only deposit observation, attributed from DEYPAY's address records of every status. It never credits.
     - Chain evidence from a future approved source (`ChainTransferSource`, recorded by `deypay_deposit_observer`) identifies each transfer by network, transaction and log or instruction index, and tracks the network's configured finality. None is selected.
@@ -186,8 +187,7 @@ Next planned work is Claude's production account frontend and Codex's authentica
    - Phase 8 delivered the shared provider framework, webhook verification and the OnSwitch read adapter; see the delivery note in [PROVIDER-CAPABILITIES.md](PROVIDER-CAPABILITIES.md#phase-8-handoff). The address-provisioning adapter and worker remain custody-blocked.
    - Owner actions for Phase 8:
      - review and merge the Phase 8 PR, and confirm or amend the Phase 8 engineering defaults in [DECISIONS.md](DECISIONS.md);
-     - rotate the previously shared OnSwitch sandbox key;
-     - create the protected GitHub environment `onswitch-sandbox` (required reviewers, no production secrets), store the key as `ONSWITCH_SANDBOX_SERVICE_KEY`, and dispatch "OnSwitch sandbox acceptance";
+     - the OnSwitch account is verified (owner-reported 2026-12-03: an authenticated asset-catalog request succeeded); dispatch "OnSwitch sandbox acceptance" with the verified sandbox key in the protected `onswitch-sandbox` environment so the run and its evidence are recorded;
      - obtain OnSwitch's written answers on custody and key access, idempotency, unknown-reference behaviour and status finality ([BLOCKERS.md](BLOCKERS.md)).
    - Before customer transfers can be enabled, Phase 7 needs owner input on:
      - the regulatory treatment of internal transfers (FRS §16.6);

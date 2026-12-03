@@ -196,7 +196,7 @@ What a signature is and is not:
 ## 6. OnSwitch boundaries
 
 - `/wallet/create` returns a private key, `/wallet/export` exists, and `/wallet/transfer` moves funds with the service key alone. OnSwitch therefore holds signing authority that no local control removes (SEC-CUS-007 needs contractual and technical evidence).
-- **OnSwitch key import is disabled.** The key format is unverified and the sandbox account is unverified (HTTP 401, IMP-P8-013). The intended route, still to be designed, is for the custody signer itself to receive the key so it never crosses another process.
+- **OnSwitch key import is disabled.** The key format is unverified. (The owner verified the sandbox account on 2026-12-03 with an authenticated asset-catalog request; that does not establish the key format or custody facts.) The intended route, still to be designed, is for the custody signer itself to receive the key so it never crosses another process.
 - **Route A** (local signing) needs verified transaction builders, a chain-state source, broadcast and reconciliation.
 - **Route B** (OnSwitch-executed transfers through the provider worker) must consume the same customer authorization and check freezes under the same lock before submission. Its uncertain outcomes follow the Phase 8 rule: reconcile, never retry elsewhere.
 - **Neither route is implemented or activated.**
