@@ -1,17 +1,11 @@
 //! HTTP entry point for the DEYPAY API.
 
-use axum::{
-    Router,
-    extract::State,
-    http::{StatusCode, header},
-    response::IntoResponse,
-    routing::get,
-};
+use axum::Router;
 use deypay_common::{
-    config::{Settings, api_bind},
+    config::{Environment, Settings, api_bind},
     runtime::{init_logging, shutdown_signal},
 };
-use deypay_infrastructure::database::{self, DatabasePool};
+use deypay_infrastructure::database;
 use std::error::Error;
 use tokio::net::TcpListener;
 
@@ -21,6 +15,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     init_logging(&settings.log_level)?;
     let address = api_bind(std::env::var("API_BIND_ADDR").ok().as_deref())?;
     let pool = database::pool(&settings)?;
+    let hosted = matches!(
+        settings.environment,
+        Environment::Staging | Environment::Production
+    );
+    if hosted && !database::customer_login_ready(&pool).await {
+        return Err("Restricted application database login unavailable".into());
+    }
     let auth = deypay_api::login::CustomerAuth::from_env(settings.environment, pool.clone())?;
     if let Some(auth) = &auth
         && !auth.ready().await
@@ -28,6 +29,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         return Err("Authentication database is unready".into());
     }
     let readiness_auth = auth.clone();
+    let readiness_pool = pool.clone();
     // Customer profile, wallet, transfer and deposit routes exist only behind the customer session guard.
     let profiles = deypay_api::profile::routes(deypay_api::profile::ProfileApi::new(pool.clone()));
     let wallets = deypay_api::wallets::routes(deypay_api::wallets::WalletApi::new(pool.clone()));
@@ -43,14 +45,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .merge(deypay_api::deposits::unavailable()),
     };
     let app = Router::new()
-        .route(
-            "/health/live",
-            get(|| async { health(StatusCode::OK, r#"{"status":"live"}"#) }),
-        )
-        .route(
-            "/health/ready",
-            get(move |State(pool)| readiness(pool, readiness_auth)),
-        )
         .merge(deypay_api::email_verification::routes(
             deypay_api::email_verification::Policy::from_env(settings.environment)?,
         ))
@@ -62,44 +56,26 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .with_state(pool.clone())
         .merge(deypay_api::login::routes(auth.as_ref()))
         .merge(deypay_api::password_recovery::page_routes())
-        .merge(customer_routes);
+        .merge(customer_routes)
+        .merge(deypay_common::http::probes(move || {
+            let auth = readiness_auth.clone();
+            let pool = readiness_pool.clone();
+            async move {
+                match auth {
+                    Some(auth) if hosted => {
+                        database::customer_login_ready(&pool).await && auth.ready().await
+                    }
+                    Some(auth) => auth.ready().await,
+                    None if hosted => database::customer_login_ready(&pool).await,
+                    None => database::ready(&pool).await,
+                }
+            }
+        }));
     let listener = TcpListener::bind(address).await?;
     let shutdown = shutdown_signal()?;
     tracing::info!(address = %listener.local_addr()?, "API listening");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await?;
+    deypay_common::http::serve(listener, app, shutdown, settings.shutdown_grace).await?;
     pool.close().await;
     tracing::info!("API stopped");
     Ok(())
-}
-
-fn health(status: StatusCode, body: &'static str) -> impl IntoResponse {
-    (
-        status,
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        body,
-    )
-}
-
-async fn readiness(
-    pool: DatabasePool,
-    auth: Option<std::sync::Arc<deypay_api::login::CustomerAuth>>,
-) -> impl IntoResponse {
-    let ready = match auth {
-        Some(auth) => auth.ready().await,
-        None => database::ready(&pool).await,
-    };
-    if ready {
-        health(StatusCode::OK, r#"{"status":"ready"}"#)
-    } else {
-        tracing::warn!("Database readiness probe failed");
-        health(
-            StatusCode::SERVICE_UNAVAILABLE,
-            r#"{"status":"unavailable"}"#,
-        )
-    }
 }

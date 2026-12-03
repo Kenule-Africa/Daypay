@@ -1,5 +1,9 @@
 # Engineering handoff
 
+## Runtime consolidation branch
+
+The owner-synchronized baseline `3cccf7a` includes the Phase 9 merge. The implementation on `refactor/deypay-runtime-consolidation` covers the HTTP listeners, worker scheduling, role probes and release packaging. Use the [runtime inventory and rollout procedure](RUNTIME.md) for its deployment contract. Verify all three jobs on the branch head before acceptance. The owner retains PR merge and release decisions.
+
 ## Current state
 
 - **Latest merged `main` baseline:** `3cccf7af79af06421c5663e1ec9be38903d6c85f`, the PR #30 merge. PR #30 head `cc89ec9c5e92bc5f0ad3c62d957da8c3253b4bb4` passed backend and frontend checks in Actions run [47042309427](https://github.com/Kenule-Africa/Daypay/actions/runs/47042309427); only failure-only annotation steps did not run. The verified worktree and `origin/main` matched this SHA before the documentation reconciliation branch was created. Historical references:
@@ -15,7 +19,7 @@
   - PR #18 (Phase 5 ledger) merged at `5ddb1c1`; push run [45905299130](https://github.com/Kenule-Africa/Daypay/actions/runs/45905299130) passed.
   - PR #14 contains the Cycle 2 authentication completion.
   - PR #10 remains open, draft, unmerged and on hold.
-- **Unaccepted parallel work:** the remote branch `refactor/deypay-runtime-consolidation` exists at the PR #29 baseline; no matching PR or accepted review was found. The owner describes the work as active. Do not treat it as accepted or modify that branch.
+- **Runtime consolidation ([PR #32](https://github.com/Kenule-Africa/Daypay/pull/32)):** active on `refactor/deypay-runtime-consolidation`, synchronized with `main` (`a05a48a`, PR #31). Pending final GitHub Actions verification, independent review and owner merge acceptance; nothing is merged to `main` or production-activated.
 - **Phase 1 and Phase 2:** accepted on the recorded evidence; the corrected Cargo.lock and hosted backend/frontend verification are recorded in [PROGRESS.md](PROGRESS.md#2026-11-18--verified-github-actions-run).
 - **IMP-P3-001–004:** registration and password hashing retain their existing accepted/testing/deferred statuses. PR [#8](https://github.com/Kenule-Africa/Daypay/pull/8) remains the merged acceptance for P3-004.
 - **Cycle 1 Phase 3 acceptance:** IMP-P3-007/011 are Completed — Engineering Accepted from merged PR [#11](https://github.com/Kenule-Africa/Daypay/pull/11); final head `04ef4e62386de8747a1bb792723e4c04ebc515c5` passed backend/frontend Actions run [45598725222](https://github.com/Kenule-Africa/Daypay/actions/runs/45598725222). IMP-P3-010, including the approved profile-image extension, is Completed — Engineering Accepted from merged PR [#12](https://github.com/Kenule-Africa/Daypay/pull/12); final head `0a61dcb48f3161cceb6b1560f0b7700116a5be2c` passed backend/frontend Actions runs [45629571933](https://github.com/Kenule-Africa/Daypay/actions/runs/45629571933) and [45630944319](https://github.com/Kenule-Africa/Daypay/actions/runs/45630944319). At Cycle 1, P3-009's core uniqueness controls were accepted but the availability endpoint remained outstanding; PR #14 completed that endpoint in Cycle 2, as recorded below.

@@ -3,7 +3,6 @@
 //! webhook verification key, and its database login holds only
 //! deypay_provider_webhooks. Route POST /api/v1/webhooks/{provider} here at the
 //! trusted HTTPS ingress, never to the customer API.
-use axum::{Router, http::StatusCode, routing::get};
 use deypay_api::provider_webhooks;
 use deypay_application::providers::{WebhookAuthenticator, WebhookIntake};
 use deypay_common::{
@@ -24,35 +23,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = OnSwitchConfig::from_env(settings.environment)?
         .ok_or("ONSWITCH_ENABLED must be true for the provider webhook listener")?;
     let pool = database::pool(&settings)?;
+    let access = database::WorkloadAccess::Webhooks;
+    if !access.ready(&pool).await {
+        return Err("Webhook database permissions or connectivity unavailable".into());
+    }
     let inbox = PgWebhookInbox::new(pool.clone(), config.environment());
     let authenticators: Vec<Arc<dyn WebhookAuthenticator>> =
         vec![Arc::new(OnSwitchWebhooks::new(config))];
     let intake = Arc::new(WebhookIntake::new(authenticators, inbox));
     let ready = pool.clone();
-    let app = provider_webhooks::routes(intake).merge(
-        Router::new()
-            .route("/health/live", get(|| async { StatusCode::OK }))
-            .route(
-                "/health/ready",
-                get(move || {
-                    let pool = ready.clone();
-                    async move {
-                        if database::ready(&pool).await {
-                            StatusCode::OK
-                        } else {
-                            StatusCode::SERVICE_UNAVAILABLE
-                        }
-                    }
-                }),
-            ),
-    );
+    let app = provider_webhooks::routes(intake).merge(deypay_common::http::probes(move || {
+        let pool = ready.clone();
+        async move { access.ready(&pool).await }
+    }));
     let address = api_bind(std::env::var("API_BIND_ADDR").ok().as_deref())?;
     let listener = tokio::net::TcpListener::bind(address).await?;
     let shutdown = shutdown_signal()?;
     tracing::info!(address = %listener.local_addr()?, "Provider webhook listener ready");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await?;
+    deypay_common::http::serve(listener, app, shutdown, settings.shutdown_grace).await?;
     pool.close().await;
     tracing::info!("Provider webhook listener stopped");
     Ok(())

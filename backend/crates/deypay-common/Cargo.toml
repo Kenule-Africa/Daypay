@@ -9,6 +9,7 @@ description = "Primitives shared across DEYPAY crates."
 workspace = true
 
 [dependencies]
-tokio.workspace = true
+axum = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true

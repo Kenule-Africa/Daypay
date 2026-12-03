@@ -16,7 +16,7 @@ serde.workspace = true
 serde_json.workspace = true
 deypay-application = { path = "../deypay-application" }
 axum.workspace = true
-deypay-common = { path = "../deypay-common" }
+deypay-common = { path = "../deypay-common", features = ["axum"] }
 deypay-infrastructure = { path = "../deypay-infrastructure" }
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true

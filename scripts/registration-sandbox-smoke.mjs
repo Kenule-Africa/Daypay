@@ -50,69 +50,85 @@ async function check(environment, verifier=false) {
   proc.stderr.on("data", data => output.push(data.toString()));
   let timer;
   try {
-    const address = await new Promise((resolve,reject) => {
-      timer = setTimeout(() => reject(Error("API startup timed out")), 60000);
-      closed.then(() => reject(Error("API exited during startup")), reject);
+    if (environment === "production") {
       lines.on("line", line => {
         output.push(line);
-        try { const {fields}=JSON.parse(line); if(fields?.message===(verifier?"Verifier listening":"API listening"))resolve(fields.address); }
-        catch { reject(Error("Invalid API log")); }
+        JSON.parse(line);
       });
-    });
-    const origin = "http://" + address;
-    const post = data => fetch(origin+"/api/v1/auth/register",{method:"POST",headers:{"content-type":"application/json"},
-      body:JSON.stringify(data),signal:AbortSignal.timeout(30000)});
-    if (verifier) {
-      const logout = await fetch(origin+"/api/v1/auth/logout",{method:"POST",headers:{origin:browserOrigin}});
-      assert.equal(logout.status,200);
-      assert.deepEqual(await logout.json(),{data:{}});
-      assert.equal(logout.headers.get("set-cookie"),"__Host-deypay_session=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0");
-      assert.equal((await fetch(origin+"/api/v1/auth/sessions")).status,401);
-      assert.equal((await fetch(origin+"/api/v1/auth/sessions/00000000-0000-0000-0000-000000000001",
-        {method:"DELETE",headers:{origin:browserOrigin}})).status,401);
-      assert.equal((await fetch(origin+"/health/ready")).status,200);
-      assert.equal((await post(body)).status,404);
-    } else if (environment === "production") {
-      assert.equal((await post(body)).status,503);
+      const [code, signal] = await Promise.race([
+        closed,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error("Production startup check timed out")), 60000);
+        }),
+      ]);
+      assert.notEqual(code, 0);
+      assert.equal(signal, null);
+      const text = output.join("\n");
+      assert.ok(!text.includes("API listening"));
+      assert.ok(text.includes("Restricted application database login unavailable"));
     } else {
-      const index = await fetch(origin+"/api/v1/legal/documents",{signal:AbortSignal.timeout(30000)});
-      assert.equal(index.status,200);
-      const {data: {scope,documents}} = await index.json();
-      assert.equal(scope,"sandbox");
-      assert.equal(documents.length,3);
-      for(const doc of documents) {
-        const page = await fetch(origin+doc.url,{signal:AbortSignal.timeout(30000)});
-        assert.equal(page.status,200);
-        assert.equal(page.headers.get("x-deypay-legal-status"),"sandbox_draft");
-        assert.equal(sha(Buffer.from(await page.arrayBuffer())),doc.sha256);
+      const address = await new Promise((resolve,reject) => {
+        timer = setTimeout(() => reject(Error("API startup timed out")), 60000);
+        closed.then(() => reject(Error("API exited during startup")), reject);
+        lines.on("line", line => {
+          output.push(line);
+          try { const {fields}=JSON.parse(line); if(fields?.message===(verifier?"Verifier listening":"API listening"))resolve(fields.address); }
+          catch { reject(Error("Invalid API log")); }
+        });
+      });
+      const origin = "http://" + address;
+      const post = data => fetch(origin+"/api/v1/auth/register",{method:"POST",headers:{"content-type":"application/json"},
+        body:JSON.stringify(data),signal:AbortSignal.timeout(30000)});
+      if (verifier) {
+        const logout = await fetch(origin+"/api/v1/auth/logout",{method:"POST",headers:{origin:browserOrigin}});
+        assert.equal(logout.status,200);
+        assert.deepEqual(await logout.json(),{data:{}});
+        assert.equal(logout.headers.get("set-cookie"),"__Host-deypay_session=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0");
+        assert.equal((await fetch(origin+"/api/v1/auth/sessions")).status,401);
+        assert.equal((await fetch(origin+"/api/v1/auth/sessions/00000000-0000-0000-0000-000000000001",
+          {method:"DELETE",headers:{origin:browserOrigin}})).status,401);
+        assert.equal((await fetch(origin+"/health/ready")).status,200);
+        assert.equal((await post(body)).status,404);
+      } else {
+        const index = await fetch(origin+"/api/v1/legal/documents",{signal:AbortSignal.timeout(30000)});
+        assert.equal(index.status,200);
+        const {data: {scope,documents}} = await index.json();
+        assert.equal(scope,"sandbox");
+        assert.equal(documents.length,3);
+        for(const doc of documents) {
+          const page = await fetch(origin+doc.url,{signal:AbortSignal.timeout(30000)});
+          assert.equal(page.status,200);
+          assert.equal(page.headers.get("x-deypay-legal-status"),"sandbox_draft");
+          assert.equal(sha(Buffer.from(await page.arrayBuffer())),doc.sha256);
+        }
+        assert.equal((await post({...body,password:blocked})).status,422);
+        assert.equal((await post({...body,accept_terms:false})).status,422);
+        for(let i=0;i<2;i++){
+          const res=await post(body);
+          assert.equal(res.status,202);
+          assert.equal(res.headers.get("set-cookie"),null);
+          assert.deepEqual(await res.json(),{data:{}});
+        }
+        for (const [path, payload, status] of [
+          ["resend-verification", {email:body.email}, 202],
+          ["verify-email", {token:invalidVerificationToken}, 422],
+        ]) {
+          const result = await fetch(origin+"/api/v1/auth/"+path,{method:"POST",headers:{"content-type":"application/json"},
+            body:JSON.stringify(payload),signal:AbortSignal.timeout(30000)});
+          assert.equal(result.status,status);
+          const response = await result.text();
+          assert.ok(!response.includes(invalidVerificationToken) && !response.includes(body.email));
+        }
       }
-      assert.equal((await post({...body,password:blocked})).status,422);
-      assert.equal((await post({...body,accept_terms:false})).status,422);
-      for(let i=0;i<2;i++){
-        const res=await post(body);
-        assert.equal(res.status,202);
-        assert.equal(res.headers.get("set-cookie"),null);
-        assert.deepEqual(await res.json(),{data:{}});
-      }
-      for (const [path, payload, status] of [
-        ["resend-verification", {email:body.email}, 202],
-        ["verify-email", {token:invalidVerificationToken}, 422],
-      ]) {
-        const result = await fetch(origin+"/api/v1/auth/"+path,{method:"POST",headers:{"content-type":"application/json"},
+      for (const [path, payload] of [["login", {identifier:body.email,password:body.password}], ["refresh", {}]]) {
+        const result = await fetch(origin + "/api/v1/auth/" + path, {method:"POST",
+          headers:{"content-type":"application/json",origin:browserOrigin,cookie:sessionCookie},
           body:JSON.stringify(payload),signal:AbortSignal.timeout(30000)});
-        assert.equal(result.status,status);
+        assert.equal(result.status,verifier ? 401 : 503);
+        assert.equal(result.headers.get("set-cookie"),null);
         const response = await result.text();
-        assert.ok(!response.includes(invalidVerificationToken) && !response.includes(body.email));
+        for (const value of [body.password,body.email,sessionCookie.split("=")[1]]) assert.ok(!response.includes(value));
       }
-    }
-    for (const [path, payload] of [["login", {identifier:body.email,password:body.password}], ["refresh", {}]]) {
-      const result = await fetch(origin + "/api/v1/auth/" + path, {method:"POST",
-        headers:{"content-type":"application/json",origin:browserOrigin,cookie:sessionCookie},
-        body:JSON.stringify(payload),signal:AbortSignal.timeout(30000)});
-      assert.equal(result.status,verifier ? 401 : 503);
-      assert.equal(result.headers.get("set-cookie"),null);
-      const response = await result.text();
-      for (const value of [body.password,body.email,sessionCookie.split("=")[1]]) assert.ok(!response.includes(value));
     }
   } finally {
     clearTimeout(timer);

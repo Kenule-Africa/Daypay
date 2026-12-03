@@ -40,6 +40,7 @@ function developmentRewrites() {
 
 export default function config(phase) {
   return {
+    ...(process.env.DEYPAY_STANDALONE === "1" ? { output: "standalone" } : {}),
     poweredByHeader: false,
     reactStrictMode: true,
     async headers() {

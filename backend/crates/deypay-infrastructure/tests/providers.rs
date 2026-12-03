@@ -37,6 +37,53 @@ fn acting_as(pool: &PgPool, role: &'static str) -> PgPool {
         .connect_lazy_with((*pool.connect_options()).clone())
 }
 
+/// Exercise probes with an actual inherited login. SET ROLE alone must fail.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn probes_require_the_dedicated_login_and_effective_grants(pool: PgPool) {
+    use deypay_infrastructure::database::WorkloadAccess;
+    let world = setup(pool, None).await;
+    let nonce: Uuid = sqlx::query_scalar("SELECT gen_random_uuid()")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    let login = format!("probe_{}", nonce.simple());
+    sqlx::raw_sql(&format!(
+        "CREATE ROLE {login} LOGIN PASSWORD '{nonce}'; GRANT deypay_provider_worker TO {login}"
+    ))
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let worker = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            (*world.pool.connect_options())
+                .clone()
+                .username(&login)
+                .password(&nonce.to_string()),
+        )
+        .await
+        .unwrap();
+    assert!(WorkloadAccess::Provider.ready(&worker).await);
+    assert!(!WorkloadAccess::Webhooks.ready(&worker).await);
+    assert!(!WorkloadAccess::Provider.ready(&world.pool).await);
+    assert!(
+        !WorkloadAccess::Provider
+            .ready(&acting_as(&world.pool, "deypay_provider_worker"))
+            .await
+    );
+    // Change only this disposable database while other suites verify cluster roles.
+    sqlx::query("REVOKE EXECUTE ON FUNCTION integrations.process_provider_webhook(uuid,uuid) FROM deypay_provider_worker")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    assert!(!WorkloadAccess::Provider.ready(&worker).await);
+    worker.close().await;
+    sqlx::query(&format!("DROP ROLE {login}"))
+        .execute(&world.pool)
+        .await
+        .unwrap();
+}
+
 struct World {
     pool: PgPool,
     inbox: PgWebhookInbox,
