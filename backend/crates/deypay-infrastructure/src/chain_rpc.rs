@@ -227,7 +227,7 @@ impl ChainRpc {
             return Ok(Self::evidence(
                 ChainReport::NotFound,
                 reference(None),
-                &[&raw_receipt],
+                &[raw_receipt.as_slice()],
             ));
         }
         if receipt
@@ -350,7 +350,11 @@ impl ChainRpc {
             if finalized { "finalized" } else { "confirmed" }
         );
         if transaction.is_null() {
-            return Ok(Self::evidence(ChainReport::NotFound, reference, &[&raw]));
+            return Ok(Self::evidence(
+                ChainReport::NotFound,
+                reference,
+                &[raw.as_slice()],
+            ));
         }
         let slot = transaction
             .get("slot")
@@ -366,14 +370,14 @@ impl ChainRpc {
                     transaction_final: false,
                 }
             };
-            return Ok(Self::evidence(report, reference, &[&raw]));
+            return Ok(Self::evidence(report, reference, &[raw.as_slice()]));
         }
         let transfers = solana_transfers(&transaction, &target.recipient, slot, finalized)?;
         let report = ChainReport::Included {
             transfers,
             transaction_final: finalized,
         };
-        Ok(Self::evidence(report, reference, &[&raw]))
+        Ok(Self::evidence(report, reference, &[raw.as_slice()]))
     }
 }
 

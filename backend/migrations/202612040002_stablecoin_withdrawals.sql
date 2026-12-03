@@ -624,7 +624,7 @@ $$;
 -- Token base units of an accounting amount (the token may carry more decimals).
 CREATE FUNCTION withdrawals.base_units(p_minor numeric, p_precision integer, p_decimals integer) RETURNS numeric
 LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT p_minor * (10::numeric ^ (p_decimals - p_precision));
+    SELECT trunc(p_minor * (10::numeric ^ (p_decimals - p_precision)));
 $$;
 
 -- The one current fee schedule for an asset and network: a network-specific
@@ -1320,7 +1320,7 @@ DECLARE
     v_hold boolean := false;
     v_freeze uuid;
     v_ceiling numeric;
-    v_wallet custody.provider_wallets%ROWTYPE;
+    v_wallet record;
     v_precision smallint;
     v_operation record;
     v_claim record;
@@ -1382,7 +1382,8 @@ BEGIN
         END IF;
     END IF;
     IF v_reason IS NULL THEN
-        SELECT * INTO v_wallet FROM custody.provider_wallets pw WHERE pw.id = v_withdrawal.provider_wallet_id;
+        SELECT pw.status, pw.external_wallet_id INTO v_wallet FROM custody.provider_wallets pw
+        WHERE pw.id = v_withdrawal.provider_wallet_id;
         IF v_wallet.status <> 'CREATED' THEN
             v_reason := 'PROVIDER_WALLET_UNAVAILABLE';
             v_hold := true;

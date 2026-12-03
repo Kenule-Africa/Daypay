@@ -398,7 +398,7 @@ pub fn provider_amount(text: &str, precision: Precision) -> Option<MinorUnits> {
         None => (text, 0),
     };
     let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    if whole.is_empty() && fraction.is_empty()
+    if (whole.is_empty() && fraction.is_empty())
         || !whole.bytes().all(|b| b.is_ascii_digit())
         || !fraction.bytes().all(|b| b.is_ascii_digit())
         || whole.len() + fraction.len() > 40
@@ -417,9 +417,11 @@ pub fn provider_amount(text: &str, precision: Precision) -> Option<MinorUnits> {
         MinorUnits::new(value)?.checked_scale_up(u32::try_from(shift).ok()?)
     } else {
         let divisor = 10_u128.checked_pow(u32::try_from(-shift).ok()?)?;
-        (value % divisor == 0)
-            .then(|| MinorUnits::new(value / divisor))
-            .flatten()
+        if value.is_multiple_of(divisor) {
+            MinorUnits::new(value / divisor)
+        } else {
+            None
+        }
     }
 }
 
