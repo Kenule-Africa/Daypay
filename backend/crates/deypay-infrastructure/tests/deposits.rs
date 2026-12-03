@@ -2021,3 +2021,339 @@ async fn deposit_transitions_match_the_domain_lifecycle(pool: PgPool) {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// P9-REV-001: customer restrictions and deposit credits are serialized
+// ---------------------------------------------------------------------------
+
+/// A change to the customer-level state the receiving rule reads.
+#[derive(Clone, Copy, Debug)]
+enum Restriction {
+    /// A new `compliance.account_restrictions` row: nothing existed to lock.
+    NewRestrictionRow,
+    /// A status change on `identity.users`.
+    AccountSuspended,
+}
+
+impl Restriction {
+    const ALL: [Self; 2] = [Self::NewRestrictionRow, Self::AccountSuspended];
+
+    async fn apply(self, conn: &mut sqlx::PgConnection, customer: Uuid) {
+        let sql = match self {
+            Self::NewRestrictionRow => {
+                "INSERT INTO compliance.account_restrictions(user_id, restriction_type, reason_code, active)
+                 VALUES ($1, 'COMPLIANCE', 'P9_REV_001', true)"
+            }
+            Self::AccountSuspended => "UPDATE identity.users SET status = 'SUSPENDED' WHERE id = $1",
+        };
+        sqlx::query(sql).bind(customer).execute(conn).await.unwrap();
+    }
+}
+
+async fn lift_restrictions(pool: &PgPool, customer: Uuid) {
+    sqlx::raw_sql(&format!(
+        "UPDATE compliance.account_restrictions SET active = false, lifted_at = now()
+             WHERE user_id = '{customer}' AND active;
+         UPDATE identity.users SET status = 'KYC_APPROVED' WHERE id = '{customer}';"
+    ))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// An explicit transaction on a connection of its own, with its backend id.
+async fn own_transaction(
+    pool: &PgPool,
+    role: Option<&str>,
+) -> (sqlx::Transaction<'static, sqlx::Postgres>, i32) {
+    let mut tx = pool.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    if let Some(role) = role {
+        sqlx::query(&format!("SET LOCAL ROLE {role}"))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    (tx, pid)
+}
+
+/// PostgreSQL's lock graph: coordination by lock state, not by timing.
+async fn wait_until_blocked(pool: &PgPool, waiting: i32, holder: i32) {
+    for _ in 0..400 {
+        let blocked: bool = sqlx::query_scalar("SELECT $2 = ANY (pg_blocking_pids($1))")
+            .bind(waiting)
+            .bind(holder)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        if blocked {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("backend {waiting} never waited for backend {holder}");
+}
+
+async fn credit_in(tx: &mut sqlx::Transaction<'static, sqlx::Postgres>, deposit: Uuid) -> String {
+    sqlx::query_scalar("SELECT deposits.credit_deposit($1)")
+        .bind(deposit)
+        .fetch_one(&mut **tx)
+        .await
+        .unwrap()
+}
+
+impl World {
+    /// A customer ready to be credited: verified address, activation and custody account.
+    async fn creditable_customer(&self, email: &str, address: &str) -> Uuid {
+        let customer = self.customer(email).await;
+        self.address(customer, "USDC", "polygon", address, "ACTIVE")
+            .await;
+        customer
+    }
+
+    /// A final, cleared deposit to `address`, ready to credit.
+    async fn ready_deposit(&self, tx: u64, address: &str, amount: &str) -> Uuid {
+        let recorded = self
+            .chain(
+                "polygon",
+                &evm_tx(tx),
+                chain_transfer("log:4", POLYGON_USDC, address, amount, "900", 5, true),
+                1,
+            )
+            .await;
+        let deposit = recorded.deposit.unwrap();
+        assert_eq!(self.row(deposit).await.status, "SCREENING");
+        self.decide(COMPLIANCE_LOGIN, self.compliance, deposit, "CLEARED")
+            .await
+            .unwrap();
+        deposit
+    }
+
+    async fn credit_journals(&self) -> i64 {
+        scalar(
+            &self.pool,
+            "SELECT count(*) FROM ledger.journals WHERE event_type = 'DEPOSIT_CREDITED'",
+        )
+        .await
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_restriction_that_commits_first_always_stops_a_pending_credit(pool: PgPool) {
+    let world = setup(pool).await;
+    world.activate_credit(world.usdc, 1_000 * UNIT).await;
+    world
+        .open_custody("1100", world.usdc, "onswitch.polygon")
+        .await;
+    let alice = world
+        .creditable_customer("alice@customer.test", ALICE_EVM)
+        .await;
+    let mut next_tx = 100;
+
+    for restriction in Restriction::ALL {
+        // A. The restriction holds the guard first; the credit waits for it,
+        //    then sees it and posts nothing.
+        next_tx += 1;
+        let deposit = world.ready_deposit(next_tx, ALICE_EVM, "1000000").await;
+        let (mut writer, writer_pid) = own_transaction(&world.pool, None).await;
+        restriction.apply(&mut writer, alice).await;
+        let (mut credit, credit_pid) =
+            own_transaction(&world.pool, Some("deypay_deposit_processor")).await;
+        let attempt = tokio::spawn(async move {
+            let outcome = credit_in(&mut credit, deposit).await;
+            credit.commit().await.unwrap();
+            outcome
+        });
+        wait_until_blocked(&world.pool, credit_pid, writer_pid).await;
+        writer.commit().await.unwrap();
+        assert_eq!(
+            attempt.await.unwrap(),
+            "REVIEW:ACCOUNT_RESTRICTED",
+            "{restriction:?}"
+        );
+        assert_eq!(world.credit_journals().await, 0, "{restriction:?}");
+        assert_eq!(world.available(alice, world.usdc).await, 0);
+        let held = world.row(deposit).await;
+        assert_eq!(
+            (held.status.as_str(), held.credit_journal_id),
+            ("UNDER_REVIEW", None)
+        );
+        lift_restrictions(&world.pool, alice).await;
+
+        // C. A restriction committed after the credit's transaction began, even
+        //    after it read the work queue, is still seen by the decision.
+        next_tx += 1;
+        let deposit = world.ready_deposit(next_tx, ALICE_EVM, "1000000").await;
+        let (mut credit, _) = own_transaction(&world.pool, Some("deypay_deposit_processor")).await;
+        let queued: Vec<Uuid> =
+            sqlx::query_scalar("SELECT deposit_id FROM deposits.credit_work(10)")
+                .fetch_all(&mut *credit)
+                .await
+                .unwrap();
+        assert!(queued.contains(&deposit));
+        let (mut writer, _) = own_transaction(&world.pool, None).await;
+        restriction.apply(&mut writer, alice).await;
+        writer.commit().await.unwrap();
+        assert_eq!(
+            credit_in(&mut credit, deposit).await,
+            "REVIEW:ACCOUNT_RESTRICTED",
+            "{restriction:?}"
+        );
+        credit.commit().await.unwrap();
+        assert_eq!(world.credit_journals().await, 0, "{restriction:?}");
+
+        // D. An existing restriction refuses outright.
+        next_tx += 1;
+        let deposit = world.ready_deposit(next_tx, ALICE_EVM, "1000000").await;
+        assert_eq!(
+            world.credits.credit(deposit).await.unwrap(),
+            CreditOutcome::Review(String::from("ACCOUNT_RESTRICTED")),
+            "{restriction:?}"
+        );
+        assert_eq!(world.credit_journals().await, 0);
+        lift_restrictions(&world.pool, alice).await;
+    }
+
+    // A decision in a stronger isolation level could read a snapshot older
+    // than its locks, so it is refused before anything is read.
+    next_tx += 1;
+    let deposit = world.ready_deposit(next_tx, ALICE_EVM, "1000000").await;
+    let mut repeatable = world.pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; SET LOCAL ROLE deypay_deposit_processor",
+    )
+    .execute(&mut *repeatable)
+    .await
+    .unwrap();
+    let refused = sqlx::query_scalar::<_, String>("SELECT deposits.credit_deposit($1)")
+        .bind(deposit)
+        .fetch_one(&mut *repeatable)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused
+            .as_database_error()
+            .and_then(|db| db.code())
+            .as_deref(),
+        Some("WA002")
+    );
+    repeatable.rollback().await.unwrap();
+    assert!(world.violations().await.is_empty());
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_credit_holding_the_guard_commits_before_a_restriction(pool: PgPool) {
+    let world = setup(pool).await;
+    world.activate_credit(world.usdc, 1_000 * UNIT).await;
+    world
+        .open_custody("1100", world.usdc, "onswitch.polygon")
+        .await;
+    let alice = world
+        .creditable_customer("alice@customer.test", ALICE_EVM)
+        .await;
+    let bob = world
+        .creditable_customer("bob@customer.test", BOB_EVM)
+        .await;
+    let mut credited = 0;
+
+    for (n, restriction) in Restriction::ALL.into_iter().enumerate() {
+        // B. The credit holds the guard (uncommitted); the restriction waits
+        //    until the credit has committed, so it never precedes it.
+        let deposit = world
+            .ready_deposit(200 + n as u64, ALICE_EVM, "1000000")
+            .await;
+        let (mut credit, credit_pid) =
+            own_transaction(&world.pool, Some("deypay_deposit_processor")).await;
+        assert_eq!(credit_in(&mut credit, deposit).await, "CREDITED");
+        let (mut writer, writer_pid) = own_transaction(&world.pool, None).await;
+        let restricting = tokio::spawn(async move {
+            restriction.apply(&mut writer, alice).await;
+            writer.commit().await.unwrap();
+        });
+        wait_until_blocked(&world.pool, writer_pid, credit_pid).await;
+        // The guard is per customer: restricting someone else does not wait.
+        let (mut other, _) = own_transaction(&world.pool, None).await;
+        restriction.apply(&mut other, bob).await;
+        other.commit().await.unwrap();
+        assert!(!restricting.is_finished(), "{restriction:?}");
+        credit.commit().await.unwrap();
+        restricting.await.unwrap();
+        credited += 1;
+        assert_eq!(
+            world.available(alice, world.usdc).await,
+            credited * UNIT,
+            "{restriction:?}"
+        );
+        assert_eq!(world.row(deposit).await.status, "CREDITED");
+
+        // The restriction is now in force for every later credit.
+        let later = world
+            .ready_deposit(220 + n as u64, ALICE_EVM, "1000000")
+            .await;
+        assert_eq!(
+            world.credits.credit(later).await.unwrap(),
+            CreditOutcome::Review(String::from("ACCOUNT_RESTRICTED")),
+            "{restriction:?}"
+        );
+        lift_restrictions(&world.pool, alice).await;
+        lift_restrictions(&world.pool, bob).await;
+    }
+    assert_eq!(world.credit_journals().await, 2);
+    assert!(world.violations().await.is_empty());
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn credits_stay_exactly_once_and_leave_nothing_when_rolled_back(pool: PgPool) {
+    let world = setup(pool).await;
+    world.activate_credit(world.usdc, 1_000 * UNIT).await;
+    world
+        .open_custody("1100", world.usdc, "onswitch.polygon")
+        .await;
+    let alice = world
+        .creditable_customer("alice@customer.test", ALICE_EVM)
+        .await;
+
+    // F. A credit rolled back after posting leaves no journal, balance, status or event.
+    let deposit = world.ready_deposit(300, ALICE_EVM, "2500000").await;
+    let (mut credit, _) = own_transaction(&world.pool, Some("deypay_deposit_processor")).await;
+    assert_eq!(credit_in(&mut credit, deposit).await, "CREDITED");
+    credit.rollback().await.unwrap();
+    assert_eq!(world.credit_journals().await, 0);
+    assert_eq!(world.available(alice, world.usdc).await, 0);
+    let row = world.row(deposit).await;
+    assert_eq!(
+        (row.status.as_str(), row.credit_journal_id),
+        ("SCREENING", None)
+    );
+    let (status, events): (String, i64) = sqlx::query_as(
+        "SELECT t.status::text, (SELECT count(*) FROM integrations.outbox_events WHERE event_type = 'DEPOSIT_CREDITED')
+         FROM payments.transactions t JOIN payments.deposits d ON d.transaction_id = t.id WHERE d.id = $1",
+    )
+    .bind(deposit)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!((status.as_str(), events), ("SCREENING", 0));
+
+    // E. Two concurrent credits of the same deposit: the second waits for the
+    //    first's deposit lock (the shared guard never blocks it) and posts nothing.
+    let (mut first, first_pid) =
+        own_transaction(&world.pool, Some("deypay_deposit_processor")).await;
+    assert_eq!(credit_in(&mut first, deposit).await, "CREDITED");
+    let (mut second, second_pid) =
+        own_transaction(&world.pool, Some("deypay_deposit_processor")).await;
+    let duplicate = tokio::spawn(async move {
+        let outcome = credit_in(&mut second, deposit).await;
+        second.commit().await.unwrap();
+        outcome
+    });
+    wait_until_blocked(&world.pool, second_pid, first_pid).await;
+    first.commit().await.unwrap();
+    assert_eq!(duplicate.await.unwrap(), "ALREADY_CREDITED");
+    assert_eq!(world.credit_journals().await, 1);
+    assert_eq!(world.available(alice, world.usdc).await, 2_500_000);
+    assert!(world.violations().await.is_empty());
+}

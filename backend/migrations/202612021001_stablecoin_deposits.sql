@@ -28,6 +28,10 @@
 --     the NOLOGIN deypay_deposits_owner. It reaches the ledger only through
 --     ledger.credit_deposit, ledger.reversal_of and the operator binding, and
 --     the wallets only through read grants and wallets.lock_receive_blocker.
+--   * Receiving decisions and changes to a customer's status or account
+--     restrictions serialize on a per-customer advisory guard
+--     (wallets.customer_eligibility_guard; P9-REV-001). Lock order in a credit:
+--     customer guard (shared), wallet row (shared), deposit row, ledger rows.
 --   * deypay_app reads the authenticated customer's own deposits.
 --   * deypay_deposit_observer records chain evidence (a future chain source).
 --   * deypay_deposit_processor posts eligible credits. No login may hold both
@@ -375,12 +379,79 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT j.id FROM ledger.journals j WHERE j.reversal_of_journal_id = p_journal;
 $$;
 
--- The Phase 6 receiving rule, with the wallet row locked FOR SHARE until the
--- caller commits, in the wallet-first order set_wallet_status uses: a status
--- change either commits before a credit decision or waits for it.
+-- P9-REV-001: the customer eligibility guard. wallets.deposit_blocker reads
+-- customer-level state (identity.users.status and active
+-- compliance.account_restrictions rows) besides the wallet row. A row lock on
+-- the wallet cannot stop a new restriction row or a status change from
+-- committing between the check and the credit's commit, so every change to
+-- that state and every receiving decision meet on one transaction-scoped
+-- advisory lock per customer: decisions hold it shared, changes exclusively.
+-- Credits for different customers never wait for each other.
+CREATE FUNCTION wallets.customer_eligibility_guard(p_customer uuid) RETURNS bigint
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT hashtextextended('deypay.customer.eligibility|' || p_customer::text, 0);
+$$;
+
+-- Fired for every writer (functions and administrators alike), after the row
+-- change and before commit: the change commits only once no receiving
+-- decision for that customer is in progress, and any decision that starts
+-- meanwhile waits for it and then sees it.
+CREATE FUNCTION wallets.serialize_customer_eligibility_change() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '10s' AS $$
+DECLARE
+    v_old uuid;
+    v_new uuid;
+    v_customer uuid;
+BEGIN
+    -- Each statement is parsed only when it runs, so each table's fields are
+    -- read only for that table, and OLD or NEW only where it exists.
+    IF TG_TABLE_NAME = 'users' THEN
+        v_new := NEW.id;
+    ELSE
+        IF TG_OP IN ('UPDATE','DELETE') THEN
+            v_old := OLD.user_id;
+        END IF;
+        IF TG_OP IN ('INSERT','UPDATE') THEN
+            v_new := NEW.user_id;
+        END IF;
+    END IF;
+    -- At most two customers (a row moved between customers), in a fixed order.
+    FOR v_customer IN
+        SELECT DISTINCT c FROM unnest(ARRAY[v_old, v_new]) AS c WHERE c IS NOT NULL ORDER BY c
+    LOOP
+        PERFORM pg_advisory_xact_lock(wallets.customer_eligibility_guard(v_customer));
+    END LOOP;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER serialize_eligibility_change AFTER UPDATE ON identity.users
+    FOR EACH ROW WHEN (OLD.status IS DISTINCT FROM NEW.status)
+    EXECUTE FUNCTION wallets.serialize_customer_eligibility_change();
+CREATE TRIGGER serialize_eligibility_change AFTER INSERT OR UPDATE OR DELETE ON compliance.account_restrictions
+    FOR EACH ROW EXECUTE FUNCTION wallets.serialize_customer_eligibility_change();
+
+-- The Phase 6 receiving rule, evaluated under the customer guard (shared) and
+-- the wallet row (FOR SHARE), both held until the caller commits. Lock order:
+-- customer guard, then wallet, then the caller's deposit row. A restriction or
+-- status change therefore commits before this decision reads it, or waits until
+-- the deciding transaction (and its credit) has committed; a wallet status
+-- change (set_wallet_status locks the wallet FOR UPDATE) behaves the same way.
+-- The rule is read in a statement that starts after both locks are granted, so
+-- under READ COMMITTED it sees every change committed before them; a caller in
+-- a stronger isolation level could read an older snapshot and is refused.
 CREATE FUNCTION wallets.lock_receive_blocker(p_wallet uuid, p_asset_network uuid) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '10s' AS $$
+DECLARE
+    v_customer uuid;
 BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'receiving decisions run in READ COMMITTED transactions' USING ERRCODE = 'WA002';
+    END IF;
+    SELECT w.user_id INTO v_customer FROM wallets.wallet_profiles w WHERE w.id = p_wallet;
+    IF v_customer IS NULL THEN
+        RETURN 'WALLET_UNKNOWN';
+    END IF;
+    PERFORM pg_advisory_xact_lock_shared(wallets.customer_eligibility_guard(v_customer));
     PERFORM 1 FROM wallets.wallet_profiles w WHERE w.id = p_wallet FOR SHARE;
     RETURN wallets.deposit_blocker(p_wallet, p_asset_network);
 END;
@@ -389,6 +460,8 @@ $$;
 REVOKE ALL ON FUNCTION
     ledger.credit_deposit(text,uuid,uuid,text,text,uuid,uuid),
     ledger.reversal_of(uuid),
+    wallets.customer_eligibility_guard(uuid),
+    wallets.serialize_customer_eligibility_change(),
     wallets.lock_receive_blocker(uuid,uuid)
 FROM PUBLIC;
 
@@ -1101,8 +1174,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     LIMIT least(greatest(coalesce(p_limit, 1), 1), 100);
 $$;
 
--- Credits one deposit, at most once. The wallet row is locked (shared) first,
--- then the deposit, and every condition is re-checked under those locks. The
+-- Credits one deposit, at most once. The customer eligibility guard and the
+-- wallet row are locked (shared) first, then the deposit, and every condition
+-- is re-checked under those locks (P9-REV-001). The
 -- ledger posting, the CREDITED status, the transaction completion and the
 -- DEPOSIT_CREDITED event commit together or not at all.
 --
