@@ -16,10 +16,14 @@ case "${1:-}" in
         for module in phase-two registration profile email-verification-api username-availability public-admission auth ledger wallet payments provider custody deposit withdrawal; do
             psql_admin -f "infrastructure/postgres/$module-grants.psql"
         done ;;
+    registry)
+        # The verified stablecoin registry (networks, token contracts, provider
+        # mappings). It enables nothing; activation stays a separate approved step.
+        psql_admin -f infrastructure/postgres/stablecoin-registry.psql ;;
     email-grants)
         : "${EMAIL_WORKER_LOGIN:?Supply the dedicated email login}"
         for module in email-verification password-recovery; do
             psql_admin --single-transaction -v worker_role="$EMAIL_WORKER_LOGIN" -f "infrastructure/postgres/$module-worker-grants.psql"
         done ;;
-    *) echo 'Usage: database.sh roles|migrate|grants|email-grants' >&2; exit 64 ;;
+    *) echo 'Usage: database.sh roles|migrate|grants|registry|email-grants' >&2; exit 64 ;;
 esac

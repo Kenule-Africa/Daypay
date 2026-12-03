@@ -25,7 +25,7 @@
 --     docs.onswitch.xyz stablecoins.md, wallet.md and the OpenAPI AssetCode enum;
 --     each mapping is then checked against the live catalog (GET /asset) by
 --     integrations.reconcile_provider_catalog before it can move funds.
-\set ON_ERROR_STOP on
+-- Run with psql -v ON_ERROR_STOP=1 (as database.sh does): everything is one transaction.
 BEGIN;
 
 INSERT INTO wallets.networks(code, name, chain_family, chain_identifier, confirmation_policy_reference,

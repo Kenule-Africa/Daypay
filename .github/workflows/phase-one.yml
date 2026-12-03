@@ -60,7 +60,7 @@ jobs:
           # against the production migrations and grants. The test-only key
           # protector is compiled only here, never into a release build.
           cargo clippy --locked -p deypay-custody --all-targets --features postgres-tests -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
-          cargo test --locked --no-fail-fast -p deypay-custody --features postgres-tests --test custody 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
+          cargo test --locked --no-fail-fast -p deypay-custody --features postgres-tests --test custody --test provisioning 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
           exit "$status"
       - name: Prove release builds exclude the test-only key protector and the API excludes custody
         working-directory: backend

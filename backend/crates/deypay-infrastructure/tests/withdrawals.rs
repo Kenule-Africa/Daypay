@@ -247,7 +247,7 @@ impl World {
     /// A KYC-approved customer with a live session, funded with `funds`
     /// USDC minor units, and (when `custodial`) a created OnSwitch wallet.
     async fn customer(&self, tag: u8, funds: u128, custodial: bool) -> Customer {
-        let id = Uuid::from_u128(0xC0FFEE_0000 + u128::from(tag));
+        let id = Uuid::from_u128(0x00C0_FFEE_0000 + u128::from(tag));
         let session = format!("{tag:02x}").repeat(32);
         sqlx::query(
             "INSERT INTO identity.users(id, email, email_verified_at, status) VALUES ($1, $2, now(), 'KYC_APPROVED')",
@@ -315,7 +315,7 @@ impl World {
             .bind(id)
             .bind(lease)
             .bind(format!("{:024x}", 0x68d4_0000_u128 + u128::from(tag)))
-            .bind(serde_json::json!({"POLYGON": format!("0x{:040x}", 0xA11CE_u128 * 1000 + u128::from(tag))}))
+            .bind(serde_json::json!({"POLYGON": format!("0x{:040x}", 0x000A_11CE_u128 * 1000 + u128::from(tag))}))
             .bind(vec![tag; 32])
             .execute(&self.pool)
             .await

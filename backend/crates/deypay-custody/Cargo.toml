@@ -54,3 +54,7 @@ path = "src/bin/deypay-custody-signer.rs"
 [[test]]
 name = "custody"
 required-features = ["postgres-tests"]
+
+[[test]]
+name = "provisioning"
+required-features = ["postgres-tests"]
