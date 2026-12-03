@@ -113,31 +113,29 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let pool = pool.clone();
         let stop = stopping.clone();
         tasks.spawn(async move {
-            scheduler::run("verification", stop, idle, || worker.tick(&pool))
-            .await
+            scheduler::run("verification", stop, idle, || worker.tick(&pool)).await
         });
     }
     if let Some(worker) = recovery {
         let pool = pool.clone();
         let stop = stopping.clone();
-        tasks.spawn(async move {
-            scheduler::run("recovery", stop, idle, || worker.tick(&pool)).await
-        });
+        tasks.spawn(
+            async move { scheduler::run("recovery", stop, idle, || worker.tick(&pool)).await },
+        );
     }
     if let Some(worker) = providers {
         let worker = Arc::new(worker);
         for _ in 0..concurrency {
             let worker = worker.clone();
             let stop = stopping.clone();
-            tasks.spawn(async move {
-                scheduler::run("provider", stop, idle, || worker.tick()).await
-            });
+            tasks.spawn(
+                async move { scheduler::run("provider", stop, idle, || worker.tick()).await },
+            );
         }
     }
     if let Some(worker) = deposits {
         tasks.spawn(async move {
-            scheduler::run("deposit_credit", stopping, idle, || worker.tick())
-            .await
+            scheduler::run("deposit_credit", stopping, idle, || worker.tick()).await
         });
     }
     if mode == Mode::Idle {

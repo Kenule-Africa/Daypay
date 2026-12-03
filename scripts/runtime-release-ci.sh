@@ -122,5 +122,5 @@ compose exec -T api sh -ec 'test "$(id -u)" = 10101 && test ! -e /run/secrets/ON
 compose exec -T frontend sh -ec 'test "$(id -u)" = 10106 && test ! -e /run/secrets/DATABASE_URL'
 compose stop postgres
 if compose exec -T api /usr/local/bin/probe.sh; then echo 'Readiness survived database outage' >&2; exit 1; fi
-compose start --wait postgres
+compose start postgres
 compose up -d --wait --wait-timeout 90

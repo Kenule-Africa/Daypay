@@ -10,7 +10,9 @@ pub async fn run<E, F>(
     stop: watch::Receiver<bool>,
     idle: Duration,
     mut tick: impl FnMut() -> F,
-) where F: Future<Output = Result<bool, E>> + Send {
+) where
+    F: Future<Output = Result<bool, E>> + Send,
+{
     let mut stop = stop;
     while !*stop.borrow() {
         let started = Instant::now();
