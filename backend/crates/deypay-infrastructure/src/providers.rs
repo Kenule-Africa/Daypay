@@ -233,6 +233,11 @@ impl ProviderWorker {
             return Ok(None);
         };
         let lease = deypay_common::email::number("PROVIDER_JOB_LEASE_SECONDS", 60, 30, 600)?;
+        if u64::from(lease as u32) < config.request_timeout().as_secs() + 5 {
+            return Err(
+                "Provider job lease must exceed the request timeout by at least five seconds",
+            );
+        }
         let jobs = PgProviderJobs::new(pool, config.environment(), lease);
         Ok(Some(Self {
             runner: ProviderJobRunner::new(jobs, vec![OnSwitch::new(&config)?]),

@@ -16,6 +16,7 @@ pub struct Settings {
     pub database_url: String,
     pub max_connections: u32,
     pub log_level: String,
+    pub shutdown_grace: std::time::Duration,
 }
 
 impl Settings {
@@ -45,10 +46,18 @@ impl Settings {
         if !matches!(log_level.as_str(), "error" | "warn" | "info" | "debug") {
             return Err("LOG_LEVEL must be error, warn, info or debug");
         }
+        let grace = get("SHUTDOWN_GRACE_SECONDS")
+            .as_deref()
+            .unwrap_or("75")
+            .parse::<u64>()
+            .ok()
+            .filter(|n| (1..=300).contains(n))
+            .ok_or("SHUTDOWN_GRACE_SECONDS must be between 1 and 300")?;
         Ok(Self {
             environment,
             database_url,
             max_connections,
+            shutdown_grace: std::time::Duration::from_secs(grace),
             log_level,
         })
     }
@@ -77,6 +86,8 @@ mod tests {
     #[test]
     fn limits_and_defaults() {
         assert_eq!(settings(&[]).unwrap().max_connections, 5);
+        assert_eq!(settings(&[]).unwrap().shutdown_grace.as_secs(), 75);
+        assert!(settings(&[("SHUTDOWN_GRACE_SECONDS", "0")]).is_err());
         assert!(api_bind(None).unwrap().ip().is_loopback());
         assert!(api_bind(Some("invalid")).is_err());
         for value in ["0", "101", "-1", "bad"] {

@@ -144,6 +144,10 @@ impl OnSwitchConfig {
         }
     }
 
+    pub fn request_timeout(&self) -> Duration {
+        self.timeouts.total
+    }
+
     pub fn environment(&self) -> ProviderEnvironment {
         self.environment
     }

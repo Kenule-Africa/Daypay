@@ -414,7 +414,9 @@ impl DepositWorker {
                 "Deposits not credited"
             );
         }
-        Ok(report.worked())
+        // Waiting and ineligible candidates can still be visible on the next poll.
+        // Only a committed credit warrants immediately looking for another batch.
+        Ok(report.credited > 0)
     }
 }
 

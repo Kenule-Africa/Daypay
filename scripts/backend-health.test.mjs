@@ -109,8 +109,9 @@ test("a database outage changes readiness while the process stays live", async t
 const workerStarted = "Worker connected; no job handlers registered";
 
 async function checkWorker(databaseUrl, stopOnStartup) {
+  const port = await unusedPort();
   const worker = spawn(serviceBinary("worker"), [], {
-    env: runtimeEnvironment(databaseUrl),
+    env: { ...runtimeEnvironment(databaseUrl), WORKER_HEALTH_BIND_ADDR: `127.0.0.1:${port}` },
     stdio: ["ignore", "pipe", "pipe"],
     timeout: 15000,
     killSignal: "SIGKILL",
@@ -125,7 +126,15 @@ async function checkWorker(databaseUrl, stopOnStartup) {
       checkLogCredentials(line, databaseUrl);
       const message = JSON.parse(line).fields.message;
       messages.push(message);
-      if (stopOnStartup && message === workerStarted) worker.kill("SIGTERM");
+      if (stopOnStartup && message === workerStarted) {
+        for (const status of ["live", "ready"]) {
+          const response = await fetch(`http://127.0.0.1:${port}/health/${status}`, { signal: AbortSignal.timeout(5000) });
+          assert.equal(response.status, 200);
+          assert.equal(response.headers.get("cache-control"), "no-store");
+          assert.deepEqual(await response.json(), { status });
+        }
+        worker.kill("SIGTERM");
+      }
     }
     const [code, signal] = await closed;
     assert.equal(signal, null, "Worker must exit by itself within the timeout");
