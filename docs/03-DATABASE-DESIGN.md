@@ -1087,6 +1087,16 @@ A deposit must have a unique accounting credit event.
 
 The system must prevent multiple ledger credits for the same verified deposit.
 
+## 16.4 Implemented Model (IMP-P9)
+
+Migration `202612021001_stablecoin_deposits.sql` implements §16.1 with these additions:
+
+- `payments.deposits` keeps the §16.1 columns and adds the wallet, token contract, recipient address, memo, token decimals, accounting amount, finality, screening and credit fields. `transfer_index` holds the chain discriminator (EVM `log:<n>`, Solana `ix:<n>` or `ix:<n>.<m>`). A unique index covers (network, transaction hash, transfer index) where the index is known; a deposit observed only by a provider is provisional, with its details unique, until chain evidence binds the index. `credit_event_key` (`deposit:<network>:<hash>:<index>`) is the ledger's economic event key. CHECK constraints make a credited row impossible without a bound index, an exact amount, finality, a cleared screening decision and a journal.
+- `payments.deposit_observations` keeps every authenticated observation, attributed or not, append-only.
+- `payments.deposit_screening_decisions` keeps one final decision per deposit.
+- `integrations.provider_networks` maps a provider's network labels to DEYPAY networks (database administrator only).
+- Each deposit owns a `payments.transactions` row of type `DEPOSIT` whose status follows it, with `payments.transaction_status_history`.
+
 ---
 
 # 17. STABLECOIN WITHDRAWAL TABLES

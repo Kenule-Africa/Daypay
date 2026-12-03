@@ -9,6 +9,7 @@ import { createServer, request as httpRequest } from "node:http";
 import { after, before, beforeEach, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright-core";
+import { decode, modulesFromPath } from "./qr.mjs";
 
 const SESSION = "__Host-deypay_session";
 const TOKEN = "a".repeat(64);
@@ -93,6 +94,48 @@ const received = {
   counterparty: { id: "6c07fb70-71f6-43d8-95b3-a987304679b9", username: "chidiobi", display_name: "Chidi Obi" },
 };
 
+const creditedDeposit = {
+  id: "9a1c0e2a-1b2c-4d3e-8f90-0123456789ab",
+  reference: "DP-0A1B2C3D4E5F6A7B",
+  type: "deposit",
+  status: "completed",
+  stage: "credited",
+  asset: "USDC",
+  amount: "250.000000",
+  network: "base-fixture",
+  network_name: "base-fixture fixture",
+  chain_family: "evm",
+  transaction_hash: "0x" + "ab".repeat(32),
+  address: VERIFIED_ADDRESS,
+  memo: null,
+  confirmations: 12,
+  required_confirmations: 12,
+  detected_at: "2026-12-02T09:00:00.000000Z",
+  credited_at: "2026-12-02T09:20:00.000000Z",
+  updated_at: "2026-12-02T09:20:00.000000Z",
+};
+const confirmingDeposit = {
+  ...creditedDeposit,
+  id: "8b1c0e2a-1b2c-4d3e-8f90-0123456789ab",
+  reference: "DP-1B2C3D4E5F6A7B8C",
+  status: "pending",
+  stage: "confirming",
+  amount: "12.500000",
+  transaction_hash: "0x" + "cd".repeat(32),
+  confirmations: 3,
+  detected_at: "2026-12-02T10:00:00.000000Z",
+  credited_at: null,
+};
+const heldDeposit = {
+  ...confirmingDeposit,
+  id: "7c1c0e2a-1b2c-4d3e-8f90-0123456789ab",
+  reference: "DP-2C3D4E5F6A7B8C9D",
+  status: "under_review",
+  stage: "under_review",
+  amount: null,
+  transaction_hash: "0x" + "ef".repeat(32),
+};
+
 let state;
 let api;
 let web;
@@ -100,7 +143,7 @@ let origin;
 let output = "";
 
 function reset() {
-  state = { ready: true, me: 200, legal: 200, wallets: 200, transactions: 200, send: false, seen: [] };
+  state = { ready: true, me: 200, legal: 200, wallets: 200, transactions: 200, deposits: 200, send: false, seen: [] };
 }
 
 function json(res, status, body) {
@@ -133,11 +176,23 @@ before(async () => {
             networks: [
               network("base-fixture", "active", { address: VERIFIED_ADDRESS, memo: null }),
               network("polygon-fixture", "pending", null),
+              network("solana-fixture", "unavailable", null),
             ],
           },
         });
       }
       return json(res, 404, { error: { code: "NOT_FOUND", message: "Wallet not found", details: {} } });
+    }
+    if (req.url.startsWith("/api/v1/deposits")) {
+      if (req.headers.cookie !== `${SESSION}=${TOKEN}`) return json(res, 401, { error: { code: "AUTHENTICATION_REQUIRED" } });
+      if (state.deposits !== 200) return json(res, state.deposits, { error: { code: "SERVICE_UNAVAILABLE" } });
+      if (req.url === "/api/v1/deposits?limit=20") {
+        return json(res, 200, { data: [heldDeposit, confirmingDeposit, creditedDeposit], meta: { next_cursor: null } });
+      }
+      for (const deposit of [creditedDeposit, confirmingDeposit, heldDeposit]) {
+        if (req.url === `/api/v1/deposits/${deposit.id}`) return json(res, 200, { data: deposit });
+      }
+      return json(res, 404, { error: { code: "TRANSACTION_NOT_FOUND", message: "Deposit not found", details: {} } });
     }
     if (req.url.startsWith("/api/v1/transactions")) {
       if (req.headers.cookie !== `${SESSION}=${TOKEN}`) return json(res, 401, { error: { code: "AUTHENTICATION_REQUIRED" } });
@@ -541,6 +596,124 @@ test("the browser confirms the displayed terms and retries an uncertain payment 
     assert.match(calls[3].key, /^[A-Za-z0-9_.:-]{8,128}$/);
     assert.deepEqual(calls[3].body, { recipient_id: recipient.id, authorization_token: proof, asset: terms.asset, amount: terms.amount, description: terms.description });
     assert.deepEqual(calls[4], calls[3]);
+  } finally {
+    await browser.close();
+  }
+});
+
+/** The deposit address QR in a rendered page: the value it claims and what a reader decodes. */
+function renderedQr(html) {
+  const match = /data-qr-value="([^"]+)"[^>]*>.*?<path d="([^"]+)"/s.exec(html);
+  if (!match) return null;
+  const size = Number(/viewBox="0 0 (\d+) \d+"[^>]*data-qr-value/.exec(html)[1]);
+  return { value: match[1], decoded: decode(modulesFromPath(match[2], size)) };
+}
+
+test("deposits show the verified address, a QR code that decodes to it, and exact history", async () => {
+  const response = await get("/app/deposits", signedIn);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+  const html = await response.text();
+  for (const shown of [
+    VERIFIED_ADDRESS,
+    "Copy address",
+    "Send only USDC on base-fixture fixture",
+    "after 12 network confirmations",
+    "+250.00",
+    "+12.50",
+    "Amount under review",
+    "Credited",
+    "Confirming",
+    "Under review",
+    "This page updates automatically",
+    "Not available",
+  ]) {
+    assert.ok(html.includes(shown), shown);
+  }
+  assert.deepEqual(renderedQr(html), { value: VERIFIED_ADDRESS, decoded: VERIFIED_ADDRESS });
+  for (const read of state.seen.filter(entry => entry.url.startsWith("/api/v1/deposits"))) {
+    assert.equal(read.cookie, signedIn, "only the session cookie is forwarded");
+  }
+});
+
+test("a network without a verified address never shows an address or a QR code", async () => {
+  for (const [network, shown] of [["polygon-fixture", "is being prepared"], ["solana-fixture", "aren&#x27;t available"]]) {
+    const html = await (await get(`/app/deposits?asset=USDC&network=${network}`, signedIn)).text();
+    assert.ok(html.includes(shown), `${network}: ${shown}`);
+    assert.equal(renderedQr(html), null, network);
+    assert.ok(!html.includes('data-testid="deposit-address"'), network);
+    assert.ok(!html.includes("Copy address"), network);
+  }
+});
+
+test("an unavailable deposit service never shows an invented history", async () => {
+  state.deposits = 503;
+  const html = await (await get("/app/deposits", signedIn)).text();
+  assert.ok(html.includes("load your deposits right now"));
+  for (const deposit of [creditedDeposit, confirmingDeposit, heldDeposit]) assert.ok(!html.includes(deposit.reference));
+  state.deposits = 200;
+  state.wallets = 503;
+  const noWallets = await (await get("/app/deposits", signedIn)).text();
+  assert.ok(noWallets.includes("load your deposit details right now"));
+  assert.equal(renderedQr(noWallets), null);
+});
+
+test("deposit pages require a session, and an expired session leaves for sign-in", async () => {
+  const anonymous = await get("/app/deposits");
+  assert.equal(anonymous.status, 307);
+  assert.equal(new URL(anonymous.headers.get("location"), origin).pathname, "/login");
+  state.deposits = 401;
+  const expired = await get("/app/deposits", signedIn);
+  assert.equal(expired.status, 307);
+  const location = new URL(expired.headers.get("location"), origin);
+  assert.equal(location.pathname, "/login");
+  assert.equal(location.searchParams.get("reason"), "expired");
+  assert.ok(!(await expired.text()).includes(VERIFIED_ADDRESS));
+});
+
+test("deposit details render for the owner; unknown and malformed ids are not found", async () => {
+  const html = await (await get(`/app/deposits/${confirmingDeposit.id}`, signedIn)).text();
+  for (const shown of [confirmingDeposit.reference, confirmingDeposit.transaction_hash, "3 of 12 confirmations", "Only credited deposits are part of your balance"]) {
+    assert.ok(html.includes(shown), shown);
+  }
+  const held = await (await get(`/app/deposits/${heldDeposit.id}`, signedIn)).text();
+  assert.ok(held.includes("DEYPAY is reviewing this deposit"));
+  assert.equal((await get("/app/deposits/42e0fca0-5942-4ef0-974e-ef84594a35ef", signedIn)).status, 404);
+  const before = state.seen.length;
+  assert.equal((await get("/app/deposits/not-a-deposit", signedIn)).status, 404);
+  assert.ok(!state.seen.slice(before).some(entry => entry.url.startsWith("/api/v1/deposits/")), "no API call for a malformed id");
+});
+
+test("the deposit page fits phones and lays out a table on desktop; copying uses the exact address", async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const [width, height, desktop] of [[360, 780, false], [768, 1024, false], [1440, 900, true]]) {
+      const context = await browser.newContext({ viewport: { width, height } });
+      await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+      const page = await context.newPage();
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: { writeText: async text => { window.__copied = text; } },
+        });
+      });
+      await page.goto(origin + "/app/deposits");
+      await page.getByTestId("deposit-address").waitFor();
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      // Name the widest offenders, so a failure says what to fix.
+      const offenders = await page.evaluate(() =>
+        [...document.querySelectorAll("body *")]
+          .filter(element => element.getBoundingClientRect().right > window.innerWidth + 0.5)
+          .slice(-6)
+          .map(element => `${element.tagName.toLowerCase()}[${String(element.className).slice(0, 80)}] ${Math.round(element.getBoundingClientRect().width)}px`),
+      );
+      assert.ok(overflow <= 0, `no horizontal overflow at ${width}px (${overflow}px): ${offenders.join(" | ")}`);
+      assert.equal(await page.locator("table").isVisible(), desktop, `table at ${width}px`);
+      await page.getByRole("button", { name: "Copy address" }).click();
+      await page.getByRole("button", { name: "Copied" }).waitFor();
+      assert.equal(await page.evaluate(() => window.__copied), VERIFIED_ADDRESS);
+      await context.close();
+    }
   } finally {
     await browser.close();
   }

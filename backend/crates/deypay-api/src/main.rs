@@ -28,16 +28,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
         return Err("Authentication database is unready".into());
     }
     let readiness_auth = auth.clone();
-    // Customer profile, wallet and transfer routes exist only behind the customer session guard.
+    // Customer profile, wallet, transfer and deposit routes exist only behind the customer session guard.
     let profiles = deypay_api::profile::routes(deypay_api::profile::ProfileApi::new(pool.clone()));
     let wallets = deypay_api::wallets::routes(deypay_api::wallets::WalletApi::new(pool.clone()));
     let transfers =
         deypay_api::transfers::routes(deypay_api::transfers::TransferApi::new(pool.clone()));
+    let deposits =
+        deypay_api::deposits::routes(deypay_api::deposits::DepositApi::new(pool.clone()));
     let customer_routes = match &auth {
-        Some(auth) => auth.protect(profiles.merge(wallets).merge(transfers)),
+        Some(auth) => auth.protect(profiles.merge(wallets).merge(transfers).merge(deposits)),
         None => deypay_api::profile::unavailable()
             .merge(deypay_api::wallets::unavailable())
-            .merge(deypay_api::transfers::unavailable()),
+            .merge(deypay_api::transfers::unavailable())
+            .merge(deypay_api::deposits::unavailable()),
     };
     let app = Router::new()
         .route(

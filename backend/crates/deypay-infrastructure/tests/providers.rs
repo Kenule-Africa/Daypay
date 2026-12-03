@@ -884,7 +884,9 @@ async fn verified_webhooks_are_recorded_once_and_applied_by_reference(pool: PgPo
         )
     );
 
-    // Unknown references, wallet movements and unrecognized events are kept for review.
+    // Unknown references, wallet movements without a normalized transfer
+    // (Phase 9 turns those into deposit observations) and unrecognized events
+    // are kept for review.
     let wallet = VerifiedWebhook {
         identity: String::from("wallet:65f1c2a9b8e7d6c5b4a39281:receive:0xabc:base:usdc:100"),
         event_type: WebhookEventType::WalletReceive,
@@ -899,7 +901,7 @@ async fn verified_webhooks_are_recorded_once_and_applied_by_reference(pool: PgPo
             payment_event(SECOND, "COMPLETED", Observation::Succeeded, "t1"),
             "UNMATCHED",
         ),
-        (wallet, "NO_AUTOMATED_HANDLER"),
+        (wallet, "DEPOSIT_TRANSFER_MISSING"),
     ] {
         let recorded = world.inbox.record("ONSWITCH", &event).await.unwrap();
         let job = world.claim_job().await.unwrap();

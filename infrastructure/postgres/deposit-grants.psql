@@ -1,0 +1,213 @@
+-- Apply after migration 202612021001, deposit-roles.psql and the ledger,
+-- wallet and provider scripts (ledger-roles, wallet-roles, provider-roles,
+-- ledger-grants, wallet-grants, provider-grants), and again after any later
+-- deposit migration, as a DBA or a migration administrator that owns the
+-- deposit objects, may SET ROLE to deypay_deposits_owner and may grant EXECUTE
+-- on the ledger and wallet functions named below. ledger-grants.psql and
+-- wallet-grants.psql already allow exactly these functions for
+-- deypay_deposits_owner. The verification at the end aborts the whole
+-- transaction if any rule below does not hold.
+--
+-- No runtime role writes a deposit record. The customer API reads only the
+-- authenticated customer's deposits; the chain observer records evidence; the
+-- processor credits; operators decide screening and resolve reviews; provider
+-- webhooks reach deposits only through integrations.process_provider_webhook.
+BEGIN;
+GRANT USAGE ON SCHEMA deposits, payments, wallets, integrations, identity, audit, ledger TO deypay_deposits_owner;
+GRANT SELECT, INSERT, UPDATE ON payments.deposits, payments.transactions TO deypay_deposits_owner;
+GRANT SELECT, INSERT ON payments.deposit_observations, payments.deposit_screening_decisions,
+    payments.transaction_status_history TO deypay_deposits_owner;
+-- Registries and address records are read, never written.
+GRANT SELECT ON wallets.networks, integrations.provider_networks TO deypay_deposits_owner;
+GRANT SELECT (id, symbol, accounting_precision) ON wallets.assets TO deypay_deposits_owner;
+GRANT SELECT (id, asset_id, network_id, token_contract, token_decimals, status, verification_status)
+    ON wallets.asset_networks TO deypay_deposits_owner;
+GRANT SELECT (id, wallet_profile_id, asset_network_id, network_id, provider_id, address, memo_tag, status,
+    external_wallet_reference, created_at) ON wallets.wallet_addresses TO deypay_deposits_owner;
+GRANT SELECT (id, user_id, asset_id) ON wallets.wallet_profiles TO deypay_deposits_owner;
+GRANT SELECT (id, provider_code) ON integrations.providers TO deypay_deposits_owner;
+GRANT SELECT (id, provider_id, event_type, event_data, payload_hash, received_at, signature_verified)
+    ON integrations.webhook_events TO deypay_deposits_owner;
+GRANT INSERT (actor_type, actor_id, action, resource_type, resource_id, reason, metadata) ON audit.audit_events
+    TO deypay_deposits_owner;
+GRANT INSERT (aggregate_type, aggregate_id, event_type, payload) ON integrations.outbox_events
+    TO deypay_deposits_owner;
+-- The ledger and wallets stay encapsulated: the deposit credit, the reversal
+-- lookup and the operator binding; the locked receiving rule and address forms.
+GRANT EXECUTE ON FUNCTION
+    ledger.credit_deposit(text,uuid,uuid,text,text,uuid,uuid),
+    ledger.reversal_of(uuid),
+    ledger.authenticated_operator(uuid,text)
+TO deypay_deposits_owner;
+GRANT EXECUTE ON FUNCTION
+    wallets.lock_receive_blocker(uuid,uuid),
+    wallets.canonical_address(text,text),
+    wallets.base58_byte_length(text)
+TO deypay_deposits_owner;
+
+GRANT CREATE ON SCHEMA deposits TO deypay_deposits_owner;
+DO $$
+DECLARE
+    routine regprocedure;
+BEGIN
+    FOR routine IN SELECT p.oid::regprocedure FROM pg_proc p WHERE p.pronamespace = 'deposits'::regnamespace LOOP
+        EXECUTE format('ALTER FUNCTION %s OWNER TO deypay_deposits_owner', routine);
+    END LOOP;
+END $$;
+REVOKE CREATE ON SCHEMA deposits FROM deypay_deposits_owner;
+
+GRANT USAGE ON SCHEMA deposits TO deypay_app, deypay_deposit_processor, deypay_deposit_observer,
+    deypay_ledger_controller, deypay_provider_owner;
+-- Customer API: always called with the authenticated customer's identifier.
+GRANT EXECUTE ON FUNCTION
+    deposits.customer_deposits(uuid,uuid,integer),
+    deposits.customer_deposit(uuid,uuid)
+TO deypay_app;
+-- Deposit worker: crediting.
+GRANT EXECUTE ON FUNCTION
+    deposits.credit_work(integer),
+    deposits.credit_deposit(uuid)
+TO deypay_deposit_processor;
+-- Chain evidence.
+GRANT EXECUTE ON FUNCTION
+    deposits.verification_work(integer,integer,integer),
+    deposits.record_chain_transfer(text,text,text,text,text,text,text,text,integer,boolean,text,bytea,timestamptz),
+    deposits.record_chain_absence(uuid,text,text,bytea,timestamptz)
+TO deypay_deposit_observer;
+-- Operators, as the operator bound to the session's login.
+GRANT EXECUTE ON FUNCTION
+    deposits.decide_screening(uuid,text,text,uuid),
+    deposits.resolve_review(uuid,text,text,uuid)
+TO deypay_ledger_controller;
+-- Verified provider webhooks (integrations.process_provider_webhook).
+GRANT EXECUTE ON FUNCTION deposits.record_provider_observation(uuid) TO deypay_provider_owner;
+
+DO $$
+DECLARE
+    candidates CONSTANT text[] := ARRAY['deypay_app','deypay_auth','deypay_wallet_provisioner',
+        'deypay_ledger_poster','deypay_ledger_evidence','deypay_ledger_controller','deypay_ledger_reader',
+        'deypay_provider_worker','deypay_provider_webhooks','deypay_deposit_processor','deypay_deposit_observer',
+        'deypay_custody_signer','deypay_custody_controller'];
+    deposit_tables CONSTANT regclass[] := ARRAY['payments.deposits','payments.deposit_observations',
+        'payments.deposit_screening_decisions','integrations.provider_networks']::regclass[];
+    runtime text[];
+    offending text;
+BEGIN
+    -- Only roles that exist; privilege functions fail on unknown roles.
+    runtime := ARRAY(SELECT c.name FROM unnest(candidates) AS c(name) WHERE EXISTS (SELECT FROM pg_roles WHERE rolname = c.name));
+
+    -- No runtime role writes or reads deposit tables directly.
+    SELECT string_agg(r.name || ' → ' || c.oid::regclass::text, ', ') INTO offending
+    FROM pg_class c CROSS JOIN unnest(runtime) AS r(name)
+    WHERE c.oid = ANY (deposit_tables)
+      AND (has_table_privilege(r.name, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+           OR has_any_column_privilege(r.name, c.oid, 'SELECT,INSERT,UPDATE'));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'A runtime role can reach deposit tables directly: %', offending;
+    END IF;
+    -- The deposit roles read no table at all: they see only what their functions return.
+    SELECT string_agg(r.name || ' → ' || c.oid::regclass::text, ', ') INTO offending
+    FROM pg_class c CROSS JOIN unnest(ARRAY['deypay_deposit_processor','deypay_deposit_observer']) AS r(name)
+    WHERE c.relkind IN ('r','p','v','m')
+      AND c.relnamespace IN ('integrations'::regnamespace, 'ledger'::regnamespace, 'operations'::regnamespace,
+                             'wallets'::regnamespace, 'payments'::regnamespace, 'identity'::regnamespace,
+                             'customers'::regnamespace, 'compliance'::regnamespace, 'audit'::regnamespace)
+      AND (has_table_privilege(r.name, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+           OR has_any_column_privilege(r.name, c.oid, 'SELECT,INSERT,UPDATE'));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Deposit runtime roles must not reach tables directly: %', offending;
+    END IF;
+
+    -- The owner keeps evidence append-only, never writes registries, address
+    -- records or provider records, and reaches the ledger only through its functions.
+    SELECT string_agg(c.oid::regclass::text, ', ') INTO offending FROM pg_class c
+    WHERE c.oid IN ('payments.deposit_observations'::regclass, 'payments.deposit_screening_decisions'::regclass,
+                    'payments.transaction_status_history'::regclass)
+      AND has_table_privilege('deypay_deposits_owner', c.oid, 'UPDATE,DELETE,TRUNCATE');
+    IF offending IS NOT NULL
+       OR has_table_privilege('deypay_deposits_owner', 'payments.deposits', 'DELETE,TRUNCATE') THEN
+        RAISE EXCEPTION 'Deposit evidence must be append-only and deposits never deleted: %', offending;
+    END IF;
+    SELECT string_agg(c.oid::regclass::text, ', ') INTO offending FROM pg_class c
+    WHERE c.relkind IN ('r','p')
+      AND (c.relnamespace IN ('wallets'::regnamespace, 'identity'::regnamespace, 'customers'::regnamespace,
+                              'compliance'::regnamespace)
+           OR c.oid IN ('integrations.providers'::regclass, 'integrations.provider_capabilities'::regclass,
+                        'integrations.provider_networks'::regclass, 'integrations.webhook_events'::regclass,
+                        'integrations.provider_operations'::regclass, 'integrations.jobs'::regclass))
+      AND (has_table_privilege('deypay_deposits_owner', c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE')
+           OR has_any_column_privilege('deypay_deposits_owner', c.oid, 'INSERT,UPDATE'));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'The deposits owner must not write registry, wallet, identity or provider tables: %', offending;
+    END IF;
+    SELECT string_agg(c.oid::regclass::text, ', ') INTO offending FROM pg_class c
+    WHERE c.relnamespace IN ('ledger'::regnamespace, 'operations'::regnamespace) AND c.relkind IN ('r','p')
+      AND (has_table_privilege('deypay_deposits_owner', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+           OR has_any_column_privilege('deypay_deposits_owner', c.oid, 'SELECT,INSERT,UPDATE'));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'The deposits owner must not read or write ledger tables: %', offending;
+    END IF;
+
+    IF EXISTS (SELECT FROM pg_proc p WHERE p.pronamespace = 'deposits'::regnamespace
+               AND p.proowner <> 'deypay_deposits_owner'::regrole) THEN
+        RAISE EXCEPTION 'Deposit routines must belong to deypay_deposits_owner';
+    END IF;
+    IF EXISTS (SELECT FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+               WHERE p.pronamespace = 'deposits'::regnamespace AND a.grantee = 0) THEN
+        RAISE EXCEPTION 'Deposit routines must not be executable by PUBLIC';
+    END IF;
+    SELECT string_agg(p.oid::regprocedure::text, ', ') INTO offending FROM pg_proc p
+    WHERE p.pronamespace = 'deposits'::regnamespace
+      AND NOT coalesce('search_path=pg_catalog, pg_temp' = ANY (p.proconfig), false);
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Deposit routines must pin search_path to pg_catalog, pg_temp: %', offending;
+    END IF;
+
+    -- Memberships: nothing but administrators acts as the owner; the customer
+    -- API holds no deposit role; the evidence and the credit stay with
+    -- different logins, and an operator login never also credits.
+    SELECT string_agg(r.rolname, ', ') INTO offending FROM pg_roles r
+    WHERE NOT r.rolsuper AND r.rolname <> 'deypay_deposits_owner'
+      AND pg_has_role(r.oid, 'deypay_deposits_owner', 'MEMBER')
+      AND (r.rolname = ANY (runtime)
+           OR (r.rolcanlogin AND (pg_has_role(r.oid, 'deypay_deposit_processor', 'MEMBER')
+               OR pg_has_role(r.oid, 'deypay_deposit_observer', 'MEMBER')
+               OR pg_has_role(r.oid, 'deypay_ledger_controller', 'MEMBER'))));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Runtime logins must not act as deypay_deposits_owner: %', offending;
+    END IF;
+    SELECT string_agg(r.rolname, ', ') INTO offending FROM pg_roles r
+    WHERE NOT r.rolsuper
+      AND ((r.rolname = 'deypay_app' AND (pg_has_role(r.oid, 'deypay_deposit_processor', 'MEMBER')
+                OR pg_has_role(r.oid, 'deypay_deposit_observer', 'MEMBER')))
+           OR (pg_has_role(r.oid, 'deypay_deposit_processor', 'MEMBER')
+               AND (pg_has_role(r.oid, 'deypay_deposit_observer', 'MEMBER')
+                    OR pg_has_role(r.oid, 'deypay_ledger_controller', 'MEMBER'))));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Deposit roles must stay separate from each other, operators and the customer API: %', offending;
+    END IF;
+
+    -- Every role executes exactly its deposit interface.
+    WITH allowed(role_name, routine) AS (VALUES
+        ('deypay_app', 'deposits.customer_deposits(uuid,uuid,integer)'::regprocedure),
+        ('deypay_app', 'deposits.customer_deposit(uuid,uuid)'),
+        ('deypay_deposit_processor', 'deposits.credit_work(integer)'),
+        ('deypay_deposit_processor', 'deposits.credit_deposit(uuid)'),
+        ('deypay_deposit_observer', 'deposits.verification_work(integer,integer,integer)'),
+        ('deypay_deposit_observer',
+         'deposits.record_chain_transfer(text,text,text,text,text,text,text,text,integer,boolean,text,bytea,timestamptz)'),
+        ('deypay_deposit_observer', 'deposits.record_chain_absence(uuid,text,text,bytea,timestamptz)'),
+        ('deypay_ledger_controller', 'deposits.decide_screening(uuid,text,text,uuid)'),
+        ('deypay_ledger_controller', 'deposits.resolve_review(uuid,text,text,uuid)'),
+        ('deypay_provider_owner', 'deposits.record_provider_observation(uuid)'))
+    SELECT string_agg(r.name || ' → ' || p.oid::regprocedure::text, ', ') INTO offending
+    FROM pg_proc p CROSS JOIN unnest(runtime || ARRAY['deypay_provider_owner']) AS r(name)
+    WHERE p.pronamespace = 'deposits'::regnamespace
+      AND EXISTS (SELECT FROM pg_roles WHERE rolname = r.name)
+      AND has_function_privilege(r.name, p.oid, 'EXECUTE')
+      AND NOT EXISTS (SELECT FROM allowed a WHERE a.role_name = r.name AND a.routine::oid = p.oid);
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Roles may execute only their deposit interface: %', offending;
+    END IF;
+END $$;
+COMMIT;

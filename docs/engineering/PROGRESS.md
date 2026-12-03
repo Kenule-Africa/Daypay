@@ -1,5 +1,85 @@
 # Engineering progress
 
+## 2026-12-03 · Phase 9 review remediation: P9-REV-001 (customer restriction and credit concurrency)
+
+**Finding.** P9-REV-001 (Copilot, P1/High) on `feat/phase9-stablecoin-deposits` at `3f4d3b8`. `deposits.credit_deposit` checked customer eligibility through `wallets.lock_receive_blocker`, which locked only the wallet row.
+
+**Root cause.** `wallets.deposit_blocker` reads three kinds of state: the wallet row, `identity.users.status` and active `compliance.account_restrictions` rows. Only the first was serialized: `set_wallet_status` locks the wallet `FOR UPDATE`, which conflicts with the credit's `FOR SHARE`. The other two take effect when their writer commits, and nothing made that writer wait. A new restriction row cannot be prevented by locking existing rows, and the status column is on a different row. So a restriction could commit after the credit's check and before the credit's commit, and a restricted customer could be credited. No credit could actually occur on this branch (nothing is activated), but the invariant did not hold.
+
+**Fix.** Migration `202612021001`, which is not on `main`, was corrected in place; no accepted migration was edited.
+
+- **The guard.** `wallets.customer_eligibility_guard(customer)` is one transaction-scoped advisory lock per customer. It needs no table privilege, and credits for different customers never wait for each other's guard.
+- **Readers.** `wallets.lock_receive_blocker` takes the guard shared, then the wallet row `FOR SHARE`, and only then reads the rule, in a new statement whose READ COMMITTED snapshot postdates both locks. It refuses REPEATABLE READ and SERIALIZABLE callers, whose snapshot could predate the locks.
+- **Writers.** `AFTER` row triggers on `identity.users` (when `status` changes, including the change made by the email-verification trigger) and on `compliance.account_restrictions` (insert, update, delete) take the guard exclusively for the affected customer or customers, in id order, through the SECURITY DEFINER function `wallets.serialize_customer_eligibility_change` owned by `deypay_wallet_owner`. The triggers fire for every writer, functions and administrators alike, so held PR #10's restriction engine will be covered when it merges. No grant changed.
+- **Outcomes.**
+  - Restriction first: the credit waits for the guard, then reads the committed restriction and goes to review (`REVIEW:ACCOUNT_RESTRICTED`); no journal is posted.
+  - Credit first: the restriction waits until the credit's transaction, including its journal, has committed. The restriction then applies to every later credit.
+- **Lock order in a credit:** customer guard (shared), wallet row (shared), deposit row (`FOR UPDATE`), ledger balance rows. Restriction writers take the user row (for a status change) and then the guard. No credit path locks user rows, so a status change and a credit cannot form a cycle. A transaction that changes both a restriction and a wallet status must change the restriction first: the opposite order (wallet, then guard) can deadlock with a credit, which PostgreSQL would detect and abort.
+- **Not covered here.** Platform-wide controls (asset holds and suspensions, network or contract disablement, the `CUSTOMER_CREDIT` activation) still apply from the moment they commit, as before. The same customer-level gap exists in Phase 7 transfers and Phase 5 reservations (both disabled). It is recorded in [BLOCKERS.md](BLOCKERS.md) for before their activation.
+
+**Tests** (`deypay-infrastructure/tests/deposits.rs`, independent connections coordinated by `pg_blocking_pids`, both for a new restriction row and for a status change to SUSPENDED):
+
+- `a_restriction_that_commits_first_always_stops_a_pending_credit`:
+  - A: the restriction holds the guard; the credit waits, then refuses, and no journal or balance results.
+  - C: a restriction committed after the credit's transaction began and read the work queue is still seen.
+  - D: an existing restriction refuses.
+  - A REPEATABLE READ decision is refused.
+- `a_credit_holding_the_guard_commits_before_a_restriction`:
+  - B: the restriction waits for the uncommitted credit, which then commits.
+  - Restricting another customer meanwhile does not wait.
+  - Later credits are refused.
+- `credits_stay_exactly_once_and_leave_nothing_when_rolled_back`:
+  - F: a posted and rolled-back credit leaves no journal, balance, status change or event.
+  - E: a second concurrent credit waits on the first's deposit lock and returns `ALREADY_CREDITED`; one journal.
+
+**CI evidence on `cacf7c1`** (the fix): push run [47039407125](https://github.com/Kenule-Africa/Daypay/actions/runs/47039407125) succeeded.
+- Backend: all required steps passed; 365 passed, 0 failed, 1 ignored (the manual OnSwitch sandbox test).
+  - `deposits`: 14 of 14, including the three new tests.
+  - `ledger` 18, `wallets` 9, `transfers` 6, `providers` 10, `persistence` 16, `registration` 11, `custody` 18.
+  - `registration_http` 65, including the deposit HTTP cases and the authentication regressions.
+- Frontend: lint, build, typecheck and tests passed.
+- The only steps not run are the failure-only annotation steps.
+
+## 2026-12-03 · OnSwitch account verified by the owner
+
+The owner reports that the OnSwitch account is verified and that an authenticated asset-catalog request (`GET /asset`) succeeded with the sandbox key. This clears the credential and account issue recorded on 2026-12-01 (HTTP 401). The check was made outside the CI workflow, so no run or evidence reference is recorded yet. Capability stages are unchanged until the "OnSwitch sandbox acceptance" workflow records its evidence. Nothing is activated.
+
+## 2026-12-03 · Phase 9 stablecoin deposits (in review; nothing activated)
+
+**Assignment.** IMP-P9-001–010 as one full-stack delivery on `feat/phase9-stablecoin-deposits`, branched from `main` at `0d06731` (the PR #29 merge, so the secure custody foundation is accepted on `main`). Task statuses and the per-task record are in [TASKS.md](TASKS.md); engineering defaults pending owner confirmation are in [DECISIONS.md](DECISIONS.md); blockers are in [BLOCKERS.md](BLOCKERS.md).
+
+**Backend.**
+
+- Migration `202612021001_stablecoin_deposits.sql`: `payments.deposits`, `payments.deposit_observations`, `payments.deposit_screening_decisions`, `integrations.provider_networks`, the `deposits` functions (owned by NOLOGIN `deypay_deposits_owner`), `ledger.credit_deposit`, `ledger.reversal_of`, `wallets.lock_receive_blocker`, `operations.reconcile_deposits`, and a WALLET_RECEIVE branch in `integrations.process_provider_webhook`.
+- Roles and grants: `deposit-roles.psql` and `deposit-grants.psql`, with allowlist entries in the ledger, wallet, payments and provider scripts. The grant script refuses a login holding the processor with the observer or an operator role.
+- Rust: `deypay-domain` deposit lifecycle; `deypay-application` deposit service, `DepositCreditor`, the `ChainTransferSource` port and `DepositVerifier`; `deypay-infrastructure` adapters and the opt-in worker loop (`DEPOSIT_CREDITING_ENABLED`); the OnSwitch receive normalization; `GET /api/v1/deposits` and `/{deposit_id}`.
+
+**Frontend.** `/app/deposits` (stablecoin and network selection, the verified address with copy and a server-rendered QR code of exactly that address, network warnings, pending, unavailable and request states, history as a list on phones and tablets and a table on desktops) and `/app/deposits/[id]`, with bounded refresh while something is in progress. `uqr` (MIT, no dependencies) encodes the QR on the server; `jsqr` is a test-only decoder.
+
+**Defects found and fixed during CI.**
+
+- `deposits.record_provider_observation` used a regular expression with a 512 repetition bound; PostgreSQL allows 255, so every WALLET_RECEIVE webhook failed with 2201B. Fixed with an unbounded pattern and a length check (`4b927fe`).
+- The deposit page overflowed a 360px phone by 74px: an implicit `auto` grid column let a truncated history line set a 402px minimum. Fixed with `minmax(0, 1fr)` columns and `min-w-0` grid children (`4672037`).
+- Self-review: a chain answer the database refuses aborted the whole verification batch, and that target sorts first on every run. It is now counted as rejected and skipped (`0690e4e`).
+- CI tooling: failing frontend tests are now published as check-run annotations (`scripts/annotate-node-test-failures.mjs`), as Rust failures already were. This is what made the overflow diagnosable without log access.
+
+**Tests that ran in Actions.**
+
+- PostgreSQL (`--test deposits`, 11 scenarios): provider ingestion and attribution with every held disposition; duplicate and re-identified deliveries; unreadable transfers; chain identity binding; configured finality (count, attestation, no policy); contradictions before and after finality; several transfers in one transaction; ambiguity; conflicting evidence; Solana instruction indexes; 18-decimal conversion and unrepresentable dust; absence handling; malformed evidence refused; concurrent observations creating one deposit; screening permissions, finality and self-decision rules; platform gates with backoff; eight concurrent credit attempts posting once; the journal's accounts, amounts and event identity; the CHECK constraints refusing credits without their conditions; customer restrictions, ceilings, rejections and late deposits; a wallet suspension racing a credit; reorganization after credit, reinstatement and reversal through the Phase 5 maker-checker correction; reconciliation items and cases without changing anything; customer isolation and pagination; role reach and separation; the lifecycle against the domain over every pair.
+- HTTP (`registration_http`, 2 deposit cases): session required; ownership, pagination, exact public fields and 404s.
+- Unit: deposit lifecycle, credit outcomes, the creditor, the verifier (including a refused answer), the worker configuration, the OnSwitch receive normalization and the deposit JSON.
+- Frontend: QR encoding decoded by an independent reader; stage wording without review reasons; confirmations; warnings; and in the production build with Chromium, the address and decodable QR, pending and unavailable networks without any address, unavailable services, session expiry, details and 404s, no horizontal overflow at 360, 768 and 1440px, the desktop table, and copying the exact address.
+- The existing provider test now expects `DEPOSIT_TRANSFER_MISSING` for a receive event without a normalized transfer.
+
+**CI evidence on `0690e4e`** (final implementation commit): push run [47029968175](https://github.com/Kenule-Africa/Daypay/actions/runs/47029968175) succeeded.
+
+- Backend: every step passed, including formatting, locked Clippy, build and workspace tests, the live HTTP/worker checks, the disposable-PostgreSQL suites, the release-boundary check and the lockfile check. The test notice reports 362 passed, 0 failed and 1 ignored across 31 binaries; the ignored test is the manually dispatched OnSwitch sandbox acceptance, as on `main`. `deposits` passed 11 of 11, `providers` 10, `registration_http` 65 (including the two deposit cases), `ledger` 18, `wallets` 9, `transfers` 6 and `custody` 18.
+- Frontend: `npm ci`, lint, build, typecheck and the frontend tests passed.
+- The only skipped steps are the two that publish failures as annotations, which run only when a step fails.
+- Earlier runs on this branch: [46993800292](https://github.com/Kenule-Africa/Daypay/actions/runs/46993800292) (`b836f37`) and [46995421395](https://github.com/Kenule-Africa/Daypay/actions/runs/46995421395) (`0b47161`) failed on the regular-expression defect; [47028690833](https://github.com/Kenule-Africa/Daypay/actions/runs/47028690833) (`4b927fe`) passed the backend and failed the phone-width test; [47029779784](https://github.com/Kenule-Africa/Daypay/actions/runs/47029779784) (`4672037`) passed.
+
+**Not verified, and not claimed.** No provider, network, chain source or screening provider was contacted. Registry rows, chain evidence and activations in the tests are fixtures. No OnSwitch address or signed deposit webhook exists, and no sandbox capability is recorded as verified (the owner has since verified the account; see the entry above). Nothing is activated anywhere.
+
 ## 2026-12-02 · PR #29 review remediation: CUS-REV-001 (signing concurrency)
 
 **Finding.** CUS-REV-001 (Copilot, P2/Medium) on [PR #29](https://github.com/Kenule-Africa/Daypay/pull/29) at `682e199`. `custody.signing_verdict` read the customer proof and the withdrawal without locking them.

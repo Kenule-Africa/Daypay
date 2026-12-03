@@ -50,7 +50,7 @@ Rust workspace: [`backend/Cargo.toml`](../../backend/Cargo.toml)
   - tests: `backend/crates/deypay-infrastructure/tests/providers.rs` and `backend/crates/deypay-api/tests/cases/provider_webhook_http.rs`;
   - read-only sandbox acceptance: `backend/crates/deypay-infrastructure/tests/onswitch_sandbox.rs` and `.github/workflows/onswitch-sandbox.yml`.
   - No other provider adapter exists. Wallet creation and deposit-address provisioning through OnSwitch are custody-blocked; see [BLOCKERS.md](BLOCKERS.md).
-- Secure custody foundation (owner-directed 2026-12-02, in review on `feat/deypay-secure-custody`; nothing activated). Design, threat model and operations guide: [CUSTODY.md](CUSTODY.md).
+- Secure custody foundation (owner-directed 2026-12-02, merged to `main` in PR #29 at `0d06731`; nothing activated). Design, threat model and operations guide: [CUSTODY.md](CUSTODY.md).
   - lifecycle, algorithms, actions and typed identities: `backend/crates/deypay-domain/src/custody.rs`;
   - key formats and the key-to-address check: `backend/crates/deypay-custody/src/keys.rs`;
   - XChaCha20-Poly1305 envelope and bindings: `envelope.rs`;
@@ -61,6 +61,15 @@ Rust workspace: [`backend/Cargo.toml`](../../backend/Cargo.toml)
   - signer binary: `src/bin/deypay-custody-signer.rs`;
   - schema and SECURITY DEFINER functions: `backend/migrations/202612020001_secure_custody.sql`, with `infrastructure/postgres/custody-roles.psql` and `custody-grants.psql`;
   - tests: `backend/crates/deypay-custody/tests/custody.rs`, plus unit tests beside the source.
+- Stablecoin deposits (IMP-P9-001–010, in review on `feat/phase9-stablecoin-deposits`; nothing activated):
+  - lifecycle and public states: `backend/crates/deypay-domain/src/deposit.rs`;
+  - customer service, crediting driver (`DepositCreditor`), chain-evidence port (`ChainTransferSource`) and `DepositVerifier`: `backend/crates/deypay-application/src/deposits.rs`;
+  - PostgreSQL adapters `PgDeposits` (customer), `PgDepositCredits` (processor), `PgDepositEvidence` (observer) and the worker's `DepositWorker`: `backend/crates/deypay-infrastructure/src/deposits.rs`;
+  - OnSwitch receive normalization (`incoming_transfer`): `backend/crates/deypay-infrastructure/src/onswitch.rs`;
+  - customer routes `GET /api/v1/deposits` and `/{deposit_id}`: `backend/crates/deypay-api/src/deposits.rs`;
+  - schema (`payments.deposits`, `payments.deposit_observations`, `payments.deposit_screening_decisions`, `integrations.provider_networks`), the `deposits` functions, `ledger.credit_deposit`, `ledger.reversal_of`, `wallets.lock_receive_blocker`, the per-customer eligibility guard (`wallets.customer_eligibility_guard` and its triggers on `identity.users` and `compliance.account_restrictions`, P9-REV-001), `operations.reconcile_deposits` and the WALLET_RECEIVE branch of `integrations.process_provider_webhook`: `backend/migrations/202612021001_stablecoin_deposits.sql`, with `infrastructure/postgres/deposit-roles.psql` and `deposit-grants.psql`;
+  - tests: `backend/crates/deypay-infrastructure/tests/deposits.rs`, `backend/crates/deypay-api/tests/cases/deposit_http.rs` and unit tests beside the source;
+  - web: `frontend/app/app/deposits/` with `frontend/components/account/deposits.tsx`, `deposit-refresh.tsx`, `frontend/lib/deposits.ts` (stages, QR path) and loaders in `lib/server/session.ts`; tests in `frontend/tests/deposits.test.mjs`, `tests/qr.mjs` and the deposit cases in `tests/web.test.mjs`.
 - Backend tests include Rust unit tests beside source, registration HTTP tests in `backend/crates/deypay-api/tests/registration_http.rs`, SQLx persistence tests in `backend/crates/deypay-infrastructure/tests/`, and live service checks in `scripts/backend-health.test.mjs`.
 
 ## Open pull requests — pending merge only
@@ -78,7 +87,7 @@ PR #9's authentication paths are part of the accepted `main` baseline. Only PR #
 
 - Frontend: `frontend/app/`; frontend checks: `frontend/tests/`
 - Local PostgreSQL bootstrap and verification: `infrastructure/postgres/`
-- CI workflow: `.github/workflows/phase-one.yml`. On a failed Rust step, `scripts/annotate-rust-failures.mjs` publishes compiler errors and test panics as check-run annotations. The manually dispatched OnSwitch sandbox acceptance workflow is `.github/workflows/onswitch-sandbox.yml`.
+- CI workflow: `.github/workflows/phase-one.yml`. On a failed Rust step, `scripts/annotate-rust-failures.mjs` publishes compiler errors and test panics as check-run annotations; on a failed frontend test step, `scripts/annotate-node-test-failures.mjs` does the same for failing Node tests. The manually dispatched OnSwitch sandbox acceptance workflow is `.github/workflows/onswitch-sandbox.yml`.
 - CI/testing policy: all agents use GitHub Actions first for broad or expensive verification, verify the exact commit and required jobs, inspect failure logs, and keep local checks targeted. See [Test Strategy v1.1 §§41 and 51–54](../07-TEST-STRATEGY.md#41-automated-testing-and-cicd), especially [§51](../07-TEST-STRATEGY.md#51-mandatory-github-actions-execution-policy), [§52](../07-TEST-STRATEGY.md#52-agent-ci-monitoring-protocol), [§53](../07-TEST-STRATEGY.md#53-local-testing-and-environment-specific-acceptance), and [§54](../07-TEST-STRATEGY.md#54-ci-security-performance-and-maintenance-rules).
 
 ## Specification navigation
