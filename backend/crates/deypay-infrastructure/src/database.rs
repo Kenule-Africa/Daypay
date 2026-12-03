@@ -41,6 +41,7 @@ pub async fn customer_login_ready(pool: &PgPool) -> bool {
            AND has_table_privilege('customers.registration_documents','SELECT')
            AND has_function_privilege('customers.username_available(text)','EXECUTE')
            AND has_function_privilege('deposits.customer_deposits(uuid,uuid,integer)','EXECUTE')
+           AND has_function_privilege('withdrawals.customer_withdrawals(uuid,uuid,integer)','EXECUTE')
            AND EXISTS (SELECT FROM pg_roles WHERE rolname = current_user AND NOT
               (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls))
            AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname <> current_user AND pg_has_role(oid,'MEMBER'))
@@ -60,34 +61,62 @@ pub enum WorkloadAccess {
     Provider,
     Webhooks,
     Deposits,
+    Withdrawals,
+    Chain,
 }
 
 impl WorkloadAccess {
     /// Check the login, inherited role and actual executable interface without
     /// claiming a job or invoking a financial function during a health probe.
     pub async fn ready(self, pool: &PgPool) -> bool {
-        let (role, required): (&str, Vec<&str>) = match self {
+        let (roles, required): (Vec<&str>, Vec<&str>) = match self {
             Self::Webhooks => (
-                "deypay_provider_webhooks",
+                vec!["deypay_provider_webhooks"],
                 vec![
                     "integrations.record_provider_webhook(text,text,text,text,text,text,text,text,jsonb)",
                 ],
             ),
             Self::Provider => (
-                "deypay_provider_worker",
+                vec!["deypay_provider_worker"],
                 vec![
                     "integrations.claim_provider_job(text,text[],integer)",
                     "integrations.process_provider_webhook(uuid,uuid)",
                     "integrations.provider_status_target(uuid,uuid)",
                     "integrations.record_provider_status_check(uuid,uuid,text,text,text,bytea,integer)",
                     "integrations.expire_provider_submissions(integer)",
+                    "integrations.reconcile_provider_catalog(text,jsonb,bytea)",
                 ],
             ),
             Self::Deposits => (
-                "deypay_deposit_processor",
+                vec!["deypay_deposit_processor"],
                 vec![
                     "deposits.credit_work(integer)",
                     "deposits.credit_deposit(uuid)",
+                ],
+            ),
+            Self::Withdrawals => (
+                vec!["deypay_withdrawal_executor"],
+                vec![
+                    "withdrawals.executor_work(integer)",
+                    "withdrawals.expire_submission(uuid)",
+                    "withdrawals.begin_submission(uuid,text,integer)",
+                    "withdrawals.record_submission(uuid,uuid,text,text,text,text,text,text,bytea)",
+                    "withdrawals.record_provider_status(uuid,text,text,text,text,jsonb,bytea)",
+                    "withdrawals.record_reconciliation(uuid,text[],bytea)",
+                    "withdrawals.fee_estimate_targets()",
+                    "withdrawals.record_network_fee_estimate(uuid,text,bytea)",
+                ],
+            ),
+            Self::Chain => (
+                vec!["deypay_deposit_observer", "deypay_withdrawal_verifier"],
+                vec![
+                    "deposits.verification_work(integer,integer,integer)",
+                    "deposits.record_chain_transfer(text,text,text,text,text,text,text,text,integer,boolean,text,bytea,timestamptz)",
+                    "deposits.record_chain_absence(uuid,text,text,bytea,timestamptz)",
+                    "withdrawals.chain_work(integer)",
+                    "withdrawals.record_chain_result(uuid,text,text,text,text,bytea,timestamptz)",
+                    "withdrawals.custody_balance_targets(integer)",
+                    "withdrawals.record_custody_balance(uuid,uuid,text,text,text,bytea,timestamptz)",
                 ],
             ),
             Self::Email {
@@ -111,7 +140,7 @@ impl WorkloadAccess {
                         "integrations.finish_password_reset_email(uuid,uuid,text,bigint,uuid)",
                     ]);
                 }
-                ("", functions)
+                (Vec::new(), functions)
             }
         };
         let check = sqlx::query_scalar::<_, bool>(
@@ -120,19 +149,20 @@ impl WorkloadAccess {
              AND EXISTS (SELECT FROM pg_catalog.pg_roles r WHERE r.rolname = current_user
                AND r.rolcanlogin AND NOT (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls))
              AND NOT EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname = current_database() AND pg_has_role(datdba,'MEMBER'))
-             AND ($1 = '' OR EXISTS (SELECT FROM pg_catalog.pg_roles r WHERE r.rolname = $1 AND pg_has_role(r.oid,'USAGE')))
-             AND NOT EXISTS (SELECT FROM pg_catalog.pg_roles r WHERE r.rolname <> current_user AND r.rolname <> $1 AND pg_has_role(r.oid,'MEMBER'))
+             AND NOT EXISTS (SELECT FROM unnest($1::text[]) wanted
+               WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_roles r WHERE r.rolname = wanted AND pg_has_role(r.oid,'USAGE')))
+             AND NOT EXISTS (SELECT FROM pg_catalog.pg_roles r WHERE r.rolname <> current_user AND r.rolname <> ALL($1::text[]) AND pg_has_role(r.oid,'MEMBER'))
              AND NOT EXISTS (SELECT FROM unnest($2::text[]) signature
                LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(signature)
                WHERE p.oid IS NULL OR NOT has_function_privilege(p.oid,'EXECUTE') OR NOT has_schema_privilege(p.pronamespace,'USAGE'))
              AND NOT EXISTS (SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON p.pronamespace = n.oid
-               WHERE n.nspname IN ('integrations','deposits','identity','custody','ledger','payments','wallets')
+               WHERE n.nspname IN ('integrations','deposits','identity','custody','ledger','payments','wallets','withdrawals')
                  AND p.prosecdef AND has_schema_privilege(n.oid,'USAGE') AND has_function_privilege(p.oid,'EXECUTE')
                  AND NOT EXISTS (SELECT FROM unnest($2::text[]) signature WHERE p.oid = to_regprocedure(signature))
-                 AND NOT ($1 = '' AND n.nspname = 'integrations' AND p.proname IN
+                 AND NOT (cardinality($1::text[]) = 0 AND n.nspname = 'integrations' AND p.proname IN
                    ('dispatch_verification_email','claim_verification_email','prepare_verification_email','finish_verification_email',
                     'dispatch_password_reset_email','claim_password_reset_email','prepare_password_reset_email','finish_password_reset_email')))"
-        ).bind(role).bind(required).fetch_one(pool);
+        ).bind(roles).bind(required).fetch_one(pool);
         matches!(
             tokio::time::timeout(Duration::from_secs(2), check).await,
             Ok(Ok(true))

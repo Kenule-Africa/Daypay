@@ -16,7 +16,7 @@ GRANT SELECT, INSERT, UPDATE ON wallets.wallet_profiles, wallets.wallet_addresse
     wallets.wallet_provisioning_requests TO deypay_wallet_owner;
 GRANT SELECT, INSERT ON wallets.wallet_status_history, wallets.registry_changes TO deypay_wallet_owner;
 GRANT SELECT (id, provider_code, enabled, lifecycle_status) ON integrations.providers TO deypay_wallet_owner;
-GRANT SELECT ON integrations.provider_capabilities TO deypay_wallet_owner;
+GRANT SELECT ON integrations.provider_capabilities, integrations.provider_environment TO deypay_wallet_owner;
 GRANT SELECT (id, status, email_verified_at) ON identity.users TO deypay_wallet_owner;
 GRANT SELECT (user_id, active) ON compliance.account_restrictions TO deypay_wallet_owner;
 GRANT INSERT (actor_type, actor_id, action, resource_type, resource_id, reason, metadata) ON audit.audit_events
@@ -29,6 +29,9 @@ GRANT EXECUTE ON FUNCTION
     ledger.asset_controls(uuid),
     ledger.authenticated_operator(uuid,text)
 TO deypay_wallet_owner;
+-- A sandbox database routes address requests through the Phase 8
+-- environment-aware capability decision.
+GRANT EXECUTE ON FUNCTION integrations.eligible_providers(text,uuid,uuid) TO deypay_wallet_owner;
 
 GRANT CREATE ON SCHEMA wallets TO deypay_wallet_owner;
 DO $$
@@ -70,7 +73,8 @@ DECLARE
     candidates CONSTANT text[] := ARRAY['deypay_app','deypay_wallet_provisioner','deypay_ledger_poster',
         'deypay_ledger_evidence','deypay_ledger_controller','deypay_ledger_reader','deypay_payments_owner',
         'deypay_custody_owner','deypay_custody_signer','deypay_custody_controller','deypay_deposits_owner',
-        'deypay_deposit_processor','deypay_deposit_observer'];
+        'deypay_deposit_processor','deypay_deposit_observer','deypay_withdrawals_owner',
+        'deypay_withdrawal_executor','deypay_withdrawal_verifier'];
     runtime text[];
     offending text;
 BEGIN
@@ -167,6 +171,15 @@ BEGIN
         ('deypay_custody_owner', 'wallets.canonical_address(text,text)'),
         ('deypay_custody_owner', 'wallets.base58_byte_length(text)'),
         ('deypay_custody_owner', 'wallets.restrictions(uuid)'),
+        -- Custody-provisioned addresses (custody-grants.psql): the signer's
+        -- provisioning runs the Phase 6 request, result and verification rules.
+        ('deypay_custody_owner', 'wallets.begin_provisioning(uuid)'),
+        ('deypay_custody_owner', 'wallets.record_provisioning_result(uuid,text,text,text,text,text)'),
+        ('deypay_custody_owner', 'wallets.verify_deposit_address(uuid,text,bytea)'),
+        -- Withdrawals (withdrawal-grants.psql): the locked spending wallet and address forms.
+        ('deypay_withdrawals_owner', 'wallets.lock_wallet_for_spending(uuid,uuid)'),
+        ('deypay_withdrawals_owner', 'wallets.canonical_address(text,text)'),
+        ('deypay_withdrawals_owner', 'wallets.base58_byte_length(text)'),
         -- Deposits (deposit-grants.psql): the locked receiving rule and address forms.
         ('deypay_deposits_owner', 'wallets.lock_receive_blocker(uuid,uuid)'),
         ('deypay_deposits_owner', 'wallets.canonical_address(text,text)'),

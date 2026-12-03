@@ -16,6 +16,7 @@ use deypay_application::providers::{
     ProviderAdapter, ProviderAsset, ProviderEnvironment, ProviderError, ProviderErrorKind,
     StatusReport, VerifiedWebhook, WebhookAuthenticator, WebhookEventType, WebhookRejection,
 };
+use deypay_application::withdrawals::{Evidenced, ProviderTransfer, TransferProvider};
 use deypay_common::config::Environment;
 use hmac::{Hmac, Mac};
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -652,6 +653,406 @@ fn copy_scalars(from: &Map<String, Value>, into: &mut Map<String, Value>, fields
             }
             _ => {}
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Wallet transfers (IMP-P10-007–009), from `api-reference/wallet/*.md`
+// ---------------------------------------------------------------------------
+// `POST /wallet/transfer` takes no caller reference and no idempotency key:
+// the withdrawal executor claims every submission before sending it, sends it
+// once, and reconciles an uncertain outcome from the wallet's history. The
+// provider's `reference` (a UUID) identifies the transfer afterwards.
+
+/// One transaction record as the wallet endpoints document it.
+#[derive(Deserialize)]
+struct WalletTransferRecord {
+    #[serde(default)]
+    reference: Option<String>,
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    asset: Option<String>,
+    #[serde(default)]
+    amount: Option<serde_json::Number>,
+    #[serde(default)]
+    receiver: Option<String>,
+    #[serde(default)]
+    transaction_hash: Option<String>,
+    #[serde(default)]
+    explorer_url: Option<String>,
+    #[serde(default)]
+    date: Option<String>,
+    #[serde(default)]
+    fee: Option<AssetAmounts>,
+    #[serde(default)]
+    output: Option<AssetAmounts>,
+}
+
+#[derive(Deserialize)]
+struct AssetAmounts {
+    #[serde(default)]
+    assets: Option<Vec<AssetAmount>>,
+}
+
+#[derive(Deserialize)]
+struct AssetAmount {
+    id: String,
+    amount: serde_json::Number,
+}
+
+#[derive(Deserialize)]
+struct BalanceRecord {
+    #[serde(default)]
+    breakdown: Vec<BalanceEntry>,
+}
+
+#[derive(Deserialize)]
+struct BalanceEntry {
+    id: String,
+    balance: serde_json::Number,
+}
+
+#[derive(Deserialize)]
+struct FeeRecord {
+    estimated_fee: serde_json::Number,
+}
+
+fn short(text: Option<String>, max: usize) -> Option<String> {
+    text.filter(|text| graphic(text, max))
+}
+
+/// Seconds since the Unix epoch of an RFC 3339 time (`2025-09-25T10:00:00Z`,
+/// fractions and offsets allowed), or None.
+pub fn rfc3339_seconds(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !matches!(bytes[10], b'T' | b't' | b' ')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let number = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    let mut rest = &text[19..];
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        rest = &fraction[digits..];
+    }
+    let offset = match rest {
+        "Z" | "z" => 0,
+        _ if rest.len() == 6
+            && matches!(rest.as_bytes()[0], b'+' | b'-')
+            && rest.as_bytes()[3] == b':' =>
+        {
+            let hours = rest.get(1..3)?.parse::<i64>().ok()?;
+            let minutes = rest.get(4..6)?.parse::<i64>().ok()?;
+            let sign = if rest.starts_with('-') { -1 } else { 1 };
+            sign * (hours * 3600 + minutes * 60)
+        }
+        _ => return None,
+    };
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let (y, m) = if month <= 2 {
+        (year - 1, month + 9)
+    } else {
+        (year, month - 3)
+    };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
+}
+
+/// A JSON number as plain decimal text, or None for negatives and non-finite
+/// values. Integers keep every digit; fractions are written without an
+/// exponent, at most 18 places.
+fn decimal_text(number: &serde_json::Number) -> Option<String> {
+    if let Some(whole) = number.as_u64() {
+        return Some(whole.to_string());
+    }
+    let value = number
+        .as_f64()
+        .filter(|value| value.is_finite() && *value >= 0.0)?;
+    let text = format!("{value:.18}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    Some(if text.is_empty() {
+        "0".to_owned()
+    } else {
+        text.to_owned()
+    })
+}
+
+fn asset_amounts(amounts: Option<AssetAmounts>) -> Vec<(String, String)> {
+    amounts
+        .and_then(|amounts| amounts.assets)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| graphic(&entry.id, 64))
+        .filter_map(|entry| Some((entry.id, decimal_text(&entry.amount)?)))
+        .collect()
+}
+
+impl WalletTransferRecord {
+    fn into_transfer(self) -> ProviderTransfer {
+        ProviderTransfer {
+            reference: short(self.reference, 64),
+            kind: short(self.kind, 32).map(|kind| kind.to_ascii_lowercase()),
+            status: short(self.status, 32).map(|status| status.to_ascii_lowercase()),
+            asset: short(self.asset, 64),
+            amount: self.amount.as_ref().and_then(decimal_text),
+            receiver: short(self.receiver, 128),
+            transaction_hash: short(self.transaction_hash, 128),
+            explorer_url: short(self.explorer_url, 512).filter(|url| url.starts_with("https://")),
+            date: self.date.as_deref().and_then(rfc3339_seconds),
+            fee: asset_amounts(self.fee),
+            output: asset_amounts(self.output),
+        }
+    }
+}
+
+fn wallet_id_ok(wallet: &str) -> bool {
+    wallet.len() == 24
+        && wallet
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn not_sent_invalid() -> ProviderError {
+    ProviderError::new(ProviderErrorKind::InvalidRequest, Delivery::NotSent)
+}
+
+impl OnSwitch {
+    /// The catalog as `integrations.reconcile_provider_catalog` reads it: one
+    /// entry per listed asset (duplicates kept), with the digest of exactly
+    /// what is passed.
+    pub async fn catalog_for_reconciliation(&self) -> Result<(Value, [u8; 32]), ProviderError> {
+        let assets = self.assets().await?;
+        let entries: Vec<Value> = assets
+            .into_iter()
+            .map(|asset| {
+                serde_json::json!({
+                    "id": asset.provider_asset_id,
+                    "address": asset.token_contract,
+                    "decimals": asset.decimals,
+                    "chain_id": asset.chain_id.to_string(),
+                    "wallet_supported": asset.wallet_supported,
+                })
+            })
+            .collect();
+        let catalog = Value::Array(entries);
+        let digest: [u8; 32] = Sha256::digest(catalog.to_string().as_bytes()).into();
+        Ok((catalog, digest))
+    }
+}
+
+impl TransferProvider for OnSwitch {
+    /// `GET /wallet/{wallet_id}/balance`: the `breakdown` per asset id.
+    async fn balance(&self, wallet: &str) -> Result<Vec<(String, String)>, ProviderError> {
+        if !wallet_id_ok(wallet) {
+            return Err(not_sent_invalid());
+        }
+        let response = self
+            .http
+            .get(&format!("/wallet/{wallet}/balance"), &[])
+            .await?;
+        let Payload::Present(record) = parse::<BalanceRecord>(&response)? else {
+            return Err(invalid(&response));
+        };
+        Ok(record
+            .breakdown
+            .into_iter()
+            .filter(|entry| graphic(&entry.id, 64))
+            .filter_map(|entry| Some((entry.id, decimal_text(&entry.balance)?)))
+            .collect())
+    }
+
+    /// `POST /wallet/transfer` with `wallet_id`, `asset`, `recipient` and the
+    /// exact decimal `amount`. Sent once; an unclear failure is uncertain.
+    async fn transfer(
+        &self,
+        wallet: &str,
+        asset_code: &str,
+        recipient: &str,
+        amount: &str,
+    ) -> Result<Evidenced<ProviderTransfer>, ProviderError> {
+        let safe_code = !asset_code.is_empty()
+            && asset_code.len() <= 64
+            && asset_code
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b':');
+        let safe_recipient = !recipient.is_empty()
+            && recipient.len() <= 128
+            && recipient.bytes().all(|b| b.is_ascii_alphanumeric());
+        let safe_amount = !amount.is_empty()
+            && amount.len() <= 48
+            && amount.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            && amount.bytes().filter(|b| *b == b'.').count() <= 1
+            && !amount.starts_with('.')
+            && !amount.ends_with('.');
+        if !wallet_id_ok(wallet) || !safe_code || !safe_recipient || !safe_amount {
+            return Err(not_sent_invalid());
+        }
+        // Every value is checked to need no JSON escaping; the amount is a
+        // JSON number written exactly as DEYPAY computed it.
+        let body = format!(
+            r#"{{"wallet_id":"{wallet}","asset":"{asset_code}","recipient":"{recipient}","amount":{amount}}}"#
+        );
+        let response = self
+            .http
+            .send_text(
+                reqwest::Method::POST,
+                "/wallet/transfer",
+                &[],
+                Some(body),
+                RequestKind::StateChanging,
+            )
+            .await?;
+        if let Some(failure) = response.failure(RequestKind::StateChanging) {
+            return Err(failure);
+        }
+        let envelope: Envelope<WalletTransferRecord> = serde_json::from_slice(&response.body)
+            .map_err(|_| {
+                ProviderError::new(ProviderErrorKind::InvalidResponse, Delivery::Uncertain)
+            })?;
+        if !envelope.success {
+            // A 2xx answer that says it failed proves nothing about the funds.
+            return Err(
+                ProviderError::new(ProviderErrorKind::Rejected, Delivery::Uncertain)
+                    .with_status(response.status.as_u16()),
+            );
+        }
+        let Some(Some(record)) = envelope.data else {
+            return Err(ProviderError::new(
+                ProviderErrorKind::InvalidResponse,
+                Delivery::Uncertain,
+            ));
+        };
+        Ok(Evidenced {
+            value: record.into_transfer(),
+            sha256: response.sha256,
+        })
+    }
+
+    /// `GET /wallet/{wallet_id}/transaction/{reference}`. `data: null` is
+    /// reported as unknown to the provider (weak evidence only).
+    async fn lookup(
+        &self,
+        wallet: &str,
+        reference: &str,
+    ) -> Result<Evidenced<Option<ProviderTransfer>>, ProviderError> {
+        if !wallet_id_ok(wallet) || Uuid::try_parse(reference).is_err() {
+            return Err(not_sent_invalid());
+        }
+        let response = self
+            .http
+            .get(&format!("/wallet/{wallet}/transaction/{reference}"), &[])
+            .await?;
+        let value = match parse::<WalletTransferRecord>(&response)? {
+            Payload::Present(record) => Some(record.into_transfer()),
+            Payload::Null => None,
+            Payload::Missing => return Err(invalid(&response)),
+        };
+        Ok(Evidenced {
+            value,
+            sha256: response.sha256,
+        })
+    }
+
+    /// `GET /wallet/{wallet_id}/transactions?page=&limit=100`: one page; more
+    /// pages may exist when it is full (the endpoint returns no totals).
+    async fn history(
+        &self,
+        wallet: &str,
+        page: u32,
+    ) -> Result<Evidenced<(Vec<ProviderTransfer>, bool)>, ProviderError> {
+        if !wallet_id_ok(wallet) || page == 0 {
+            return Err(not_sent_invalid());
+        }
+        let page_text = page.to_string();
+        let response = self
+            .http
+            .get(
+                &format!("/wallet/{wallet}/transactions"),
+                &[("page", page_text.as_str()), ("limit", "100")],
+            )
+            .await?;
+        let Payload::Present(records) = parse::<Vec<WalletTransferRecord>>(&response)? else {
+            return Err(invalid(&response));
+        };
+        let more = records.len() == 100;
+        Ok(Evidenced {
+            value: (
+                records
+                    .into_iter()
+                    .map(WalletTransferRecord::into_transfer)
+                    .collect(),
+                more,
+            ),
+            sha256: response.sha256,
+        })
+    }
+
+    /// `POST /wallet/fee` (`wallet_id`, `amount`, `asset`): the network fee
+    /// estimate in USD.
+    async fn fee_estimate(
+        &self,
+        wallet: &str,
+        asset_code: &str,
+        amount: &str,
+    ) -> Result<Evidenced<String>, ProviderError> {
+        let safe = wallet_id_ok(wallet)
+            && !asset_code.is_empty()
+            && asset_code.len() <= 64
+            && asset_code
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b':')
+            && !amount.is_empty()
+            && amount.len() <= 48
+            && amount.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+        if !safe {
+            return Err(not_sent_invalid());
+        }
+        let body =
+            format!(r#"{{"wallet_id":"{wallet}","amount":{amount},"asset":"{asset_code}"}}"#);
+        // An estimate changes nothing at the provider.
+        let response = self
+            .http
+            .send_text(
+                reqwest::Method::POST,
+                "/wallet/fee",
+                &[],
+                Some(body),
+                RequestKind::Read,
+            )
+            .await?;
+        let Payload::Present(record) = parse::<FeeRecord>(&response)? else {
+            return Err(invalid(&response));
+        };
+        let fee = decimal_text(&record.estimated_fee).ok_or_else(|| invalid(&response))?;
+        Ok(Evidenced {
+            value: fee,
+            sha256: response.sha256,
+        })
     }
 }
 

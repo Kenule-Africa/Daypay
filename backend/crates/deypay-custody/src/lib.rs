@@ -1,11 +1,14 @@
 //! DEYPAY secure custody foundation (docs/engineering/CUSTODY.md).
 //!
 //! * [`keys`]: the restricted key-import formats and the key-to-address check.
-//! * [`envelope`]: per-record XChaCha20-Poly1305 sealing bound to the record.
-//! * [`protector`]: the root-key protector boundary. No production protector
-//!   is integrated, so the custody signer fails closed.
+//! * [`envelope`]: per-record AES-256-GCM sealing bound to the record (older
+//!   XChaCha20-Poly1305 records still open under their declared cipher).
+//! * [`protector`]: the root-key protector boundary and the production
+//!   software KEK protector (AES-256-GCM, versioned, signer-only file).
 //! * [`vault`]: import, approved custody jobs and the transaction-bound
 //!   signing gate over the PostgreSQL custody interface.
+//! * [`onswitch`] and [`provisioning`]: custodial OnSwitch wallets created by
+//!   this process, so their private keys are sealed where they arrive.
 //!
 //! This crate is used only by the `deypay-custody-signer` process. The public
 //! API and the worker do not depend on it.
@@ -13,7 +16,9 @@
 pub mod database;
 pub mod envelope;
 pub mod keys;
+pub mod onswitch;
 pub mod protector;
+pub mod provisioning;
 pub mod secret;
 #[cfg(any(test, feature = "test-key-protector"))]
 pub mod testing;

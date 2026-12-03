@@ -16,6 +16,16 @@ GRANT SELECT (id, provider_code, enabled, lifecycle_status) ON integrations.prov
 GRANT SELECT, INSERT, UPDATE ON integrations.provider_operations, integrations.webhook_events, integrations.jobs
     TO deypay_provider_owner;
 GRANT SELECT, INSERT ON integrations.provider_operation_transitions TO deypay_provider_owner;
+-- Catalog reconciliation records only the verdict on each DEYPAY provider
+-- asset mapping; the DBA writes the mappings themselves.
+GRANT SELECT ON integrations.provider_assets TO deypay_provider_owner;
+GRANT UPDATE (status, catalog_detail, catalog_checked_at, catalog_evidence_sha256, updated_at)
+    ON integrations.provider_assets TO deypay_provider_owner;
+GRANT USAGE ON SCHEMA wallets TO deypay_provider_owner;
+GRANT SELECT (id, network_id, token_contract, token_decimals) ON wallets.asset_networks TO deypay_provider_owner;
+GRANT SELECT (id, chain_family) ON wallets.networks TO deypay_provider_owner;
+GRANT EXECUTE ON FUNCTION wallets.canonical_address(text,text), wallets.base58_byte_length(text)
+    TO deypay_provider_owner;
 
 -- Only the Phase 8 routines change owner; the schema's other functions keep theirs.
 GRANT CREATE ON SCHEMA integrations TO deypay_provider_owner;
@@ -45,6 +55,8 @@ ALTER FUNCTION integrations.process_provider_webhook(uuid,uuid) OWNER TO deypay_
 ALTER FUNCTION integrations.provider_status_target(uuid,uuid) OWNER TO deypay_provider_owner;
 ALTER FUNCTION integrations.record_provider_status_check(uuid,uuid,text,text,text,bytea,integer)
     OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.guard_provider_asset() OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.reconcile_provider_catalog(text,jsonb,bytea) OWNER TO deypay_provider_owner;
 REVOKE CREATE ON SCHEMA integrations FROM deypay_provider_owner;
 
 GRANT USAGE ON SCHEMA integrations TO deypay_provider_webhooks, deypay_provider_worker;
@@ -55,7 +67,8 @@ GRANT EXECUTE ON FUNCTION
     integrations.process_provider_webhook(uuid,uuid),
     integrations.provider_status_target(uuid,uuid),
     integrations.record_provider_status_check(uuid,uuid,text,text,text,bytea,integer),
-    integrations.expire_provider_submissions(integer)
+    integrations.expire_provider_submissions(integer),
+    integrations.reconcile_provider_catalog(text,jsonb,bytea)
 TO deypay_provider_worker;
 
 DO $$
@@ -83,7 +96,9 @@ DECLARE
         'integrations.claim_provider_job(text,text[],integer)',
         'integrations.process_provider_webhook(uuid,uuid)',
         'integrations.provider_status_target(uuid,uuid)',
-        'integrations.record_provider_status_check(uuid,uuid,text,text,text,bytea,integer)']::regprocedure[];
+        'integrations.record_provider_status_check(uuid,uuid,text,text,text,bytea,integer)',
+        'integrations.guard_provider_asset()',
+        'integrations.reconcile_provider_catalog(text,jsonb,bytea)']::regprocedure[];
     v_routine_oids oid[];
     v_runtime text[];
     v_offending text;
@@ -93,7 +108,8 @@ BEGIN
     v_runtime := ARRAY(SELECT c.name FROM unnest(ARRAY['deypay_app','deypay_auth','deypay_wallet_provisioner',
             'deypay_ledger_poster','deypay_ledger_evidence','deypay_ledger_controller','deypay_ledger_reader',
             'deypay_provider_worker','deypay_provider_webhooks','deypay_deposit_processor',
-            'deypay_deposit_observer']) AS c(name)
+            'deypay_deposit_observer','deypay_withdrawal_executor','deypay_withdrawal_verifier',
+            'deypay_custody_signer','deypay_custody_controller']) AS c(name)
         WHERE EXISTS (SELECT FROM pg_roles r WHERE r.rolname = c.name));
 
     -- No runtime role writes provider records, the registries or the environment.
@@ -102,7 +118,7 @@ BEGIN
     WHERE c.oid IN ('integrations.provider_operations'::regclass, 'integrations.provider_operation_transitions'::regclass,
                     'integrations.webhook_events'::regclass, 'integrations.jobs'::regclass,
                     'integrations.provider_environment'::regclass, 'integrations.providers'::regclass,
-                    'integrations.provider_capabilities'::regclass)
+                    'integrations.provider_capabilities'::regclass, 'integrations.provider_assets'::regclass)
       AND (has_table_privilege(r.name, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE')
            OR has_any_column_privilege(r.name, c.oid, 'INSERT,UPDATE'));
     IF v_offending IS NOT NULL THEN
@@ -127,7 +143,12 @@ BEGIN
        OR has_table_privilege('deypay_provider_owner', 'integrations.provider_environment', 'INSERT,UPDATE,DELETE,TRUNCATE')
        OR has_table_privilege('deypay_provider_owner', 'integrations.providers', 'INSERT,UPDATE,DELETE,TRUNCATE')
        OR has_any_column_privilege('deypay_provider_owner', 'integrations.providers', 'INSERT,UPDATE')
-       OR has_table_privilege('deypay_provider_owner', 'integrations.provider_capabilities', 'INSERT,UPDATE,DELETE,TRUNCATE') THEN
+       OR has_table_privilege('deypay_provider_owner', 'integrations.provider_capabilities', 'INSERT,UPDATE,DELETE,TRUNCATE')
+       OR has_table_privilege('deypay_provider_owner', 'integrations.provider_assets', 'INSERT,DELETE,TRUNCATE')
+       OR has_any_column_privilege('deypay_provider_owner', 'integrations.provider_assets', 'INSERT')
+       OR has_column_privilege('deypay_provider_owner', 'integrations.provider_assets', 'provider_asset_code', 'UPDATE')
+       OR has_column_privilege('deypay_provider_owner', 'integrations.provider_assets', 'token_contract', 'UPDATE')
+       OR has_column_privilege('deypay_provider_owner', 'integrations.provider_assets', 'asset_network_id', 'UPDATE') THEN
         RAISE EXCEPTION 'The provider owner must keep history append-only and leave registries to the DBA';
     END IF;
     SELECT string_agg(c.oid::regclass::text, ', ') INTO v_offending FROM pg_class c
@@ -184,7 +205,8 @@ BEGIN
         ('deypay_provider_worker', 'integrations.provider_status_target(uuid,uuid)'::regprocedure),
         ('deypay_provider_worker',
          'integrations.record_provider_status_check(uuid,uuid,text,text,text,bytea,integer)'::regprocedure),
-        ('deypay_provider_worker', 'integrations.expire_provider_submissions(integer)'::regprocedure))
+        ('deypay_provider_worker', 'integrations.expire_provider_submissions(integer)'::regprocedure),
+        ('deypay_provider_worker', 'integrations.reconcile_provider_catalog(text,jsonb,bytea)'::regprocedure))
     SELECT string_agg(r.name || ' → ' || p.oid::regprocedure::text, ', ') INTO v_offending
     FROM pg_proc p CROSS JOIN unnest(v_runtime) AS r(name)
     WHERE p.oid = ANY (v_routine_oids)

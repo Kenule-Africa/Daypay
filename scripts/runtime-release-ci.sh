@@ -53,12 +53,12 @@ CREATE ROLE deypay_app LOGIN PASSWORD :'password';
 SQL
 unset password
 admin() { compose exec -T --user postgres postgres psql -X -v ON_ERROR_STOP=1 -d deypay "$@"; }
-for module in auth ledger wallet payments provider custody deposit; do
+for module in auth ledger wallet payments provider custody deposit withdrawal; do
     admin < "infrastructure/postgres/$module-roles.psql"
 done
 # SQLx migrations run transactionally. Exercise the exact files and grants on this new DB.
 for migration in backend/migrations/*.sql; do admin --single-transaction -f - < "$migration" >/dev/null; done
-for module in phase-two registration profile email-verification-api username-availability public-admission auth ledger wallet payments provider custody deposit; do
+for module in phase-two registration profile email-verification-api username-availability public-admission auth ledger wallet payments provider custody deposit withdrawal; do
     admin -f - < "infrastructure/postgres/$module-grants.psql" >/dev/null
 done
 compose up -d --wait --wait-timeout 120

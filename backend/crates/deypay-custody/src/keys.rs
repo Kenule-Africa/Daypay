@@ -23,13 +23,19 @@ pub enum KeyFormat {
     /// base58: the usual Solana wallet export. The embedded public key must
     /// match the seed.
     SolanaKeypairBase58,
+    /// A 32-byte Ed25519 seed as 64 hexadecimal digits, optionally
+    /// `0x`-prefixed. OnSwitch returns one such key per wallet
+    /// (`POST /wallet/create`, `POST /wallet/export`); whether it is also the
+    /// seed of the wallet's Solana address is not documented, so it is
+    /// accepted for Solana only when it derives exactly that address.
+    Ed25519SeedHex,
 }
 
 impl KeyFormat {
     pub const fn algorithm(self) -> KeyAlgorithm {
         match self {
             Self::Secp256k1Hex => KeyAlgorithm::Secp256k1,
-            Self::SolanaKeypairBase58 => KeyAlgorithm::Ed25519,
+            Self::SolanaKeypairBase58 | Self::Ed25519SeedHex => KeyAlgorithm::Ed25519,
         }
     }
 }
@@ -78,6 +84,15 @@ pub fn parse_key(format: KeyFormat, text: &str) -> Result<SecretKey, KeyError> {
             let key = SecretKey::take(&mut scalar);
             secp256k1_public(&key)?;
             Ok(key)
+        }
+        KeyFormat::Ed25519SeedHex => {
+            let digits = text.strip_prefix("0x").unwrap_or(text);
+            if digits.len() != 64 {
+                return Err(KeyError::Format);
+            }
+            let mut seed = Zeroizing::new([0u8; 32]);
+            hex::decode_to_slice(digits, seed.as_mut_slice()).map_err(|_| KeyError::Format)?;
+            Ok(SecretKey::take(&mut seed))
         }
         KeyFormat::SolanaKeypairBase58 => {
             let mut keypair = Zeroizing::new([0u8; 64]);
@@ -167,6 +182,42 @@ mod tests {
     const EVM_KEY_ONE_ADDRESS: &str = "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf";
     const EVM_KEY_WEB3: &str = "4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318";
     const EVM_KEY_WEB3_ADDRESS: &str = "0x2C7536E3605D9C16a7a3D7b1898e529396a65c23";
+
+    #[test]
+    fn hex_ed25519_seeds_control_only_the_address_they_derive() {
+        // RFC 8032 §7.1 test 1 secret key (the seed), in the OnSwitch shape.
+        let seed = "0x9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+        let key = parse_key(KeyFormat::Ed25519SeedHex, seed).unwrap();
+        assert_eq!(KeyFormat::Ed25519SeedHex.algorithm(), KeyAlgorithm::Ed25519);
+        assert_eq!(
+            verify_controls(
+                ChainFamily::Solana,
+                KeyAlgorithm::Ed25519,
+                RFC8032_TEST1_ADDRESS,
+                &key
+            ),
+            Ok(RFC8032_TEST1_ADDRESS.to_owned())
+        );
+        assert_eq!(
+            verify_controls(
+                ChainFamily::Solana,
+                KeyAlgorithm::Ed25519,
+                RFC8032_TEST2_ADDRESS,
+                &key
+            ),
+            Err(KeyError::AddressMismatch)
+        );
+        for bad in [
+            &seed[..65],
+            "0xzz61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+            "",
+        ] {
+            assert_eq!(
+                parse_key(KeyFormat::Ed25519SeedHex, bad).err(),
+                Some(KeyError::Format)
+            );
+        }
+    }
 
     #[test]
     fn solana_keypairs_derive_their_rfc8032_addresses() {

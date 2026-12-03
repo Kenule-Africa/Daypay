@@ -11,6 +11,7 @@ use deypay_infrastructure::{
     email_verification::VerificationWorker,
     password_recovery::RecoveryWorker,
     providers::ProviderWorker,
+    withdrawals::{ChainWorker, WithdrawalWorker},
 };
 use std::{error::Error, sync::Arc, time::Duration};
 use tokio::{sync::watch, task::JoinSet};
@@ -21,19 +22,28 @@ enum Mode {
     Email,
     Provider,
     Deposits,
+    Withdrawals,
+    Chain,
 }
 
-fn select_mode(
-    requested: Option<&str>,
-    email: bool,
-    provider: bool,
-    deposits: bool,
-) -> Result<Mode, &'static str> {
-    let (actual, name) = match (email, provider, deposits) {
-        (false, false, false) => (Mode::Idle, "idle"),
-        (true, false, false) => (Mode::Email, "email"),
-        (false, true, false) => (Mode::Provider, "provider"),
-        (false, false, true) => (Mode::Deposits, "deposits"),
+/// The enabled workloads, in the order email, provider, deposits,
+/// withdrawals, chain. Each needs its own login: at most one may be enabled.
+fn select_mode(requested: Option<&str>, enabled: [bool; 5]) -> Result<Mode, &'static str> {
+    const MODES: [(Mode, &str); 5] = [
+        (Mode::Email, "email"),
+        (Mode::Provider, "provider"),
+        (Mode::Deposits, "deposits"),
+        (Mode::Withdrawals, "withdrawals"),
+        (Mode::Chain, "chain"),
+    ];
+    let mut active = MODES
+        .iter()
+        .zip(enabled)
+        .filter(|(_, on)| *on)
+        .map(|(mode, _)| *mode);
+    let (actual, name) = match (active.next(), active.next()) {
+        (None, _) => (Mode::Idle, "idle"),
+        (Some(single), None) => single,
         _ => return Err("Incompatible workloads require separate worker logins"),
     };
     if requested.is_some_and(|mode| mode != name) {
@@ -51,11 +61,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let recovery = RecoveryWorker::from_env(settings.environment)?;
     let providers = ProviderWorker::from_env(settings.environment, pool.clone())?;
     let deposits = DepositWorker::from_env(pool.clone())?;
+    let withdrawals = WithdrawalWorker::from_env(settings.environment, pool.clone())?;
+    let chain = ChainWorker::from_env(pool.clone())?;
     let mode = select_mode(
         std::env::var("WORKER_MODE").ok().as_deref(),
-        verification.is_some() || recovery.is_some(),
-        providers.is_some(),
-        deposits.is_some(),
+        [
+            verification.is_some() || recovery.is_some(),
+            providers.is_some(),
+            deposits.is_some(),
+            withdrawals.is_some(),
+            chain.is_some(),
+        ],
     )?;
     let access = match mode {
         Mode::Idle => None,
@@ -65,6 +81,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }),
         Mode::Provider => Some(WorkloadAccess::Provider),
         Mode::Deposits => Some(WorkloadAccess::Deposits),
+        Mode::Withdrawals => Some(WorkloadAccess::Withdrawals),
+        Mode::Chain => Some(WorkloadAccess::Chain),
     };
     let idle =
         Duration::from_millis(
@@ -134,8 +152,25 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     if let Some(worker) = deposits {
+        let stop = stopping.clone();
+        tasks.spawn(
+            async move { scheduler::run("deposit_credit", stop, idle, || worker.tick()).await },
+        );
+    }
+    if let Some(worker) = withdrawals {
+        let stop = stopping.clone();
         tasks.spawn(async move {
-            scheduler::run("deposit_credit", stopping, idle, || worker.tick()).await
+            scheduler::run("withdrawal_execution", stop, idle, || worker.tick()).await
+        });
+    }
+    if let Some(worker) = chain {
+        // Every source must serve its expected chain before anything is read from it.
+        if let Err(error) = worker.verify_chains().await {
+            tracing::error!(error, "Chain source refused");
+            return Err("Worker startup failed".into());
+        }
+        tasks.spawn(async move {
+            scheduler::run("chain_observer", stopping, idle, || worker.tick()).await
         });
     }
     if mode == Mode::Idle {
@@ -166,11 +201,26 @@ mod tests {
     use super::*;
     #[test]
     fn one_identity_per_worker() {
-        assert_eq!(select_mode(None, true, false, false), Ok(Mode::Email));
-        assert_eq!(select_mode(None, false, false, false), Ok(Mode::Idle));
-        assert!(select_mode(Some("deposits"), false, false, false).is_err());
-        assert!(select_mode(Some("provider"), true, true, false).is_err());
-        assert!(select_mode(None, false, true, true).is_err());
-        assert!(select_mode(Some("unknown"), false, false, false).is_err());
+        let none = [false; 5];
+        assert_eq!(
+            select_mode(None, [true, false, false, false, false]),
+            Ok(Mode::Email)
+        );
+        assert_eq!(select_mode(None, none), Ok(Mode::Idle));
+        assert!(select_mode(Some("deposits"), none).is_err());
+        assert!(select_mode(Some("provider"), [true, true, false, false, false]).is_err());
+        assert!(select_mode(None, [false, true, true, false, false]).is_err());
+        assert!(select_mode(Some("unknown"), none).is_err());
+        assert_eq!(
+            select_mode(Some("withdrawals"), [false, false, false, true, false]),
+            Ok(Mode::Withdrawals)
+        );
+        assert_eq!(
+            select_mode(None, [false, false, false, false, true]),
+            Ok(Mode::Chain)
+        );
+        // The provider key and the chain verifier never share a login.
+        assert!(select_mode(None, [false, false, false, true, true]).is_err());
+        assert!(select_mode(None, [false, true, false, true, false]).is_err());
     }
 }
