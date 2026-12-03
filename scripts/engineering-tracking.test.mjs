@@ -34,6 +34,39 @@ test("each phase tracks the roadmap's tasks in order, with their original titles
   }
 });
 
+test("canonical task status snapshot matches all roadmap task rows", () => {
+  const start = tasks.indexOf("## Canonical status snapshot ·");
+  assert.notEqual(start, -1, "Canonical status snapshot heading");
+  const nextSection = tasks.indexOf("\n## ", start + 1);
+  const snapshot = tasks.slice(start, nextSection === -1 ? tasks.length : nextSection);
+  const statusNames = [
+    "Backlog",
+    "Blocked",
+    "Completed",
+    "Deferred — Post-MVP",
+    "In review",
+    "In testing",
+    "Ready",
+    "In progress",
+  ];
+  const recorded = new Map(
+    [...snapshot.matchAll(/^\| (Backlog|Blocked|Completed|Deferred — Post-MVP|In review|In testing|Ready|In progress) \| (\d+) \|$/gm)]
+      .map(([, status, count]) => [status, Number(count)]),
+  );
+  assert.deepEqual([...recorded.keys()].sort(), [...statusNames].sort());
+
+  const rows = [...tasks.matchAll(
+    /^\| (IMP-P\d+-\d+) \| ([^|\n]+) \| (Backlog|Ready|In progress|In review|In testing|Blocked|Deferred — Post-MVP|Completed) \|$/gm,
+  )];
+  const ids = rows.map(([, id]) => id);
+  assert.equal(new Set(ids).size, ids.length, "Task IDs must be unique");
+  assert.equal(ids.length, Number(snapshot.match(/^\| \*\*Total\*\* \| \*\*(\d+)\*\* \|$/m)?.[1]));
+
+  const actual = new Map(statusNames.map(status => [status, 0]));
+  for (const [, , , status] of rows) actual.set(status, actual.get(status) + 1);
+  assert.deepEqual([...recorded].sort(), [...actual].sort());
+});
+
 test("provider register covers each written-confirmation item in roadmap §42.2", async () => {
   const validation = roadmap.match(/^## 42\.2 Required Validation\n([\s\S]*?)^## 42\.3 /m);
   assert.ok(validation, "Roadmap provider validation section");
