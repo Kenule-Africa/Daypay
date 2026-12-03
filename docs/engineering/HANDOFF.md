@@ -1,5 +1,9 @@
 # Engineering handoff
 
+## Runtime consolidation branch
+
+The owner-synchronized baseline `3cccf7a` includes the Phase 9 merge. The implementation on `refactor/deypay-runtime-consolidation` covers the HTTP listeners, worker scheduling, role probes and release packaging. Use the [runtime inventory and rollout procedure](RUNTIME.md) for its deployment contract. Verify all three jobs on the branch head before acceptance. The owner retains PR merge and release decisions.
+
 ## Current state
 
 - **Latest merged `main` baseline:** `0d0673192ac114cbc2998ea774f97b13cf214e51`, the PR #29 merge (secure custody foundation, with the CUS-REV-001 remediation); push run [46985869706](https://github.com/Kenule-Africa/Daypay/actions/runs/46985869706) passed. Phase 9 branches from it. Historical references:

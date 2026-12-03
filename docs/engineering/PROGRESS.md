@@ -1,5 +1,9 @@
 # Engineering progress
 
+## 2026-12-03 · Runtime consolidation implementation
+
+On the owner-prepared branch from `3cccf7a`, the existing HTTP listeners share probes and graceful drain. Worker lanes use bounded, supervised scheduling and separate identities for email, provider jobs and Phase 9 crediting. The release images, Compose stack, HTTPS routes, pool budget and recovery procedure are described in [RUNTIME.md](RUNTIME.md). The implementing PR carries the revision-specific verification record. Hosted activation requires the existing deployment approvals.
+
 ## 2026-12-03 · Phase 9 review remediation: P9-REV-001 (customer restriction and credit concurrency)
 
 **Finding.** P9-REV-001 (Copilot, P1/High) on `feat/phase9-stablecoin-deposits` at `3f4d3b8`. `deposits.credit_deposit` checked customer eligibility through `wallets.lock_receive_blocker`, which locked only the wallet row.

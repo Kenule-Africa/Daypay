@@ -1,0 +1,25 @@
+#!/bin/sh
+# Run from the repository root on the protected administrator host.
+# PG* variables/PGSERVICE select the target for psql. DATABASE_URL is SQLx-only.
+set -eu
+psql_admin() { psql -X --set=ON_ERROR_STOP=1 "$@"; }
+case "${1:-}" in
+    roles)
+        for module in auth ledger wallet payments provider custody deposit; do
+            psql_admin -f "infrastructure/postgres/$module-roles.psql"
+        done ;;
+    migrate)
+        : "${DATABASE_URL:?Set the migration URL through the secret store}"
+        sqlx migrate run --source backend/migrations
+        sqlx migrate info --source backend/migrations ;;
+    grants)
+        for module in phase-two registration profile email-verification-api username-availability public-admission auth ledger wallet payments provider custody deposit; do
+            psql_admin -f "infrastructure/postgres/$module-grants.psql"
+        done ;;
+    email-grants)
+        : "${EMAIL_WORKER_LOGIN:?Supply the dedicated email login}"
+        for module in email-verification password-recovery; do
+            psql_admin --single-transaction -v worker_role="$EMAIL_WORKER_LOGIN" -f "infrastructure/postgres/$module-worker-grants.psql"
+        done ;;
+    *) echo 'Usage: database.sh roles|migrate|grants|email-grants' >&2; exit 64 ;;
+esac
