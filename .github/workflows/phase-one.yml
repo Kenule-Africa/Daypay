@@ -119,4 +119,13 @@ jobs:
       - run: npm run typecheck
       - name: Install the headless browser for payment-flow tests
         run: npx --no-install playwright-core install chromium --only-shell
-      - run: npm test
+      - name: Run frontend tests
+        shell: bash
+        # The npm test command with a TAP copy for failure annotations.
+        run: >-
+          node --test --test-reporter=spec --test-reporter-destination=stdout
+          --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/frontend-tests.tap"
+          tests/*.test.mjs
+      - name: Publish failing frontend tests as annotations
+        if: failure()
+        run: node ../scripts/annotate-node-test-failures.mjs "$RUNNER_TEMP/frontend-tests.tap"

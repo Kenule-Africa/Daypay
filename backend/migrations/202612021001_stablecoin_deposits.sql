@@ -862,7 +862,9 @@ BEGIN
                           AND (v_transfer->>'amount') ~ '^[1-9][0-9]{0,77}$' THEN (v_transfer->>'amount')::numeric END;
         v_decimals := CASE WHEN jsonb_typeof(v_transfer->'decimals') = 'number'
                             AND (v_transfer->>'decimals') ~ '^[0-9]{1,2}$' THEN (v_transfer->>'decimals')::integer END;
-        v_external := CASE WHEN (v_transfer->>'external_wallet') ~ '^[!-~]{1,512}$'
+        -- PostgreSQL regular expressions allow at most 255 repetitions.
+        v_external := CASE WHEN (v_transfer->>'external_wallet') ~ '^[!-~]+$'
+                                AND length(v_transfer->>'external_wallet') <= 512
                            THEN v_transfer->>'external_wallet' END;
         v_memo := CASE WHEN jsonb_typeof(v_transfer->'memo') = 'string' AND deposits.printable(v_transfer->>'memo', 128)
                        THEN v_transfer->>'memo' END;
