@@ -70,6 +70,7 @@ request() {
 test "$(request -o /dev/null -w '%{http_code}' "$origin/login")" = 200
 test "$(request -o /dev/null -w '%{http_code}' "$origin/health/ready")" = 404
 test "$(request -o /dev/null -w '%{http_code}' "$origin/api/v1/deposits")" = 503
+test "$(request -o /dev/null -w '%{http_code}' -X POST "$origin/api/v1/auth/register")" = 503
 test "$(request -o /dev/null -w '%{http_code}' "$origin/api/v1/webhooks/unknown")" = 404
 # Probe the release ingress with test-only upstreams on the two restricted networks.
 # These fixtures only identify their listener and echo the synthetic request.
