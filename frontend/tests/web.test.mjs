@@ -700,7 +700,14 @@ test("the deposit page fits phones and lays out a table on desktop; copying uses
       await page.goto(origin + "/app/deposits");
       await page.getByTestId("deposit-address").waitFor();
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-      assert.ok(overflow <= 0, `no horizontal overflow at ${width}px (${overflow}px)`);
+      // Name the widest offenders, so a failure says what to fix.
+      const offenders = await page.evaluate(() =>
+        [...document.querySelectorAll("body *")]
+          .filter(element => element.getBoundingClientRect().right > window.innerWidth + 0.5)
+          .slice(-6)
+          .map(element => `${element.tagName.toLowerCase()}[${String(element.className).slice(0, 80)}] ${Math.round(element.getBoundingClientRect().width)}px`),
+      );
+      assert.ok(overflow <= 0, `no horizontal overflow at ${width}px (${overflow}px): ${offenders.join(" | ")}`);
       assert.equal(await page.locator("table").isVisible(), desktop, `table at ${width}px`);
       await page.getByRole("button", { name: "Copy address" }).click();
       await page.getByRole("button", { name: "Copied" }).waitFor();
