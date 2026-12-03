@@ -1110,7 +1110,7 @@ The API must not accept a customer-supplied balance value as authoritative.
 **Other wallet routes**
 - `GET /api/v1/wallets/{wallet_id}` adds `networks`: the enabled networks for the wallet's asset. Each includes its token contract and decimals, `deposit.available`, `deposit.address_status` (`active`, `pending`, `not_requested` or `unavailable`), the verified `deposit.address` only when active, and `withdrawal.available`.
 - `GET /api/v1/wallets/{wallet_id}/balance` returns `wallet_id`, `asset`, `status`, `available`, `reserved` and `total`.
-- Pending deposits are not part of any balance. They will be reported separately once deposit detection (Phase 9) exists.
+- Pending deposits are not part of any balance. They are reported separately by the deposit APIs (§§19.6–19.7).
 
 ---
 
@@ -1185,6 +1185,29 @@ The address is illustrative.
 ## 19.7 Deposit Details
 
 `GET /api/v1/deposits/{deposit_id}`
+
+### Implemented behaviour (IMP-P9-008)
+
+**Access**
+- Both routes require an active customer session and serve only that customer; responses use `Cache-Control: no-store`.
+- An unknown deposit, another customer's deposit and a malformed identifier all return the same 404 `TRANSACTION_NOT_FOUND`.
+- 503 `SERVICE_UNAVAILABLE` when the deposit records cannot be read; no history is substituted.
+
+**History**
+- `GET /api/v1/deposits` lists the customer's deposits, newest first by detection time. Pages: `limit` 1–100 (default 20) and `cursor`, the last `id` of the previous page, each at most once. Any other parameter, or a cursor that is not one of the customer's deposits, returns 400 `VALIDATION_ERROR`. `meta.next_cursor` is null on the last page.
+
+**Deposit object** (history items and `GET /api/v1/deposits/{deposit_id}`)
+- `id`, `reference` (`DP-` plus 16 characters), `type` (`deposit`).
+- `status`: the §38.3 public status (`pending`, `completed`, `under_review`, `failed` or `reversed`).
+- `stage`: `detected`, `confirming`, `checking` (final on chain, awaiting DEYPAY's checks), `credited`, `under_review`, `failed` or `reversed`. Review and screening reasons are never returned, and a screening rejection is reported as `failed`.
+- `asset`, `amount` (an exact decimal string at the asset's accounting precision, or null while an amount that is not exactly representable is under review).
+- `network`, `network_name`, `chain_family` (`evm` or `solana`), `transaction_hash`, `address` (the DEYPAY address that received it) and `memo`.
+- `confirmations` and `required_confirmations` (null when not known or not configured).
+- `detected_at`, `credited_at` (null until credited) and `updated_at`.
+
+**What a deposit is**
+- A deposit exists only after an authenticated observation of a transfer to one of the customer's DEYPAY addresses. Customers cannot create, report or confirm deposits, and no customer-supplied transaction hash is accepted.
+- Only a `credited` deposit is part of a balance. Pending, held, failed and reversed deposits never are; balances come only from §18.
 
 ## 19.8 Deposit Rules
 
