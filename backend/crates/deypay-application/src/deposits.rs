@@ -350,6 +350,9 @@ pub struct VerificationReport {
     pub unserved: u32,
     /// Sources that could not answer; nothing was recorded for them.
     pub unanswered: u32,
+    /// Answers the database refused as invalid; the target is skipped, so
+    /// one bad answer never holds back the rest of the batch.
+    pub rejected: u32,
 }
 
 /// Collects chain evidence for deposits through registered sources. Every
@@ -395,46 +398,62 @@ impl<S: EvidenceStore, C: ChainTransferSource> DepositVerifier<S, C> {
                 continue;
             };
             report.inspected += 1;
-            let absence = match &evidence.report {
-                ChainReport::Included {
-                    transfers,
-                    transaction_final,
-                } => {
-                    let mut confirmed = false;
-                    for transfer in transfers {
-                        let recorded = self
-                            .store
-                            .record_transfer(
-                                &target.network,
-                                &target.transaction_hash,
-                                transfer,
-                                &evidence,
-                            )
-                            .await?;
-                        report.transfers += 1;
-                        confirmed |= recorded.deposit == Some(target.deposit)
-                            && matches!(
-                                recorded.disposition.as_str(),
-                                "NEW_DEPOSIT" | "MATCHED_DEPOSIT"
-                            );
-                    }
-                    match (confirmed, transaction_final) {
-                        (true, _) => None,
-                        (false, true) => Some(Absence::Failed),
-                        (false, false) => Some(Absence::NotFound),
-                    }
+            match self.record(&target, &evidence, &mut report).await {
+                Ok(()) => {}
+                Err(DepositError::InvalidRequest) => {
+                    report.rejected += 1;
                 }
-                ChainReport::Failed => Some(Absence::Failed),
-                ChainReport::NotFound => Some(Absence::NotFound),
-            };
-            if let Some(absence) = absence {
-                self.store
-                    .record_absence(target.deposit, absence, &evidence)
-                    .await?;
-                report.absences += 1;
+                Err(other) => return Err(other),
             }
         }
         Ok(report)
+    }
+
+    async fn record(
+        &self,
+        target: &VerificationTarget,
+        evidence: &ChainEvidence,
+        report: &mut VerificationReport,
+    ) -> Result<(), DepositError> {
+        let absence = match &evidence.report {
+            ChainReport::Included {
+                transfers,
+                transaction_final,
+            } => {
+                let mut confirmed = false;
+                for transfer in transfers {
+                    let recorded = self
+                        .store
+                        .record_transfer(
+                            &target.network,
+                            &target.transaction_hash,
+                            transfer,
+                            evidence,
+                        )
+                        .await?;
+                    report.transfers += 1;
+                    confirmed |= recorded.deposit == Some(target.deposit)
+                        && matches!(
+                            recorded.disposition.as_str(),
+                            "NEW_DEPOSIT" | "MATCHED_DEPOSIT"
+                        );
+                }
+                match (confirmed, transaction_final) {
+                    (true, _) => None,
+                    (false, true) => Some(Absence::Failed),
+                    (false, false) => Some(Absence::NotFound),
+                }
+            }
+            ChainReport::Failed => Some(Absence::Failed),
+            ChainReport::NotFound => Some(Absence::NotFound),
+        };
+        if let Some(absence) = absence {
+            self.store
+                .record_absence(target.deposit, absence, evidence)
+                .await?;
+            report.absences += 1;
+        }
+        Ok(())
     }
 }
 
@@ -571,6 +590,9 @@ mod tests {
             transfer: &ChainTransfer,
             _: &ChainEvidence,
         ) -> Result<RecordedTransfer, DepositError> {
+            if transfer.transfer_index == "log:bad" {
+                return Err(DepositError::InvalidRequest);
+            }
             self.log
                 .lock()
                 .unwrap()
@@ -653,6 +675,51 @@ mod tests {
         assert_eq!(log, vec![format!("absent {id} NOT_FOUND")]);
         let (_, log) = verify(Ok(ChainReport::Failed));
         assert_eq!(log, vec![format!("absent {id} FAILED")]);
+    }
+
+    /// Answers per target, by transaction hash.
+    struct PerTarget;
+    impl ChainTransferSource for PerTarget {
+        fn serves(&self, _: &str) -> bool {
+            true
+        }
+        async fn inspect(&self, target: &VerificationTarget) -> Result<ChainEvidence, SourceError> {
+            let index = if target.transaction_hash == "bad" {
+                "log:bad"
+            } else {
+                "log:1"
+            };
+            Ok(ChainEvidence {
+                report: ChainReport::Included {
+                    transfers: vec![transfer(index, "1000000")],
+                    transaction_final: true,
+                },
+                evidence_reference: "fixture".into(),
+                sha256: [2; 32],
+                observed_at: 1_700_000_000,
+            })
+        }
+    }
+
+    #[test]
+    fn a_refused_answer_is_skipped_without_holding_back_the_batch() {
+        let mut bad = target(None);
+        bad.transaction_hash = "bad".into();
+        let verifier = DepositVerifier::new(
+            Evidence {
+                targets: vec![bad, target(None)],
+                ..Evidence::default()
+            },
+            vec![PerTarget],
+            60,
+            0,
+        );
+        let report = run(verifier.run_once(10)).unwrap();
+        assert_eq!(
+            (report.rejected, report.inspected, report.transfers),
+            (1, 2, 1)
+        );
+        assert_eq!(*verifier.store.log.lock().unwrap(), vec!["transfer log:1"]);
     }
 
     #[test]
