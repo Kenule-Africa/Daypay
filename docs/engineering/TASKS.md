@@ -4,6 +4,24 @@
 
 For backlog items, the roadmap task wording and phase objective describe the work. At selection, record the responsible owner, priority, related specification, dependencies, task-specific acceptance and test requirements in the active work record below. Use the status values in §37.3. Completed entries refer to dated verification in [PROGRESS.md](PROGRESS.md). Open decisions and external dependencies are in [DECISIONS.md](DECISIONS.md) and [BLOCKERS.md](BLOCKERS.md).
 
+## Canonical status snapshot · 2026-12-03
+
+Verified against the 220 task IDs in the roadmap on the merged `main` baseline `3cccf7af79af06421c5663e1ec9be38903d6c85f`.
+
+| Status | Count |
+|---|---:|
+| Backlog | 106 |
+| Blocked | 9 |
+| Completed | 101 |
+| Deferred — Post-MVP | 1 |
+| In review | 2 |
+| In testing | 1 |
+| Ready | 0 |
+| In progress | 0 |
+| **Total** | **220** |
+
+Phase 17 section statuses are tracked separately and are not included in the 220 task counts. IMP-P3-013 remains Backlog in the canonical table because the authorized status vocabulary has no `Deferred — Owner Decision` value; its owner-directed deferral is recorded below. Backlog must not be interpreted as authorization to begin that task.
+
 The product owner authorized eligible Phase 2 foundation work in parallel on 2026-11-18. GitHub Actions commit `02fda26633b38946f1bb4d15d0ad86cee0a57656` completed the resolved lockfile, backend and frontend verification on 2026-11-18.
 
 ## Active work record
@@ -46,11 +64,11 @@ Current implementation assignments are listed here. Assignment status is separat
 | Claude | IMP-P4-006 Customer Restriction Engine | `feat/claude-imp-p4-005-007-kyc-controls` | Workspace: `DeyPay-claude`. PR contains fail-closed restriction and central authorization foundations. No financial operation is wired or activated. Preserve code and defer further work under the owner-directed hold. | IMP-P4-001–002; approved eligibility/restriction rules before any operational use; financial work must remain blocked unless eligibility is verified | On Hold — Owner-Directed | Same draft, open and unmerged PR [#10](https://github.com/Kenule-Africa/Daypay/pull/10), head `a5ff8c3e1474f7bde4c4c06089cf10682f98c7cb`; CI passed. Not accepted. |
 | Claude | IMP-P4-007 Transaction Limit Foundation | `feat/claude-imp-p4-005-007-kyc-controls` | Workspace: `DeyPay-claude`. PR contains exact-money and limit-usage decision foundations; no thresholds are configured, usage is not persisted/consumed, and no financial operation calls them. Preserve code and defer further work under the owner-directed hold. | Approved limit thresholds, scopes/windows and eligibility requirements; coordinated implementation with IMP-P4-006 and transaction acceptance flows | On Hold — Owner-Directed | Same draft, open and unmerged PR [#10](https://github.com/Kenule-Africa/Daypay/pull/10), head `a5ff8c3e1474f7bde4c4c06089cf10682f98c7cb`; CI passed. Not accepted. |
 | Codex (continued from Claude) | IMP-P7-001–010 Internal Transfers | `feat/claude-phase7-internal-transfers` | Workspace: `DeyPay-claude`. Migrations `202611271601` and `202611271602`; `payments-roles.psql` and `payments-grants.psql` (allowlist entries in `ledger-grants.psql` and `wallet-grants.psql`); `deypay-application`, `deypay-infrastructure` and `deypay-api` `src/transfers.rs`; transfer tests; frontend `/app/payments`. | Merged Phase 5 ledger and Phase 6 wallets; the approvals in [BLOCKERS.md](BLOCKERS.md) before activation | Completed — Engineering Accepted | [PR #23](https://github.com/Kenule-Africa/Daypay/pull/23) merged at `2f0cdfd`; final head `93ce054` passed Actions runs 46260639005 and 46260644209. Assignment complete; CI evidence in [PROGRESS.md](PROGRESS.md) |
-| Claude | IMP-P8-001–014 Provider Integration Framework and OnSwitch adapter | `feat/phase8-onswitch-integration` (owner-specified branch name) | Workspace: `DeyPay-claude`. Migration `202612010001_provider_framework.sql`; `provider-roles.psql` and `provider-grants.psql`; `deypay-domain/src/provider.rs`; `deypay-application/src/providers.rs`; `deypay-infrastructure/src/provider_http.rs`, `onswitch.rs` and `providers.rs`; `deypay-api/src/provider_webhooks.rs` and `src/bin/deypay-provider-webhooks.rs`; worker wiring; provider tests; `.github/workflows/onswitch-sandbox.yml`; failure annotations in `phase-one.yml`. | Merged Phases 5–7; official OnSwitch documentation; a recorded passing sandbox acceptance run for P8-013 (account verified by the owner on 2026-12-03); an approved custody model before any wallet creation | Merged to `main` at `7b0a6e5`; task acceptance is the coordinator's record (P8-013 Blocked) | [PR #27](https://github.com/Kenule-Africa/Daypay/pull/27); evidence in [PROGRESS.md](PROGRESS.md) |
-| Claude | IMP-P9-001–010 Stablecoin Deposits (full-stack) | `feat/phase9-stablecoin-deposits` (owner-specified branch name) | Workspace: `DeyPay-claude`. Migration `202612021001_stablecoin_deposits.sql`; `deposit-roles.psql` and `deposit-grants.psql` (allowlist entries in `ledger-grants.psql`, `wallet-grants.psql`, `payments-grants.psql`, `provider-grants.psql`); `deypay-domain/src/deposit.rs`; `deypay-application/src/deposits.rs`; `deypay-infrastructure/src/deposits.rs` and the receive normalization in `onswitch.rs`; `deypay-api/src/deposits.rs`; worker wiring; deposit tests; frontend `/app/deposits`; CI test annotations. | Merged Phases 5–8 and the secure custody foundation (PR #29). Before acceptance: a provider address adapter (custody), an approved chain finality source, a screening policy and the activation approvals ([BLOCKERS.md](BLOCKERS.md)) | In review; review finding P9-REV-001 remediated; nothing activated | Pull request from the branch; evidence in [PROGRESS.md](PROGRESS.md) |
-| Claude | Secure custody foundation (owner-directed 2026-12-02; no roadmap task ID; relates to IMP-P0-005, IMP-P10-005/007 and IMP-P18-010/011) | `feat/deypay-secure-custody` (owner-specified branch name) | Workspace: `DeyPay-claude`. Migration `202612020001_secure_custody.sql`; `custody-roles.psql` and `custody-grants.psql` (allowlist entries in `ledger-grants.psql` and `wallet-grants.psql`); `deypay-domain/src/custody.rs`; new crate `deypay-custody` with the `deypay-custody-signer` binary and its tests; custody steps in `phase-one.yml`; [CUSTODY.md](CUSTODY.md). | Merged Phases 5–8. Before any activation: an owner-selected KMS/HSM protector, verified chain transaction builders and OnSwitch key-format and custody-responsibility evidence ([BLOCKERS.md](BLOCKERS.md)) | In review; nothing activated | [PR #29](https://github.com/Kenule-Africa/Daypay/pull/29); review finding CUS-REV-001 remediated; evidence in [PROGRESS.md](PROGRESS.md) |
+| Claude | IMP-P8-001–014 Provider Integration Framework and OnSwitch adapter | `feat/phase8-onswitch-integration` (owner-specified branch name) | Workspace: `DeyPay-claude`. Migration `202612010001_provider_framework.sql`; `provider-roles.psql` and `provider-grants.psql`; `deypay-domain/src/provider.rs`; `deypay-application/src/providers.rs`; `deypay-infrastructure/src/provider_http.rs`, `onswitch.rs` and `providers.rs`; `deypay-api/src/provider_webhooks.rs` and `src/bin/deypay-provider-webhooks.rs`; worker wiring; provider tests; `.github/workflows/onswitch-sandbox.yml`; failure annotations in `phase-one.yml`. | Merged Phases 5–7; official OnSwitch documentation; a passing sandbox acceptance run for P8-013 and evidence for each implemented P8-014 operation; approved custody infrastructure before wallet creation | Merged to `main`; P8-001–012 Completed, P8-013/014 Blocked | [PR #27](https://github.com/Kenule-Africa/Daypay/pull/27); evidence in [PROGRESS.md](PROGRESS.md) |
+| Claude | IMP-P9-001–010 Stablecoin Deposits (full-stack) | `feat/phase9-stablecoin-deposits` (owner-specified branch name) | Workspace: `DeyPay-claude`. Migration `202612021001_stablecoin_deposits.sql`; `deposit-roles.psql` and `deposit-grants.psql` (allowlist entries in `ledger-grants.psql`, `wallet-grants.psql`, `payments-grants.psql`, `provider-grants.psql`); `deypay-domain/src/deposit.rs`; `deypay-application/src/deposits.rs`; `deypay-infrastructure/src/deposits.rs` and the receive normalization in `onswitch.rs`; `deypay-api/src/deposits.rs`; worker wiring; deposit tests; frontend `/app/deposits`; CI test annotations. | Merged Phases 5–8 and secure custody foundation (PR #29). PR #30 is merged; remaining production gates are provider address provisioning, approved chain finality and screening, missed-webhook recovery and all activation approvals ([BLOCKERS.md](BLOCKERS.md)) | Merged to `main`; P9-002/003/006/007/008/010 Completed, P9-001/004/005/009 Blocked; nothing activated | [PR #30](https://github.com/Kenule-Africa/Daypay/pull/30); evidence in [PROGRESS.md](PROGRESS.md) |
+| Claude | Secure custody foundation (owner-directed 2026-12-02; no roadmap task ID; relates to IMP-P0-005, IMP-P10-005/007 and IMP-P18-010/011) | `feat/deypay-secure-custody` (owner-specified branch name) | Workspace: `DeyPay-claude`. Migration `202612020001_secure_custody.sql`; `custody-roles.psql` and `custody-grants.psql` (allowlist entries in `ledger-grants.psql` and `wallet-grants.psql`); `deypay-domain/src/custody.rs`; new crate `deypay-custody` with the `deypay-custody-signer` binary and its tests; custody steps in `phase-one.yml`; [CUSTODY.md](CUSTODY.md). | Merged Phases 5–8. Before any activation: an owner-selected KMS/HSM protector, verified chain transaction builders and OnSwitch key-format and custody-responsibility evidence ([BLOCKERS.md](BLOCKERS.md)) | Merged and engineering accepted; nothing activated | [PR #29](https://github.com/Kenule-Africa/Daypay/pull/29); CUS-REV-001 remediated; final CI passed; evidence in [PROGRESS.md](PROGRESS.md) |
 
-The canonical roadmap statuses are separate from assignment status. IMP-P3-007/011 are Completed — Engineering Accepted through merged PR #11; IMP-P3-010 through merged PR #12; and IMP-P3-008/009/012 through merged PR #14 at `4fc5c034385ebe34d3b4c9f10594664b923ecd50`, with backend/frontend Actions run `45810331511` passing. IMP-P3-002 remains In testing until real Resend staging delivery and confirmation are evidenced. The early account frontend (PR #15, #17, #19), the Phase 5 ledger (PR #18) and Phase 6 wallets (PR #20) are merged. Phase 7 internal transfers (IMP-P7-001–010) were begun by Claude on `feat/claude-phase7-internal-transfers` and completed by Codex after the handoff; the assignment is complete and the tasks are Completed — Engineering Accepted through merged PR #23. Phase 8 Provider Integration Framework (IMP-P8-001–014), order 3 in the approved schedule, is assigned to Claude on `feat/phase8-onswitch-integration`: IMP-P8-001–012 and 014 are In review and IMP-P8-013 is Blocked until the sandbox acceptance workflow records a passing run (the owner verified the account on 2026-12-03); PR #27 merged to `main` at `7b0a6e5`. The owner-directed secure custody foundation (2026-12-02) is assigned to Claude on `feat/deypay-secure-custody`; it adds no roadmap task ID and activates nothing ([CUSTODY.md](CUSTODY.md)). Codex's authentication environment activation remains outstanding. These are priorities, not new roadmap task IDs. Live activation remains subject to [BLOCKERS.md](BLOCKERS.md). IMP-P3-013 remains deferred by owner decision; P3-003 remains Deferred — Post-MVP. IMP-P4-005/006/007 remain blocked by the owner-directed hold while PR #10 remains open and unmerged.
+The canonical roadmap statuses are separate from assignment status. IMP-P3-007/011 are Completed — Engineering Accepted through merged PR #11; IMP-P3-010 through merged PR #12; and IMP-P3-008/009/012 through merged PR #14. IMP-P3-002 remains In testing until real Resend staging delivery and confirmation are evidenced. Phase 7 internal transfers are Completed — Engineering Accepted through merged PR #23. Phase 8 PR #27 is merged: IMP-P8-001–012 are Completed, while P8-013 and P8-014 remain Blocked pending recorded sandbox evidence for the implemented operations; the owner-reported `GET /asset` success is not a passing acceptance run. Phase 9 PR #30 is merged: IMP-P9-002/003/006/007/008/010 are Completed, while P9-001/004/005/009 remain Blocked for absent provider-address, chain-finality, screening and recovery-polling capabilities. PR #29's secure-custody review remediation is accepted, but no custody or signing capability is activated. PR and CI evidence and remaining gates are in [PROGRESS.md](PROGRESS.md) and [BLOCKERS.md](BLOCKERS.md). Codex's authentication environment activation remains outstanding. IMP-P3-013 remains owner-deferred but uses Backlog in the canonical table because no matching authorized status exists; P3-003 remains Deferred — Post-MVP. IMP-P4-005/006/007 remain on owner hold while PR #10 is open, draft and unmerged.
 
 ## Shared-file ownership and integration plan
 
@@ -89,11 +107,13 @@ Additional coordination boundaries:
 | IMP-P0-003 | Confirm MVP scope. | In review |
 | IMP-P0-004 | Confirm the Model B NGN approach. | In review |
 | IMP-P0-005 | Review the custody model. | Completed |
-| IMP-P0-006 | Confirm financial ledger posting rules. | In review |
+| IMP-P0-006 | Confirm financial ledger posting rules. | Completed |
 | IMP-P0-007 | Review API contracts. | Completed |
 | IMP-P0-008 | Create the provider capability register. | Completed |
 | IMP-P0-009 | Identify legal and regulatory dependencies. | Completed |
-| IMP-P0-010 | Approve implementation priorities. | In review |
+| IMP-P0-010 | Approve implementation priorities. | Completed |
+
+IMP-P0-006 is supported by the owner-approved permanent ledger decisions recorded 2026-11-26 in [DECISIONS.md](DECISIONS.md). IMP-P0-010 is supported by the owner-approved delivery order recorded 2026-11-25 in [DECISIONS.md](DECISIONS.md) and the existing execution schedule above. These approvals do not constitute production, legal or compliance approval.
 
 ## Phase 1 · PROJECT FOUNDATION AND INFRASTRUCTURE (§14)
 
@@ -245,20 +265,20 @@ IMP-P7-001–010 are Completed — Engineering Accepted through merged [PR #23](
 
 | Task ID | Roadmap task | Status |
 |---|---|---|
-| IMP-P8-001 | Define provider capability interfaces. | In review |
-| IMP-P8-002 | Define canonical provider errors. | In review |
-| IMP-P8-003 | Define provider operation states. | In review |
-| IMP-P8-004 | Implement provider HTTP client foundation. | In review |
-| IMP-P8-005 | Implement credential isolation. | In review |
-| IMP-P8-006 | Implement request correlation. | In review |
-| IMP-P8-007 | Implement provider operation persistence. | In review |
-| IMP-P8-008 | Implement webhook receiver. | In review |
-| IMP-P8-009 | Implement webhook verification. | In review |
-| IMP-P8-010 | Implement webhook inbox. | In review |
-| IMP-P8-011 | Implement durable worker processing. | In review |
-| IMP-P8-012 | Implement provider status polling. | In review |
+| IMP-P8-001 | Define provider capability interfaces. | Completed |
+| IMP-P8-002 | Define canonical provider errors. | Completed |
+| IMP-P8-003 | Define provider operation states. | Completed |
+| IMP-P8-004 | Implement provider HTTP client foundation. | Completed |
+| IMP-P8-005 | Implement credential isolation. | Completed |
+| IMP-P8-006 | Implement request correlation. | Completed |
+| IMP-P8-007 | Implement provider operation persistence. | Completed |
+| IMP-P8-008 | Implement webhook receiver. | Completed |
+| IMP-P8-009 | Implement webhook verification. | Completed |
+| IMP-P8-010 | Implement webhook inbox. | Completed |
+| IMP-P8-011 | Implement durable worker processing. | Completed |
+| IMP-P8-012 | Implement provider status polling. | Completed |
 | IMP-P8-013 | Real provider sandbox verification and integration acceptance. | Blocked |
-| IMP-P8-014 | Implement OnSwitch adapter for documented and sandbox-verified capabilities. | In review |
+| IMP-P8-014 | Implement OnSwitch adapter for documented and sandbox-verified capabilities. | Blocked |
 
 Provider direction for Phase 8:
 
@@ -266,7 +286,7 @@ Provider direction for Phase 8:
 - Provider integration will use actual OnSwitch sandbox APIs.
 - No mock provider will substitute for real sandbox acceptance.
 - The same production-intended adapter is used in sandbox and production, with isolated credentials and data.
-- Phase 8 is implemented on `feat/phase8-onswitch-integration` and in review. See [PROGRESS.md](PROGRESS.md) for the task-by-task record and [BLOCKERS.md](BLOCKERS.md) for what remains blocked.
+- PR #27 merged and Actions passed for the implementation. P8-001–012 are completed; P8-013 remains blocked until its real sandbox acceptance workflow passes, and P8-014 remains blocked because not every implemented operation has recorded sandbox evidence. See [PROGRESS.md](PROGRESS.md) for task-by-task evidence and [BLOCKERS.md](BLOCKERS.md) for activation gates.
 
 Phase 8 status by task (Claude, `feat/phase8-onswitch-integration`):
 
@@ -276,8 +296,8 @@ Phase 8 status by task (Claude, `feat/phase8-onswitch-integration`):
 - **Inbox and jobs (P8-010/011/012):** `deypay-infrastructure/src/providers.rs`, run by the worker.
 - **Webhook intake (P8-008/009):** the dedicated `deypay-provider-webhooks` listener with `deypay-api/src/provider_webhooks.rs`.
 - **Tests:** `deypay-infrastructure/tests/providers.rs`, `deypay-api/tests/cases/provider_webhook_http.rs` and unit tests.
-- **P8-014 scope:** only the documented, side-effect-free OnSwitch operations are implemented (asset discovery, payment status lookup, webhook authentication). Wallet creation stays unimplemented until a custody model is approved, and none of these is sandbox-verified until P8-013 runs.
-- **P8-013, Blocked:** the read-only acceptance test (`tests/onswitch_sandbox.rs`) and the manually dispatched workflow exist. The owner verified the OnSwitch account on 2026-12-03 (an authenticated asset-catalog request succeeded); acceptance needs the workflow's recorded passing run in the protected `onswitch-sandbox` environment.
+- **P8-014, Blocked:** the adapter implements asset discovery, payment-status lookup and webhook authentication. The owner reports an authenticated `GET /asset` succeeded outside CI, but payment-status lookup and signed webhook delivery have no recorded sandbox evidence. The roadmap exit criterion requires each implemented operation to be verified by authorized sandbox requests.
+- **P8-013, Blocked:** the read-only acceptance test (`tests/onswitch_sandbox.rs`) and manually dispatched workflow exist. No passing workflow run is recorded; the owner-reported `GET /asset` request does not replace the required acceptance run.
 - **Activation:** no provider, capability or financial operation is enabled.
 
 Phase 8 handoff direction: OnSwitch is DEYPAY's selected primary infrastructure provider (DEYPAY-managed custodial wallet infrastructure, Solana primary network, Polygon support, USDC and USDT, secure private-key capture/storage/signing, provider-independent adapters, deposit monitoring/reconciliation, and future NGN on-ramp/off-ramp services), while Nuvion and ImportaPay are preserved as alternative providers. Documented capabilities are not production-approved.
@@ -287,28 +307,28 @@ Phase 8 handoff direction: OnSwitch is DEYPAY's selected primary infrastructure 
 | Task ID | Roadmap task | Status |
 |---|---|---|
 | IMP-P9-001 | Deposit address provisioning. | Blocked |
-| IMP-P9-002 | Deposit event ingestion. | In review |
-| IMP-P9-003 | Deposit identification. | In review |
+| IMP-P9-002 | Deposit event ingestion. | Completed |
+| IMP-P9-003 | Deposit identification. | Completed |
 | IMP-P9-004 | Blockchain confirmation tracking. | Blocked |
 | IMP-P9-005 | Compliance screening integration. | Blocked |
-| IMP-P9-006 | Deposit ledger credit. | In review |
-| IMP-P9-007 | Duplicate event prevention. | In review |
-| IMP-P9-008 | Deposit status API. | In review |
-| IMP-P9-009 | Deposit reconciliation. | In review |
-| IMP-P9-010 | Deposit failure tests. | In review |
+| IMP-P9-006 | Deposit ledger credit. | Completed |
+| IMP-P9-007 | Duplicate event prevention. | Completed |
+| IMP-P9-008 | Deposit status API. | Completed |
+| IMP-P9-009 | Deposit reconciliation. | Blocked |
+| IMP-P9-010 | Deposit failure tests. | Completed |
 
-Phase 9 status by task (Claude, `feat/phase9-stablecoin-deposits`; see [PROGRESS.md](PROGRESS.md) for the verification record). *Implemented* means production-intended code exists; *verified* means the named tests passed in GitHub Actions; *blocked* names what prevents acceptance. No task is accepted, and nothing is activated.
+Phase 9 status by task (Claude, `feat/phase9-stablecoin-deposits`, merged in PR #30). The merged implementation head `cc89ec9c5e92bc5f0ad3c62d957da8c3253b4bb4` passed backend and frontend checks in Actions run `47042309427`. *Completed* records engineering acceptance of the task scope, not provider approval, deployment or financial activation. Nothing is activated.
 
 - **IMP-P9-001, Blocked:** implemented and verified on the customer side: the deposit page requests an address through the Phase 6 `POST …/deposit-addresses` flow and shows only a verified, active address, with its QR code. Blocked: no provider can assign an address. OnSwitch addresses come only from wallet creation, which stays custody-blocked ([BLOCKERS.md](BLOCKERS.md)).
-- **IMP-P9-002, In review:** verified OnSwitch `WALLET_RECEIVE` webhooks become append-only deposit observations through `integrations.process_provider_webhook`; the adapter normalizes the transfer at intake. Real signed delivery is unverified (IMP-P8-013).
-- **IMP-P9-003, In review:** attribution from address records of every status, the registered token contract, a DBA-mapped provider network label and the address's own provider. Identity is (network, transaction, log or instruction index); provider events, which carry no index, create provisional deposits that chain evidence binds.
+- **IMP-P9-002, Completed:** signature-verified `WALLET_RECEIVE` webhook requests become append-only deposit observations through `integrations.process_provider_webhook`; the adapter normalizes the transfer at intake. Real signed OnSwitch delivery remains unverified under blocked IMP-P8-013.
+- **IMP-P9-003, Completed:** attribution uses address records of every status, the registered token contract, a DBA-mapped provider network label and the address's own provider. Identity is (network, transaction, log or instruction index); provider events, which carry no index, create provisional deposits that chain evidence binds.
 - **IMP-P9-004, Blocked:** the finality model, the `ChainTransferSource` port, `DepositVerifier` and the observer functions are implemented and verified with test evidence. Blocked: no chain source (RPC or indexer) is selected or approved, so no deposit can become final.
 - **IMP-P9-005, Blocked:** operator screening decisions, holds and review resolution are implemented and verified. Blocked: no screening provider and no approved screening policy; every deposit waits for an explicit operator clearance, and the permission is assigned to no one.
-- **IMP-P9-006, In review:** `ledger.credit_deposit` posts once per chain transfer through the SYSTEM posting path (CUSTOMER_CREDIT activation and ceiling enforced by the ledger); `deposits.credit_deposit` re-checks everything under locks. Review finding P9-REV-001 (a restriction could commit between the eligibility check and the credit's commit) is remediated: credits and customer restriction or status changes now serialize on a per-customer guard (see [PROGRESS.md](PROGRESS.md)). Activation remains a separate gate.
-- **IMP-P9-007, In review:** unique chain and provisional identities, a transaction-scoped advisory lock, row locks, the ledger's event identity and CHECK constraints; concurrent tests verify one deposit and one posting, including with the P9-REV-001 guard in place.
-- **IMP-P9-008, In review:** `GET /api/v1/deposits` and `GET /api/v1/deposits/{deposit_id}`, with the `/app/deposits` pages for phones, tablets and desktops.
-- **IMP-P9-009, In review:** `operations.reconcile_deposits` (operator run) and REORG_REVIEW handling. Provider-side recovery polling of missed webhooks is not possible until OnSwitch wallets exist.
-- **IMP-P9-010, In review:** PostgreSQL, HTTP, unit, frontend and browser tests; see [PROGRESS.md](PROGRESS.md).
+- **IMP-P9-006, Completed:** `ledger.credit_deposit` posts once per chain transfer through the SYSTEM posting path (CUSTOMER_CREDIT activation and ceiling enforced by the ledger); `deposits.credit_deposit` re-checks everything under locks. P9-REV-001 is remediated: credits and customer restriction or status changes serialize on a per-customer guard. The separate customer guard for spending and reservation paths remains open in [BLOCKERS.md](BLOCKERS.md); deposit crediting is not activated.
+- **IMP-P9-007, Completed:** unique chain and provisional identities, a transaction-scoped advisory lock, row locks, the ledger's event identity and CHECK constraints; concurrent tests verify one deposit and one posting, including with the P9-REV-001 guard in place.
+- **IMP-P9-008, Completed:** `GET /api/v1/deposits` and `GET /api/v1/deposits/{deposit_id}`, with the `/app/deposits` pages for phones, tablets and desktops.
+- **IMP-P9-009, Blocked:** `operations.reconcile_deposits` (operator run) and REORG_REVIEW handling exist, but provider-side recovery polling for missed webhooks is absent and depends on OnSwitch wallet creation, which remains custody-blocked.
+- **IMP-P9-010, Completed:** PostgreSQL, HTTP, unit, frontend and browser tests; see [PROGRESS.md](PROGRESS.md).
 
 ## Phase 10 · EXTERNAL STABLECOIN WITHDRAWALS (§23)
 
@@ -431,23 +451,25 @@ The roadmap assigns no task IDs here. Track its existing integration sections di
 | §30.1 | Authentication Screens | In testing |
 | §30.2 | Customer Onboarding | In progress |
 | §30.3 | Wallet Dashboard | In progress |
-| §30.4 | Send and Receive | Backlog |
+| §30.4 | Send and Receive | In progress |
 | §30.5 | Conversion | Backlog |
 | §30.6 | NGN Payments | Backlog |
-| §30.7 | Transaction History | Backlog |
+| §30.7 | Transaction History | In progress |
 | §30.8 | Security | In progress |
 | §30.9 | Frontend Requirements | In progress |
 
 The early account frontend slice is a named milestone in roadmap §30, using existing P1-004 and §30.1, §30.2, relevant §30.8 and §30.9. It includes a dashboard shell and profile-management interfaces, adds no task ID or assignee, and does not complete Phase 17. It follows account-backend readiness and precedes financial implementation; apply security checks during the slice.
 
-Current state on `main` (2026-11-27):
+Current state on `main` (2026-12-03):
 
 - **§30.1, In testing.** Registration, sign-in, email verification and password recovery screens use the real APIs. They came in with the early account frontend (PR #15, merged at `b4a17fe`), the sign-in redirect and Windows startup fixes (PR #17, `9dfe83e`) and the protected-page navigation tests (PR #19, `a9bf52b`); CI passed on each merge commit. Pending: the owner browser walkthrough, and IMP-P3-002 hosted email delivery.
 - **§30.2, In progress.** Profile completion and account status are delivered. The KYC screens wait for Phase 4 to resume.
-- **§30.3, In progress.** The USDC and USDT wallet pages show the ledger's available and reserved amounts (PR #20, `1386d1b`). Recent transactions wait for Phase 7 and Phase 15.
+- **§30.3, In progress.** The USDC and USDT wallet pages show the ledger's available and reserved amounts (PR #20, `1386d1b`). Recent transactions wait for Phase 15.
+- **§30.4, In progress.** Internal transfer pages are delivered (PR #23); stablecoin deposit pages and status/history are delivered in PR #30. Deposit-address provisioning and provider acceptance remain blocked; withdrawals and other receive/send flows are not implemented.
+- **§30.7, In progress.** Internal-transfer history and deposit history are delivered. A unified cross-type transaction history remains in Phase 15.
 - **§30.8, In progress.** Session listing and revocation are delivered. Step-up authorization and the account-restriction views are not built yet.
 - **§30.9, In progress.** These requirements apply to each screen as it is built.
-- **§30.4–30.7, Backlog.** Each waits for its backend phase.
+- **§30.5–30.6, Backlog.** Each waits for its backend phase.
 
 ## Phase 18 · SECURITY HARDENING AND QUALITY ASSURANCE (§31)
 
