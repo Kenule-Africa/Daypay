@@ -22,14 +22,18 @@ cleanup() {
 }
 trap cleanup EXIT
 for name in api auth webhooks email provider deposits postgres ingress; do mkdir -p "$RELEASE_CONFIG/$name/secrets"; done
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=DeyPay disposable CI CA" \
+  -addext "basicConstraints=critical,CA:TRUE" -keyout "$RELEASE_CONFIG/ca.key" -out "$RELEASE_CONFIG/ca.crt" 2>/dev/null
 cert() {
     local directory="$RELEASE_CONFIG/$1/secrets"
-    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$2" -addext "subjectAltName=DNS:$2" \
-      -keyout "$directory/tls.key" -out "$directory/tls.crt" 2>/dev/null
+    openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$2" -keyout "$directory/tls.key" -out "$RELEASE_CONFIG/$1.csr" 2>/dev/null
+    printf 'basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:%s\n' "$2" > "$RELEASE_CONFIG/$1.ext"
+    openssl x509 -req -days 1 -in "$RELEASE_CONFIG/$1.csr" -CA "$RELEASE_CONFIG/ca.crt" \
+      -CAkey "$RELEASE_CONFIG/ca.key" -CAcreateserial -extfile "$RELEASE_CONFIG/$1.ext" -out "$directory/tls.crt" 2>/dev/null
 }
 cert ingress "$DEYPAY_HOST"
 cert postgres postgres
-cp "$RELEASE_CONFIG/postgres/secrets/tls.crt" "$RELEASE_CONFIG/api/secrets/ca.crt"
+cp "$RELEASE_CONFIG/ca.crt" "$RELEASE_CONFIG/api/secrets/ca.crt"
 openssl rand -hex 32 > "$RELEASE_CONFIG/postgres/secrets/bootstrap-password"
 password=$(openssl rand -hex 32)
 printf 'postgres://deypay_app:%s@postgres/deypay?sslrootcert=/run/secrets/ca.crt\n' "$password" > "$RELEASE_CONFIG/api/secrets/DATABASE_URL"
@@ -60,7 +64,7 @@ done
 compose up -d --wait --wait-timeout 120
 origin="https://$DEYPAY_HOST:$HTTPS_PORT"
 request() {
-    curl --silent --show-error --noproxy '*' --cacert "$RELEASE_CONFIG/ingress/secrets/tls.crt" \
+    curl --silent --show-error --noproxy '*' --cacert "$RELEASE_CONFIG/ca.crt" \
       --resolve "$DEYPAY_HOST:$HTTPS_PORT:127.0.0.1" "$@"
 }
 test "$(request -o /dev/null -w '%{http_code}' "$origin/login")" = 200
@@ -92,7 +96,7 @@ CREATE ROLE :"login" LOGIN PASSWORD :'password';
 GRANT :"group_role" TO :"login";
 SQL
     printf 'postgres://test_%s:%s@postgres/deypay?sslrootcert=/run/secrets/ca.crt\n' "$name" "$secret" > "$RELEASE_CONFIG/$name/secrets/DATABASE_URL"
-    cp "$RELEASE_CONFIG/postgres/secrets/tls.crt" "$RELEASE_CONFIG/$name/secrets/ca.crt"
+    cp "$RELEASE_CONFIG/ca.crt" "$RELEASE_CONFIG/$name/secrets/ca.crt"
     if [[ "$name" = deposits ]]; then
         echo DEPOSIT_CREDITING_ENABLED=true > "$RELEASE_CONFIG/$name/settings.env"
     else

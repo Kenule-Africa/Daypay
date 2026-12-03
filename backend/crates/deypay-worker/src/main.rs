@@ -113,9 +113,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let pool = pool.clone();
         let stop = stopping.clone();
         tasks.spawn(async move {
-            scheduler::run("verification", stop, idle, async || {
-                worker.tick(&pool).await
-            })
+            scheduler::run("verification", stop, idle, || worker.tick(&pool))
             .await
         });
     }
@@ -123,7 +121,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let pool = pool.clone();
         let stop = stopping.clone();
         tasks.spawn(async move {
-            scheduler::run("recovery", stop, idle, async || worker.tick(&pool).await).await
+            scheduler::run("recovery", stop, idle, || worker.tick(&pool)).await
         });
     }
     if let Some(worker) = providers {
@@ -132,15 +130,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
             let worker = worker.clone();
             let stop = stopping.clone();
             tasks.spawn(async move {
-                scheduler::run("provider", stop, idle, async || worker.tick().await).await
+                scheduler::run("provider", stop, idle, || worker.tick()).await
             });
         }
     }
     if let Some(worker) = deposits {
         tasks.spawn(async move {
-            scheduler::run("deposit_credit", stopping, idle, async || {
-                worker.tick().await
-            })
+            scheduler::run("deposit_credit", stopping, idle, || worker.tick())
             .await
         });
     }

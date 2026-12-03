@@ -5,12 +5,12 @@ use std::{
 };
 use tokio::{sync::watch, task::JoinSet};
 
-pub async fn run<E>(
+pub async fn run<E, F>(
     lane: &'static str,
     stop: watch::Receiver<bool>,
     idle: Duration,
-    mut tick: impl AsyncFnMut() -> Result<bool, E>,
-) {
+    mut tick: impl FnMut() -> F,
+) where F: Future<Output = Result<bool, E>> + Send {
     let mut stop = stop;
     while !*stop.borrow() {
         let started = Instant::now();
@@ -98,7 +98,7 @@ mod tests {
             );
             let rx = rx.clone();
             tasks.spawn(async move {
-                run("slow", rx, Duration::from_millis(1), async || {
+                run("slow", rx, Duration::from_millis(1), || async {
                     ticks.fetch_add(1, Ordering::SeqCst);
                     entered.notify_one();
                     release.notified().await;
@@ -115,13 +115,13 @@ mod tests {
             let rx = rx.clone();
             tasks.spawn(async move {
                 let mut attempts = 0;
-                run("independent", rx, Duration::from_millis(1), async || {
+                run("independent", rx, Duration::from_millis(1), || {
                     attempts += 1;
                     if attempts == 1 {
-                        return Err(());
+                        return std::future::ready(Err(()));
                     }
                     retried.notify_one();
-                    Ok(false)
+                    std::future::ready(Ok(false))
                 })
                 .await;
             });
