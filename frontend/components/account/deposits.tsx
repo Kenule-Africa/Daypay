@@ -209,7 +209,7 @@ function AddressPanel({ wallet, network }: { wallet: WalletDetail; network: Wall
       <div>
         <p className="text-sm text-ink-500">Your deposit address</p>
         <h2 className="mt-1 font-display text-lg font-semibold text-ink-950">{title}</h2>
-        <div className="mt-5 grid gap-5 md:grid-cols-[auto_minmax(0,1fr)] md:items-start">
+        <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-[auto_minmax(0,1fr)] md:items-start">
           {network.memo_required ? null : <AddressQr address={address} asset={wallet.asset} network={network.name} />}
           <div className="grid min-w-0 gap-3">
             <p
@@ -295,8 +295,8 @@ export function ReceivePanel({
   network: WalletNetwork | null;
 }) {
   return (
-    <div className="grid gap-5 lg:grid-cols-[minmax(0,19rem)_minmax(0,1fr)] lg:gap-6">
-      <section aria-labelledby="choose-title" className="rounded-feature bg-surface p-5 shadow-soft sm:p-6">
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,19rem)_minmax(0,1fr)] lg:gap-6">
+      <section aria-labelledby="choose-title" className="min-w-0 rounded-feature bg-surface p-5 shadow-soft sm:p-6">
         <h2 id="choose-title" className="text-sm font-semibold text-ink-700">
           Stablecoin
         </h2>
@@ -322,7 +322,7 @@ export function ReceivePanel({
 export function DepositHistory({ deposits, next }: { deposits: Deposit[]; next: string | null }) {
   const refreshing = deposits.some(deposit => isInProgress(deposit.stage));
   return (
-    <section aria-labelledby="history-title" className="rounded-feature bg-surface p-2 shadow-soft sm:p-3">
+    <section aria-labelledby="history-title" className="min-w-0 rounded-feature bg-surface p-2 shadow-soft sm:p-3">
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-1 pt-3 sm:px-4">
         <h2 id="history-title" className="font-display text-lg font-semibold text-ink-900">
           Deposits
@@ -337,7 +337,7 @@ export function DepositHistory({ deposits, next }: { deposits: Deposit[]; next: 
       ) : (
         <>
           {/* Phones and tablets: a compact list. */}
-          <ul className="grid lg:hidden">
+          <ul className="grid grid-cols-1 lg:hidden">
             {deposits.map(deposit => (
               <li key={deposit.id}>
                 <Link

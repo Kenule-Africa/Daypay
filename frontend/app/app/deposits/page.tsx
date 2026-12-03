@@ -63,7 +63,7 @@ export default async function DepositsPage({ searchParams }: { searchParams: Pro
         title="Receive stablecoins"
         description="Choose the stablecoin and the network you are sending from. A deposit reaches your balance only after the network confirms it and DEYPAY completes its checks."
       />
-      <div className="grid gap-6 lg:gap-8">
+      <div className="grid grid-cols-1 gap-6 lg:gap-8">
         {panel}
         {history.state === "ok" ? (
           <DepositHistory deposits={history.deposits} next={history.next} />
