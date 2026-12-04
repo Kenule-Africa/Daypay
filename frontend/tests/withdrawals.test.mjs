@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { assetArtwork, networkArtwork } from "../lib/assets.ts";
+import { networkMark, tokenMark } from "../lib/assets.ts";
 import {
   activityCursorQuery,
   activityHref,
@@ -111,11 +111,10 @@ test("explorer links are built only from a well-formed hash on a known network",
   }
 });
 
-test("token artwork exists only for verified assets and networks", () => {
-  assert.equal(assetArtwork("usdc")?.src, "/tokens/usdc.png");
-  assert.equal(assetArtwork("USDT")?.src, "/tokens/usdt.png");
-  assert.equal(networkArtwork("solana")?.src, "/tokens/sol.png");
-  assert.equal(networkArtwork("polygon")?.src, "/tokens/pol.png");
-  assert.equal(assetArtwork("DAI"), null);
-  assert.equal(networkArtwork("base"), null);
+test("asset and network marks are neutral text rather than third-party artwork", () => {
+  assert.equal(tokenMark("usdc"), "USDC");
+  assert.equal(tokenMark("USDT"), "USDT");
+  assert.equal(networkMark("solana"), "SOL");
+  assert.equal(networkMark("polygon"), "POL");
+  assert.equal(networkMark("base"), "BAS");
 });

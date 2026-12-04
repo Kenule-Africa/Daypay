@@ -799,18 +799,20 @@ test("withdrawing stays closed until a network is open, then shows the form with
   assert.ok(!closed.includes("Review withdrawal"));
   state.withdraw = true;
   const open = await (await get("/app/withdraw", signedIn)).text();
-  for (const shown of ["Review withdrawal", "polygon-fixture fixture", "Available: 1,234,567.50 USDC", "/tokens/usdc.png", "Token icons: CoinGecko"]) {
+  for (const shown of ["Review withdrawal", "polygon-fixture fixture", "Available: 1,234,567.50 USDC", "USDC"]) {
     assert.ok(open.includes(shown), shown);
   }
+  assert.ok(!open.includes("/tokens/") && !open.toLowerCase().includes("coingecko"));
   state.wallets = 503;
   const down = await (await get("/app/withdraw", signedIn)).text();
   assert.ok(down.includes("load your wallets right now"));
   assert.ok(!down.includes("Review withdrawal") && !down.includes("1,234,567.50"));
 });
 
-test("wallets show the token artwork, its credit and a Withdraw action only when a network is open", async () => {
+test("wallets show neutral token marks and a Withdraw action only when a network is open", async () => {
   const list = await (await get("/app/wallets", signedIn)).text();
-  for (const shown of ["/tokens/usdc.png", "/tokens/usdt.png", "Token icons: CoinGecko"]) assert.ok(list.includes(shown), shown);
+  for (const shown of ["USDC", "USDT"]) assert.ok(list.includes(shown), shown);
+  assert.ok(!list.includes("/tokens/") && !list.toLowerCase().includes("coingecko"));
   const closed = await (await get(`/app/wallets/${usdcWallet.id}`, signedIn)).text();
   assert.ok(!closed.includes(`/app/withdraw?asset=USDC`));
   state.withdraw = true;

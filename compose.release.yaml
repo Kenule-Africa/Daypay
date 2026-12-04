@@ -142,6 +142,53 @@ services:
         target: /run/secrets
         read_only: true
         bind: { create_host_path: false }
+  withdrawals:
+    <<: *backend
+    user: "10109:10109"
+    command: ["deypay-worker"]
+    profiles: [withdrawals]
+    env_file:
+      - path: ${RELEASE_CONFIG:?}/withdrawals/settings.env
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:?}
+      DB_MAX_CONNECTIONS: ${WITHDRAWALS_POOL:-2}
+      SHUTDOWN_GRACE_SECONDS: ${DRAIN_SECONDS:-75}
+      RUNTIME_PROFILE: withdrawals
+      WITHDRAWAL_EXECUTION_ENABLED: ${WITHDRAWAL_EXECUTION_ENABLED:-false}
+      WITHDRAWAL_EXECUTION_BATCH: ${WITHDRAWAL_EXECUTION_BATCH:-10}
+      WORKER_HEALTH_BIND_ADDR: 127.0.0.1:8000
+    networks: [withdrawals-db, provider-egress]
+    volumes:
+      - type: bind
+        source: ${RELEASE_CONFIG:?}/withdrawals/secrets
+        target: /run/secrets
+        read_only: true
+        bind: { create_host_path: false }
+  chain:
+    <<: *backend
+    user: "10110:10110"
+    command: ["deypay-worker"]
+    profiles: [chain]
+    env_file:
+      - path: ${RELEASE_CONFIG:?}/chain/settings.env
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:?}
+      DB_MAX_CONNECTIONS: ${CHAIN_POOL:-2}
+      SHUTDOWN_GRACE_SECONDS: ${DRAIN_SECONDS:-75}
+      RUNTIME_PROFILE: chain
+      CHAIN_OBSERVER_ENABLED: ${CHAIN_OBSERVER_ENABLED:-false}
+      CHAIN_OBSERVER_BATCH: ${CHAIN_OBSERVER_BATCH:-10}
+      CHAIN_RPC_TIMEOUT_SECONDS: ${CHAIN_RPC_TIMEOUT_SECONDS:-15}
+      WORKER_HEALTH_BIND_ADDR: 127.0.0.1:8000
+    networks: [chain-db, chain-egress]
+    volumes:
+      - type: bind
+        source: ${RELEASE_CONFIG:?}/chain/secrets
+        target: /run/secrets
+        read_only: true
+        bind: { create_host_path: false }
   frontend:
     <<: *hardened
     user: "10106:10106"
@@ -198,7 +245,7 @@ services:
       POSTGRES_PASSWORD_FILE: /run/secrets/bootstrap-password
       POSTGRES_INITDB_ARGS: "--auth-local=peer --auth-host=scram-sha-256"
     command: ["postgres", "-c", "ssl=on", "-c", "ssl_cert_file=/run/secrets/tls.crt", "-c", "ssl_key_file=/run/secrets/tls.key", "-c", "hba_file=/etc/deypay/pg_hba.conf", "-c", "max_connections=${PG_CONNECTIONS:-100}"]
-    networks: [api-db, auth-db, webhooks-db, email-db, provider-db, deposits-db]
+    networks: [api-db, auth-db, webhooks-db, email-db, provider-db, deposits-db, withdrawals-db, chain-db]
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infrastructure/runtime/pg_hba.conf:/etc/deypay/pg_hba.conf:ro
@@ -218,12 +265,15 @@ networks:
   public: {}
   email-egress: {}
   provider-egress: {}
+  chain-egress: {}
   api-db: {}
   auth-db: {}
-  webhooks-db: {}
+  webhooks-db: { internal: true }
   email-db: {}
   provider-db: {}
   deposits-db: {}
+  withdrawals-db: { internal: true }
+  chain-db: { internal: true }
   api-edge: { internal: true }
   auth-edge: { internal: true }
   webhook-edge: { internal: true }

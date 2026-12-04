@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
-import { IconCredit, NetworkIcon, TokenIcon, TokenOnNetwork } from "@/components/ui/token-icon";
+import { NetworkIcon, TokenIcon, TokenOnNetwork } from "@/components/ui/token-icon";
 import { request, type ApiFailure } from "@/lib/api";
 import type { Withdrawal, WithdrawalProof, WithdrawalQuote, WalletDetail, WalletNetwork } from "@/lib/contracts";
 import { newIdempotencyKey, validAmount } from "@/lib/transfers";
@@ -380,7 +380,6 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
             })}
           </div>
         )}
-        <IconCredit className="mt-5" />
       </section>
 
       <section aria-label="Withdrawal details" className="grid min-w-0 content-start gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-7">

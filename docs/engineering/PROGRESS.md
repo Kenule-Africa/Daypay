@@ -1,5 +1,16 @@
 # Engineering progress
 
+## 2026-12-04 · Wallet release and asset review follow-up (branch `feat/deypay-complete-wallet-onswitch`)
+
+**Status:** implementation and focused validation in progress on top of `9061cacb64efbf4679f5a7e48ef55ae9ceafa7c4`; no live provider, RPC, custody or financial activation.
+
+- Added disabled-by-default `withdrawals` and `chain` release profiles with unique runtime identities, dedicated database and secret mounts, separate egress networks, and entrypoint allowlists for their provider/RPC secrets. The runtime pool validator accounts for both workers.
+- Made the webhook listener's database and ingress networks internal-only, and added a release-model assertion plus runtime CI checks. This restricts direct outbound use of the shared fund-moving OnSwitch key.
+- Removed the CoinGecko and issuer image files because the selected plan, redistribution terms and issuer mark permissions could not be verified. The UI now uses neutral asset-symbol and network-label text marks; the evidence and rationale are recorded in `frontend/public/tokens/SOURCES.md`.
+- Bound Polygon receipt block hashes to the canonical block at the receipt height before using the receipt as chain evidence.
+- **External evidence still unavailable:** no OnSwitch credentials, approved RPC endpoints, signer KEK or production runtime logins are configured for this work session. Sandbox wallet acceptance, live RPC compatibility and fund-moving tests remain unperformed.
+- Exact-SHA Actions verification for these follow-up changes is pending.
+
 ## 2026-12-04 · Complete wallet functionality and OnSwitch end-to-end integration (branch `feat/deypay-complete-wallet-onswitch` — PR pending owner review)
 
 Owner assignment of 2026-12-03. Based on accepted `main` `58e33ad` (PR #31 documentation and PR #32 runtime consolidation). **Nothing is activated.** No fee schedule, limit, withdrawal activation, provider capability, ledger activation, KEK file, RPC endpoint or worker deployment exists. Operations guide: [WALLET-OPERATIONS.md](WALLET-OPERATIONS.md).
@@ -24,11 +35,11 @@ Owner assignment of 2026-12-03. Based on accepted `main` `58e33ad` (PR #31 docum
   - dual-control resolutions;
   - withdrawal and custody-balance reconciliation;
   - fee schedules, limits and activations, all empty by default.
-- **Chain RPC.** `ChainRpc` reads Polygon at the `finalized` tag and Solana at `finalized` commitment, with a chain-identity check, and serves both deposits and withdrawals. It runs in the new `chain` worker lane, next to the new `withdrawals` lane.
+- **Chain RPC.** `ChainRpc` reads Polygon at the `finalized` tag, checks receipt block hashes against canonical blocks, and reads Solana at `finalized` commitment. It checks chain identity and serves deposits and withdrawals in the `chain` worker lane.
 - **Customer API.** Quote, confirm, submit, list, detail and cancel at `/api/v1/withdrawals…`, plus `GET /api/v1/activity`.
 - **Web.**
   - `/app/withdraw`, `/app/withdrawals/[id]` and `/app/activity`;
-  - CoinGecko token and network icons, served locally;
+  - neutral, original asset-symbol and network-label text marks; third-party artwork was removed in the follow-up below.
   - a Withdraw action only while a network is open;
   - Activity in the navigation, with Preferences off the phone tab bar.
 - **Sandbox acceptance.** `onswitch-sandbox.yml` gains an opt-in `wallet_lifecycle` input. It creates one empty wallet and records the key-derivation evidence; it makes no transfers.

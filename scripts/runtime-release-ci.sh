@@ -4,6 +4,7 @@ set -euo pipefail
 export REVISION=$(git rev-parse HEAD)
 export RELEASE_CONFIG=$(mktemp -d)
 export APP_ENV=staging DEYPAY_HOST=pay.example.test HTTPS_BIND=127.0.0.1 HTTPS_PORT=18443
+export WITHDRAWAL_EXECUTION_ENABLED=false CHAIN_OBSERVER_ENABLED=false
 export PG_CONNECTIONS=100 PG_RESERVED_BUDGET=15 COMPOSE_PROFILES=database
 compose() { docker compose -f compose.release.yaml "$@"; }
 pin() {
@@ -21,7 +22,7 @@ cleanup() {
     compose down --volumes >/dev/null || true
 }
 trap cleanup EXIT
-for name in api auth webhooks email provider deposits postgres ingress; do mkdir -p "$RELEASE_CONFIG/$name/secrets"; done
+for name in api auth webhooks email provider deposits withdrawals chain postgres ingress; do mkdir -p "$RELEASE_CONFIG/$name/secrets"; done
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=DeyPay disposable CI CA" \
   -addext "basicConstraints=critical,CA:TRUE" -keyout "$RELEASE_CONFIG/ca.key" -out "$RELEASE_CONFIG/ca.crt" 2>/dev/null
 cert() {
@@ -88,7 +89,7 @@ request --fail -H 'Cookie: fixture=1' --data-binary '{"fixture": 1}' "$origin/ap
 # Exercise the actual restricted listener and worker images against the migrated database.
 docker rm -f webhook-fixture >/dev/null
 admin -c "INSERT INTO integrations.provider_environment(environment) VALUES ('sandbox')"
-for entry in 'webhooks 10103 deypay_provider_webhooks' 'provider 10105 deypay_provider_worker' 'deposits 10107 deypay_deposit_processor'; do
+for entry in 'webhooks 10103 deypay_provider_webhooks' 'provider 10105 deypay_provider_worker' 'deposits 10107 deypay_deposit_processor' 'withdrawals 10109 deypay_withdrawal_executor' 'chain 10110 deypay_deposit_observer'; do
     read -r name uid role <<< "$entry"
     secret=$(openssl rand -hex 32)
     compose exec -T -e "TEST_ROLE_PASSWORD=$secret" --user postgres postgres psql -X -v ON_ERROR_STOP=1 -d deypay -v login="test_$name" -v group_role="$role" <<'SQL'
@@ -96,21 +97,34 @@ for entry in 'webhooks 10103 deypay_provider_webhooks' 'provider 10105 deypay_pr
 CREATE ROLE :"login" LOGIN PASSWORD :'password';
 GRANT :"group_role" TO :"login";
 SQL
+    if [[ "$name" = chain ]]; then
+        admin -c 'GRANT deypay_withdrawal_verifier TO test_chain'
+    fi
     printf 'postgres://test_%s:%s@postgres/deypay?sslrootcert=/run/secrets/ca.crt\n' "$name" "$secret" > "$RELEASE_CONFIG/$name/secrets/DATABASE_URL"
     cp "$RELEASE_CONFIG/ca.crt" "$RELEASE_CONFIG/$name/secrets/ca.crt"
     if [[ "$name" = deposits ]]; then
         echo DEPOSIT_CREDITING_ENABLED=true > "$RELEASE_CONFIG/$name/settings.env"
-    else
+    elif [[ "$name" = webhooks || "$name" = provider ]]; then
         printf 'ONSWITCH_ENABLED=true\nONSWITCH_ENVIRONMENT=sandbox\n' > "$RELEASE_CONFIG/$name/settings.env"
         printf '%s\n' 'disposable-test-only' > "$RELEASE_CONFIG/$name/secrets/ONSWITCH_SERVICE_KEY"
+    elif [[ "$name" = withdrawals ]]; then
+        echo WITHDRAWAL_EXECUTION_ENABLED=false > "$RELEASE_CONFIG/$name/settings.env"
+        printf '%s\n' 'disposable-test-only' > "$RELEASE_CONFIG/$name/secrets/ONSWITCH_SERVICE_KEY"
+    else
+        echo CHAIN_OBSERVER_ENABLED=false > "$RELEASE_CONFIG/$name/settings.env"
+        printf '%s\n' 'https://polygon.example.invalid/disposable-test' > "$RELEASE_CONFIG/$name/secrets/POLYGON_RPC_URL"
+        printf '%s\n' 'https://solana.example.invalid/disposable-test' > "$RELEASE_CONFIG/$name/secrets/SOLANA_RPC_URL"
     fi
     sudo chown -R "$uid" "$RELEASE_CONFIG/$name/secrets"
     sudo chmod 400 "$RELEASE_CONFIG/$name/secrets/"*
 done
 unset secret
-export COMPOSE_PROFILES=database,provider,deposits
+export COMPOSE_PROFILES=database,provider,deposits,withdrawals,chain
 node infrastructure/runtime/verify-release.mjs
 compose up -d --wait --wait-timeout 120
+for network in webhooks-db webhook-edge; do
+    test "$(docker network inspect "deypay-release_$network" --format '{{.Internal}}')" = true
+done
 # Re-resolve the real upstream immediately after replacing the marker service.
 compose exec -T ingress nginx -c /tmp/nginx.conf -s reload
 for attempt in {1..20}; do

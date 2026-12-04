@@ -211,6 +211,40 @@ impl ChainRpc {
         Ok((number, raw))
     }
 
+    fn check_canonical_receipt(
+        receipt: &Value,
+        canonical: &Value,
+        expected_block: u64,
+    ) -> Result<(), SourceError> {
+        let receipt_block = receipt
+            .get("blockNumber")
+            .and_then(Value::as_str)
+            .and_then(hex_u64)
+            .ok_or(SourceError::Invalid)?;
+        let canonical_block = canonical
+            .get("number")
+            .and_then(Value::as_str)
+            .and_then(hex_u64)
+            .ok_or(SourceError::Invalid)?;
+        let receipt_hash = receipt
+            .get("blockHash")
+            .and_then(Value::as_str)
+            .filter(|hash| valid_block_hash(hash))
+            .ok_or(SourceError::Invalid)?;
+        let canonical_hash = canonical
+            .get("hash")
+            .and_then(Value::as_str)
+            .filter(|hash| valid_block_hash(hash))
+            .ok_or(SourceError::Invalid)?;
+        if receipt_block != expected_block
+            || canonical_block != expected_block
+            || !receipt_hash.eq_ignore_ascii_case(canonical_hash)
+        {
+            return Err(SourceError::Invalid);
+        }
+        Ok(())
+    }
+
     async fn evm_inspect(&self, target: &VerificationTarget) -> Result<ChainEvidence, SourceError> {
         let hash = target.transaction_hash.to_ascii_lowercase();
         let (receipt, raw_receipt) = self
@@ -244,8 +278,13 @@ impl ChainRpc {
             .and_then(hex_u64)
             .ok_or(SourceError::Invalid)?;
         let (finalized, raw_block) = self.finalized_block().await?;
+        let block_tag = format!("0x{block:x}");
+        let (canonical, raw_canonical) = self
+            .call("eth_getBlockByNumber", json!([block_tag, false]))
+            .await?;
+        Self::check_canonical_receipt(&receipt, &canonical, block)?;
         let transaction_final = block <= finalized;
-        let parts: [&[u8]; 2] = [&raw_receipt, &raw_block];
+        let parts: [&[u8]; 3] = [&raw_receipt, &raw_block, &raw_canonical];
         match receipt.get("status").and_then(Value::as_str) {
             Some("0x1") => {}
             Some("0x0") if transaction_final => {
@@ -623,6 +662,12 @@ fn hex_u64(text: &str) -> Option<u64> {
     u64::from_str_radix(digits, 16).ok()
 }
 
+fn valid_block_hash(hash: &str) -> bool {
+    hash.strip_prefix("0x").is_some_and(|digits| {
+        digits.len() == 64 && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
 /// The address in an indexed `address` topic (the last 20 bytes).
 fn topic_address(topic: &str) -> Option<String> {
     let digits = topic
@@ -683,6 +728,26 @@ mod tests {
         }
         assert_eq!(hex_u64("0x1b4"), Some(436));
         assert_eq!(hex_u64("1b4"), None);
+    }
+
+    #[test]
+    fn evm_receipt_must_match_the_canonical_block_at_its_height() {
+        let hash = format!("0x{}", "ab".repeat(32));
+        let receipt = json!({"blockNumber": "0x10", "blockHash": hash});
+        let canonical = json!({"number": "0x10", "hash": format!("0x{}", "AB".repeat(32))});
+        assert!(ChainRpc::check_canonical_receipt(&receipt, &canonical, 16).is_ok());
+
+        let different_hash = json!({"number": "0x10", "hash": format!("0x{}", "cd".repeat(32))});
+        assert_eq!(
+            ChainRpc::check_canonical_receipt(&receipt, &different_hash, 16).err(),
+            Some(SourceError::Invalid)
+        );
+        let different_height = json!({"number": "0x11", "hash": format!("0x{}", "ab".repeat(32))});
+        assert_eq!(
+            ChainRpc::check_canonical_receipt(&receipt, &different_height, 16).err(),
+            Some(SourceError::Invalid)
+        );
+        assert!(!valid_block_hash("0xabc"));
     }
 
     #[test]

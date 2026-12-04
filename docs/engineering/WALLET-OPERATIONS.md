@@ -17,7 +17,7 @@ Code:
 - Frontend:
   - pages `/app/withdraw`, `/app/withdrawals/[id]` and `/app/activity`;
   - components `components/account/{withdraw,activity}.tsx` and `components/ui/token-icon.tsx`;
-  - icons under `public/tokens`.
+  - original, neutral asset-symbol and network-label marks; no third-party artwork.
 
 ## 1. Processes and identities
 
@@ -221,7 +221,7 @@ Run each check within an operator reconciliation run (`operations.start_reconcil
 
 ## 9. Customer experience
 
-- **Navigation.** The wallet card and detail pages show the CoinGecko artwork (served from `/public/tokens`, credited "Token icons: CoinGecko"). A **Withdraw** action appears only while a network is open for that wallet. **Activity** lists deposits, withdrawals and DEYPAY transfers.
+- **Navigation.** The wallet card and detail pages use neutral DEYPAY text marks for asset symbols and network labels. No CoinGecko or issuer artwork is redistributed. A **Withdraw** action appears only while a network is open for that wallet. **Activity** lists deposits, withdrawals and DEYPAY transfers.
 - **Withdrawing.** On `/app/withdraw` the customer:
   1. picks the coin and an open network;
   2. enters an address, format-checked in the browser and fully checked by the server;
@@ -285,10 +285,10 @@ Compliance reasons are never shown to customers. Limits are configuration, set b
 2. The signer host with its KEK file and root-key registration (§3).
 3. The provider worker (catalog check).
 4. The webhook listener.
-5. The `chain` lane with its RPC URLs.
-6. The `withdrawals` lane with the provider key.
+5. The `chain` profile with its dedicated login and approved RPC URLs; leave `CHAIN_OBSERVER_ENABLED=false` until the source is approved.
+6. The `withdrawals` profile with its dedicated login and provider key; leave `WITHDRAWAL_EXECUTION_ENABLED=false` until every activation gate is approved.
 
-Each process gets its own OS account, database login and secret mount ([RUNTIME.md](RUNTIME.md)). Release profiles for the two new lanes are still to be added (BLOCKERS.md). Start each one with its enable flag set to false, check its readiness and login probe, then enable it.
+Each process gets its own OS account, database login and secret mount ([RUNTIME.md](RUNTIME.md)). Both profiles are present in `compose.release.yaml` and the release verifier checks the webhook listener has no outbound network. Start each optional worker with its enable flag false, check its readiness and login probe, then enable it only after the external approvals and configuration are recorded.
 
 **Runtime activation** is data, applied by the DBA with approval references, per token and network (§6). Do it in this order:
 
@@ -316,10 +316,9 @@ The open items are tracked in [BLOCKERS.md](BLOCKERS.md):
 
 - Polygon USDT is bridged and stays unverified.
 - Polygon `finalized` tag support depends on the RPC provider.
-- The CoinGecko logo-use terms are unconfirmed.
+- CoinGecko artwork was removed because the applicable plan and issuer mark permissions could not be verified; the UI uses original neutral text marks.
 - The sandbox cannot produce chain evidence.
 - The Solana key derivation is unconfirmed.
 - Notification delivery is unbuilt: outbox events only.
-- Deployment profiles for the withdrawals and chain lanes are not yet in `compose.release.yaml`.
 - The software KEK carries residual risk.
 - No live transfer has been run.

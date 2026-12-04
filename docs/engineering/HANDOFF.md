@@ -21,8 +21,7 @@ Every customer path is fail-closed until the data-driven approvals below exist.
 4. Provision the custody infrastructure:
    - the signer host and KEK file (§3 of the guide);
    - RPC endpoints for the `chain` lane;
-   - dedicated logins for the executor and chain lanes;
-   - deployment profiles for both lanes.
+   - dedicated production logins and secret mounts for the executor and chain lanes. Their disabled-by-default Compose profiles are implemented; production activation remains blocked on the approvals and evidence listed in [BLOCKERS.md](BLOCKERS.md).
 5. Finance and Compliance decide:
    - the fees and limits (as data);
    - the activation ceilings;

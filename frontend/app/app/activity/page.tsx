@@ -3,7 +3,6 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { ActivityList, ActivityUnavailable } from "@/components/account/activity";
 import { PageHeader } from "@/components/account/page-header";
-import { IconCredit } from "@/components/ui/token-icon";
 import { loadActivity, requireCustomer } from "@/lib/server/session";
 
 export const metadata: Metadata = { title: "Activity" };
@@ -40,10 +39,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
         </Link>
       </div>
       {activity.state === "ok" ? (
-        <>
-          <ActivityList items={activity.items} next={activity.next} />
-          <IconCredit className="mt-3 px-1" />
-        </>
+        <ActivityList items={activity.items} next={activity.next} />
       ) : (
         <ActivityUnavailable
           title="We can't load your activity right now"
