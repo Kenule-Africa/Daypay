@@ -30,19 +30,28 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     let readiness_auth = auth.clone();
     let readiness_pool = pool.clone();
-    // Customer profile, wallet, transfer and deposit routes exist only behind the customer session guard.
+    // Customer profile, wallet, transfer, deposit and withdrawal routes exist only behind the customer session guard.
     let profiles = deypay_api::profile::routes(deypay_api::profile::ProfileApi::new(pool.clone()));
     let wallets = deypay_api::wallets::routes(deypay_api::wallets::WalletApi::new(pool.clone()));
     let transfers =
         deypay_api::transfers::routes(deypay_api::transfers::TransferApi::new(pool.clone()));
     let deposits =
         deypay_api::deposits::routes(deypay_api::deposits::DepositApi::new(pool.clone()));
+    let withdrawals =
+        deypay_api::withdrawals::routes(deypay_api::withdrawals::WithdrawalApi::new(pool.clone()));
     let customer_routes = match &auth {
-        Some(auth) => auth.protect(profiles.merge(wallets).merge(transfers).merge(deposits)),
+        Some(auth) => auth.protect(
+            profiles
+                .merge(wallets)
+                .merge(transfers)
+                .merge(deposits)
+                .merge(withdrawals),
+        ),
         None => deypay_api::profile::unavailable()
             .merge(deypay_api::wallets::unavailable())
             .merge(deypay_api::transfers::unavailable())
-            .merge(deypay_api::deposits::unavailable()),
+            .merge(deypay_api::deposits::unavailable())
+            .merge(deypay_api::withdrawals::unavailable()),
     };
     let app = Router::new()
         .merge(deypay_api::email_verification::routes(

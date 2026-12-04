@@ -8,18 +8,24 @@ description = "Envelope-encrypted custody vault, restricted key import and the i
 [lints]
 workspace = true
 
-# Deliberately small: no HTTP client, no web framework and no other DEYPAY
-# adapters, so the signer process carries nothing it does not use. The public
-# API crate does not depend on this crate.
+# Deliberately small: no web framework and no other DEYPAY adapters, so the
+# signer process carries nothing it does not use. Its only HTTP client is the
+# outbound, HTTPS-only OnSwitch wallet client (wallet creation and key export),
+# so a provider-issued private key never leaves this process. The public API
+# crate does not depend on this crate.
 [dependencies]
 deypay-common = { path = "../deypay-common" }
 deypay-domain = { path = "../deypay-domain" }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 bs58 = { version = "0.5", default-features = false, features = ["alloc"] }
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
 getrandom = "0.2"
 hex = "0.4"
+hkdf = "0.12"
 k256 = { version = "0.13", default-features = false, features = ["arithmetic", "std"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sha3 = { version = "0.10", default-features = false }
@@ -30,6 +36,8 @@ uuid.workspace = true
 zeroize = "1"
 
 [dev-dependencies]
+axum.workspace = true
+deypay-application = { path = "../deypay-application" }
 deypay-infrastructure = { path = "../deypay-infrastructure" }
 sqlx = { workspace = true, features = ["macros", "migrate", "uuid", "json"] }
 
@@ -46,4 +54,8 @@ path = "src/bin/deypay-custody-signer.rs"
 
 [[test]]
 name = "custody"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "provisioning"
 required-features = ["postgres-tests"]

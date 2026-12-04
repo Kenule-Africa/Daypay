@@ -1,0 +1,99 @@
+-- The initial DEYPAY stablecoin registry: Polygon PoS and Solana, USDC and
+-- USDT, and their OnSwitch mappings. Apply as the database administrator
+-- under change control, after the migrations and grant scripts; safe to
+-- rerun (rows that exist are left as they are).
+--
+-- It ENABLES NOTHING: networks stay disabled, token contracts stay DISABLED,
+-- no provider capability, ledger activation, fee schedule, limit or
+-- withdrawal activation is written. Those are separate, approval-referenced
+-- DBA steps (docs/engineering/WALLET-OPERATIONS.md).
+--
+-- Evidence (checked 2026-12-03):
+--   * Polygon PoS mainnet chain id 137: docs.polygon.technology/pos/reference/rpc-endpoints.
+--   * Solana mainnet-beta genesis hash 5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d
+--     (checked again at runtime: the chain observer refuses a node with another genesis).
+--   * USDC: Circle, developers.circle.com/stablecoins/usdc-contract-addresses
+--     (Solana EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v,
+--      Polygon PoS 0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359).
+--   * USDT on Solana: Tether, tether.to/en/supported-protocols
+--     (Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB).
+--   * USDT on Polygon (0xc2132d05d31c914a87c6611c10748aeb04b58e8f) is NOT listed by
+--     Tether's supported-protocols page: it is the PoS-bridged token. It is
+--     registered UNVERIFIED, so it cannot be enabled until Finance and Compliance
+--     accept the bridged asset and record the evidence (BLOCKERS.md).
+--   * OnSwitch asset codes, chain ids (Polygon 137, Solana 10000) and contracts:
+--     docs.onswitch.xyz stablecoins.md, wallet.md and the OpenAPI AssetCode enum;
+--     each mapping is then checked against the live catalog (GET /asset) by
+--     integrations.reconcile_provider_catalog before it can move funds.
+-- Run with psql -v ON_ERROR_STOP=1 (as database.sh does): everything is one transaction.
+BEGIN;
+
+INSERT INTO wallets.networks(code, name, chain_family, chain_identifier, confirmation_policy_reference,
+    evidence_reference)
+SELECT v.code, v.name, v.family, v.chain, v.policy, v.evidence
+FROM (VALUES
+    ('polygon', 'Polygon PoS', 'EVM', '137', 'DEYPAY-FINALITY-POLYGON-FINALIZED-BLOCK-TAG-V1',
+     'docs.polygon.technology/pos/reference/rpc-endpoints (chain id 137), checked 2026-12-03'),
+    ('solana', 'Solana', 'SOLANA', '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d',
+     'DEYPAY-FINALITY-SOLANA-FINALIZED-COMMITMENT-V1',
+     'Solana mainnet-beta genesis hash, checked against getGenesisHash at runtime')
+) AS v(code, name, family, chain, policy, evidence)
+WHERE NOT EXISTS (SELECT FROM wallets.networks n WHERE n.code = v.code);
+
+INSERT INTO wallets.asset_networks(asset_id, network_id, token_contract, token_decimals, verification_status,
+    evidence_reference, verified_at)
+SELECT a.id, n.id, v.contract, 6, v.verification, v.evidence, CASE WHEN v.verification = 'VERIFIED' THEN now() END
+FROM (VALUES
+    ('USDC', 'polygon', '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359', 'VERIFIED',
+     'Circle developers.circle.com/stablecoins/usdc-contract-addresses, checked 2026-12-03'),
+    ('USDC', 'solana', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'VERIFIED',
+     'Circle developers.circle.com/stablecoins/usdc-contract-addresses, checked 2026-12-03'),
+    ('USDT', 'solana', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', 'VERIFIED',
+     'Tether tether.to/en/supported-protocols, checked 2026-12-03'),
+    ('USDT', 'polygon', '0xc2132d05d31c914a87c6611c10748aeb04b58e8f', 'UNVERIFIED',
+     'PoS-bridged USDT; not listed by Tether (tether.to/en/supported-protocols, 2026-12-03)')
+) AS v(symbol, network, contract, verification, evidence)
+JOIN wallets.assets a ON a.symbol = v.symbol
+JOIN wallets.networks n ON n.code = v.network
+WHERE NOT EXISTS (SELECT FROM wallets.asset_networks m
+                  WHERE m.network_id = n.id AND m.token_contract = v.contract);
+
+-- Which DEYPAY network each OnSwitch network label (webhook `asset` prefix,
+-- wallet address key in upper case) means.
+INSERT INTO integrations.provider_networks(provider_id, provider_network_code, network_id, evidence_reference)
+SELECT p.id, v.label, n.id, 'docs.onswitch.xyz wallet.md and AssetCode enum, checked 2026-12-03'
+FROM (VALUES ('polygon', 'polygon'), ('solana', 'solana')) AS v(label, network)
+JOIN integrations.providers p ON p.provider_code = 'ONSWITCH'
+JOIN wallets.networks n ON n.code = v.network
+WHERE NOT EXISTS (SELECT FROM integrations.provider_networks x
+                  WHERE x.provider_id = p.id AND x.provider_network_code = v.label AND x.retired_at IS NULL);
+
+-- OnSwitch asset codes per token and network, for both environments. Each
+-- starts DOCUMENTED; only the catalog check can make it CATALOG_VERIFIED.
+INSERT INTO integrations.provider_assets(provider_id, environment, asset_network_id, provider_asset_code,
+    provider_network_code, provider_chain_id, token_contract, token_decimals, evidence_reference)
+SELECT p.id, e.environment, m.id, v.code, v.label, v.chain, m.token_contract, m.token_decimals,
+    'docs.onswitch.xyz stablecoins.md and OpenAPI AssetCode enum, checked 2026-12-03'
+FROM (VALUES
+    ('USDC', 'polygon', 'polygon:usdc', 'polygon', '137'),
+    ('USDT', 'polygon', 'polygon:usdt', 'polygon', '137'),
+    ('USDC', 'solana', 'solana:usdc', 'solana', '10000'),
+    ('USDT', 'solana', 'solana:usdt', 'solana', '10000')
+) AS v(symbol, network, code, label, chain)
+CROSS JOIN (VALUES ('sandbox'), ('production')) AS e(environment)
+JOIN integrations.providers p ON p.provider_code = 'ONSWITCH'
+JOIN wallets.assets a ON a.symbol = v.symbol
+JOIN wallets.networks n ON n.code = v.network
+JOIN wallets.asset_networks m ON m.asset_id = a.id AND m.network_id = n.id AND m.status <> 'RETIRED'
+WHERE NOT EXISTS (SELECT FROM integrations.provider_assets x
+                  WHERE x.provider_id = p.id AND x.environment = e.environment AND x.asset_network_id = m.id
+                    AND x.status <> 'RETIRED');
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM wallets.networks WHERE code IN ('polygon','solana') AND enabled)
+       AND NOT EXISTS (SELECT FROM wallets.networks WHERE code IN ('polygon','solana') AND evidence_reference IS NOT NULL) THEN
+        RAISE EXCEPTION 'registry check failed';
+    END IF;
+END $$;
+COMMIT;

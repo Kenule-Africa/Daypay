@@ -32,9 +32,26 @@ GRANT SELECT (id, user_id, asset_id, status, review_reason, amount_minor, credit
     TO deypay_ledger_owner;
 GRANT SELECT (id, source, disposition, evidence_sha256, observed_at, recorded_at, network_id, tx_hash,
     amount_base_units, attributed_user_id) ON payments.deposit_observations TO deypay_ledger_owner;
+-- Withdrawal and custody reconciliation (operations.reconcile_withdrawals,
+-- operations.reconcile_custody_balances) read withdrawals, provider wallets
+-- and custody balance evidence; they never write them.
+GRANT USAGE ON SCHEMA custody TO deypay_ledger_owner;
+GRANT SELECT (id, status, status_reason, asset_id, amount_minor, total_minor, provider_reference, created_at,
+    completed_at, settlement_journal_id) ON payments.withdrawals TO deypay_ledger_owner;
+GRANT SELECT (id, provider_id, status) ON custody.provider_wallets TO deypay_ledger_owner;
+GRANT SELECT (provider_wallet_id, asset_network_id, balance_base_units, observed_at)
+    ON payments.custody_balance_observations TO deypay_ledger_owner;
+GRANT SELECT (provider_id, network_id, retired_at) ON integrations.provider_networks TO deypay_ledger_owner;
+GRANT SELECT (id, provider_code) ON integrations.providers TO deypay_ledger_owner;
+GRANT SELECT (id, asset_id, network_id, status, token_decimals) ON wallets.asset_networks TO deypay_ledger_owner;
+GRANT SELECT (accounting_precision) ON wallets.assets TO deypay_ledger_owner;
+GRANT SELECT (id, code) ON wallets.networks TO deypay_ledger_owner;
 GRANT INSERT (actor_type, actor_id, action, resource_type, resource_id, reason, metadata) ON audit.audit_events
     TO deypay_ledger_owner;
 GRANT INSERT (aggregate_type, aggregate_id, event_type, payload) ON integrations.outbox_events TO deypay_ledger_owner;
+-- Spending checks (reservations, internal transfers) take the P9-REV-001
+-- customer eligibility guard.
+GRANT EXECUTE ON FUNCTION wallets.customer_eligibility_guard(uuid) TO deypay_ledger_owner;
 
 GRANT CREATE ON SCHEMA ledger, operations TO deypay_ledger_owner;
 DO $$
@@ -97,7 +114,9 @@ GRANT EXECUTE ON FUNCTION
     operations.record_transaction_evidence(uuid,text,uuid,uuid,text,text,text,bytea,timestamptz),
     operations.complete_reconciliation(uuid,text[],uuid),
     operations.update_case(uuid,text,uuid,text,text,uuid),
-    operations.reconcile_deposits(uuid,interval)
+    operations.reconcile_deposits(uuid,interval),
+    operations.reconcile_withdrawals(uuid,interval),
+    operations.reconcile_custody_balances(uuid,interval)
 TO deypay_ledger_controller;
 
 GRANT SELECT ON ALL TABLES IN SCHEMA ledger, operations TO deypay_ledger_reader;
@@ -109,7 +128,8 @@ DECLARE
     candidates CONSTANT text[] := ARRAY['deypay_app','deypay_ledger_poster','deypay_ledger_evidence',
         'deypay_ledger_controller','deypay_ledger_reader','deypay_wallet_owner','deypay_wallet_provisioner',
         'deypay_payments_owner','deypay_custody_owner','deypay_custody_signer','deypay_custody_controller',
-        'deypay_deposits_owner','deypay_deposit_processor','deypay_deposit_observer'];
+        'deypay_deposits_owner','deypay_deposit_processor','deypay_deposit_observer','deypay_withdrawals_owner',
+        'deypay_withdrawal_executor','deypay_withdrawal_verifier'];
     runtime text[];
     offending text;
 BEGIN
@@ -221,6 +241,8 @@ BEGIN
         ('deypay_ledger_controller', 'operations.complete_reconciliation(uuid,text[],uuid)'),
         ('deypay_ledger_controller', 'operations.update_case(uuid,text,uuid,text,text,uuid)'),
         ('deypay_ledger_controller', 'operations.reconcile_deposits(uuid,interval)'),
+        ('deypay_ledger_controller', 'operations.reconcile_withdrawals(uuid,interval)'),
+        ('deypay_ledger_controller', 'operations.reconcile_custody_balances(uuid,interval)'),
         -- Wallet functions (wallet-grants.psql): zero-balance account opening,
         -- balance reads, hold/activation state and the operator binding.
         ('deypay_wallet_owner', 'ledger.open_customer_accounts(uuid)'),
@@ -240,7 +262,19 @@ BEGIN
         -- chain observer reach no ledger function.
         ('deypay_deposits_owner', 'ledger.credit_deposit(text,uuid,uuid,text,text,uuid,uuid)'),
         ('deypay_deposits_owner', 'ledger.reversal_of(uuid)'),
-        ('deypay_deposits_owner', 'ledger.authenticated_operator(uuid,text)'))
+        ('deypay_deposits_owner', 'ledger.authenticated_operator(uuid,text)'),
+        -- Withdrawal functions (withdrawal-grants.psql): the reservation
+        -- lifecycle, settlement and its accounts, balances and the operator
+        -- binding; the withdrawal executor and verifier reach no ledger function.
+        ('deypay_withdrawals_owner', 'ledger.reserve_funds(text,uuid,uuid,text,uuid,text,text,uuid,uuid)'),
+        ('deypay_withdrawals_owner', 'ledger.record_execution_state(uuid,text,text)'),
+        ('deypay_withdrawals_owner', 'ledger.record_provider_outcome(uuid,text,uuid,text,bytea,timestamptz)'),
+        ('deypay_withdrawals_owner', 'ledger.release_reservation(uuid,text,text,text,text,text,text,uuid,uuid)'),
+        ('deypay_withdrawals_owner', 'ledger.customer_balance(uuid,uuid)'),
+        ('deypay_withdrawals_owner', 'ledger.authenticated_operator(uuid,text)'),
+        ('deypay_withdrawals_owner', 'ledger.withdrawal_accounts(uuid,text)'),
+        ('deypay_withdrawals_owner', 'ledger.settle_withdrawal(uuid,text,text,text,text,text)'),
+        ('deypay_withdrawals_owner', 'ledger.record_withdrawal_network_cost(text,uuid,text,text,uuid)'))
     SELECT string_agg(r.name || ' → ' || p.oid::regprocedure::text, ', ') INTO offending
     FROM pg_proc p CROSS JOIN unnest(runtime) AS r(name)
     WHERE p.pronamespace IN ('ledger'::regnamespace, 'operations'::regnamespace)

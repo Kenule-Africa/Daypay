@@ -30,7 +30,8 @@ No function relies on a session or transaction setting, which a login could set 
 ## 2. Key protection
 
 - **Envelope encryption** (`envelope.rs`):
-  - Each key record is sealed with XChaCha20-Poly1305 (RustCrypto `chacha20poly1305` 0.10) under its own random 256-bit data key (DEK) and a random 192-bit nonce, both from the operating system's source via `getrandom`. Random nonces are safe at this size.
+  - **Since 2026-12-04 (`feat/deypay-complete-wallet-onswitch`, owner decision of 2026-12-03):** new key records and data-key rotations use **AES-256-GCM** (RustCrypto `aes-gcm` 0.10) with envelope version 2. Each record gets its own random 256-bit DEK and a random 96-bit nonce. One DEK seals one record version, so a random nonce is never reused under the same key. The 48-byte ciphertext includes the tag.
+  - Records sealed before then with XChaCha20-Poly1305 (`chacha20poly1305` 0.10, random 192-bit nonce) stay readable under their declared cipher until a data-key rotation re-seals them with AES-256-GCM. The cipher is a stored, constrained column, never inferred.
   - The associated data binds the record id, customer, network, canonical address, algorithm and encryption version (fixed-width ids and length-prefixed text). A ciphertext moved to another record, customer, network or version fails authentication, as do a forged or garbage envelope (tests: `envelope.rs` unit tests, `a_sealed_key_moved_to_another_record_fails_authentication`, `tampered_key_material_stops_signing_and_needs_recovery`).
 - **Data keys** are stored only wrapped by the root-key protector, bound to record id, encryption version and root-key id.
 - **What is stored**: the stored key is the 32-byte Ed25519 seed or secp256k1 scalar (48-byte ciphertext with its tag). There is no plaintext column; the column list is asserted by a test.
@@ -42,9 +43,14 @@ No function relies on a session or transaction setting, which a login could set 
   - The database then binds the record to that customer's own current, memo-free deposit address on that network (`custody.begin_key_import`).
   - A completed import is `IMPORTED_ENCRYPTED`, never `ACTIVE`.
 
-**Root keys.** `custody.root_keys` stores only references: `protector`, `key_reference` and `status` (ACTIVE, DECRYPT_ONLY or RETIRED). The root keys stay in a KMS or HSM. Database backups therefore contain no root key, and a stolen database cannot be decrypted.
+**Root keys.** `custody.root_keys` stores only references: `protector`, `key_reference` and `status` (ACTIVE, DECRYPT_ONLY or RETIRED). The root keys never enter the database, so its backups contain no root key, and a stolen database cannot be decrypted.
 
-The protector boundary is the `KeyProtector` trait. No production protector is integrated. `select_production_protector` returns an uninhabitable success type, so every value fails closed. There is no environment-variable or file master-key fallback.
+The protector boundary is the `KeyProtector` trait. **Production protector (owner decision of 2026-12-03): DEYPAY's software KEK, `SOFTWARE_KEK_AES256GCM`.**
+
+- `select_production_protector` accepts only that value. It reads the versioned KEKs from `CUSTODY_KEK_FILE`, in the signer process only. A malformed or duplicate line, or an all-zero key, refuses startup.
+- Each wrap derives a single-use AES-256-GCM key with HKDF-SHA256 from the KEK version, a random 32-byte salt and the wrap context (record, version and root key). Wrapped DEKs are `0x01 ‖ salt ‖ nonce ‖ ciphertext+tag` (93 bytes). A different KEK version, context or byte fails authentication.
+- This supersedes the earlier "no file master-key fallback" rule for this protector only.
+- **Residual risk.** The KEK is not hardware-backed: whoever controls the signer host and its secret mount can unwrap every DEK. Host isolation, file permissions, an offline backup and rotation are in [WALLET-OPERATIONS.md](WALLET-OPERATIONS.md) §3. A hardware-backed protector can replace it later through the same trait.
 
 The in-memory `TestSoftwareProtector` exists only under `cfg(test)` or the `test-key-protector` feature, which only `postgres-tests` enables:
 
@@ -196,10 +202,15 @@ What a signature is and is not:
 ## 6. OnSwitch boundaries
 
 - `/wallet/create` returns a private key, `/wallet/export` exists, and `/wallet/transfer` moves funds with the service key alone. OnSwitch therefore holds signing authority that no local control removes (SEC-CUS-007 needs contractual and technical evidence).
-- **OnSwitch key import is disabled.** The key format is unverified. (The owner verified the sandbox account on 2026-12-03 with an authenticated asset-catalog request; that does not establish the key format or custody facts.) The intended route, still to be designed, is for the custody signer itself to receive the key so it never crosses another process.
+- **OnSwitch key capture (implemented 2026-12-04, `feat/deypay-complete-wallet-onswitch`).** The custody signer itself calls `POST /wallet/create`, or after an unknown outcome `GET /wallets?name=` and `POST /wallet/export`, so the key never crosses another process.
+  - The key is read in the network family's form: a secp256k1 scalar for EVM, an Ed25519 seed for Solana.
+  - It must derive the provider-confirmed address.
+  - It is sealed (AES-256-GCM) and the address attached in one transaction. The record stays `IMPORTED_ENCRYPTED`.
+  - Whether OnSwitch's key derives the Solana address is undocumented. A mismatch fails that network with `KEY_DOES_NOT_CONTROL_ADDRESS`.
+
+  See [WALLET-OPERATIONS.md](WALLET-OPERATIONS.md) §4.
 - **Route A** (local signing) needs verified transaction builders, a chain-state source, broadcast and reconciliation.
-- **Route B** (OnSwitch-executed transfers through the provider worker) must consume the same customer authorization and check freezes under the same lock before submission. Its uncertain outcomes follow the Phase 8 rule: reconcile, never retry elsewhere.
-- **Neither route is implemented or activated.**
+- **Route B is implemented and not activated** (OnSwitch-executed withdrawals; the owner chose it over local signing). The customer authorizes the exact terms through the session-bound `WITHDRAWAL` challenge and single-use proof. Before any `POST /wallet/transfer`, the withdrawal executor calls `custody.lock_provider_execution`. It holds `custody.signing_control` shared, as a signing decision does, so a committed freeze stops the submission and a later freeze waits for the claim to commit. Uncertain outcomes are reconciled and never resent. Route A stays unbuilt.
 - Treat the service key as fund-moving.
 
 ## 7. Scaling

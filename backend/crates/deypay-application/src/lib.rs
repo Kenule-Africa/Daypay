@@ -16,3 +16,4 @@ pub mod repositories;
 pub mod transfers;
 pub mod usernames;
 pub mod wallets;
+pub mod withdrawals;

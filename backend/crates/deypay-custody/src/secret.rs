@@ -41,9 +41,7 @@ impl DataKey {
         Ok(Self { bytes })
     }
 
-    /// Takes an unwrapped key out of `source`, which is zeroed. Only the
-    /// test-only protector unwraps today; a production protector will too.
-    #[cfg(any(test, feature = "test-key-protector"))]
+    /// Takes an unwrapped key out of `source`, which is zeroed.
     pub(crate) fn take(source: &mut [u8]) -> Option<Self> {
         if source.len() != 32 {
             zeroize::Zeroize::zeroize(source);
@@ -63,6 +61,28 @@ impl DataKey {
 impl fmt::Debug for DataKey {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("DataKey(redacted)")
+    }
+}
+
+/// Key text as a provider delivered it (for example OnSwitch's hex private
+/// key): printable ASCII, at most 256 characters, zeroed when dropped and
+/// never printed.
+pub struct SecretText(Zeroizing<String>);
+
+impl SecretText {
+    pub(crate) fn new(text: Zeroizing<String>) -> Option<Self> {
+        (!text.is_empty() && text.len() <= 256 && text.bytes().all(|byte| byte.is_ascii_graphic()))
+            .then_some(Self(text))
+    }
+
+    pub(crate) fn expose(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl fmt::Debug for SecretText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SecretText(redacted)")
     }
 }
 

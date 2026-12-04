@@ -1386,6 +1386,56 @@ For §21.2, reserve the full 52.00 USDT total debit once on acceptance. Consume 
 - Unknown provider outcomes must remain reconcilable.
 - Settlement status must be updated from verified evidence.
 
+## 21.6 Implemented Contract (IMP-P10-001–008) — pending owner review
+
+Branch `feat/deypay-complete-wallet-onswitch`. These routes follow §20.7's authorization pattern and the §19.6–19.7 deposit conventions. Every route is session-protected and `Cache-Control: no-store`. Amounts are exact decimal strings at the asset's accounting precision (6 places). **Contract decisions for owner review** are marked ◆.
+
+**Quote.** `POST /api/v1/withdrawals/quotes` takes exactly `asset`, `network`, `destination_address` and `amount` (§21.1).
+
+- The address is canonicalized for the network's chain family. Token contracts and DEYPAY-owned addresses are refused.
+- It returns 201 with:
+  - `quote_id` and `challenge_id`;
+  - `operation_type` `withdrawal`, `verification_method` `confirmation`, and `expires_at` (5 minutes);
+  - `terms`: `asset`, `network`, `network_name`, `chain_family`, `destination_address`, `amount`, `network_fee`, `service_fee`, `total`, `receive` and `available`.
+- ◆ The quote carries its confirmation challenge, so one call replaces §20's separate authorization request. ◆ The §21.2 `fee` and `total_debit` are split into `network_fee` and `service_fee`, and named `total`. `receive` equals `amount`, because fees are charged on top.
+
+**Confirmation.** ◆ `POST /api/v1/withdrawals/authorizations/{challenge_id}/confirm` takes exactly `{"confirm": true}` in the same session. It returns the single-use `authorization_token` once, with `expires_at` (2 minutes). An unknown, foreign or expired challenge returns 403 `AUTHORIZATION_INVALID`.
+
+**Execute.** `POST /api/v1/withdrawals` (§21.3) needs exactly one `Idempotency-Key` header and the body `quote_id` and `authorization_token`.
+
+- It returns 202 with the withdrawal: funds are reserved and execution follows asynchronously.
+- An identical repeat returns the same withdrawal with `Idempotency-Replayed: true`. Different content under the same key returns 409 `IDEMPOTENCY_CONFLICT`.
+
+**Withdrawal object.**
+
+- Fields: `id`, `reference`, `type` `withdrawal`, `stage`, `asset`, `network`, `network_name`, `chain_family`, `destination_address`, `amount`, `network_fee`, `service_fee`, `total`, `transaction_hash`, `explorer_url`, `failure_code` (`NOT_EXECUTED`, `CANCELLED` or null), `cancellable`, `created_at`, `submitted_at`, `completed_at` and `updated_at`.
+- ◆ `stage` is one of `pending`, `processing`, `under_review`, `completed`, `failed` or `cancelled`. It replaces §21.4's `status`, so no internal state (reconciliation, review reason) is exposed.
+- ◆ `id` is the withdrawal's identifier, used by the detail and cancel routes.
+
+**History and cancellation.**
+
+- ◆ `GET /api/v1/withdrawals` (`limit` 1–100 and `cursor`; `meta.next_cursor`) and `GET /api/v1/withdrawals/{id}` return only the caller's withdrawals. Anything else returns 404 `TRANSACTION_NOT_FOUND`.
+- ◆ `POST /api/v1/withdrawals/{id}/cancel` works only while `cancellable` (reserved and never submitted) and releases the full reservation. Repeating it returns the cancelled withdrawal; the reservation is released only once. Otherwise it returns 409 `NOT_CANCELLABLE`.
+
+**Errors.**
+
+| Status | Codes |
+|---|---|
+| 400 | `VALIDATION_ERROR` |
+| 422 | `INVALID_AMOUNT`, `UNSUPPORTED_NETWORK`, `INVALID_ADDRESS`, `INTERNAL_ADDRESS`, `LIMIT_EXCEEDED`, `BELOW_MINIMUM`, `INSUFFICIENT_FUNDS` |
+| 403 | `WITHDRAWALS_NOT_ENABLED`, `KYC_REQUIRED`, `ACCOUNT_RESTRICTED`, `AUTHORIZATION_INVALID` |
+| 409 | `IDEMPOTENCY_CONFLICT`, `QUOTE_EXPIRED`, `NOT_CANCELLABLE`, `WALLET_NOT_READY` |
+| 503 | `WITHDRAWALS_NOT_CONFIGURED` (no approved fees or limits), `NETWORK_FEE_UNAVAILABLE`, `TRY_AGAIN`, `SERVICE_UNAVAILABLE` |
+
+**Requirements (§21.5) as implemented.**
+
+- The total is reserved once at acceptance.
+- Provider execution happens exactly once. An unknown outcome is reconciled, never resent.
+- Settlement consumes the reservation only on final chain evidence.
+- Release happens only on definitive non-execution or a dual-controlled resolution.
+
+See [WALLET-OPERATIONS.md](engineering/WALLET-OPERATIONS.md).
+
 ---
 
 # 22. FX QUOTE AND CONVERSION APIS
@@ -1763,6 +1813,19 @@ Third-party bank payments must not be enabled in production until the applicable
 - Pages: `limit` 1–100 (default 20) and `cursor`, the last `id` of the previous page. The response's `meta.next_cursor` is null on the last page.
 - An unknown, unrelated or malformed transaction returns 404 `TRANSACTION_NOT_FOUND`.
 
+
+## 28.7 Unified Activity (IMP-P15-001/003) — pending owner review
+
+◆ `GET /api/v1/activity` lists the caller's deposits, withdrawals and internal transfers, newest first. It was added beside §28.1–28.6 so the merged internal-transfer contract of `GET /api/v1/transactions` (§28.6) stays unchanged. Whether to keep this route or converge it into `/api/v1/transactions` is an owner decision.
+
+- Query: `limit` (1–100, default 20). For the next page, `before` and `before_id`, given together and taken from `meta.next`.
+- Each entry has:
+  - `id`, `type` (`deposit`, `withdrawal`, `internal_transfer`) and `direction` (`in`, `out`);
+  - `reference` and `status`, a customer-facing stage as the deposit and withdrawal routes show it; screening or review reasons never appear;
+  - `asset`, `network`, `amount` and `fee`;
+  - `counterparty`: a withdrawal's destination address, or the other customer's username for a transfer;
+  - `transaction_hash` and `occurred_at`.
+- Details come from the type's own route: deposits §19.7, withdrawals §21.6, transfers §28.2.
 ---
 
 # 29. PAYMENT LINK AND QR APIS

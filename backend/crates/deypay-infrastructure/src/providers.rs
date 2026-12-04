@@ -225,7 +225,14 @@ impl ProviderJobStore for PgProviderJobs {
 /// deypay_provider_worker only.
 pub struct ProviderWorker {
     runner: ProviderJobRunner<PgProviderJobs, OnSwitch>,
+    /// Checks DEYPAY's provider asset mappings against the live catalog.
+    catalog: OnSwitch,
+    pool: PgPool,
+    catalog_checked: std::sync::Mutex<Option<std::time::Instant>>,
 }
+
+/// How often the provider asset mappings are checked against `GET /asset`.
+const CATALOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 impl ProviderWorker {
     pub fn from_env(deployment: Environment, pool: PgPool) -> Result<Option<Self>, &'static str> {
@@ -238,14 +245,72 @@ impl ProviderWorker {
                 "Provider job lease must exceed the request timeout by at least five seconds",
             );
         }
-        let jobs = PgProviderJobs::new(pool, config.environment(), lease);
+        let jobs = PgProviderJobs::new(pool.clone(), config.environment(), lease);
         Ok(Some(Self {
             runner: ProviderJobRunner::new(jobs, vec![OnSwitch::new(&config)?]),
+            catalog: OnSwitch::new(&config)?,
+            pool,
+            catalog_checked: std::sync::Mutex::new(None),
         }))
+    }
+
+    /// At most every 30 minutes (and first at startup): records the
+    /// catalog's verdict on each DEYPAY provider asset mapping. Only a
+    /// CATALOG_VERIFIED mapping can be used to move funds; duplicated or
+    /// conflicting catalog entries are never resolved silently.
+    async fn check_catalog(&self) {
+        let due = {
+            let Ok(mut checked) = self.catalog_checked.lock() else {
+                return;
+            };
+            if checked.is_some_and(|at| at.elapsed() < CATALOG_INTERVAL) {
+                false
+            } else {
+                *checked = Some(std::time::Instant::now());
+                true
+            }
+        };
+        if !due {
+            return;
+        }
+        let (catalog, digest) = match self.catalog.catalog_for_reconciliation().await {
+            Ok(answer) => answer,
+            Err(error) => {
+                tracing::warn!(provider_error = ?error.code(), "Provider asset catalog unavailable");
+                return;
+            }
+        };
+        let verdicts: Result<Vec<(String, String, Option<String>)>, sqlx::Error> = sqlx::query_as(
+            "SELECT provider_asset_code, status, detail
+             FROM integrations.reconcile_provider_catalog('ONSWITCH', $1, $2)",
+        )
+        .bind(catalog)
+        .bind(digest.to_vec())
+        .fetch_all(&self.pool)
+        .await;
+        match verdicts {
+            Ok(verdicts) => {
+                for (code, status, detail) in verdicts {
+                    if status == "CATALOG_VERIFIED" {
+                        tracing::info!(asset = %code, detail = ?detail, "Provider asset mapping verified");
+                    } else {
+                        tracing::warn!(asset = %code, status = %status, detail = ?detail, "Provider asset mapping not verified");
+                    }
+                }
+            }
+            Err(error) => {
+                let code = error
+                    .as_database_error()
+                    .and_then(|db| db.code())
+                    .map(|c| c.into_owned());
+                tracing::warn!(sqlstate = ?code, "Provider asset catalog check failed");
+            }
+        }
     }
 
     /// Processes at most one job; returns whether there was work.
     pub async fn tick(&self) -> Result<bool, ProviderStoreError> {
+        self.check_catalog().await;
         let report = self.runner.tick().await?;
         if report.expired_submissions > 0 {
             tracing::warn!(

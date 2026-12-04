@@ -36,6 +36,8 @@ mod transfer_http;
 mod username_availability;
 #[path = "cases/wallet_http.rs"]
 mod wallet_http;
+#[path = "cases/withdrawal_http.rs"]
+mod withdrawal_http;
 
 // Only the compromise verdict is a fixture. Hashing and persistence use the real adapters.
 struct FixtureScreen(Result<bool, RegistrationError>);

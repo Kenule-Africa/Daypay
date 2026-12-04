@@ -1,5 +1,6 @@
 //! PostgreSQL repositories and external provider adapters.
 
+pub mod chain_rpc;
 pub mod database;
 pub mod deposits;
 pub mod email_delivery;
@@ -22,5 +23,6 @@ pub mod repositories;
 pub mod sessions;
 pub mod transfers;
 pub mod wallets;
+pub mod withdrawals;
 
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");

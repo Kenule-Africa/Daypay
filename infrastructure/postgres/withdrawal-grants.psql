@@ -1,0 +1,301 @@
+-- Apply after migrations 202612040001 and 202612040002, withdrawal-roles.psql
+-- and the ledger, wallet, payments, provider, deposit and custody scripts
+-- (their roles, then ledger-grants, wallet-grants, payments-grants,
+-- provider-grants, deposit-grants, custody-grants), and again after any later
+-- withdrawal migration, as a DBA or a migration administrator that owns the
+-- withdrawal objects, may SET ROLE to deypay_withdrawals_owner and may grant
+-- EXECUTE on the functions named below. The owning scripts already allow
+-- exactly these functions for deypay_withdrawals_owner. The verification at
+-- the end aborts the whole transaction if any rule below does not hold.
+--
+-- No runtime role writes a withdrawal, quote, fee, limit or activation record.
+-- The customer API quotes, confirms, submits, cancels and reads only the
+-- authenticated customer's withdrawals; the executor talks to the provider;
+-- the chain verifier records final chain evidence and settles; operators
+-- review with two people. Fee schedules, limits and execution activations are
+-- written only by the database administrator.
+BEGIN;
+GRANT USAGE ON SCHEMA withdrawals, payments, wallets, integrations, identity, customers, audit, ledger, custody
+    TO deypay_withdrawals_owner;
+GRANT SELECT, INSERT, UPDATE ON payments.withdrawals, payments.withdrawal_quotes, payments.withdrawal_resolutions,
+    payments.transactions, identity.verification_challenges, identity.transaction_proofs
+    TO deypay_withdrawals_owner;
+GRANT SELECT, INSERT ON payments.transaction_status_history, payments.idempotency_records,
+    payments.network_fee_estimates, payments.custody_balance_observations TO deypay_withdrawals_owner;
+GRANT SELECT ON payments.fee_schedules, payments.withdrawal_limits, payments.withdrawal_activations
+    TO deypay_withdrawals_owner;
+GRANT SELECT (id, transaction_id, user_id, status, asset_id, network_id, amount_minor, blockchain_tx_hash,
+    transfer_index, detected_at) ON payments.deposits TO deypay_withdrawals_owner;
+GRANT SELECT (transaction_id, sender_user_id, recipient_user_id, asset_id, amount_minor, fee_minor, created_at)
+    ON payments.internal_transfers TO deypay_withdrawals_owner;
+GRANT SELECT (id, user_id, token_hash, revoked_at, refresh_required, expires_at, absolute_expires_at)
+    ON identity.sessions TO deypay_withdrawals_owner;
+GRANT SELECT (user_id, username, is_active, created_at) ON customers.usernames TO deypay_withdrawals_owner;
+-- Registries, addresses and provider records are read, never written.
+GRANT SELECT (id, symbol, asset_type, enabled, suspended_at, accounting_precision) ON wallets.assets
+    TO deypay_withdrawals_owner;
+GRANT SELECT (id, code, name, chain_family, enabled, withdrawals_enabled, memo_required) ON wallets.networks
+    TO deypay_withdrawals_owner;
+GRANT SELECT (id, asset_id, network_id, token_contract, token_decimals, status, verification_status,
+    withdrawal_enabled) ON wallets.asset_networks TO deypay_withdrawals_owner;
+GRANT SELECT (network_id, address) ON wallets.wallet_addresses TO deypay_withdrawals_owner;
+GRANT SELECT (id, user_id, asset_id) ON wallets.wallet_profiles TO deypay_withdrawals_owner;
+GRANT SELECT (id, provider_code) ON integrations.providers TO deypay_withdrawals_owner;
+GRANT SELECT ON integrations.provider_assets TO deypay_withdrawals_owner;
+GRANT SELECT (provider_id, provider_network_code, network_id, retired_at) ON integrations.provider_networks
+    TO deypay_withdrawals_owner;
+GRANT SELECT (id, customer_id, provider_id, environment, status, external_wallet_id, addresses, completed_at)
+    ON custody.provider_wallets TO deypay_withdrawals_owner;
+GRANT INSERT (actor_type, actor_id, action, resource_type, resource_id, reason, metadata) ON audit.audit_events
+    TO deypay_withdrawals_owner;
+GRANT INSERT (aggregate_type, aggregate_id, event_type, payload) ON integrations.outbox_events
+    TO deypay_withdrawals_owner;
+-- Every other module stays encapsulated behind its functions.
+GRANT EXECUTE ON FUNCTION
+    ledger.reserve_funds(text,uuid,uuid,text,uuid,text,text,uuid,uuid),
+    ledger.record_execution_state(uuid,text,text),
+    ledger.record_provider_outcome(uuid,text,uuid,text,bytea,timestamptz),
+    ledger.release_reservation(uuid,text,text,text,text,text,text,uuid,uuid),
+    ledger.customer_balance(uuid,uuid),
+    ledger.authenticated_operator(uuid,text),
+    ledger.withdrawal_accounts(uuid,text),
+    ledger.settle_withdrawal(uuid,text,text,text,text,text),
+    ledger.record_withdrawal_network_cost(text,uuid,text,text,uuid)
+TO deypay_withdrawals_owner;
+GRANT EXECUTE ON FUNCTION
+    wallets.lock_wallet_for_spending(uuid,uuid),
+    wallets.canonical_address(text,text),
+    wallets.base58_byte_length(text)
+TO deypay_withdrawals_owner;
+GRANT EXECUTE ON FUNCTION
+    payments.active_session(uuid,text),
+    payments.new_reference()
+TO deypay_withdrawals_owner;
+GRANT EXECUTE ON FUNCTION
+    custody.signing_binding(text,uuid,uuid,uuid,text,numeric,numeric),
+    custody.lock_provider_execution(uuid,uuid,uuid)
+TO deypay_withdrawals_owner;
+GRANT EXECUTE ON FUNCTION
+    integrations.declared_environment(),
+    integrations.create_provider_operation(text,text,text,text,uuid,integer,text,text,uuid,uuid),
+    integrations.release_provider_operation(uuid),
+    integrations.claim_provider_submission(uuid,integer),
+    integrations.record_provider_submission(uuid,uuid,text,text,text,text,bytea),
+    integrations.observe_provider_operation(uuid,text,text,text,bytea,text)
+TO deypay_withdrawals_owner;
+
+GRANT CREATE ON SCHEMA withdrawals TO deypay_withdrawals_owner;
+DO $$
+DECLARE
+    routine regprocedure;
+BEGIN
+    FOR routine IN SELECT p.oid::regprocedure FROM pg_proc p WHERE p.pronamespace = 'withdrawals'::regnamespace LOOP
+        EXECUTE format('ALTER FUNCTION %s OWNER TO deypay_withdrawals_owner', routine);
+    END LOOP;
+END $$;
+REVOKE CREATE ON SCHEMA withdrawals FROM deypay_withdrawals_owner;
+
+GRANT USAGE ON SCHEMA withdrawals TO deypay_app, deypay_withdrawal_executor, deypay_withdrawal_verifier,
+    deypay_ledger_controller;
+-- Customer API: always called with the authenticated customer's identifier
+-- and the digest of that customer's session cookie.
+GRANT EXECUTE ON FUNCTION
+    withdrawals.quote_withdrawal(uuid,text,text,text,text,text),
+    withdrawals.confirm_withdrawal(uuid,text,uuid,text),
+    withdrawals.submit_withdrawal(uuid,text,text,text,uuid),
+    withdrawals.cancel_withdrawal(uuid,text,uuid),
+    withdrawals.customer_withdrawals(uuid,uuid,integer),
+    withdrawals.customer_withdrawal(uuid,uuid),
+    withdrawals.customer_activity(uuid,timestamptz,uuid,integer)
+TO deypay_app;
+-- Withdrawal executor: provider submission, lookups and fee estimates.
+GRANT EXECUTE ON FUNCTION
+    withdrawals.executor_work(integer),
+    withdrawals.expire_submission(uuid),
+    withdrawals.begin_submission(uuid,text,integer),
+    withdrawals.record_submission(uuid,uuid,text,text,text,text,text,text,bytea),
+    withdrawals.record_provider_status(uuid,text,text,text,text,jsonb,bytea),
+    withdrawals.record_reconciliation(uuid,text[],bytea),
+    withdrawals.fee_estimate_targets(),
+    withdrawals.record_network_fee_estimate(uuid,text,bytea)
+TO deypay_withdrawal_executor;
+-- Chain verifier: final chain evidence, settlement and custody balances.
+GRANT EXECUTE ON FUNCTION
+    withdrawals.chain_work(integer),
+    withdrawals.record_chain_result(uuid,text,text,text,text,bytea,timestamptz),
+    withdrawals.custody_balance_targets(integer),
+    withdrawals.record_custody_balance(uuid,uuid,text,text,text,bytea,timestamptz)
+TO deypay_withdrawal_verifier;
+-- Operators, as the operator bound to the session's login.
+GRANT EXECUTE ON FUNCTION
+    withdrawals.review_queue(uuid),
+    withdrawals.request_resolution(uuid,text,text,text,bytea,text,uuid),
+    withdrawals.decide_resolution(uuid,boolean,uuid)
+TO deypay_ledger_controller;
+
+DO $$
+DECLARE
+    candidates CONSTANT text[] := ARRAY['deypay_app','deypay_auth','deypay_wallet_provisioner',
+        'deypay_ledger_poster','deypay_ledger_evidence','deypay_ledger_controller','deypay_ledger_reader',
+        'deypay_provider_worker','deypay_provider_webhooks','deypay_deposit_processor','deypay_deposit_observer',
+        'deypay_custody_signer','deypay_custody_controller','deypay_withdrawal_executor',
+        'deypay_withdrawal_verifier'];
+    withdrawal_tables CONSTANT regclass[] := ARRAY['payments.withdrawals','payments.withdrawal_quotes',
+        'payments.withdrawal_resolutions','payments.fee_schedules','payments.withdrawal_limits',
+        'payments.withdrawal_activations','payments.network_fee_estimates',
+        'payments.custody_balance_observations']::regclass[];
+    runtime text[];
+    offending text;
+BEGIN
+    runtime := ARRAY(SELECT c.name FROM unnest(candidates) AS c(name) WHERE EXISTS (SELECT FROM pg_roles WHERE rolname = c.name));
+
+    -- No runtime role reads or writes withdrawal tables directly.
+    SELECT string_agg(r.name || ' → ' || c.oid::regclass::text, ', ') INTO offending
+    FROM pg_class c CROSS JOIN unnest(runtime) AS r(name)
+    WHERE c.oid = ANY (withdrawal_tables)
+      AND (has_table_privilege(r.name, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+           OR has_any_column_privilege(r.name, c.oid, 'SELECT,INSERT,UPDATE'));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'A runtime role can reach withdrawal tables directly: %', offending;
+    END IF;
+    -- The executor and the verifier read no table at all.
+    SELECT string_agg(r.name || ' → ' || c.oid::regclass::text, ', ') INTO offending
+    FROM pg_class c CROSS JOIN unnest(ARRAY['deypay_withdrawal_executor','deypay_withdrawal_verifier']) AS r(name)
+    WHERE c.relkind IN ('r','p','v','m')
+      AND c.relnamespace IN ('integrations'::regnamespace, 'ledger'::regnamespace, 'operations'::regnamespace,
+                             'wallets'::regnamespace, 'payments'::regnamespace, 'identity'::regnamespace,
+                             'customers'::regnamespace, 'compliance'::regnamespace, 'audit'::regnamespace,
+                             'custody'::regnamespace)
+      AND (has_table_privilege(r.name, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+           OR has_any_column_privilege(r.name, c.oid, 'SELECT,INSERT,UPDATE'));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Withdrawal runtime roles must not reach tables directly: %', offending;
+    END IF;
+
+    -- The owner leaves configuration to the DBA, keeps history and evidence
+    -- append-only, deletes nothing and never touches ledger tables, registries,
+    -- addresses, provider records or custody records.
+    SELECT string_agg(c.oid::regclass::text, ', ') INTO offending FROM pg_class c
+    WHERE c.oid IN ('payments.fee_schedules'::regclass, 'payments.withdrawal_limits'::regclass,
+                    'payments.withdrawal_activations'::regclass)
+      AND (has_table_privilege('deypay_withdrawals_owner', c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE')
+           OR has_any_column_privilege('deypay_withdrawals_owner', c.oid, 'INSERT,UPDATE'));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Fees, limits and activations are written only by the DBA: %', offending;
+    END IF;
+    SELECT string_agg(c.oid::regclass::text, ', ') INTO offending FROM pg_class c
+    WHERE c.oid IN ('payments.transaction_status_history'::regclass, 'payments.idempotency_records'::regclass,
+                    'payments.network_fee_estimates'::regclass, 'payments.custody_balance_observations'::regclass)
+      AND has_table_privilege('deypay_withdrawals_owner', c.oid, 'UPDATE,DELETE,TRUNCATE');
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Withdrawal history and evidence must be append-only: %', offending;
+    END IF;
+    SELECT string_agg(c.oid::regclass::text, ', ') INTO offending FROM pg_class c
+    WHERE c.relkind IN ('r','p') AND c.relnamespace = 'payments'::regnamespace
+      AND has_table_privilege('deypay_withdrawals_owner', c.oid, 'DELETE,TRUNCATE');
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'The withdrawals owner must not delete payment records: %', offending;
+    END IF;
+    SELECT string_agg(c.oid::regclass::text, ', ') INTO offending FROM pg_class c
+    WHERE c.relkind IN ('r','p')
+      AND (c.relnamespace IN ('ledger'::regnamespace, 'operations'::regnamespace))
+      AND (has_table_privilege('deypay_withdrawals_owner', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+           OR has_any_column_privilege('deypay_withdrawals_owner', c.oid, 'SELECT,INSERT,UPDATE'));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'The withdrawals owner must not read or write ledger tables: %', offending;
+    END IF;
+    SELECT string_agg(c.oid::regclass::text, ', ') INTO offending FROM pg_class c
+    WHERE c.relkind IN ('r','p')
+      AND (c.relnamespace IN ('wallets'::regnamespace, 'custody'::regnamespace, 'customers'::regnamespace,
+                              'compliance'::regnamespace)
+           OR c.oid IN ('integrations.providers'::regclass, 'integrations.provider_capabilities'::regclass,
+                        'integrations.provider_assets'::regclass, 'integrations.provider_networks'::regclass,
+                        'integrations.provider_operations'::regclass, 'integrations.jobs'::regclass,
+                        'payments.deposits'::regclass, 'payments.internal_transfers'::regclass,
+                        'identity.users'::regclass, 'identity.sessions'::regclass))
+      AND (has_table_privilege('deypay_withdrawals_owner', c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE')
+           OR has_any_column_privilege('deypay_withdrawals_owner', c.oid, 'INSERT,UPDATE'));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'The withdrawals owner must not write registry, wallet, custody or provider tables: %',
+            offending;
+    END IF;
+
+    IF EXISTS (SELECT FROM pg_proc p WHERE p.pronamespace = 'withdrawals'::regnamespace
+               AND p.proowner <> 'deypay_withdrawals_owner'::regrole) THEN
+        RAISE EXCEPTION 'Withdrawal routines must belong to deypay_withdrawals_owner';
+    END IF;
+    IF EXISTS (SELECT FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+               WHERE p.pronamespace = 'withdrawals'::regnamespace AND a.grantee = 0) THEN
+        RAISE EXCEPTION 'Withdrawal routines must not be executable by PUBLIC';
+    END IF;
+    SELECT string_agg(p.oid::regprocedure::text, ', ') INTO offending FROM pg_proc p
+    WHERE p.pronamespace = 'withdrawals'::regnamespace
+      AND NOT coalesce('search_path=pg_catalog, pg_temp' = ANY (p.proconfig), false);
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Withdrawal routines must pin search_path to pg_catalog, pg_temp: %', offending;
+    END IF;
+
+    -- Memberships: only administrators act as the owner; the customer API,
+    -- operators, the executor and the verifier stay separate; neither worker
+    -- holds a ledger poster or evidence role.
+    SELECT string_agg(r.rolname, ', ') INTO offending FROM pg_roles r
+    WHERE NOT r.rolsuper AND r.rolname <> 'deypay_withdrawals_owner'
+      AND pg_has_role(r.oid, 'deypay_withdrawals_owner', 'MEMBER')
+      AND (r.rolname = ANY (runtime)
+           OR (r.rolcanlogin AND (pg_has_role(r.oid, 'deypay_withdrawal_executor', 'MEMBER')
+               OR pg_has_role(r.oid, 'deypay_withdrawal_verifier', 'MEMBER')
+               OR pg_has_role(r.oid, 'deypay_ledger_controller', 'MEMBER'))));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Runtime logins must not act as deypay_withdrawals_owner: %', offending;
+    END IF;
+    SELECT string_agg(r.rolname, ', ') INTO offending FROM pg_roles r
+    WHERE NOT r.rolsuper
+      AND ((r.rolname = 'deypay_app' AND (pg_has_role(r.oid, 'deypay_withdrawal_executor', 'MEMBER')
+                OR pg_has_role(r.oid, 'deypay_withdrawal_verifier', 'MEMBER')))
+           OR ((pg_has_role(r.oid, 'deypay_withdrawal_executor', 'MEMBER')
+                OR pg_has_role(r.oid, 'deypay_withdrawal_verifier', 'MEMBER'))
+               AND (pg_has_role(r.oid, 'deypay_ledger_controller', 'MEMBER')
+                    OR pg_has_role(r.oid, 'deypay_ledger_poster', 'MEMBER')
+                    OR pg_has_role(r.oid, 'deypay_ledger_evidence', 'MEMBER')))
+           OR (pg_has_role(r.oid, 'deypay_withdrawal_executor', 'MEMBER')
+               AND pg_has_role(r.oid, 'deypay_withdrawal_verifier', 'MEMBER')));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Withdrawal roles must stay separate from each other, operators, ledger roles and the customer API: %',
+            offending;
+    END IF;
+
+    -- Every role executes exactly its withdrawal interface.
+    WITH allowed(role_name, routine) AS (VALUES
+        ('deypay_app', 'withdrawals.quote_withdrawal(uuid,text,text,text,text,text)'::regprocedure),
+        ('deypay_app', 'withdrawals.confirm_withdrawal(uuid,text,uuid,text)'),
+        ('deypay_app', 'withdrawals.submit_withdrawal(uuid,text,text,text,uuid)'),
+        ('deypay_app', 'withdrawals.cancel_withdrawal(uuid,text,uuid)'),
+        ('deypay_app', 'withdrawals.customer_withdrawals(uuid,uuid,integer)'),
+        ('deypay_app', 'withdrawals.customer_withdrawal(uuid,uuid)'),
+        ('deypay_app', 'withdrawals.customer_activity(uuid,timestamptz,uuid,integer)'),
+        ('deypay_withdrawal_executor', 'withdrawals.executor_work(integer)'),
+        ('deypay_withdrawal_executor', 'withdrawals.expire_submission(uuid)'),
+        ('deypay_withdrawal_executor', 'withdrawals.begin_submission(uuid,text,integer)'),
+        ('deypay_withdrawal_executor', 'withdrawals.record_submission(uuid,uuid,text,text,text,text,text,text,bytea)'),
+        ('deypay_withdrawal_executor', 'withdrawals.record_provider_status(uuid,text,text,text,text,jsonb,bytea)'),
+        ('deypay_withdrawal_executor', 'withdrawals.record_reconciliation(uuid,text[],bytea)'),
+        ('deypay_withdrawal_executor', 'withdrawals.fee_estimate_targets()'),
+        ('deypay_withdrawal_executor', 'withdrawals.record_network_fee_estimate(uuid,text,bytea)'),
+        ('deypay_withdrawal_verifier', 'withdrawals.chain_work(integer)'),
+        ('deypay_withdrawal_verifier', 'withdrawals.record_chain_result(uuid,text,text,text,text,bytea,timestamptz)'),
+        ('deypay_withdrawal_verifier', 'withdrawals.custody_balance_targets(integer)'),
+        ('deypay_withdrawal_verifier',
+         'withdrawals.record_custody_balance(uuid,uuid,text,text,text,bytea,timestamptz)'),
+        ('deypay_ledger_controller', 'withdrawals.review_queue(uuid)'),
+        ('deypay_ledger_controller', 'withdrawals.request_resolution(uuid,text,text,text,bytea,text,uuid)'),
+        ('deypay_ledger_controller', 'withdrawals.decide_resolution(uuid,boolean,uuid)'))
+    SELECT string_agg(r.name || ' → ' || p.oid::regprocedure::text, ', ') INTO offending
+    FROM pg_proc p CROSS JOIN unnest(runtime) AS r(name)
+    WHERE p.pronamespace = 'withdrawals'::regnamespace
+      AND has_function_privilege(r.name, p.oid, 'EXECUTE')
+      AND NOT EXISTS (SELECT FROM allowed a WHERE a.role_name = r.name AND a.routine::oid = p.oid);
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Roles may execute only their withdrawal interface: %', offending;
+    END IF;
+END $$;
+COMMIT;

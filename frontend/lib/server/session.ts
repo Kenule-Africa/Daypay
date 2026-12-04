@@ -5,10 +5,21 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
-import type { Deposit, Preferences, Profile, Transaction, Wallet, WalletDetail } from "../contracts";
+import type {
+  ActivityCursor,
+  ActivityItem,
+  Deposit,
+  Preferences,
+  Profile,
+  Transaction,
+  Wallet,
+  WalletDetail,
+  Withdrawal,
+} from "../contracts";
 import { isDepositId } from "../deposits";
 import { isTransactionId } from "../transfers";
 import { isWalletId } from "../wallets";
+import { activityCursorQuery, isWithdrawalId } from "../withdrawals";
 
 export const SESSION_COOKIE = "__Host-deypay_session";
 
@@ -188,4 +199,59 @@ export async function loadDeposit(id: string): Promise<DepositState> {
   if (result?.status !== 200) return { state: "unavailable" };
   const data = (result.body as { data?: Deposit }).data;
   return data?.id ? { state: "ok", deposit: data } : { state: "unavailable" };
+}
+
+export type WithdrawalState = { state: "ok"; withdrawal: Withdrawal } | { state: "not_found" } | { state: "unavailable" };
+
+/** One of the customer's withdrawals. */
+export async function loadWithdrawal(id: string): Promise<WithdrawalState> {
+  if (!isWithdrawalId(id)) return { state: "not_found" };
+  const result = await customerRead(`/api/v1/withdrawals/${id.toLowerCase()}`);
+  if (result === "expired") leaveExpired(`/app/withdrawals/${id}`);
+  if (result?.status === 404) return { state: "not_found" };
+  if (result?.status !== 200) return { state: "unavailable" };
+  const data = (result.body as { data?: Withdrawal }).data;
+  return data?.id ? { state: "ok", withdrawal: data } : { state: "unavailable" };
+}
+
+/**
+ * Wallets with their networks, for choosing where to withdraw from. Any wallet
+ * that cannot be read makes the whole choice unavailable rather than partial.
+ */
+export async function loadWalletDetails(): Promise<{ state: "ok"; wallets: WalletDetail[] } | { state: "unavailable" }> {
+  const wallets = await loadWallets();
+  if (wallets.state !== "ok") return { state: "unavailable" };
+  const details = await Promise.all(wallets.wallets.map(wallet => loadWallet(wallet.id)));
+  const loaded: WalletDetail[] = [];
+  for (const detail of details) {
+    if (detail.state !== "ok") return { state: "unavailable" };
+    loaded.push(detail.wallet);
+  }
+  return { state: "ok", wallets: loaded };
+}
+
+export type ActivityState =
+  | { state: "ok"; items: ActivityItem[]; next: ActivityCursor | null }
+  | { state: "unavailable" };
+
+/**
+ * One page of the customer's deposits, withdrawals and internal transfers,
+ * newest first. A malformed cursor starts again from the newest entry.
+ */
+export async function loadActivity(before?: string, beforeId?: string, limit = 20): Promise<ActivityState> {
+  const cursor = activityCursorQuery(before, beforeId);
+  const result = await customerRead(`/api/v1/activity?limit=${limit}${cursor ? `&${cursor}` : ""}`);
+  if (result === "expired") leaveExpired("/app/activity");
+  if (result?.status !== 200) return { state: "unavailable" };
+  const body = result.body as { data?: unknown; meta?: { next?: { before?: unknown; before_id?: unknown } | null } };
+  if (!Array.isArray(body.data)) return { state: "unavailable" };
+  const next = body.meta?.next;
+  return {
+    state: "ok",
+    items: body.data as ActivityItem[],
+    next:
+      next && typeof next.before === "string" && typeof next.before_id === "string"
+        ? { before: next.before, before_id: next.before_id }
+        : null,
+  };
 }

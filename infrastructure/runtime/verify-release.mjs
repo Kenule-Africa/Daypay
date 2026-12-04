@@ -8,6 +8,14 @@ export function verify(model, capacity, reserve) {
   assert.ok(["production", "staging", "test"].includes(api.environment.APP_ENV), "Invalid release APP_ENV");
   assert.match(model.services.ingress.environment.DEYPAY_HOST, /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/);
   assert.match(model.services.ingress.environment.WEBHOOK_RATE, /^[1-9]\d{0,5}r\/[sm]$/);
+  const webhooks = model.services.webhooks;
+  if (webhooks) {
+    const attached = Object.keys(webhooks.networks ?? {});
+    assert.ok(
+      attached.length > 0 && attached.every(network => model.networks?.[network]?.internal === true),
+      "Webhook receiver networks must be internal-only",
+    );
+  }
   assert.ok(Number.isInteger(capacity) && Number.isInteger(reserve) && reserve > 0 && reserve < capacity, "Invalid database connection budget");
   let total = 0;
   const users = new Set();
@@ -28,7 +36,15 @@ export function verify(model, capacity, reserve) {
     const replicas = Number(service.scale ?? service.deploy?.replicas ?? 1);
     assert.ok(Number.isInteger(replicas) && replicas >= 1);
     total += pool * replicas;
-    for (const key of ["DATABASE_URL", "ONSWITCH_SERVICE_KEY", "RESEND_API_KEY", "EMAIL_VERIFY_TOKEN_KEY", "PASSWORD_RESET_TOKEN_KEY"]) {
+    for (const key of [
+      "DATABASE_URL",
+      "ONSWITCH_SERVICE_KEY",
+      "RESEND_API_KEY",
+      "EMAIL_VERIFY_TOKEN_KEY",
+      "PASSWORD_RESET_TOKEN_KEY",
+      "POLYGON_RPC_URL",
+      "SOLANA_RPC_URL",
+    ]) {
       assert.ok(!(key in service.environment), "Inject credential values through the assigned secret mount");
     }
   }

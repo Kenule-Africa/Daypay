@@ -1,0 +1,35 @@
+-- Cluster administrator prerequisite for migration 202612040002 (Phase 10
+-- stablecoin withdrawals). Creates the NOLOGIN withdrawal roles. Safe to rerun.
+--   deypay_withdrawals_owner    owns the withdrawal functions; granted to no login
+--   deypay_withdrawal_executor  the withdrawal worker login: claims and submits
+--                               provider transfers, looks them up and records
+--                               network-fee estimates; holds the provider key;
+--                               never records chain evidence and never settles
+--   deypay_withdrawal_verifier  the chain observer login: records final chain
+--                               evidence of a withdrawal's transfer (which
+--                               settles it) and custody balances; holds no
+--                               provider key
+-- Grant each runtime role only to its own dedicated login. Never grant either
+-- to the customer API login (deypay_app), never both to one login, never to an
+-- operator (deypay_ledger_controller) login and never with a ledger poster or
+-- evidence role.
+DO $$
+DECLARE
+    wanted text;
+BEGIN
+    FOREACH wanted IN ARRAY ARRAY['deypay_withdrawals_owner','deypay_withdrawal_executor',
+                                  'deypay_withdrawal_verifier'] LOOP
+        IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = wanted) THEN
+            BEGIN
+                EXECUTE format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', wanted);
+            EXCEPTION WHEN duplicate_object OR unique_violation THEN
+                NULL; -- created concurrently
+            END;
+        END IF;
+    END LOOP;
+    IF EXISTS (SELECT FROM pg_catalog.pg_roles
+               WHERE rolname IN ('deypay_withdrawals_owner','deypay_withdrawal_executor','deypay_withdrawal_verifier')
+                 AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolcanlogin)) THEN
+        RAISE EXCEPTION 'Unsafe pre-existing withdrawal role';
+    END IF;
+END $$;

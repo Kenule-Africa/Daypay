@@ -1,7 +1,8 @@
-import { ArrowDownLeft, ArrowRight, ArrowUpRight, Clock, Info, Network, ServerCrash } from "lucide-react";
+import { ArrowDownLeft, ArrowRight, ArrowUpRight, Clock, ExternalLink, Info, Network, ServerCrash } from "lucide-react";
 import Link from "next/link";
 import { CopyAddress, RequestAddress } from "@/components/account/wallet-actions";
 import { Badge } from "@/components/ui/badge";
+import { IconCredit, NetworkIcon, TokenIcon } from "@/components/ui/token-icon";
 import type { Wallet, WalletDetail, WalletNetwork } from "@/lib/contracts";
 import { cn } from "@/lib/utils";
 import { addressStatus, displayAmount, restrictionText, walletStatus, type Tone } from "@/lib/wallets";
@@ -81,9 +82,12 @@ export function WalletList({ wallets }: { wallets: Wallet[] }) {
             className="group flex h-full flex-col gap-5 rounded-feature bg-surface p-5 shadow-soft transition-[box-shadow,transform] duration-300 ease-out-expo hover:-translate-y-0.5 hover:shadow-lift sm:p-7"
           >
             <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="font-display text-xl font-semibold text-ink-950">{wallet.asset}</p>
-                <p className="text-sm text-ink-500">{wallet.asset_name}</p>
+              <div className="flex min-w-0 items-center gap-3">
+                <TokenIcon asset={wallet.asset} className="size-10" />
+                <div className="min-w-0">
+                  <p className="font-display text-xl font-semibold text-ink-950">{wallet.asset}</p>
+                  <p className="truncate text-sm text-ink-500">{wallet.asset_name}</p>
+                </div>
               </div>
               <StatusPill wallet={wallet} />
             </div>
@@ -121,6 +125,9 @@ export function WalletList({ wallets }: { wallets: Wallet[] }) {
           </Link>
         </li>
       ))}
+      <li className="md:col-span-2">
+        <IconCredit />
+      </li>
     </ul>
   );
 }
@@ -130,9 +137,13 @@ function NetworkRow({ wallet, network }: { wallet: WalletDetail; network: Wallet
   return (
     <li className="grid gap-3 rounded-panel bg-paper p-4 sm:grid-cols-[1fr_auto] sm:items-start">
       <div className="min-w-0">
-        <p className="font-medium text-ink-900">{network.name}</p>
+        <p className="flex items-center gap-2 font-medium text-ink-900">
+          <NetworkIcon network={network.network} />
+          {network.name}
+        </p>
         <p className="text-sm text-ink-500">
           {deposit.available ? "Deposits available" : "Deposits not available"}
+          {network.withdrawal.available ? " · Withdrawals available" : ""}
           {network.required_confirmations ? ` · ${network.required_confirmations} confirmations` : ""}
         </p>
         {deposit.address_status === "active" && deposit.address ? (
@@ -172,7 +183,10 @@ export function WalletDetailView({ wallet }: { wallet: WalletDetail }) {
       <section className="relative isolate overflow-hidden rounded-hero bg-ink-950 p-6 text-paper shadow-pop sm:p-9">
         <div aria-hidden className="absolute -right-20 -top-24 -z-10 size-72 rounded-full bg-brand-600/30 blur-[80px]" />
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="font-display text-lg font-semibold text-white">{`${wallet.asset} wallet`}</p>
+          <p className="flex items-center gap-2.5 font-display text-lg font-semibold text-white">
+            <TokenIcon asset={wallet.asset} className="size-8" />
+            {`${wallet.asset} wallet`}
+          </p>
           <StatusPill wallet={wallet} />
         </div>
         {wallet.balance ? (
@@ -226,6 +240,19 @@ export function WalletDetailView({ wallet }: { wallet: WalletDetail }) {
               <Badge tone="dark">Not yet available</Badge>
             </span>
           )}
+          {wallet.balance && wallet.networks.some(network => network.withdrawal.available) ? (
+            <Link
+              href={`/app/withdraw?asset=${encodeURIComponent(wallet.asset)}`}
+              className="inline-flex items-center gap-2 rounded-control bg-white/[0.1] px-3.5 py-2 text-sm font-medium text-white hover:bg-white/[0.16]"
+            >
+              <ExternalLink aria-hidden className="size-4" /> Withdraw
+            </Link>
+          ) : (
+            <span aria-disabled="true" className="inline-flex items-center gap-2 rounded-control bg-white/[0.07] px-3.5 py-2 text-sm text-ink-300">
+              <ExternalLink aria-hidden className="size-4" /> Withdraw
+              <Badge tone="dark">Not yet available</Badge>
+            </span>
+          )}
         </div>
       </section>
 
@@ -256,6 +283,7 @@ export function WalletDetailView({ wallet }: { wallet: WalletDetail }) {
             ))}
           </ul>
         )}
+        <IconCredit className="mt-4" />
       </section>
     </div>
   );

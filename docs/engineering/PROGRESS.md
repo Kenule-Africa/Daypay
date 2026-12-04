@@ -1,6 +1,81 @@
 # Engineering progress
 
-## 2026-12-03 · Runtime and service consolidation (PR #32 — pending review/merge)
+## 2026-12-04 · Wallet release and asset review follow-up (branch `feat/deypay-complete-wallet-onswitch`)
+
+The wallet branch includes `main` through `16f8442`. [PR #33](https://github.com/Kenule-Africa/Daypay/pull/33) records final verification against its head commit. Live provider, RPC, custody and financial activation remain pending.
+
+- Added disabled-by-default `withdrawals` and `chain` release profiles with unique runtime identities, dedicated database and secret mounts, separate egress networks, and entrypoint allowlists for their provider/RPC secrets. The runtime pool validator accounts for both workers.
+- Made the webhook listener's database and ingress networks internal-only, and added a release-model assertion plus runtime CI checks. This restricts direct outbound use of the shared fund-moving OnSwitch key.
+- Restored the four CoinGecko token/network PNGs at the owner's direction and wired them into wallet, withdrawal and activity views with visible linked attribution. The applicable plan, redistribution/caching terms and issuer-mark permissions remain unverified; see `frontend/public/tokens/SOURCES.md` and the open blocker.
+- **Icon restoration checks:** targeted ESLint and TypeScript checks passed; the focused wallet tests passed 3/3. On restoration commit `1a8a02efde52723153759a357713ff57e64ddbab`, backend and release passed. The frontend job failed on two assertions that still prohibited local token logos and CoinGecko credit. [Actions run 47302257471](https://github.com/Kenule-Africa/Daypay/actions/runs/47302257471).
+- Bound Polygon receipt block hashes to the canonical block at the receipt height before using the receipt as chain evidence.
+- **External evidence still unavailable:** no OnSwitch credentials, approved RPC endpoints, signer KEK or production runtime logins are configured for this work session. Sandbox wallet acceptance, live RPC compatibility and fund-moving tests remain unperformed.
+- The replacement browser regression checks each wallet card and withdrawal choice for its own locally served logo and visible linked credit. The withdrawal gate, exact balance, authorization and retry assertions remain in the suite.
+
+## 2026-12-04 · Complete wallet functionality and OnSwitch end-to-end integration (branch `feat/deypay-complete-wallet-onswitch` — PR pending owner review)
+
+Owner assignment of 2026-12-03. Based on accepted `main` `58e33ad` (PR #31 documentation and PR #32 runtime consolidation). **Nothing is activated.** No fee schedule, limit, withdrawal activation, provider capability, ledger activation, KEK file, RPC endpoint or worker deployment exists. Operations guide: [WALLET-OPERATIONS.md](WALLET-OPERATIONS.md).
+
+**What was delivered:**
+
+- **Spending-restriction race (BLOCKERS).** Migration `202612040001` makes reservations and internal transfers take the P9-REV-001 customer guard shared (the transfer for both customers, in id order) in READ COMMITTED.
+- **Registry and provider mapping.**
+  - `stablecoin-registry.psql` seeds Polygon and Solana, three VERIFIED contracts and Polygon USDT as UNVERIFIED (bridged).
+  - `integrations.provider_assets` holds the per-environment OnSwitch mappings, with catalog reconciliation in the provider worker. Duplicate IDs: identical entries verify, conflicting ones go AMBIGUOUS.
+- **Custody.**
+  - AES-256-GCM envelope v2, with XChaCha20 records still readable.
+  - Software KEK protector (`SOFTWARE_KEK_AES256GCM`, HKDF per-wrap keys).
+  - Custodial OnSwitch wallets created by the signer: one per customer and environment, recovered by name lookup and export, the key verified against each address, and addresses attached only after a second authenticated read.
+- **Withdrawals (IMP-P10-001–012):**
+  - quotes bound to a `WITHDRAWAL` challenge;
+  - session confirmation and a single-use proof;
+  - an Idempotency-Key, with funds reserved through `ledger.reserve_funds`;
+  - an executor login that re-checks every gate and submits once from the customer's own OnSwitch wallet;
+  - lookups, and history matching for uncertain outcomes (never resent);
+  - a chain verifier login that settles only on final chain evidence: amount to custody, fees to revenue 4110, actual network cost to expense 5100;
+  - dual-control resolutions;
+  - withdrawal and custody-balance reconciliation;
+  - fee schedules, limits and activations, all empty by default.
+- **Chain RPC.** `ChainRpc` reads Polygon at the `finalized` tag, checks receipt block hashes against canonical blocks, and reads Solana at `finalized` commitment. It checks chain identity and serves deposits and withdrawals in the `chain` worker lane.
+- **Customer API.** Quote, confirm, submit, list, detail and cancel at `/api/v1/withdrawals…`, plus `GET /api/v1/activity`.
+- **Web.**
+  - `/app/withdraw`, `/app/withdrawals/[id]` and `/app/activity`;
+  - CoinGecko token and network artwork served locally with visible linked attribution; the legal and caching conditions remain open in [BLOCKERS.md](BLOCKERS.md).
+  - a Withdraw action only while a network is open;
+  - Activity in the navigation, with Preferences off the phone tab bar.
+- **Sandbox acceptance.** `onswitch-sandbox.yml` gains an opt-in `wallet_lifecycle` input. It creates one empty wallet and records the key-derivation evidence; it makes no transfers.
+
+**GitHub Actions on this branch** (`phase-one.yml`; failures read from check-run annotations):
+
+| Commit | Run | Result |
+|---|---|---|
+| `b3a4f48` | 47193195957 | Failed: Clippy `manual_is_multiple_of`. Fixed in `7cee02a`. |
+| `7cee02a` | 47196825162 | Failed: Clippy `explicit_auto_deref` (vault). Fixed. |
+| `f7d3f93` | 47197957183 | Backend failed: 394 passed, 10 failed. The withdrawal suite's setup hit `\set` in the registry script, which raw SQL cannot run, and Clippy flagged `unusual_byte_groupings`. Both fixed. All other suites passed. |
+| `268df96` | 47232179683 | Backend failed: 407 passed, 1 failed. The fee-estimate reference amount carried numeric scale; it is now `trunc(...)`, fixed in `89a0375`. Frontend and release jobs passed. |
+| `89a0375` | 47237739756 | **All three jobs passed.** Backend: 408 passed, 0 failed, 1 ignored (the sandbox test), including withdrawals 10, provisioning 4, custody 18, deposits 14, ledger 18, transfers 6, wallets 9 and providers 11. Frontend: lint, build, typecheck and the full Node and browser suite, including the new withdrawal, activity and 360 px overflow tests. Release job passed. |
+
+| `8c6dcae` / `0293b53` | 47242585658 / 47242756730 | Frontend and release passed. Backend: 409 passed, 1 failed. The new API case expected 409 on a repeated cancellation, but cancellation is idempotent by design: it returns the cancelled withdrawal, and the release happens once. The test and API §21.6 were corrected in the next commit. |
+
+The PR records the final head and its run.
+
+**Local, targeted checks** (throwaway PostgreSQL 18 cluster, never the owner's databases):
+
+- Migrations, grants (each self-verifying, rerun idempotently) and the registry applied.
+- An SQL smoke test of the full lifecycle (quote → confirm → submit → replay → executor → provider status → chain result → COMPLETED) left exact balances: customer available 89.74 USDC, custody 89.818933, revenue 0.26, expense 0.181067, and 0 integrity violations.
+- The provider-estimate fee path quoted a network fee of 0.199174 USDC (0.181067 × 1.1, rounded up).
+- Frontend: `tsc --noEmit` clean; `tests/withdrawals.test.mjs` 9/9 passed.
+
+**Not run:**
+
+- any OnSwitch sandbox request from this branch, because no credentials are available to the agent;
+- the `wallet_lifecycle` acceptance;
+- any fund-moving transfer, which is not authorized;
+- any live chain RPC verification, because no endpoints are provisioned.
+
+Acceptance scenarios that depend on these remain unverified.
+
+## 2026-12-03 · Runtime and service consolidation (PR #32 — merged into `main` at `58e33ad`)
 
 Branch `refactor/deypay-runtime-consolidation` ([PR #32](https://github.com/Kenule-Africa/Daypay/pull/32)) incorporates `main` through PR #31 (`a05a48a`, documentation reconciliation over the Phase 9 baseline `3cccf7a`) and consolidates the HTTP listeners, worker supervision and release packaging documented in [RUNTIME.md](RUNTIME.md).
 

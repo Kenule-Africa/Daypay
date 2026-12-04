@@ -136,6 +136,60 @@ const heldDeposit = {
   transaction_hash: "0x" + "ef".repeat(32),
 };
 
+const RECIPIENT = "0x2C7536E3605D9C16a7a3D7b1898e529396a65c23";
+const processingWithdrawal = {
+  id: "2d1c0e2a-1b2c-4d3e-8f90-0123456789ab",
+  reference: "DP-5D6E7F8091A2B3C4",
+  type: "withdrawal",
+  stage: "processing",
+  asset: "USDC",
+  network: "polygon",
+  network_name: "Polygon PoS",
+  chain_family: "evm",
+  destination_address: RECIPIENT,
+  amount: "10.000000",
+  network_fee: "0.199174",
+  service_fee: "0.060000",
+  total: "10.259174",
+  transaction_hash: "0x" + "12".repeat(32),
+  // Provider-supplied; the page must build its own explorer link instead.
+  explorer_url: "https://explorer.invalid/tx/1",
+  failure_code: null,
+  cancellable: false,
+  created_at: "2026-12-03T10:00:00.000000Z",
+  submitted_at: "2026-12-03T10:00:05.000000Z",
+  completed_at: null,
+  updated_at: "2026-12-03T10:00:05.000000Z",
+};
+const pendingWithdrawal = {
+  ...processingWithdrawal,
+  id: "1e1c0e2a-1b2c-4d3e-8f90-0123456789ab",
+  reference: "DP-6E7F8091A2B3C4D5",
+  stage: "pending",
+  transaction_hash: null,
+  explorer_url: null,
+  cancellable: true,
+  submitted_at: null,
+};
+const activityItems = [
+  {
+    id: processingWithdrawal.id, type: "withdrawal", direction: "out", reference: processingWithdrawal.reference,
+    status: "processing", asset: "USDC", network: "polygon", amount: "10.000000", fee: "0.259174",
+    counterparty: RECIPIENT, transaction_hash: processingWithdrawal.transaction_hash, occurred_at: processingWithdrawal.created_at,
+  },
+  {
+    id: creditedDeposit.id, type: "deposit", direction: "in", reference: creditedDeposit.reference, status: "credited",
+    asset: "USDC", network: "base-fixture", amount: "250.000000", fee: "0", counterparty: null,
+    transaction_hash: creditedDeposit.transaction_hash, occurred_at: creditedDeposit.detected_at,
+  },
+  {
+    id: sent.id, type: "internal_transfer", direction: "out", reference: sent.reference, status: "completed",
+    asset: "USDT", network: null, amount: "25.500000", fee: "0.000000", counterparty: "bobmensah",
+    transaction_hash: null, occurred_at: sent.created_at,
+  },
+];
+const ACTIVITY_CURSOR = { before: sent.created_at, before_id: sent.id };
+
 let state;
 let api;
 let web;
@@ -143,7 +197,10 @@ let origin;
 let output = "";
 
 function reset() {
-  state = { ready: true, me: 200, legal: 200, wallets: 200, transactions: 200, deposits: 200, send: false, seen: [] };
+  state = {
+    ready: true, me: 200, legal: 200, wallets: 200, transactions: 200, deposits: 200, activity: 200,
+    send: false, withdraw: false, seen: [],
+  };
 }
 
 function json(res, status, body) {
@@ -175,11 +232,14 @@ before(async () => {
             capabilities: { deposit: false, send: state.send },
             networks: [
               network("base-fixture", "active", { address: VERIFIED_ADDRESS, memo: null }),
-              network("polygon-fixture", "pending", null),
+              { ...network("polygon-fixture", "pending", null), withdrawal: { available: state.withdraw } },
               network("solana-fixture", "unavailable", null),
             ],
           },
         });
+      }
+      if (req.url === `/api/v1/wallets/${usdtWallet.id}`) {
+        return json(res, 200, { data: { ...usdtWallet, capabilities: { deposit: false, send: state.send }, networks: [] } });
       }
       return json(res, 404, { error: { code: "NOT_FOUND", message: "Wallet not found", details: {} } });
     }
@@ -193,6 +253,20 @@ before(async () => {
         if (req.url === `/api/v1/deposits/${deposit.id}`) return json(res, 200, { data: deposit });
       }
       return json(res, 404, { error: { code: "TRANSACTION_NOT_FOUND", message: "Deposit not found", details: {} } });
+    }
+    if (req.url.startsWith("/api/v1/activity") || req.url.startsWith("/api/v1/withdrawals")) {
+      if (req.headers.cookie !== `${SESSION}=${TOKEN}`) return json(res, 401, { error: { code: "AUTHENTICATION_REQUIRED" } });
+      if (state.activity !== 200) return json(res, state.activity, { error: { code: "SERVICE_UNAVAILABLE" } });
+      if (req.url === "/api/v1/activity?limit=20") {
+        return json(res, 200, { data: activityItems, meta: { next: ACTIVITY_CURSOR } });
+      }
+      const older = new URLSearchParams({ limit: "20", ...ACTIVITY_CURSOR }).toString();
+      if (req.url === `/api/v1/activity?${older}`) return json(res, 200, { data: [], meta: { next: null } });
+      for (const withdrawal of [processingWithdrawal, pendingWithdrawal]) {
+        if (req.url === `/api/v1/withdrawals/${withdrawal.id}`) return json(res, 200, { data: withdrawal });
+      }
+      if (req.url.startsWith("/api/v1/activity")) return json(res, 400, { error: { code: "VALIDATION_ERROR" } });
+      return json(res, 404, { error: { code: "TRANSACTION_NOT_FOUND", message: "Withdrawal not found", details: {} } });
     }
     if (req.url.startsWith("/api/v1/transactions")) {
       if (req.headers.cookie !== `${SESSION}=${TOKEN}`) return json(res, 401, { error: { code: "AUTHENTICATION_REQUIRED" } });
@@ -440,7 +514,12 @@ test("wallets render the ledger balances the API returns, exactly", async () => 
   assert.equal(response.status, 200);
   assert.match(response.headers.get("cache-control") ?? "", /no-store/);
   const html = await response.text();
-  for (const shown of ["1,234,569.50", "1,234,567.50", "USDT", "Identity verification is needed"]) {
+  for (const shown of [
+    "1,234,569.50",
+    "1,234,567.50",
+    "USDT",
+    "Identity verification is needed",
+  ]) {
     assert.ok(html.includes(shown), shown);
   }
   const reads = state.seen.filter(entry => entry.url === "/api/v1/wallets");
@@ -712,6 +791,198 @@ test("the deposit page fits phones and lays out a table on desktop; copying uses
       await page.getByRole("button", { name: "Copy address" }).click();
       await page.getByRole("button", { name: "Copied" }).waitFor();
       assert.equal(await page.evaluate(() => window.__copied), VERIFIED_ADDRESS);
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test("withdrawing stays closed until a network is open, then shows the form with exact balances", async () => {
+  const closed = await (await get("/app/withdraw", signedIn)).text();
+  assert.ok(closed.includes("Withdrawals aren"), "the closed state is explained");
+  assert.ok(!closed.includes("Review withdrawal"));
+  state.withdraw = true;
+  const open = await (await get("/app/withdraw", signedIn)).text();
+  for (const shown of ["Review withdrawal", "polygon-fixture fixture", "Available: 1,234,567.50 USDC", "USDC"]) {
+    assert.ok(open.includes(shown), shown);
+  }
+  state.wallets = 503;
+  const down = await (await get("/app/withdraw", signedIn)).text();
+  assert.ok(down.includes("load your wallets right now"));
+  assert.ok(!down.includes("Review withdrawal") && !down.includes("1,234,567.50"));
+});
+
+test("wallets show a Withdraw action only when a network is open", async () => {
+  const closed = await (await get(`/app/wallets/${usdcWallet.id}`, signedIn)).text();
+  assert.ok(!closed.includes(`/app/withdraw?asset=USDC`));
+  state.withdraw = true;
+  const open = await (await get(`/app/wallets/${usdcWallet.id}`, signedIn)).text();
+  assert.ok(open.includes(`/app/withdraw?asset=USDC`));
+});
+
+test("wallet cards and withdrawal choices display the corresponding local logos with linked attribution", async () => {
+  state.withdraw = true;
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext();
+    await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+    const page = await context.newPage();
+    for (const path of ["/app/wallets", "/app/withdraw"]) {
+      await page.goto(origin + path);
+      const credit = page.getByRole("link", { name: "Powered by CoinGecko", exact: true });
+      assert.ok(await credit.isVisible(), `visible attribution on ${path}`);
+      assert.equal(await credit.getAttribute("href"), "https://www.coingecko.com");
+      for (const { id, asset } of [usdcWallet, usdtWallet]) {
+        const choice = path === "/app/wallets"
+          ? page.locator(`a[href="/app/wallets/${id}"]`)
+          : page.getByRole("radio", { name: asset, exact: true });
+        assert.ok((await choice.innerText()).includes(asset));
+        const logo = choice.locator("img");
+        assert.ok(await logo.isVisible(), `${asset} logo on ${path}`);
+        const src = new URL(await logo.evaluate(async img => {
+          await img.decode();
+          return img.currentSrc;
+        }));
+        assert.equal(src.origin, origin);
+        const sourcePath = src.pathname === "/_next/image" ? src.searchParams.get("url") : src.pathname;
+        assert.equal(sourcePath, `/tokens/${asset.toLowerCase()}.png`);
+      }
+    }
+    for (const file of ["usdc", "usdt", "sol", "pol"]) {
+      const response = await get(`/tokens/${file}.png`);
+      assert.equal(response.status, 200, file);
+      assert.match(response.headers.get("content-type") ?? "", /^image\/png/, file);
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test("the browser validates the address, confirms the quoted terms and retries an uncertain withdrawal with its original key", async () => {
+  state.withdraw = true;
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext();
+    await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+    const page = await context.newPage();
+    const quote = {
+      quote_id: "7a3e2f10-5b6c-4d7e-8f90-a1b2c3d4e5f6",
+      challenge_id: "68ff51bd-4fa0-4eb3-a676-2162123bd995",
+      operation_type: "withdrawal",
+      expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+      verification_method: "confirmation",
+      terms: {
+        asset: "USDC", network: "polygon-fixture", network_name: "polygon-fixture fixture", chain_family: "evm",
+        destination_address: RECIPIENT, amount: "10.000000", network_fee: "0.199174", service_fee: "0.060000",
+        total: "10.259174", receive: "10.000000", available: "1234567.500000",
+      },
+    };
+    const proof = "c".repeat(64);
+    const calls = [];
+    await page.route("**/api/v1/**", async route => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const path = url.pathname + url.search;
+      calls.push({ path, method: req.method(), key: await req.headerValue("idempotency-key"), body: req.postDataJSON() });
+      if (path === "/api/v1/withdrawals/quotes") return route.fulfill({ status: 201, json: { data: quote } });
+      if (path === `/api/v1/withdrawals/authorizations/${quote.challenge_id}/confirm`) {
+        return route.fulfill({ json: { data: { authorization_token: proof, expires_at: quote.expires_at } } });
+      }
+      if (path === "/api/v1/withdrawals") {
+        if (calls.filter(call => call.path === path).length === 1) return route.abort("connectionreset");
+        return route.fulfill({ status: 202, headers: { "Idempotency-Replayed": "true" }, json: { data: { ...pendingWithdrawal, network: "polygon-fixture", network_name: "polygon-fixture fixture" } } });
+      }
+      return route.abort();
+    });
+    await page.goto(origin + "/app/withdraw");
+    await page.getByLabel(/Recipient's/).fill("0x1234");
+    await page.getByLabel("Amount to send").fill("10");
+    await page.getByRole("button", { name: "Review withdrawal" }).click();
+    await page.getByText("Enter a valid polygon-fixture fixture address").waitFor();
+    assert.equal(calls.length, 0, "an impossible address never reaches the API");
+    await page.getByLabel(/Recipient's/).fill(RECIPIENT);
+    await page.getByRole("button", { name: "Review withdrawal" }).click();
+    await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
+    assert.equal(await page.getByTestId("quote-recipient").textContent(), RECIPIENT);
+    assert.match(await page.getByTestId("quote-total").textContent(), /10\.259174\s*USDC/);
+    await page.getByText(/Quote valid for \d:\d\d/).waitFor();
+    await page.getByRole("button", { name: "Confirm withdrawal" }).click();
+    await page.getByRole("button", { name: "Retry withdrawal" }).waitFor();
+    assert.ok(await page.getByRole("button", { name: "Edit" }).isDisabled());
+    await page.getByRole("button", { name: "Retry withdrawal" }).click();
+    await page.getByRole("link", { name: "Track withdrawal" }).waitFor();
+    assert.equal(await page.getByRole("link", { name: "Track withdrawal" }).getAttribute("href"), `/app/withdrawals/${pendingWithdrawal.id}`);
+    assert.deepEqual(calls.map(c => [c.method, c.path]), [
+      ["POST", "/api/v1/withdrawals/quotes"],
+      ["POST", `/api/v1/withdrawals/authorizations/${quote.challenge_id}/confirm`],
+      ["POST", "/api/v1/withdrawals"], ["POST", "/api/v1/withdrawals"],
+    ]);
+    assert.deepEqual(calls[0].body, { asset: "USDC", network: "polygon-fixture", destination_address: RECIPIENT, amount: "10" });
+    assert.deepEqual(calls[1].body, { confirm: true });
+    assert.match(calls[2].key, /^[A-Za-z0-9_.:-]{8,128}$/);
+    assert.deepEqual(calls[2].body, { quote_id: quote.quote_id, authorization_token: proof });
+    assert.deepEqual(calls[3], calls[2]);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("activity lists deposits, withdrawals and transfers exactly, each linked to its own details", async () => {
+  const html = await (await get("/app/activity", signedIn)).text();
+  for (const shown of [
+    processingWithdrawal.reference, creditedDeposit.reference, sent.reference, "10.00", "250.00", "25.50",
+    "Withdrawal", "Deposit", "Sent to @bobmensah", "Processing", "Credited", "Completed",
+    `/app/withdrawals/${processingWithdrawal.id}`, `/app/deposits/${creditedDeposit.id}`, `/app/payments/${sent.id}`,
+    `before=${encodeURIComponent(ACTIVITY_CURSOR.before)}`,
+  ]) {
+    assert.ok(html.includes(shown), shown);
+  }
+  const older = await (await get(`/app/activity?before=${encodeURIComponent(ACTIVITY_CURSOR.before)}&before_id=${sent.id}`, signedIn)).text();
+  assert.ok(older.includes("No activity yet") && !older.includes(sent.reference));
+  state.activity = 503;
+  const down = await (await get("/app/activity", signedIn)).text();
+  assert.ok(down.includes("load your activity right now"));
+  for (const hidden of [processingWithdrawal.reference, creditedDeposit.reference, "250.00"]) assert.ok(!down.includes(hidden), hidden);
+});
+
+test("withdrawal details show the exact terms and a self-built explorer link; only unsent ones can be cancelled", async () => {
+  const processing = await (await get(`/app/withdrawals/${processingWithdrawal.id}`, signedIn)).text();
+  for (const shown of [processingWithdrawal.reference, RECIPIENT, "0.199174", "0.06", "10.259174", "Processing",
+    `https://polygonscan.com/tx/${processingWithdrawal.transaction_hash}`]) {
+    assert.ok(processing.includes(shown), shown);
+  }
+  assert.ok(!processing.includes("explorer.invalid"), "provider links are never rendered");
+  assert.ok(!processing.includes("Cancel withdrawal"));
+  const pending = await (await get(`/app/withdrawals/${pendingWithdrawal.id}`, signedIn)).text();
+  assert.ok(pending.includes("Cancel withdrawal") && pending.includes("Pending"));
+  for (const id of ["00000000-0000-4000-8000-000000000000", "not-a-uuid"]) {
+    assert.equal((await get(`/app/withdrawals/${id}`, signedIn)).status, 404, id);
+  }
+  assert.equal((await get(`/app/withdrawals/${processingWithdrawal.id}`)).status, 307);
+});
+
+test("activity, withdrawal and withdraw pages fit phones and lay out tables only on desktop", async () => {
+  state.withdraw = true;
+  const browser = await chromium.launch();
+  try {
+    for (const [width, height, desktop] of [[360, 780, false], [768, 1024, false], [1440, 900, true]]) {
+      const context = await browser.newContext({ viewport: { width, height } });
+      await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+      const page = await context.newPage();
+      for (const path of ["/app/activity", `/app/withdrawals/${processingWithdrawal.id}`, "/app/withdraw"]) {
+        await page.goto(origin + path);
+        await page.locator("main h1, main h2").first().waitFor();
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        const offenders = await page.evaluate(() =>
+          [...document.querySelectorAll("body *")]
+            .filter(element => element.getBoundingClientRect().right > window.innerWidth + 0.5)
+            .slice(-6)
+            .map(element => `${element.tagName.toLowerCase()}[${String(element.className).slice(0, 80)}] ${Math.round(element.getBoundingClientRect().width)}px`),
+        );
+        assert.ok(overflow <= 0, `no horizontal overflow on ${path} at ${width}px (${overflow}px): ${offenders.join(" | ")}`);
+        if (path === "/app/activity") assert.equal(await page.locator("table").isVisible(), desktop, `table at ${width}px`);
+      }
       await context.close();
     }
   } finally {

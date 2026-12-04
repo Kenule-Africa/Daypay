@@ -764,7 +764,7 @@ async fn custody_is_unreachable_except_through_each_roles_own_functions(pool: Pg
     // Key material is released only for work claimed in the same transaction.
     for sql in [
         "SELECT * FROM custody.signing_material(gen_random_uuid())",
-        "SELECT * FROM custody.job_key_material(gen_random_uuid())",
+        "SELECT * FROM custody.job_key_envelope(gen_random_uuid())",
         "SELECT custody.record_signature(gen_random_uuid(), '\\x01')",
     ] {
         assert_eq!(
@@ -893,7 +893,8 @@ async fn imports_seal_only_keys_controlling_the_customers_own_address(pool: PgPo
         .unwrap();
     assert_eq!(evm_imported.lifecycle, KeyLifecycle::ImportedEncrypted);
 
-    // Only an XChaCha20-Poly1305 envelope is stored, never the key.
+    // Only an AES-256-GCM envelope (96-bit nonce, 128-bit tag) is stored,
+    // never the key.
     let (cipher, version, nonce, ciphertext, wrapped, root): (
         String,
         i32,
@@ -911,7 +912,7 @@ async fn imports_seal_only_keys_controlling_the_customers_own_address(pool: PgPo
     .unwrap();
     assert_eq!(
         (cipher.as_str(), version, nonce.len(), ciphertext.len()),
-        ("XCHACHA20POLY1305", 1, 24, 48)
+        ("AES256GCM", 1, 12, 48)
     );
     assert_eq!(root, world.root);
     let keypair = bs58::decode(&solana.text).into_vec().unwrap();
@@ -1747,7 +1748,7 @@ async fn tampered_key_material_stops_signing_and_needs_recovery(pool: PgPool) {
     world.activate(world.solana, "100000000").await;
     // Someone with database access swaps in material that is not this key's
     // (shaped like a rotation, so only the cryptography can tell).
-    let mut forged = [0u8; 24 + 48 + 72];
+    let mut forged = [0u8; 12 + 48 + 93];
     getrandom::getrandom(&mut forged).unwrap();
     sqlx::query(
         "UPDATE custody.wallet_keys SET encryption_version = encryption_version + 1, nonce = $2, ciphertext = $3,
@@ -1755,9 +1756,9 @@ async fn tampered_key_material_stops_signing_and_needs_recovery(pool: PgPool) {
          WHERE id = $1",
     )
     .bind(key.get())
-    .bind(&forged[..24])
-    .bind(&forged[24..72])
-    .bind(&forged[72..])
+    .bind(&forged[..12])
+    .bind(&forged[12..60])
+    .bind(&forged[60..])
     .execute(&world.pool)
     .await
     .unwrap();

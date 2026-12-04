@@ -8,6 +8,7 @@
 //! Work is claimed with row locks that end with the transaction: a crashed
 //! signer leaves nothing half-done, and only committed work counts.
 
+pub use crate::envelope::Cipher;
 use crate::envelope::{self, EnvelopeError, KeyBinding, SealedKey};
 use crate::keys::{self, KeyError, KeyFormat};
 use crate::protector::{KeyProtector, ProtectorError};
@@ -20,7 +21,7 @@ use deypay_domain::wallet::ChainFamily;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgRow;
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use std::fmt;
 use std::future::Future;
 use std::time::Duration;
@@ -286,10 +287,16 @@ fn stored_key(row: &PgRow) -> Result<StoredKey, CustodyError> {
                 .map_err(|_| CustodyError::Unexpected("encryption version"))?,
         },
         lifecycle: lifecycle_of(row.try_get("lifecycle")?)?,
-        sealed: SealedKey {
-            nonce: envelope::stored_nonce(row.try_get("nonce")?)?,
-            ciphertext: row.try_get("ciphertext")?,
-        },
+        // The declared cipher where the interface returns it; otherwise the
+        // one its nonce length identifies (bound by `wallet_key_envelope`).
+        sealed: envelope::stored(
+            row.try_get::<Option<String>, _>("cipher")
+                .ok()
+                .flatten()
+                .as_deref(),
+            row.try_get("nonce")?,
+            row.try_get("ciphertext")?,
+        )?,
         wrapped: row.try_get("wrapped_dek")?,
         root: RootKey {
             id: RootKeyId::new(row.try_get("root_key_id")?),
@@ -301,6 +308,8 @@ fn stored_key(row: &PgRow) -> Result<StoredKey, CustodyError> {
 
 const KEY_COLUMNS: &str = "wallet_key_id, customer_id, network_id, address, algorithm, lifecycle, \
      encryption_version, nonce, ciphertext, wrapped_dek, root_key_id, protector, key_reference";
+/// The columns of an interface that also declares the record cipher.
+const ENVELOPE_COLUMNS: &str = "wallet_key_id, customer_id, network_id, address, algorithm, lifecycle, cipher,      encryption_version, nonce, ciphertext, wrapped_dek, root_key_id, protector, key_reference";
 
 pub struct Vault<P> {
     pool: PgPool,
@@ -316,7 +325,11 @@ impl<P: KeyProtector> Vault<P> {
         &self.protector
     }
 
-    async fn begin(&self) -> Result<Transaction<'static, Postgres>, CustodyError> {
+    pub(crate) fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    pub(crate) async fn begin(&self) -> Result<Transaction<'static, Postgres>, CustodyError> {
         let mut transaction = self.pool.begin().await?;
         sqlx::query(
             "SELECT set_config('statement_timeout', '10s', true),
@@ -400,6 +413,32 @@ impl<P: KeyProtector> Vault<P> {
         format: KeyFormat,
         key: &SecretKey,
     ) -> Result<ImportOutcome, CustodyError> {
+        // Each statement commits on its own: an outage after the start leaves
+        // the import pending, and the same import resumes.
+        let mut connection = self.pool.acquire().await?;
+        self.import_on(&mut connection, request, format, key).await
+    }
+
+    /// [`Vault::import`] inside the caller's transaction, so that the key
+    /// commits together with whatever it belongs to (for example the
+    /// provider-wallet address it controls) or not at all.
+    pub async fn import_in(
+        &self,
+        transaction: &mut Transaction<'static, Postgres>,
+        request: &ImportRequest<'_>,
+        format: KeyFormat,
+        key: &SecretKey,
+    ) -> Result<ImportOutcome, CustodyError> {
+        self.import_on(transaction, request, format, key).await
+    }
+
+    async fn import_on(
+        &self,
+        connection: &mut PgConnection,
+        request: &ImportRequest<'_>,
+        format: KeyFormat,
+        key: &SecretKey,
+    ) -> Result<ImportOutcome, CustodyError> {
         let algorithm = format.algorithm();
         let address = keys::verify_controls(request.family, algorithm, request.address, key)?;
         let (id, lifecycle, replayed): (Uuid, String, bool) = sqlx::query_as(
@@ -410,7 +449,7 @@ impl<P: KeyProtector> Vault<P> {
         .bind(&address)
         .bind(algorithm.as_str())
         .bind(request.import_reference)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *connection)
         .await?;
         let wallet_key = WalletKeyId::new(id);
         let lifecycle = lifecycle_of(&lifecycle)?;
@@ -429,17 +468,18 @@ impl<P: KeyProtector> Vault<P> {
             algorithm,
             encryption_version: 1,
         };
-        let root = self.active_root(&self.pool).await?;
+        let root = self.active_root(&mut *connection).await?;
         let (sealed, wrapped) = self.seal(&root, &binding, key).await?;
         let (lifecycle, completed_before): (String, bool) = sqlx::query_as(
-            "SELECT lifecycle, replayed FROM custody.complete_key_import($1, $2, $3, $4, $5)",
+            "SELECT lifecycle, replayed FROM custody.complete_key_import_v2($1, $2, $3, $4, $5, $6)",
         )
         .bind(id)
+        .bind(sealed.cipher.as_str())
         .bind(sealed.nonce.as_slice())
         .bind(&sealed.ciphertext)
         .bind(&wrapped)
         .bind(root.id.get())
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *connection)
         .await?;
         Ok(ImportOutcome {
             wallet_key,
@@ -505,7 +545,7 @@ impl<P: KeyProtector> Vault<P> {
         approval: Uuid,
     ) -> Result<Option<StoredKey>, CustodyError> {
         let row = sqlx::query(&format!(
-            "SELECT {KEY_COLUMNS} FROM custody.job_key_material($1)"
+            "SELECT {ENVELOPE_COLUMNS} FROM custody.job_key_envelope($1)"
         ))
         .bind(approval)
         .fetch_optional(&mut **transaction)
@@ -556,19 +596,21 @@ impl<P: KeyProtector> Vault<P> {
         let next = stored.binding.at_version(next_version);
         let (sealed, wrapped) = self.seal(&root, &next, &secret).await?;
         drop(secret);
-        let recorded: i32 =
-            sqlx::query_scalar("SELECT custody.complete_data_key_rotation($1, $2, $3, $4, $5, $6)")
-                .bind(approval)
-                .bind(
-                    i32::try_from(next_version)
-                        .map_err(|_| CustodyError::Unexpected("encryption version"))?,
-                )
-                .bind(sealed.nonce.as_slice())
-                .bind(&sealed.ciphertext)
-                .bind(&wrapped)
-                .bind(root.id.get())
-                .fetch_one(&mut **transaction)
-                .await?;
+        let recorded: i32 = sqlx::query_scalar(
+            "SELECT custody.complete_data_key_rotation_v2($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(approval)
+        .bind(
+            i32::try_from(next_version)
+                .map_err(|_| CustodyError::Unexpected("encryption version"))?,
+        )
+        .bind(sealed.cipher.as_str())
+        .bind(sealed.nonce.as_slice())
+        .bind(&sealed.ciphertext)
+        .bind(&wrapped)
+        .bind(root.id.get())
+        .fetch_one(&mut **transaction)
+        .await?;
         Ok(JobOutcome::DataKeyRotated {
             wallet_key: key,
             encryption_version: u32::try_from(recorded)

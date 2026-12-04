@@ -87,7 +87,8 @@ DECLARE
     candidates CONSTANT text[] := ARRAY['deypay_app','deypay_auth','deypay_wallet_provisioner',
         'deypay_ledger_poster','deypay_ledger_evidence','deypay_ledger_controller','deypay_ledger_reader',
         'deypay_provider_worker','deypay_provider_webhooks','deypay_deposit_processor','deypay_deposit_observer',
-        'deypay_custody_signer','deypay_custody_controller'];
+        'deypay_custody_signer','deypay_custody_controller','deypay_withdrawal_executor',
+        'deypay_withdrawal_verifier'];
     deposit_tables CONSTANT regclass[] := ARRAY['payments.deposits','payments.deposit_observations',
         'payments.deposit_screening_decisions','integrations.provider_networks']::regclass[];
     runtime text[];

@@ -233,3 +233,78 @@ export type Deposit = {
   credited_at: string | null;
   updated_at: string;
 };
+
+// Withdrawal and activity APIs (API §§21, 26; backend deypay-api
+// withdrawals.rs). A withdrawal is executed by the provider only after its
+// funds are reserved; its stage never claims completion before the network
+// has finalised the transfer.
+export type WithdrawalStage = "pending" | "processing" | "under_review" | "completed" | "failed" | "cancelled";
+
+export type WithdrawalQuote = {
+  quote_id: string;
+  challenge_id: string;
+  operation_type: "withdrawal";
+  expires_at: string;
+  verification_method: "confirmation";
+  terms: {
+    asset: string;
+    network: string;
+    network_name: string;
+    chain_family: "evm" | "solana";
+    destination_address: string;
+    amount: string;
+    network_fee: string;
+    service_fee: string;
+    total: string;
+    receive: string;
+    available: string;
+  };
+};
+
+export type WithdrawalProof = { authorization_token: string; expires_at: string };
+
+export type Withdrawal = {
+  id: string;
+  reference: string;
+  type: "withdrawal";
+  stage: WithdrawalStage;
+  asset: string;
+  network: string;
+  network_name: string;
+  chain_family: "evm" | "solana";
+  destination_address: string;
+  amount: string;
+  network_fee: string;
+  service_fee: string;
+  total: string;
+  /** Present once the provider has broadcast the transfer. */
+  transaction_hash: string | null;
+  explorer_url: string | null;
+  failure_code: "NOT_EXECUTED" | "CANCELLED" | null;
+  cancellable: boolean;
+  created_at: string;
+  submitted_at: string | null;
+  completed_at: string | null;
+  updated_at: string;
+};
+
+export type ActivityType = "deposit" | "withdrawal" | "internal_transfer";
+
+/** One entry of the unified history; statuses are customer-facing stages. */
+export type ActivityItem = {
+  id: string;
+  type: ActivityType;
+  direction: "in" | "out";
+  reference: string;
+  status: string;
+  asset: string;
+  network: string | null;
+  amount: string;
+  fee: string;
+  /** A withdrawal's recipient address or an internal transfer's other username. */
+  counterparty: string | null;
+  transaction_hash: string | null;
+  occurred_at: string;
+};
+
+export type ActivityCursor = { before: string; before_id: string };

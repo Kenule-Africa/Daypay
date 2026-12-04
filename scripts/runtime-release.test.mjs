@@ -25,10 +25,27 @@ test("release refuses mixed revisions, shared identities, public backend ports a
     s => { s.api.ports = [{ published: "8000" }]; },
     s => { s.frontend.user = s.api.user; },
     s => { s.api.environment.DATABASE_URL = "test"; },
+    s => { s.api.environment.POLYGON_RPC_URL = "https://rpc.example.invalid/test"; },
     s => { s.ingress.environment.DEYPAY_HOST = "a b"; },
   ]) {
     const model = config();
     mutate(model.services);
     assert.throws(() => verify(model, 100, 10));
   }
+});
+test("webhook receiver is attached only to internal networks", () => {
+  const model = config();
+  model.networks = {
+    "webhooks-db": { internal: true },
+    "webhook-edge": { internal: true },
+  };
+  model.services.webhooks = {
+    user: "10103:10103",
+    image: "webhooks:" + revision,
+    environment: { DB_MAX_CONNECTIONS: "2", SHUTDOWN_GRACE_SECONDS: "75" },
+    networks: { "webhooks-db": null, "webhook-edge": null },
+  };
+  assert.equal(verify(model, 100, 10), 6);
+  model.networks["webhooks-db"].internal = false;
+  assert.throws(() => verify(model, 100, 10), /internal-only/);
 });

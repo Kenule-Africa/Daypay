@@ -150,13 +150,32 @@ impl ProviderHttp {
         body: Option<&serde_json::Value>,
         kind: RequestKind,
     ) -> Result<ProviderResponse, ProviderError> {
+        let text = body
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| ProviderError::new(ProviderErrorKind::Configuration, Delivery::NotSent))?;
+        self.send_text(method, path, query, text, kind).await
+    }
+
+    /// [`ProviderHttp::send`] with a JSON body the adapter wrote exactly
+    /// (for example a decimal amount that must not pass through a float).
+    pub async fn send_text(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<String>,
+        kind: RequestKind,
+    ) -> Result<ProviderResponse, ProviderError> {
         let url = self.url(path, query)?;
         let mut request = self
             .client
             .request(method, url)
             .header(ACCEPT, "application/json");
         if let Some(body) = body {
-            request = request.json(body);
+            request = request
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body);
         }
         let response = request
             .send()
