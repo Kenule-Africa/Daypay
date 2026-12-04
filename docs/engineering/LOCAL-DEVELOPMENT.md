@@ -4,11 +4,26 @@ How to start, stop and update the DEYPAY workstation environment from a **Git Ba
 
 This environment is for local testing only. It never contacts email, KYC, wallet or blockchain providers, and no financial operation is active.
 
+## Local runtime
+
+The customer-facing local setup keeps the credential verifier isolated from the
+general API:
+
+- The workstation launcher starts PostgreSQL, `deypay-api`, `deypay-auth` and Caddy.
+- Next.js is started separately in a second terminal.
+- Worker modes, `deypay-provider-webhooks` and the custody signer are not needed to
+  browse the customer application and are not started by this guide.
+
+The root Compose setup in [the README](../../README.md) is a separate generic option
+that can create its own PostgreSQL 16 container and data volume. On this workstation,
+use the existing launcher and PostgreSQL 18 data directory to preserve the configured
+database and local accounts. Do not start both database setups on the same port.
+
 ## What runs
 
 | Service | Address | Started by |
 | --- | --- | --- |
-| PostgreSQL 18 (private data directory) | `127.0.0.1:55432`, database `deypay` | environment launcher |
+| PostgreSQL 18 (existing local data directory) | `127.0.0.1:55432`, database `deypay` | environment launcher |
 | General API (`deypay-api`) | `http://127.0.0.1:8010` | environment launcher |
 | Sign-in service (`deypay-auth`) | `http://127.0.0.1:8011` | environment launcher |
 | HTTPS ingress (Caddy) | `https://127.0.0.2:8443` | environment launcher |
@@ -16,7 +31,11 @@ This environment is for local testing only. It never contacts email, KYC, wallet
 
 In the browser, open only **https://127.0.0.2:8443**. The ingress sends `/api/*` to the API, the sign-in routes to the sign-in service, and pages to the web app. Do not browse to `:3000`, `:8010` or `:8011` directly; sign-in cookies work only on the HTTPS address.
 
-Everything private lives outside Git in `%LOCALAPPDATA%\DeyPayAuthDev`: database passwords, runtime configuration, the PostgreSQL data directory, the email outbox and test-account credentials. Never copy anything from there into the repository. Its `RUNBOOK.txt` has workstation-specific notes.
+Workstation-only configuration and data live outside Git in
+`%LOCALAPPDATA%\DeyPayAuthDev`, including database passwords, runtime configuration,
+the PostgreSQL data directory, email outbox and test-account credentials. Treat these
+files as sensitive; never copy them into the repository. The directory's `RUNBOOK.txt`
+has machine-specific notes.
 
 ## Shell setup
 
@@ -90,7 +109,7 @@ Never run `npm run build` while `npm run dev` is running in the same folder. If 
 
 ## Emails: verification and password-reset links
 
-No email is sent locally. After you register or request a password reset in the browser, deliver the pending emails to the private outbox:
+No email is sent locally. After you register or request a password reset in the browser, deliver the pending emails to the local outbox:
 
 ```bash
 "$PY" "$DEYPAY_ENV/admin/email-outbox.py"
@@ -135,7 +154,7 @@ Do these steps in order only when the merge changed the backend, migrations or d
 
    It prints `Native PostgreSQL migration transport verified N versions.`
 
-4. **Apply the role and grant scripts** that the merged work lists under **Install** in [HANDOFF.md](HANDOFF.md) or the [README](../../README.md), in the order given there. For example, Phase 5 and 6 need, in this order: `ledger-roles`, `wallet-roles`, `ledger-grants`, `wallet-grants`.
+4. **Apply the role and grant scripts** required by the migrations, in the dependency order listed under **Install** for the relevant modules in [HANDOFF.md](HANDOFF.md) or the [README](../../README.md). The Phase 5/6 scripts are only an example; later modules add their own roles and grants, and some require rerunning earlier grants.
 
    ```bash
    for script in ledger-roles wallet-roles ledger-grants wallet-grants; do
@@ -148,7 +167,7 @@ Do these steps in order only when the merge changed the backend, migrations or d
 
    The grant scripts check themselves and stop with an error if a rule does not hold.
 
-5. **Rebuild the API and sign-in service.** Both are binaries of the `deypay-api` package:
+5. **Rebuild the API and sign-in service.** Both are binaries of the `deypay-api` package. Ensure Git Bash has the MSVC developer environment and Windows SDK on `PATH` (`link.exe` must be available):
 
    ```bash
    cd "$DEYPAY_REPO/backend"
@@ -173,10 +192,10 @@ Do not run `admin/runtime-config.py` to update binaries. It rewrites the runtime
 | Symptom | Fix |
 | --- | --- |
 | Sign-in fails with `POST http://127.0.0.1:3000/api/v1/auth/login 404` | The browser is on the frontend's own address. Only the HTTPS ingress routes `/api/*` to the backend. Open **https://127.0.0.2:8443** instead, and make sure the backend `status` shows all four `True`. |
-| `start` says `Runtime port already occupied` | A previous run left the API or sign-in service running. Run `status`. If they are not ready but still listening, end them with `taskkill //F //IM deypay-api.exe //IM deypay-auth.exe`, then `start`. |
+| `start` says `Runtime port already occupied` | Run `status`. If a port is occupied but the matching service is not ready, identify the listener with `netstat -ano` and inspect its PID in PowerShell (`Get-Process -Id <PID>`). Do not terminate processes by executable name; stop a process only after confirming it belongs to this DeyPay environment. |
 | `stop` says `Runtime still listening` | Same cause and fix. PostgreSQL is left running; `start` reuses it. |
 | A page shows `Cannot find module './vendor-chunks/…'` or a client-manifest error | The frontend's `.next` folder is out of step, usually because `npm run build` ran while `npm run dev` was running. Stop the dev server and start it again. Always start it with `npm run dev`, which handles Windows drive-letter casing. |
 | `Account service unavailable` on `/app` pages | The backend is not running, or `frontend/.env.local` is missing `API_BASE_URL`. Check `status`. |
-| `Password recovery is temporarily unavailable` | The sign-in service needs `PASSWORD_RECOVERY_ENABLED=true` in its private runtime configuration (already set on this workstation). |
+| `Password recovery is temporarily unavailable` | Check `PASSWORD_RECOVERY_ENABLED` in the workstation's runtime configuration. It is enabled in the current local setup. |
 | A request returns 503 once, then works | The machine is overloaded. The local services need roughly 2 GB of free memory. Close idle editors, agent sessions and builds. |
-| You need a test account's password | Test-account credentials are stored privately in `$DEYPAY_ENV/run/local-accounts/`. A password changed through the reset flow is not written back there. |
+| You need a test account's password | Test-account credentials are stored in `$DEYPAY_ENV/run/local-accounts/`. Treat them as sensitive. A password changed through the reset flow is not written back there. |
