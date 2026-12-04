@@ -2,15 +2,15 @@
 
 ## 2026-12-04 · Wallet release and asset review follow-up (branch `feat/deypay-complete-wallet-onswitch`)
 
-**Status:** implementation and focused validation in progress on top of `eaebf657aeae83f454a015625fb8a9746c35b84f`; no live provider, RPC, custody or financial activation.
+The wallet branch includes `main` through `16f8442`. [PR #33](https://github.com/Kenule-Africa/Daypay/pull/33) records final verification against its head commit. Live provider, RPC, custody and financial activation remain pending.
 
 - Added disabled-by-default `withdrawals` and `chain` release profiles with unique runtime identities, dedicated database and secret mounts, separate egress networks, and entrypoint allowlists for their provider/RPC secrets. The runtime pool validator accounts for both workers.
 - Made the webhook listener's database and ingress networks internal-only, and added a release-model assertion plus runtime CI checks. This restricts direct outbound use of the shared fund-moving OnSwitch key.
 - Restored the four CoinGecko token/network PNGs at the owner's direction and wired them into wallet, withdrawal and activity views with visible linked attribution. The applicable plan, redistribution/caching terms and issuer-mark permissions remain unverified; see `frontend/public/tokens/SOURCES.md` and the open blocker.
-- **Icon restoration checks:** targeted ESLint and TypeScript checks passed; the focused wallet tests passed 3/3. The build-backed browser regression and hosted Actions for the restoration revision remain pending.
+- **Icon restoration checks:** targeted ESLint and TypeScript checks passed; the focused wallet tests passed 3/3. On restoration commit `1a8a02efde52723153759a357713ff57e64ddbab`, backend and release passed. The frontend job failed on two assertions that still prohibited local token logos and CoinGecko credit. [Actions run 47302257471](https://github.com/Kenule-Africa/Daypay/actions/runs/47302257471).
 - Bound Polygon receipt block hashes to the canonical block at the receipt height before using the receipt as chain evidence.
 - **External evidence still unavailable:** no OnSwitch credentials, approved RPC endpoints, signer KEK or production runtime logins are configured for this work session. Sandbox wallet acceptance, live RPC compatibility and fund-moving tests remain unperformed.
-- Exact-SHA Actions verification for these follow-up changes is pending.
+- The replacement browser regression checks each wallet card and withdrawal choice for its own locally served logo and visible linked credit. The withdrawal gate, exact balance, authorization and retry assertions remain in the suite.
 
 ## 2026-12-04 · Complete wallet functionality and OnSwitch end-to-end integration (branch `feat/deypay-complete-wallet-onswitch` — PR pending owner review)
 

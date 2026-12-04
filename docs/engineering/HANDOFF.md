@@ -2,7 +2,7 @@
 
 ## Complete wallet and OnSwitch branch · 2026-12-04
 
-Branch `feat/deypay-complete-wallet-onswitch`, based on `main` at `58e33ad` (PR #32 merged), PR to `main` pending owner review. Status, CI runs and local evidence: [PROGRESS.md](PROGRESS.md). Operations and activation: [WALLET-OPERATIONS.md](WALLET-OPERATIONS.md). Open items: [BLOCKERS.md](BLOCKERS.md).
+Branch `feat/deypay-complete-wallet-onswitch`, synchronized with `main` at `16f8442`. [PR #33](https://github.com/Kenule-Africa/Daypay/pull/33) tracks final-commit CI and owner review. Status, CI runs and local evidence: [PROGRESS.md](PROGRESS.md). Operations and activation: [WALLET-OPERATIONS.md](WALLET-OPERATIONS.md). Open items: [BLOCKERS.md](BLOCKERS.md).
 
 **State.** Delivered but not activated:
 

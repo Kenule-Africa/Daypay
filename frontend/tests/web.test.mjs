@@ -519,15 +519,9 @@ test("wallets render the ledger balances the API returns, exactly", async () => 
     "1,234,567.50",
     "USDT",
     "Identity verification is needed",
-    "usdc.png",
-    "usdt.png",
-    "Powered by CoinGecko",
   ]) {
     assert.ok(html.includes(shown), shown);
   }
-  const icon = await get("/tokens/usdc.png");
-  assert.equal(icon.status, 200);
-  assert.match(icon.headers.get("content-type") ?? "", /^image\/png/);
   const reads = state.seen.filter(entry => entry.url === "/api/v1/wallets");
   assert.ok(reads.length >= 1);
   for (const read of reads) assert.equal(read.cookie, signedIn, "only the session cookie is forwarded");
@@ -813,22 +807,56 @@ test("withdrawing stays closed until a network is open, then shows the form with
   for (const shown of ["Review withdrawal", "polygon-fixture fixture", "Available: 1,234,567.50 USDC", "USDC"]) {
     assert.ok(open.includes(shown), shown);
   }
-  assert.ok(!open.includes("/tokens/") && !open.toLowerCase().includes("coingecko"));
   state.wallets = 503;
   const down = await (await get("/app/withdraw", signedIn)).text();
   assert.ok(down.includes("load your wallets right now"));
   assert.ok(!down.includes("Review withdrawal") && !down.includes("1,234,567.50"));
 });
 
-test("wallets show neutral token marks and a Withdraw action only when a network is open", async () => {
-  const list = await (await get("/app/wallets", signedIn)).text();
-  for (const shown of ["USDC", "USDT"]) assert.ok(list.includes(shown), shown);
-  assert.ok(!list.includes("/tokens/") && !list.toLowerCase().includes("coingecko"));
+test("wallets show a Withdraw action only when a network is open", async () => {
   const closed = await (await get(`/app/wallets/${usdcWallet.id}`, signedIn)).text();
   assert.ok(!closed.includes(`/app/withdraw?asset=USDC`));
   state.withdraw = true;
   const open = await (await get(`/app/wallets/${usdcWallet.id}`, signedIn)).text();
   assert.ok(open.includes(`/app/withdraw?asset=USDC`));
+});
+
+test("wallet cards and withdrawal choices display the corresponding local logos with linked attribution", async () => {
+  state.withdraw = true;
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext();
+    await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+    const page = await context.newPage();
+    for (const path of ["/app/wallets", "/app/withdraw"]) {
+      await page.goto(origin + path);
+      const credit = page.getByRole("link", { name: "Powered by CoinGecko", exact: true });
+      assert.ok(await credit.isVisible(), `visible attribution on ${path}`);
+      assert.equal(await credit.getAttribute("href"), "https://www.coingecko.com");
+      for (const { id, asset } of [usdcWallet, usdtWallet]) {
+        const choice = path === "/app/wallets"
+          ? page.locator(`a[href="/app/wallets/${id}"]`)
+          : page.getByRole("radio", { name: asset, exact: true });
+        assert.ok((await choice.innerText()).includes(asset));
+        const logo = choice.locator("img");
+        assert.ok(await logo.isVisible(), `${asset} logo on ${path}`);
+        const src = new URL(await logo.evaluate(async img => {
+          await img.decode();
+          return img.currentSrc;
+        }));
+        assert.equal(src.origin, origin);
+        const sourcePath = src.pathname === "/_next/image" ? src.searchParams.get("url") : src.pathname;
+        assert.equal(sourcePath, `/tokens/${asset.toLowerCase()}.png`);
+      }
+    }
+    for (const file of ["usdc", "usdt", "sol", "pol"]) {
+      const response = await get(`/tokens/${file}.png`);
+      assert.equal(response.status, 200, file);
+      assert.match(response.headers.get("content-type") ?? "", /^image\/png/, file);
+    }
+  } finally {
+    await browser.close();
+  }
 });
 
 test("the browser validates the address, confirms the quoted terms and retries an uncertain withdrawal with its original key", async () => {

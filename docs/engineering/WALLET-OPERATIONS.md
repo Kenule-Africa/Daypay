@@ -70,7 +70,7 @@ The owner decided on 2026-12-03 to use DEYPAY's own software key-encryption key 
 **KEK file** (`CUSTODY_KEK_FILE`). Each line holds one version: `<key_reference>=<64 hex digits>`. Blank lines and `#` comments are ignored. A malformed line, a duplicate reference or an all-zero key refuses startup. Use these steps:
 
 1. Generate each version on the signer host from the operating system's random source, for example `openssl rand -hex 32`. Never generate it on a workstation.
-2. Store the file in the signer's secret mount, owned by the signer account with mode 0400. Keep an offline, access-controlled backup: losing every copy of a KEK version makes the records it wraps unrecoverable.
+2. Store the versioned file contents in the hosting secret store. Configure the host to inject that secret into the custody signer's protected file at `CUSTODY_KEK_FILE`, owned by the signer account with mode 0400. Keep an offline, access-controlled backup: losing every copy of a KEK version makes the records it wraps unrecoverable.
 3. Register the reference with the DBA in `custody.root_keys` (`protector = 'SOFTWARE_KEK_AES256GCM'`, status ACTIVE). Then run `deypay-custody-signer --check`.
 4. **Rotation.** Add the new version to the file and register it ACTIVE. Set the old one to DECRYPT_ONLY, then run the approved root-key rewrap job through custody dual control ([CUSTODY.md](CUSTODY.md) §5). Remove the old line only after no record references it, and set it RETIRED.
 
