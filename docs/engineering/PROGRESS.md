@@ -2,11 +2,12 @@
 
 ## 2026-12-04 · Wallet release and asset review follow-up (branch `feat/deypay-complete-wallet-onswitch`)
 
-**Status:** implementation and focused validation in progress on top of `9061cacb64efbf4679f5a7e48ef55ae9ceafa7c4`; no live provider, RPC, custody or financial activation.
+**Status:** implementation and focused validation in progress on top of `eaebf657aeae83f454a015625fb8a9746c35b84f`; no live provider, RPC, custody or financial activation.
 
 - Added disabled-by-default `withdrawals` and `chain` release profiles with unique runtime identities, dedicated database and secret mounts, separate egress networks, and entrypoint allowlists for their provider/RPC secrets. The runtime pool validator accounts for both workers.
 - Made the webhook listener's database and ingress networks internal-only, and added a release-model assertion plus runtime CI checks. This restricts direct outbound use of the shared fund-moving OnSwitch key.
-- Removed the CoinGecko and issuer image files because the selected plan, redistribution terms and issuer mark permissions could not be verified. The UI now uses neutral asset-symbol and network-label text marks; the evidence and rationale are recorded in `frontend/public/tokens/SOURCES.md`.
+- Restored the four CoinGecko token/network PNGs at the owner's direction and wired them into wallet, withdrawal and activity views with visible linked attribution. The applicable plan, redistribution/caching terms and issuer-mark permissions remain unverified; see `frontend/public/tokens/SOURCES.md` and the open blocker.
+- **Icon restoration checks:** targeted ESLint and TypeScript checks passed; the focused wallet tests passed 3/3. The build-backed browser regression and hosted Actions for the restoration revision remain pending.
 - Bound Polygon receipt block hashes to the canonical block at the receipt height before using the receipt as chain evidence.
 - **External evidence still unavailable:** no OnSwitch credentials, approved RPC endpoints, signer KEK or production runtime logins are configured for this work session. Sandbox wallet acceptance, live RPC compatibility and fund-moving tests remain unperformed.
 - Exact-SHA Actions verification for these follow-up changes is pending.
@@ -39,7 +40,7 @@ Owner assignment of 2026-12-03. Based on accepted `main` `58e33ad` (PR #31 docum
 - **Customer API.** Quote, confirm, submit, list, detail and cancel at `/api/v1/withdrawals…`, plus `GET /api/v1/activity`.
 - **Web.**
   - `/app/withdraw`, `/app/withdrawals/[id]` and `/app/activity`;
-  - neutral, original asset-symbol and network-label text marks; third-party artwork was removed in the follow-up below.
+  - CoinGecko token and network artwork served locally with visible linked attribution; the legal and caching conditions remain open in [BLOCKERS.md](BLOCKERS.md).
   - a Withdraw action only while a network is open;
   - Activity in the navigation, with Preferences off the phone tab bar.
 - **Sandbox acceptance.** `onswitch-sandbox.yml` gains an opt-in `wallet_lifecycle` input. It creates one empty wallet and records the key-derivation evidence; it makes no transfers.

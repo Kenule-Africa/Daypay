@@ -514,9 +514,20 @@ test("wallets render the ledger balances the API returns, exactly", async () => 
   assert.equal(response.status, 200);
   assert.match(response.headers.get("cache-control") ?? "", /no-store/);
   const html = await response.text();
-  for (const shown of ["1,234,569.50", "1,234,567.50", "USDT", "Identity verification is needed"]) {
+  for (const shown of [
+    "1,234,569.50",
+    "1,234,567.50",
+    "USDT",
+    "Identity verification is needed",
+    "usdc.png",
+    "usdt.png",
+    "Powered by CoinGecko",
+  ]) {
     assert.ok(html.includes(shown), shown);
   }
+  const icon = await get("/tokens/usdc.png");
+  assert.equal(icon.status, 200);
+  assert.match(icon.headers.get("content-type") ?? "", /^image\/png/);
   const reads = state.seen.filter(entry => entry.url === "/api/v1/wallets");
   assert.ok(reads.length >= 1);
   for (const read of reads) assert.equal(read.cookie, signedIn, "only the session cookie is forwarded");

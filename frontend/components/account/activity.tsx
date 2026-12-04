@@ -3,7 +3,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { DepositRefresh } from "@/components/account/deposit-refresh";
 import { CancelWithdrawal } from "@/components/account/withdraw";
-import { NetworkIcon, TokenIcon, TokenOnNetwork } from "@/components/ui/token-icon";
+import { IconCredit, NetworkIcon, TokenIcon, TokenOnNetwork } from "@/components/ui/token-icon";
 import type { ActivityCursor, ActivityItem, Withdrawal } from "@/lib/contracts";
 import { shortValue } from "@/lib/deposits";
 import { cn } from "@/lib/utils";
@@ -228,6 +228,7 @@ export function ActivityList({
           </Link>
         </div>
       )}
+      {items.length > 0 && <IconCredit className="px-3 pb-3" />}
     </section>
   );
 }
@@ -337,6 +338,7 @@ export function WithdrawalDetailView({ withdrawal }: { withdrawal: Withdrawal })
       <p className="mt-4 text-sm text-ink-500">
         Keep the reference for support. DEYPAY never asks for your password or a confirmation code to fix a withdrawal.
       </p>
+      <IconCredit className="mt-4" />
     </section>
   );
 }

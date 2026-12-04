@@ -2,7 +2,7 @@ import { ArrowDownLeft, ArrowRight, ArrowUpRight, Clock, ExternalLink, Info, Net
 import Link from "next/link";
 import { CopyAddress, RequestAddress } from "@/components/account/wallet-actions";
 import { Badge } from "@/components/ui/badge";
-import { NetworkIcon, TokenIcon } from "@/components/ui/token-icon";
+import { IconCredit, NetworkIcon, TokenIcon } from "@/components/ui/token-icon";
 import type { Wallet, WalletDetail, WalletNetwork } from "@/lib/contracts";
 import { cn } from "@/lib/utils";
 import { addressStatus, displayAmount, restrictionText, walletStatus, type Tone } from "@/lib/wallets";
@@ -125,6 +125,9 @@ export function WalletList({ wallets }: { wallets: Wallet[] }) {
           </Link>
         </li>
       ))}
+      <li className="md:col-span-2">
+        <IconCredit />
+      </li>
     </ul>
   );
 }
@@ -280,6 +283,7 @@ export function WalletDetailView({ wallet }: { wallet: WalletDetail }) {
             ))}
           </ul>
         )}
+        <IconCredit className="mt-4" />
       </section>
     </div>
   );

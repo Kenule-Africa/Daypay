@@ -1,8 +1,22 @@
-import { networkMark, tokenMark } from "@/lib/assets";
+import Image from "next/image";
+import { assetArtwork, ICON_CREDIT, networkArtwork, networkMark, tokenMark } from "@/lib/assets";
 import { cn } from "@/lib/utils";
 
-/** A neutral text mark for an asset; no third-party artwork is used. */
+/** A verified asset logo, or a neutral symbol mark when no logo is available. */
 export function TokenIcon({ asset, className }: { asset: string; className?: string }) {
+  const art = assetArtwork(asset);
+  if (art) {
+    return (
+      <Image
+        src={art.src}
+        alt=""
+        width={36}
+        height={36}
+        decoding="async"
+        className={cn("size-9 shrink-0 rounded-full bg-white object-contain", className)}
+      />
+    );
+  }
   return (
     <span
       aria-hidden
@@ -16,7 +30,7 @@ export function TokenIcon({ asset, className }: { asset: string; className?: str
   );
 }
 
-/** An asset mark with a neutral network label in the corner. */
+/** An asset logo with its network mark in the corner. */
 export function TokenOnNetwork({ asset, network, className }: { asset: string; network: string; className?: string }) {
   return (
     <span className={cn("relative inline-flex shrink-0", className)}>
@@ -29,8 +43,21 @@ export function TokenOnNetwork({ asset, network, className }: { asset: string; n
   );
 }
 
-/** A neutral, original text mark for a network. */
+/** A verified network logo, or a neutral label when no logo is available. */
 export function NetworkIcon({ network, className }: { network: string; className?: string }) {
+  const art = networkArtwork(network);
+  if (art) {
+    return (
+      <Image
+        src={art.src}
+        alt=""
+        width={20}
+        height={20}
+        decoding="async"
+        className={cn("size-5 shrink-0 rounded-full bg-white object-contain", className)}
+      />
+    );
+  }
   return (
     <span
       aria-hidden
@@ -41,5 +68,21 @@ export function NetworkIcon({ network, className }: { network: string; className
     >
       {networkMark(network)}
     </span>
+  );
+}
+
+/** Visible attribution for the CoinGecko artwork. */
+export function IconCredit({ className }: { className?: string }) {
+  return (
+    <p className={cn("text-[0.6875rem] text-ink-400", className)}>
+      <a
+        href="https://www.coingecko.com"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="underline underline-offset-2 hover:text-ink-600"
+      >
+        {ICON_CREDIT}
+      </a>
+    </p>
   );
 }

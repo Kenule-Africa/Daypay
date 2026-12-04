@@ -17,7 +17,7 @@ Code:
 - Frontend:
   - pages `/app/withdraw`, `/app/withdrawals/[id]` and `/app/activity`;
   - components `components/account/{withdraw,activity}.tsx` and `components/ui/token-icon.tsx`;
-  - original, neutral asset-symbol and network-label marks; no third-party artwork.
+  - CoinGecko token and network artwork served locally with visible linked attribution; plan, redistribution, caching and issuer-mark terms remain an open release blocker.
 
 ## 1. Processes and identities
 
@@ -221,7 +221,7 @@ Run each check within an operator reconciliation run (`operations.start_reconcil
 
 ## 9. Customer experience
 
-- **Navigation.** The wallet card and detail pages use neutral DEYPAY text marks for asset symbols and network labels. No CoinGecko or issuer artwork is redistributed. A **Withdraw** action appears only while a network is open for that wallet. **Activity** lists deposits, withdrawals and DEYPAY transfers.
+- **Navigation.** Wallet cards, wallet details, withdrawals and activity use the locally served CoinGecko token/network artwork with visible linked attribution. The applicable plan, redistribution, caching and issuer-mark permissions remain unverified; see [BLOCKERS.md](BLOCKERS.md). A **Withdraw** action appears only while a network is open for that wallet. **Activity** lists deposits, withdrawals and DEYPAY transfers.
 - **Withdrawing.** On `/app/withdraw` the customer:
   1. picks the coin and an open network;
   2. enters an address, format-checked in the browser and fully checked by the server;
@@ -316,7 +316,7 @@ The open items are tracked in [BLOCKERS.md](BLOCKERS.md):
 
 - Polygon USDT is bridged and stays unverified.
 - Polygon `finalized` tag support depends on the RPC provider.
-- CoinGecko artwork was removed because the applicable plan and issuer mark permissions could not be verified; the UI uses original neutral text marks.
+- CoinGecko artwork is present with linked attribution at the owner's direction; production distribution remains blocked pending confirmation of the applicable plan, caching/refresh conditions and issuer-mark permissions.
 - The sandbox cannot produce chain evidence.
 - The Solana key derivation is unconfirmed.
 - Notification delivery is unbuilt: outbox events only.
