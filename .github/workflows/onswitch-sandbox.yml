@@ -3,9 +3,19 @@ name: OnSwitch sandbox acceptance
 # service key. Manually dispatched only: never on pushes, pull requests or
 # forks, and never a required check. The key comes only from the protected
 # `onswitch-sandbox` environment, which must hold nothing for production.
-# Every request is a documented read: nothing is created, moved or signed.
+# By default every request is a documented read: nothing is created, moved
+# or signed. With `wallet_lifecycle` set, it also creates ONE empty sandbox
+# wallet and reads it back (addresses, name lookup, key export checked against
+# the addresses in-process, balance, history and fee estimates); still nothing
+# is funded, transferred or signed, and no key is printed. No fund-moving
+# sandbox transfer runs from this workflow.
 on:
   workflow_dispatch:
+    inputs:
+      wallet_lifecycle:
+        description: "Also create one empty sandbox wallet and verify its addresses and key (no transfers)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -34,3 +44,13 @@ jobs:
         env:
           ONSWITCH_SANDBOX_SERVICE_KEY: ${{ secrets.ONSWITCH_SANDBOX_SERVICE_KEY }}
         run: cargo test --locked -p deypay-infrastructure --test onswitch_sandbox -- --ignored --nocapture --test-threads=1
+      - name: Build the wallet acceptance test
+        if: ${{ inputs.wallet_lifecycle }}
+        working-directory: backend
+        run: cargo test --locked -p deypay-custody --test onswitch_wallet_sandbox --no-run
+      - name: Create and verify one empty sandbox wallet (no transfers)
+        if: ${{ inputs.wallet_lifecycle }}
+        working-directory: backend
+        env:
+          ONSWITCH_SANDBOX_SERVICE_KEY: ${{ secrets.ONSWITCH_SANDBOX_SERVICE_KEY }}
+        run: cargo test --locked -p deypay-custody --test onswitch_wallet_sandbox -- --ignored --nocapture --test-threads=1

@@ -1,0 +1,265 @@
+# Wallet, custody and withdrawal operations
+
+Operational guide for the complete wallet and OnSwitch integration (owner assignment of 2026-12-03, branch `feat/deypay-complete-wallet-onswitch`). It covers custodial OnSwitch wallets, AES-256-GCM key custody, the stablecoin registry, chain verification, withdrawals, fees, limits, reconciliation and incident handling.
+
+**Nothing in this guide is switched on by a deployment.** Every capability below stays closed until its owner records the approval named in its step. Customer-facing pages show "not available yet" until then.
+
+Code:
+
+- Migrations `202612040001_wallet_provisioning_custody.sql` and `202612040002_stablecoin_withdrawals.sql`.
+- Registry seed `infrastructure/postgres/stablecoin-registry.psql`. It enables nothing.
+- Roles and grants: `withdrawal-roles.psql` and `withdrawal-grants.psql`, plus the custody, ledger, wallet, provider, payments and deposit grant scripts.
+- Rust:
+  - custody: `deypay-custody` (`envelope.rs`, `protector.rs`, `onswitch.rs`, `provisioning.rs`, the signer binary);
+  - withdrawals: `deypay-application/src/withdrawals.rs` and `deypay-infrastructure/src/{withdrawals.rs, chain_rpc.rs}`;
+  - worker modes `withdrawals` and `chain` in `deypay-worker`;
+  - customer routes in `deypay-api/src/withdrawals.rs`.
+- Frontend:
+  - pages `/app/withdraw`, `/app/withdrawals/[id]` and `/app/activity`;
+  - components `components/account/{withdraw,activity}.tsx` and `components/ui/token-icon.tsx`;
+  - icons under `public/tokens`.
+
+## 1. Processes and identities
+
+| Process | Database login (inherits only) | Secrets | Does |
+|---|---|---|---|
+| `deypay-api` | `deypay_app` | none new | Quotes, confirmation, submission, cancellation, history and activity. It never calls a provider. |
+| `deypay-custody-signer` | dedicated login with `deypay_custody_signer` | `CUSTODY_KEK_FILE`; for provisioning, `ONSWITCH_SERVICE_KEY` | Creates the custodial OnSwitch wallet for a deposit-address request. It captures the private key in-process, verifies it, seals it with AES-256-GCM and attaches the address. It also runs approved custody jobs. |
+| worker `WORKER_MODE=withdrawals` | dedicated login with `deypay_withdrawal_executor` | `ONSWITCH_SERVICE_KEY` | Submits each reserved withdrawal to OnSwitch exactly once and looks its outcome up. It reconciles uncertain outcomes against wallet history and records network-fee estimates. It never records chain evidence and never settles. |
+| worker `WORKER_MODE=chain` | dedicated login with `deypay_deposit_observer` and `deypay_withdrawal_verifier` | `POLYGON_RPC_URL`, `SOLANA_RPC_URL` | Reads final chain evidence for deposits and withdrawals and records custody balances. It holds no provider key. |
+| worker `WORKER_MODE=provider` | `deypay_provider_worker` | `ONSWITCH_SERVICE_KEY` | Phase 8 webhook and status jobs. At most every 30 minutes it also checks the provider asset mapping against `GET /asset`. |
+| operators | personal logins bound in `ledger.operator_logins` | none | Dual-control resolutions (`WITHDRAWAL_REVIEW_REQUEST` and `WITHDRAWAL_REVIEW_APPROVE`), custody controller actions and reconciliation runs. |
+
+Never give one login two of these roles, apart from the chain lane's observer-plus-verifier pair. The executor (holds the provider key) and the verifier (decides settlement) must stay separate: that separation is the control that stops a provider answer from settling a withdrawal.
+
+## 2. Configuration reference
+
+| Variable | Process | Values |
+|---|---|---|
+| `CUSTODY_KEY_PROTECTOR` | signer | `SOFTWARE_KEK_AES256GCM`. Anything else refuses to start. |
+| `CUSTODY_KEK_FILE` | signer | Path to the KEK file, readable only by the signer's OS account (§3). |
+| `CUSTODY_PROVISIONING_ENABLED` | signer | `true` to create custodial wallets. The default is `false`. It requires `ONSWITCH_ENABLED=true`, `ONSWITCH_ENVIRONMENT` (matching `APP_ENV`), `ONSWITCH_SERVICE_KEY` and `ONSWITCH_WALLET_CALLBACK_URL` (the HTTPS URL of the webhook listener). |
+| `CUSTODY_POLL_SECONDS` | signer | Polling interval. |
+| `WITHDRAWAL_EXECUTION_ENABLED`, `WITHDRAWAL_EXECUTION_BATCH` | worker `withdrawals` | `true` to run the executor. The batch size is per tick. |
+| `CHAIN_OBSERVER_ENABLED`, `CHAIN_OBSERVER_BATCH` | worker `chain` | `true` to run the chain lane. |
+| `POLYGON_RPC_URL`, `SOLANA_RPC_URL` | worker `chain` | HTTPS JSON-RPC endpoints, treated as secrets. The lane checks the chain identity at start: Polygon `eth_chainId` must be 137, and Solana `getGenesisHash` must return the mainnet-beta genesis hash. A node on another chain is refused. |
+| `CHAIN_RPC_TIMEOUT_SECONDS` | worker `chain` | Request timeout. |
+| `ONSWITCH_*` | as in Phase 8 | `ONSWITCH_ENVIRONMENT` must match `APP_ENV` (`production` only for production). The database's declared environment must match too. |
+
+Database scripts, run as the cluster administrator, in this order:
+
+```sh
+sh infrastructure/runtime/database.sh roles
+sh infrastructure/runtime/database.sh migrate
+sh infrastructure/runtime/database.sh grants
+sh infrastructure/runtime/database.sh registry
+```
+
+Each grant script verifies itself and fails if a role holds more than its allowlist. All four commands are safe to rerun.
+
+## 3. Key custody (AES-256-GCM, software KEK)
+
+The owner decided on 2026-12-03 to use DEYPAY's own software key-encryption key (KEK) with AES-256-GCM and no paid KMS. The design:
+
+- **Per-record data key (DEK).** Every customer wallet key has its own random 256-bit DEK. The key is sealed with AES-256-GCM under a random 96-bit nonce. The associated data (envelope v2) binds the record id, customer, network, canonical address, algorithm and encryption version. A sealed key moved to another record does not decrypt.
+- **KEK wrap.** The DEK is wrapped under a KEK version. Each wrap derives a single-use AES key with HKDF-SHA256 from the KEK, a random 32-byte salt and the wrap context. No AES key is ever used for two messages, so nonce reuse is impossible by construction. The wrapped format is `0x01 ‖ salt(32) ‖ nonce(12) ‖ ciphertext+tag(48)`.
+- **Legacy records.** Records sealed earlier with XChaCha20-Poly1305 still open under their declared cipher until a data-key rotation re-seals them with AES-256-GCM.
+- **Storage.** The database stores only ciphertext, nonces, wrapped DEKs and root-key *references* (`custody.root_keys`). The KEK never enters the database, its backups, Git, logs or any other process.
+- **Key status.** Imported wallet keys stay `IMPORTED_ENCRYPTED`. No route exports or decrypts them, and the signer has no signing interface. OnSwitch executes withdrawals (§6).
+
+**KEK file** (`CUSTODY_KEK_FILE`). Each line holds one version: `<key_reference>=<64 hex digits>`. Blank lines and `#` comments are ignored. A malformed line, a duplicate reference or an all-zero key refuses startup. Use these steps:
+
+1. Generate each version on the signer host from the operating system's random source, for example `openssl rand -hex 32`. Never generate it on a workstation.
+2. Store the file in the signer's secret mount, owned by the signer account with mode 0400. Keep an offline, access-controlled backup: losing every copy of a KEK version makes the records it wraps unrecoverable.
+3. Register the reference with the DBA in `custody.root_keys` (`protector = 'SOFTWARE_KEK_AES256GCM'`, status ACTIVE). Then run `deypay-custody-signer --check`.
+4. **Rotation.** Add the new version to the file and register it ACTIVE. Set the old one to DECRYPT_ONLY, then run the approved root-key rewrap job through custody dual control ([CUSTODY.md](CUSTODY.md) §5). Remove the old line only after no record references it, and set it RETIRED.
+
+**Residual risk** (accepted by the owner with this design). A software KEK is not hardware-backed: whoever controls the signer host and its secret mount can unwrap every DEK. The mitigations are an isolated host with no inbound network access, a dedicated OS account and login, no shell access for application staff, and audit of the mount and the host. Replacing the protector with a hardware-backed one later needs no record re-encryption, because the boundary is the `KeyProtector` trait.
+
+## 4. Custodial OnSwitch wallets and deposit addresses
+
+1. A customer requests a deposit address (Phase 6 API). If the routing selects OnSwitch, the signer claims the request and runs `custody.begin_wallet_provisioning`.
+2. The signer takes one of two actions:
+   - **CREATE** calls `POST /wallet/create` with the name `deypay-wal-<uuid>`.
+   - **RECOVER** applies after an unknown outcome. The signer looks the wallet up by that name (`GET /wallets?name=`) and recovers the key with `POST /wallet/export`. OnSwitch has no idempotency, so this name lookup is the only safe way to recover.
+
+   One wallet per customer and environment serves every network.
+3. Before anything is attached:
+   - The addresses are confirmed by a second authenticated read (`GET /wallet/{id}`), and its digest is recorded.
+   - The key must derive the network's address: secp256k1 for EVM, an Ed25519 seed for Solana.
+   - The key is sealed, stored and attached in one transaction.
+
+   If the key does not control an address, that network fails with `KEY_DOES_NOT_CONTROL_ADDRESS` and no address is shown. Whether OnSwitch's key derives the Solana address is undocumented; the sandbox wallet acceptance (§10) settles it.
+4. **More than one wallet with the name** goes to REVIEW. A custody controller picks the right one with `custody.choose_provider_wallet(provider_wallet, external_wallet_id, reason, actor)` after checking it in the OnSwitch dashboard. Never create a second wallet manually.
+
+## 5. Registry and provider mapping
+
+`stablecoin-registry.psql` inserts the following rows and enables nothing:
+
+- **Networks:** Polygon PoS (chain id 137) and Solana mainnet-beta.
+- **Token contracts:**
+  - USDC on Polygon and on Solana, and USDT on Solana, all VERIFIED from issuer pages (Circle, Tether).
+  - USDT on Polygon (`0xc2132d…8e8f`) is **UNVERIFIED**: Tether does not list it, because it is the PoS-bridged token. It cannot be enabled until Finance and Compliance accept the bridged asset (BLOCKERS.md).
+- **Mappings:**
+  - OnSwitch network labels.
+  - `integrations.provider_assets` rows for both environments (`polygon:usdc`, `polygon:usdt`, `solana:usdc`, `solana:usdt`). Each starts DOCUMENTED.
+
+The provider worker reconciles every mapping against the live catalog. Only CATALOG_VERIFIED can move funds. The outcomes:
+
+| Catalog shows | Mapping becomes | Action |
+|---|---|---|
+| The entry, with matching contract (case-insensitive for EVM), decimals and chain id, and wallet support | CATALOG_VERIFIED | none |
+| The same entry listed twice, identically | CATALOG_VERIFIED (detail `IDENTICAL_DUPLICATES`) | none |
+| Conflicting duplicates | CATALOG_AMBIGUOUS | Ask OnSwitch in writing; nothing moves meanwhile. |
+| Missing, different contract or decimals, or wallet unsupported | CATALOG_MISMATCH | Investigate. Never edit the mapping to match an unexplained catalog change. |
+
+## 6. Withdrawals
+
+**Lifecycle**, as in the migration header:
+
+```
+quote (5 min, WITHDRAWAL challenge) → confirm (single-use proof) → submit
+  → RESERVED → SUBMITTING → SUBMITTED → CONFIRMING → COMPLETED
+     │             │             │            └─ chain contradiction → UNDER_REVIEW
+     │             │             └─ provider failed, no hash → FAILED (released)
+     │             └─ outcome unknown or refused → PENDING_RECONCILIATION
+     └─ customer cancel → CANCELLED (released);  restriction at execution → UNDER_REVIEW
+UNDER_REVIEW / PENDING_RECONCILIATION → two operators (§8)
+```
+
+- **Execution route.** A transfer leaves from the **customer's own custodial OnSwitch wallet** (`POST /wallet/transfer`). There is no treasury wallet. Before submitting, the executor reads that wallet's provider balance for the token. If it cannot read the balance, it waits.
+- **Execution-time checks.** Under the customer guard, the executor re-checks every gate and either holds or waits:
+  - account restrictions;
+  - custody freezes (`custody.lock_provider_execution`);
+  - the asset hold;
+  - the activation and its ceiling;
+  - network withdrawals enabled;
+  - a CATALOG_VERIFIED mapping;
+  - open ledger accounts;
+  - wallet availability, one transfer at a time per wallet;
+  - the provider balance;
+  - the WALLET_TRANSFER capability decision.
+- **Exactly once.** The provider operation is claimed and the withdrawal marked SUBMITTING before the request leaves. A timeout, connection loss or ambiguous answer becomes PENDING_RECONCILIATION and is **never sent again**. The executor matches the wallet's transaction history (receiver, asset, amount and time window):
+  - One match is adopted.
+  - No match after 10 minutes, for a refused request, releases the funds.
+  - Anything else goes to operators.
+- **Settlement.** Settlement happens only on final chain evidence, recorded by the verifier. The evidence must be the exact token contract, recipient, base-unit amount and source address, at finality:
+  - Solana: `finalized` commitment.
+  - Polygon: the `finalized` block tag. Support depends on the RPC provider; without it, nothing settles (fail closed).
+
+  Settlement consumes the reservation as follows:
+  - the amount goes to custody (1100/1110, instance `onswitch.<network>`);
+  - the fees go to revenue 4110;
+  - the provider's actual network cost is booked separately to expense 5100.
+- **Sandbox note.** OnSwitch's sandbox is "Mainnet (Simulated)": its transfers do not exist on chain. In a sandbox database, withdrawals therefore stop at CONFIRMING. They are never settled from a provider answer.
+
+**Activation, per token and network** (Finance, Compliance and Security approvals, applied by the DBA under change control). The default is closed. Steps:
+
+1. Confirm the network and token rows are VERIFIED. Set `wallets.networks.enabled` and `withdrawals_enabled`, and `wallets.asset_networks.status = 'ENABLED'` with `withdrawal_enabled`.
+2. Confirm the mapping is CATALOG_VERIFIED in the target environment.
+3. Add `integrations.provider_capabilities` (`WALLET_TRANSFER`, asset, network, environment, available) with its evidence reference.
+4. Open the platform accounts:
+   - custody `1100` (USDC) or `1110` (USDT), instance `onswitch.<network>`;
+   - `4110` and `5100`.
+
+   Use `ledger.open_platform_account` as an operator, per the ledger runbook.
+5. Activate `CUSTOMER_RESERVATION` for the asset with an approved ceiling (`ledger.capability_activations`).
+6. Insert the fee schedule, limits and withdrawal activation (§7).
+7. Deploy the withdrawals and chain workers with their logins and secrets.
+
+If any step is missing, quotes return `WITHDRAWALS_NOT_ENABLED` or `WITHDRAWALS_NOT_CONFIGURED`, and the executor holds work with a named reason such as `EXECUTION_NOT_ACTIVATED`.
+
+**Kill switch.** Deactivate the `payments.withdrawal_activations` row (`deactivated_at`, `deactivated_by`, `deactivation_reason`). New quotes stop immediately. Reserved withdrawals then wait or hold at the executor; nothing already submitted is affected. A custody freeze stops one customer's or one network's execution in the same way.
+
+## 7. Fees, limits and revenue
+
+**Fees.** `payments.fee_schedules` has no rows until Finance approves fees. Without a row, every quote fails with `WITHDRAWALS_NOT_CONFIGURED`. Each schedule has:
+
+- a service fee: a flat amount plus basis points, with a minimum and an optional maximum;
+- a network fee, in one of two modes:
+  - `FIXED`, an amount in minor units;
+  - `PROVIDER_ESTIMATE`, OnSwitch's `POST /wallet/fee` USD estimate converted at stablecoin par plus a buffer in basis points, rounded up. The estimate must be under 10 minutes old.
+
+Schedule rules:
+
+- Rows are never edited. To change one, set `retired_at` and insert a replacement with a new `approval_reference`.
+- A promotion is a zero-amount schedule with `valid_from` and `valid_until`.
+
+**Limits.** `payments.withdrawal_limits` has no rows until Compliance approves limits. Without them, quotes fail. The rules:
+
+- `PER_TRANSACTION`, `ROLLING_24_HOURS` and `ROLLING_30_DAYS` are required; `MINIMUM` is optional.
+- Limits are checked under an exclusive per-customer lock, so two concurrent withdrawals cannot both slip under a rolling limit.
+- To change a limit, retire the row and insert a new one.
+
+**Revenue.** The customer pays the quoted total: the amount plus both fees. The recipient receives exactly the amount. Fees are revenue 4110 at settlement. The provider's real network cost is expense 5100. Nothing is booked for a failed or cancelled withdrawal, because the full reservation is released.
+
+## 8. Reconciliation and review
+
+Run each check within an operator reconciliation run (`operations.start_reconciliation`). Each finding opens a case:
+
+- `operations.reconcile_withdrawals(run, stale_after)` compares every settled withdrawal with its journal and custody amount, and reports stuck withdrawals:
+  - `WITHDRAWAL_OUTCOME_UNKNOWN`, which is CRITICAL;
+  - `WITHDRAWAL_UNDER_REVIEW`, which is HIGH.
+- `operations.reconcile_custody_balances(run, max_age)` compares the chain balances that the chain lane records for each custodial address with the ledger custody account. The results are SHORTFALL (CRITICAL), SURPLUS, MISSING_EXTERNAL (stale observation) or MISSING_INTERNAL.
+
+**Resolving a held or uncertain withdrawal** (dual control):
+
+1. List the queue with `withdrawals.review_queue(actor)`. It shows withdrawals in review or reconciliation, and any still RESERVED, SUBMITTED or CONFIRMING after an hour.
+2. The first operator, holding `WITHDRAWAL_REVIEW_REQUEST`, proposes a resolution with `withdrawals.request_resolution(withdrawal, resolution, provider_reference, evidence_reference, evidence_sha256, reason, actor)`. A reason is always required. Each resolution applies only in a certain state:
+
+   | Resolution | Applies to | Effect once approved |
+   |---|---|---|
+   | `RESUME` | UNDER_REVIEW, never submitted | Back to RESERVED; the executor re-checks every gate. |
+   | `CANCEL` | UNDER_REVIEW, never submitted | CANCELLED; the reservation is released. |
+   | `LINK_PROVIDER_REFERENCE` | UNDER_REVIEW or PENDING_RECONCILIATION, submitted, no provider reference | SUBMITTED with the reference found in the OnSwitch wallet history; lookups continue. |
+   | `RETURN_TO_RECONCILIATION` | the same states | PENDING_RECONCILIATION; automatic matching continues. |
+   | `NOT_EXECUTED` | UNDER_REVIEW or PENDING_RECONCILIATION, submitted | FAILED with the recorded evidence; the reservation is released. |
+   | `RECHECK_CHAIN` | UNDER_REVIEW with a hash and a provider reference | Back to CONFIRMING; only final chain evidence settles it. |
+
+3. A **different** operator, holding `WITHDRAWAL_REVIEW_APPROVE`, approves or rejects it with `withdrawals.decide_resolution(resolution, approve, actor)`. A proposer can never decide their own proposal, and a proposal expires after one hour.
+4. Never propose `NOT_EXECUTED` for a withdrawal whose transfer might exist on chain. Check the customer's OnSwitch wallet history and the explorer first, and record what you checked as the evidence.
+
+## 9. Customer experience
+
+- **Navigation.** The wallet card and detail pages show the CoinGecko artwork (served from `/public/tokens`, credited "Token icons: CoinGecko"). A **Withdraw** action appears only while a network is open for that wallet. **Activity** lists deposits, withdrawals and DEYPAY transfers.
+- **Withdrawing.** On `/app/withdraw` the customer:
+  1. picks the coin and an open network;
+  2. enters an address, format-checked in the browser and fully checked by the server;
+  3. sees the exact quote: network fee, DEYPAY fee, total, recipient amount and a live 5-minute countdown;
+  4. confirms.
+
+  The submission carries an Idempotency-Key. If the result is uncertain, the retry reuses the same key and proof, so a second withdrawal can never be created.
+- **Tracking.** `/app/withdrawals/[id]` shows the stage and progress, the terms and the hash. The explorer link (Polygonscan or Solscan) is built from the hash; provider links are never rendered. Cancel is offered only before submission.
+- **Wording.** A withdrawal is "Completed" only after the network has finalised it. Review reasons and compliance details are never shown.
+
+## 10. Verification
+
+- **CI (GitHub Actions `phase-one.yml`).** Rust unit tests, and PostgreSQL suites that include:
+  - `--test withdrawals`: lifecycle, concurrency, uncertainty, reconciliation and ledger exactness;
+  - `--test provisioning`: custodial wallet creation and recovery against a loopback simulator;
+  - custody, deposits, ledger and transfers;
+  - the API HTTP case `deypay-api/tests/cases/withdrawal_http.rs`: sessions, exact quote terms, confirmation, idempotent submission, ownership, activity, paging and cancellation.
+
+  It also runs the frontend lint, typecheck, unit tests and the browser suite (including the 360 px overflow checks), and the release job.
+- **Sandbox acceptance** (manual dispatch of `onswitch-sandbox.yml`, protected environment):
+  - **Default run:** read-only catalog and authentication checks.
+  - **With `wallet_lifecycle`:** creates **one empty** sandbox wallet and checks that:
+    - the issued key derives the POLYGON address;
+    - whether it derives the SOLANA address, which is recorded as evidence;
+    - name lookup, export, balance, history and fee estimates work.
+
+  No fund-moving sandbox transfer runs automatically. A sandbox transfer needs the owner's explicit authorization of the environment and the amount. Run it from the withdrawal flow, never from CI.
+
+## 11. Known limits and open items
+
+The open items are tracked in [BLOCKERS.md](BLOCKERS.md):
+
+- Polygon USDT is bridged and stays unverified.
+- Polygon `finalized` tag support depends on the RPC provider.
+- The CoinGecko logo-use terms are unconfirmed.
+- The sandbox cannot produce chain evidence.
+- The Solana key derivation is unconfirmed.
+- Notification delivery is unbuilt: outbox events only.
+- Deployment profiles for the withdrawals and chain lanes are not yet in `compose.release.yaml`.
+- The software KEK carries residual risk.
+- No live transfer has been run.

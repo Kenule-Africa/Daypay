@@ -5,7 +5,7 @@
 //! customer from `AuthenticatedCustomer`; quote, confirmation, submission and
 //! cancellation also pass the digest of the validated session cookie, so a
 //! confirmation and its single-use token stay bound to the session and the
-//! exact quoted terms (asset, network, recipient, amount and fees). Amounts
+//! exact quoted terms (asset, network, destination address, amount and fees). Amounts
 //! are exact decimal strings at the asset's accounting precision, never
 //! rounded. Nothing here talks to a provider: an accepted withdrawal is
 //! reserved and executed by the withdrawal worker once every gate allows it.
@@ -252,7 +252,7 @@ fn quote_json(quote: &Quote) -> Value {
             "network": quote.network,
             "network_name": quote.network_name,
             "chain_family": family(quote.chain_family),
-            "recipient": quote.recipient,
+            "destination_address": quote.recipient,
             "amount": quote.format(quote.amount),
             "network_fee": quote.format(quote.network_fee),
             "service_fee": quote.format(quote.service_fee),
@@ -273,7 +273,7 @@ fn withdrawal_json(item: &Withdrawal) -> Value {
         "network": item.network,
         "network_name": item.network_name,
         "chain_family": family(item.chain_family),
-        "recipient": item.recipient,
+        "destination_address": item.recipient,
         "amount": item.format(item.amount),
         "network_fee": item.format(item.network_fee),
         "service_fee": item.format(item.service_fee),
@@ -310,7 +310,8 @@ fn only_fields(fields: &serde_json::Map<String, Value>, allowed: &[&str]) -> boo
     fields.keys().all(|key| allowed.contains(&key.as_str()))
 }
 
-/// Body: `asset`, `network`, `recipient` and `amount` (decimal string).
+/// Body (API §21.1): `asset`, `network`, `destination_address` and `amount`
+/// (decimal string).
 /// Returns 201 with the binding terms and the confirmation challenge.
 async fn quote(State(api): Api, customer: AuthenticatedCustomer, req: Request) -> Response {
     let Some(session) = session_digest(req.headers()) else {
@@ -319,14 +320,17 @@ async fn quote(State(api): Api, customer: AuthenticatedCustomer, req: Request) -
     let Some(fields) = json_object(req).await else {
         return invalid();
     };
-    if !only_fields(&fields, &["asset", "network", "recipient", "amount"]) {
+    if !only_fields(
+        &fields,
+        &["asset", "network", "destination_address", "amount"],
+    ) {
         return invalid();
     }
     let text = |name: &str| fields.get(name).and_then(Value::as_str);
     let (Some(asset), Some(network), Some(recipient), Some(amount)) = (
         text("asset"),
         text("network"),
-        text("recipient"),
+        text("destination_address"),
         text("amount"),
     ) else {
         return invalid();

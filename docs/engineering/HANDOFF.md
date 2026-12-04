@@ -1,5 +1,42 @@
 # Engineering handoff
 
+## Complete wallet and OnSwitch branch · 2026-12-04
+
+Branch `feat/deypay-complete-wallet-onswitch`, based on `main` at `58e33ad` (PR #32 merged), PR to `main` pending owner review. Status, CI runs and local evidence: [PROGRESS.md](PROGRESS.md). Operations and activation: [WALLET-OPERATIONS.md](WALLET-OPERATIONS.md). Open items: [BLOCKERS.md](BLOCKERS.md).
+
+**State.** Delivered but not activated:
+
+- IMP-P10-001–012, plus IMP-P9-001/004 and IMP-P15-001/003, are In review.
+- The spending-guard blocker is resolved by migration.
+- Custody uses AES-256-GCM under the owner-chosen software KEK.
+- The withdraw, withdrawal and activity pages are built.
+
+Every customer path is fail-closed until the data-driven approvals below exist.
+
+**Next actions (owner and teams):**
+
+1. Review and merge the PR.
+2. Confirm or replace the engineering defaults recorded in [DECISIONS.md](DECISIONS.md): wallet-per-customer, execution from the customer wallet, quote and proof lifetimes, the fee model, required limits, the release rules and the phone navigation.
+3. Run "OnSwitch sandbox acceptance" twice: once read-only, then with `wallet_lifecycle` enabled. Record whether OnSwitch's key derives the Solana address. Solana custody stays fail-closed until it does.
+4. Provision the custody infrastructure:
+   - the signer host and KEK file (§3 of the guide);
+   - RPC endpoints for the `chain` lane;
+   - dedicated logins for the executor and chain lanes;
+   - deployment profiles for both lanes.
+5. Finance and Compliance decide:
+   - the fees and limits (as data);
+   - the activation ceilings;
+   - bridged Polygon USDT;
+   - the custodial-liquidity design before internal transfers and withdrawals run together.
+6. Only with explicit authorization, make one sandbox withdrawal through the flow. The sandbox cannot settle, because its transfers are simulated.
+
+**Engineering follow-ups:**
+
+- notification delivery (IMP-P15-006–010);
+- activity filtering and receipts (IMP-P15-002/005);
+- a provider poll for missed deposit webhooks (IMP-P9-009);
+- an admin UI for the dual-control review queue (Phase 16).
+
 ## Runtime consolidation branch
 
 The owner-synchronized baseline `3cccf7a` includes the Phase 9 merge. The implementation on `refactor/deypay-runtime-consolidation` covers the HTTP listeners, worker scheduling, role probes and release packaging. Use the [runtime inventory and rollout procedure](RUNTIME.md) for its deployment contract. Verify all three jobs on the branch head before acceptance. The owner retains PR merge and release decisions.

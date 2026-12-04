@@ -251,7 +251,7 @@ export type WithdrawalQuote = {
     network: string;
     network_name: string;
     chain_family: "evm" | "solana";
-    recipient: string;
+    destination_address: string;
     amount: string;
     network_fee: string;
     service_fee: string;
@@ -272,7 +272,7 @@ export type Withdrawal = {
   network: string;
   network_name: string;
   chain_family: "evm" | "solana";
-  recipient: string;
+  destination_address: string;
   amount: string;
   network_fee: string;
   service_fee: string;

@@ -150,3 +150,29 @@ Switching rules are unchanged. An OnSwitch operation is looked up only with OnSw
 - every capability above keeps its stage; no `integrations.provider_capabilities` or `integrations.provider_networks` row is written.
 
 Still needed from OnSwitch before deposits can rely on it: the custody facts behind wallet creation (address provisioning), written answers on webhook identity, ordering and redelivery, and access to the wallet-transaction history for missed-event recovery ([BLOCKERS.md](BLOCKERS.md)).
+
+### Complete wallet and OnSwitch integration · 2026-12-04 (`feat/deypay-complete-wallet-onswitch`, pending review)
+
+This branch implements the OnSwitch operations below from the documentation (read 2026-12-03). **No stage changes:** every row stays `DOCUMENTED`, because no sandbox wallet or transfer has run yet. Nothing is written to `integrations.provider_capabilities`; the DBA writes those rows under change control ([WALLET-OPERATIONS.md](WALLET-OPERATIONS.md) §6).
+
+| Operation | How DEYPAY uses it | What is still unverified |
+|---|---|---|
+| `POST /wallet/create` (`name`, `callback_url`) | Only the custody signer calls it, with the name `deypay-wal-<uuid>`: one wallet per customer and environment. The issued key is verified against each address, sealed with AES-256-GCM and never leaves the signer. | Whether OnSwitch keeps key material; whether the key derives the Solana address (fail closed until it does). |
+| `GET /wallets?name=` and `POST /wallet/export` | The only recovery for a creation whose answer was lost (OnSwitch has no idempotency). More than one wallet with the name goes to REVIEW. | The name filter's matching rule (DEYPAY keeps exact matches only). |
+| `GET /wallet/{id}` | A second, authenticated read confirms the addresses before any is shown; its digest is recorded. | — |
+| `GET /asset` | Checked every 30 minutes against `integrations.provider_assets`. Duplicate catalog IDs: identical entries verify; conflicting ones become CATALOG_AMBIGUOUS. | Why the catalog lists some IDs more than once. |
+| `GET /wallet/{id}/balance` | Executor pre-flight: never submits more than the wallet holds for that token. | The units of `breakdown` amounts (read as decimal token units). |
+| `POST /wallet/transfer` | Exactly once per withdrawal, by the executor login only. A response that may have reached OnSwitch is never resent. | Idempotency, error contract, and the meaning of `processing` and fee fields. |
+| `GET /wallet/{id}/transaction/{reference}` and `GET /wallet/{id}/transactions` | Lookup of the returned reference, and history matching (receiver, asset, amount, time) when the outcome is unknown. | The answer for an unknown reference. |
+| `POST /wallet/fee` | The USD network-fee estimate for `PROVIDER_ESTIMATE` fee schedules, converted at stablecoin par plus a buffer. | Commercial fee terms. |
+| Wallet webhooks | Phase 9 deposit observations; never finality evidence. Chain finality comes from DEYPAY's RPC lane. | Event identity and redelivery. |
+
+**Sandbox limit.** OnSwitch documents its sandbox as "Mainnet (Simulated)": sandbox transfers do not exist on chain. In a sandbox database, a withdrawal therefore stops at CONFIRMING and never settles.
+
+**Acceptance.** The manual `onswitch-sandbox.yml` run with `wallet_lifecycle` creates one empty wallet. It records:
+
+- whether the issued key derives the POLYGON and SOLANA addresses;
+- name lookup and export;
+- balance, history and fee estimates.
+
+A fund-moving sandbox transfer needs the owner's explicit authorization.

@@ -343,6 +343,12 @@ pub fn key_format(family: ChainFamily) -> KeyFormat {
     }
 }
 
+/// Whether a provider-issued key derives `address` on a network of this
+/// family. Only a yes or no leaves this crate; the key itself never does.
+pub fn key_controls(family: ChainFamily, address: &str, text: &SecretText) -> bool {
+    controlling_key(family, address, text).is_ok()
+}
+
 /// The key, parsed in the family's form, only if it derives `address`.
 fn controlling_key(
     family: ChainFamily,

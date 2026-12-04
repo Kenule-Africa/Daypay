@@ -96,7 +96,12 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
     setPending(true);
     const result = await request<WithdrawalQuote>("/api/v1/withdrawals/quotes", {
       method: "POST",
-      json: { asset: wallet.asset, network: network.network, recipient: recipient.trim(), amount: amount.trim() },
+      json: {
+        asset: wallet.asset,
+        network: network.network,
+        destination_address: recipient.trim(),
+        amount: amount.trim(),
+      },
     });
     setPending(false);
     if (!result.ok) {
@@ -215,7 +220,7 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
           <div className="min-w-0 sm:col-span-2">
             <dt className="text-ink-500">To address</dt>
             <dd className="mt-0.5 break-all font-mono text-[0.8125rem] font-medium text-ink-900" data-testid="quote-recipient">
-              {terms.recipient}
+              {terms.destination_address}
             </dd>
           </div>
           <div>

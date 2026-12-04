@@ -272,7 +272,7 @@ export function WithdrawalDetailView({ withdrawal }: { withdrawal: Withdrawal })
         {withdrawal.network_name}
       </span>,
     ],
-    ["To address", <span key="to" className="break-all font-mono text-[0.8125rem]">{withdrawal.recipient}</span>],
+    ["To address", <span key="to" className="break-all font-mono text-[0.8125rem]">{withdrawal.destination_address}</span>],
     ["Amount sent", money(withdrawal.amount, withdrawal.asset)],
     ["Network fee", money(withdrawal.network_fee, withdrawal.asset)],
     ["DEYPAY fee", money(withdrawal.service_fee, withdrawal.asset)],

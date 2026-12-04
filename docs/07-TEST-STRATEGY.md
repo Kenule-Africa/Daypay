@@ -1130,6 +1130,27 @@ Test crashes before and after database commits.
 
 Committed financial state must remain correct.
 
+## 29.7 Implemented Withdrawal and Custody Coverage (2026-12-04)
+
+Branch `feat/deypay-complete-wallet-onswitch` (pending review) maps the §29.6 withdrawal rows and the Phase 10 exit criteria onto PostgreSQL, HTTP and browser tests. All run in GitHub Actions `phase-one.yml`; evidence is in [PROGRESS.md](engineering/PROGRESS.md).
+
+| Requirement | Test |
+|---|---|
+| Closed until fees, limits, activation, mapping and capability exist | `withdrawals.rs::quotes_fail_closed_until_every_approval_exists`; HTTP `withdrawal_http.rs` |
+| One quote, one confirmation, one use; idempotent submission | `a_confirmation_binds_one_quote_and_is_used_once`; HTTP replay with `Idempotency-Replayed`; browser retry with the original key |
+| Concurrent withdrawals never over-reserve or exceed rolling limits | `concurrent_withdrawals_cannot_exceed_the_rolling_limit` |
+| Provider accepts but the worker or connection fails: one submission, funds held | `an_uncertain_submission_is_never_sent_again_and_is_reconciled` |
+| Release only when nothing moved | `failures_release_only_when_nothing_moved` |
+| Settlement only on final chain evidence; exact ledger (custody, revenue 4110, expense 5100) | `a_withdrawal_settles_once_on_final_chain_evidence_and_books_its_fees` |
+| Restrictions serialize with spending (P9-REV-001 guard on reservations and transfers) | `spending_decisions_serialize_with_customer_restrictions` |
+| Cancellation, holds and custody freezes act before submission only | `cancellation_holds_and_freezes_act_before_submission_only` |
+| Reconciliation of settlements, stalls and custody backing | `reconciliation_reports_settlements_stalls_and_custody_backing` |
+| Least privilege per runtime role | `runtime_roles_reach_only_their_withdrawal_interface` and the self-verifying grant scripts |
+| Custodial wallet: created once, key verified and sealed (AES-256-GCM), lost creation recovered by name, wrong key refused, duplicates never auto-chosen | `deypay-custody/tests/provisioning.rs` (loopback provider simulator) |
+| Customer UI: exact terms, address check, uncertain retry, activity, detail, 360 px without overflow | `frontend/tests/web.test.mjs`, `frontend/tests/withdrawals.test.mjs` |
+
+Not covered by automation: real OnSwitch sandbox requests (manual `onswitch-sandbox.yml`, with `wallet_lifecycle` for one empty wallet), live RPC finality, and any fund-moving transfer, which needs explicit owner authorization.
+
 ---
 
 # 30. TRANSACTION STATE MACHINE TESTING

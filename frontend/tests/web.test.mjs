@@ -146,7 +146,7 @@ const processingWithdrawal = {
   network: "polygon",
   network_name: "Polygon PoS",
   chain_family: "evm",
-  recipient: RECIPIENT,
+  destination_address: RECIPIENT,
   amount: "10.000000",
   network_fee: "0.199174",
   service_fee: "0.060000",
@@ -833,7 +833,7 @@ test("the browser validates the address, confirms the quoted terms and retries a
       verification_method: "confirmation",
       terms: {
         asset: "USDC", network: "polygon-fixture", network_name: "polygon-fixture fixture", chain_family: "evm",
-        recipient: RECIPIENT, amount: "10.000000", network_fee: "0.199174", service_fee: "0.060000",
+        destination_address: RECIPIENT, amount: "10.000000", network_fee: "0.199174", service_fee: "0.060000",
         total: "10.259174", receive: "10.000000", available: "1234567.500000",
       },
     };
@@ -877,7 +877,7 @@ test("the browser validates the address, confirms the quoted terms and retries a
       ["POST", `/api/v1/withdrawals/authorizations/${quote.challenge_id}/confirm`],
       ["POST", "/api/v1/withdrawals"], ["POST", "/api/v1/withdrawals"],
     ]);
-    assert.deepEqual(calls[0].body, { asset: "USDC", network: "polygon-fixture", recipient: RECIPIENT, amount: "10" });
+    assert.deepEqual(calls[0].body, { asset: "USDC", network: "polygon-fixture", destination_address: RECIPIENT, amount: "10" });
     assert.deepEqual(calls[1].body, { confirm: true });
     assert.match(calls[2].key, /^[A-Za-z0-9_.:-]{8,128}$/);
     assert.deepEqual(calls[2].body, { quote_id: quote.quote_id, authorization_token: proof });
