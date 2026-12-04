@@ -250,7 +250,67 @@ Run each check within an operator reconciliation run (`operations.start_reconcil
 
   No fund-moving sandbox transfer runs automatically. A sandbox transfer needs the owner's explicit authorization of the environment and the amount. Run it from the withdrawal flow, never from CI.
 
-## 11. Known limits and open items
+## 11. Webhooks, deposits and compliance controls
+
+**Provider webhook configuration.**
+
+- OnSwitch signs wallet events with the service key (`x-switch-signature`, HMAC-SHA256 of the raw body). The dedicated `deypay-provider-webhooks` listener receives them at `POST https://<DEYPAY_HOST>/api/v1/webhooks/onswitch`, the only webhook path the ingress forwards.
+- Set `ONSWITCH_WALLET_CALLBACK_URL=https://<DEYPAY_HOST>/api/v1/webhooks/onswitch` on the signer. New custodial wallets register this URL at creation.
+- The listener needs its own login (`deypay_provider_webhooks`) and its own copy of `ONSWITCH_SERVICE_KEY`.
+- A webhook is evidence of an observation only. It never credits, settles or releases anything.
+
+**Deposit processing** (Phase 9 with this branch's chain lane):
+
+1. A verified `receive` webhook becomes an observation and a provisional deposit.
+2. The `chain` lane records the transfer's final chain evidence: token contract, recipient, base-unit amount and log or instruction index, at finality.
+3. A screening decision is required, by an operator with `DEPOSIT_SCREENING_DECIDE`.
+4. The `deposits` worker (`DEPOSIT_CREDITING_ENABLED=true`) credits exactly once under the customer guard. This requires the `CUSTOMER_CREDIT` activation and the custody account `1100` or `1110`, instance `onswitch.<network>`.
+
+A credited deposit that chain evidence later contradicts enters REORG_REVIEW for operators (`DEPOSIT_REVIEW_RESOLVE`).
+
+**Compliance controls.** The following refuse new withdrawals at quote and submission, and hold reserved ones at execution:
+
+- account restrictions and customer status changes, which serialize with spending through the per-customer guard;
+- wallet and asset holds;
+- KYC status;
+- custody freezes, which can be global, per customer, per wallet key, per network or per token. One operator places a freeze; two lift it ([CUSTODY.md](CUSTODY.md) §3).
+
+Compliance reasons are never shown to customers. Limits are configuration, set by Compliance as data (§7).
+
+## 12. Deployment, runtime activation and incident recovery
+
+**Deployment order:**
+
+1. Database scripts (§2).
+2. The signer host with its KEK file and root-key registration (§3).
+3. The provider worker (catalog check).
+4. The webhook listener.
+5. The `chain` lane with its RPC URLs.
+6. The `withdrawals` lane with the provider key.
+
+Each process gets its own OS account, database login and secret mount ([RUNTIME.md](RUNTIME.md)). Release profiles for the two new lanes are still to be added (BLOCKERS.md). Start each one with its enable flag set to false, check its readiness and login probe, then enable it.
+
+**Runtime activation** is data, applied by the DBA with approval references, per token and network (§6). Do it in this order:
+
+1. route flags;
+2. capability;
+3. ledger accounts and activations;
+4. fees and limits;
+5. withdrawal activation.
+
+**Incident recovery:**
+
+| Situation | Action |
+|---|---|
+| Suspected service-key or signer compromise | Place a global custody freeze and deactivate every withdrawal activation. Rotate the OnSwitch key with OnSwitch. Review provider wallet histories against `payments.withdrawals`. |
+| Executor crash or restart | Nothing to do. Leases expire and work resumes. A transfer already claimed (SUBMITTING) is never sent again; it goes to reconciliation. |
+| Provider outage or timeouts | Withdrawals wait or move to PENDING_RECONCILIATION. Automatic matching resumes when OnSwitch answers. Operators resolve leftovers (§8). |
+| RPC outage or wrong chain | The chain lane stops recording evidence. Withdrawals stay CONFIRMING and deposits stay unconfirmed. Nothing settles on provider data alone. |
+| Custody shortfall finding | Treat it as CRITICAL: freeze the network, then reconcile the provider wallets, chain balances and ledger before resuming. |
+| Lost KEK version | Restore it from the offline backup. Without one, the records it wraps cannot be decrypted. Funds stay controllable through OnSwitch's own key export, a residual dependency recorded in BLOCKERS.md. |
+| Tampered key ciphertext | Authentication fails and the record needs recovery (custody dual control). Nothing ever decrypts it partially. |
+
+## 13. Known limits and open items
 
 The open items are tracked in [BLOCKERS.md](BLOCKERS.md):
 
