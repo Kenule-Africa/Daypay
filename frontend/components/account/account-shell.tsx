@@ -1,6 +1,15 @@
 "use client";
 
-import { ArrowLeftRight, LayoutDashboard, LogOut, ShieldCheck, SlidersHorizontal, UserRound, Wallet } from "lucide-react";
+import {
+  ArrowLeftRight,
+  History,
+  LayoutDashboard,
+  LogOut,
+  ShieldCheck,
+  SlidersHorizontal,
+  UserRound,
+  Wallet,
+} from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import * as React from "react";
@@ -13,17 +22,23 @@ import { Spinner } from "@/components/ui/spinner";
 import { fullName } from "@/lib/account";
 import { cn } from "@/lib/utils";
 
+// `also`: other sections that belong to the item. `mobile: false` keeps an
+// item off the six-slot phone tab bar; it stays one tap away on the overview.
 const navigation = [
   { href: "/app", label: "Overview", icon: LayoutDashboard },
-  { href: "/app/wallets", label: "Wallets", icon: Wallet },
+  { href: "/app/wallets", label: "Wallets", icon: Wallet, also: ["/app/deposits", "/app/withdraw"] },
+  { href: "/app/activity", label: "Activity", icon: History, also: ["/app/withdrawals"] },
   { href: "/app/payments", label: "Payments", icon: ArrowLeftRight },
   { href: "/app/profile", label: "Profile", icon: UserRound },
-  { href: "/app/preferences", label: "Preferences", icon: SlidersHorizontal },
+  { href: "/app/preferences", label: "Preferences", icon: SlidersHorizontal, mobile: false },
   { href: "/app/security", label: "Security", icon: ShieldCheck },
 ];
 
-function isActive(pathname: string, href: string) {
-  return href === "/app" ? pathname === "/app" : pathname.startsWith(href);
+const within = (pathname: string, base: string) => pathname === base || pathname.startsWith(`${base}/`);
+
+function isActive(pathname: string, item: { href: string; also?: string[] }) {
+  if (item.href === "/app") return pathname === "/app";
+  return within(pathname, item.href) || (item.also ?? []).some(base => within(pathname, base));
 }
 
 export function AccountShell({ children }: { children: React.ReactNode }) {
@@ -51,8 +66,8 @@ export function AccountShell({ children }: { children: React.ReactNode }) {
         </Link>
         <nav aria-label="Account" className="mt-10">
           <ul className="grid gap-1">
-            {navigation.map(({ href, label, icon: Icon }) => {
-              const active = isActive(pathname, href);
+            {navigation.map(({ href, label, icon: Icon, also }) => {
+              const active = isActive(pathname, { href, also });
               return (
                 <li key={href}>
                   <Link
@@ -124,8 +139,8 @@ export function AccountShell({ children }: { children: React.ReactNode }) {
         className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 rounded-[1.4rem] bg-ink-950/95 p-1.5 shadow-pop backdrop-blur-xl lg:hidden"
       >
         <ul className="grid grid-cols-6">
-          {navigation.map(({ href, label, icon: Icon }) => {
-            const active = isActive(pathname, href);
+          {navigation.filter(item => item.mobile !== false).map(({ href, label, icon: Icon, also }) => {
+            const active = isActive(pathname, { href, also });
             return (
               <li key={href}>
                 <Link

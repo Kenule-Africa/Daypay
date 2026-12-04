@@ -1205,7 +1205,12 @@ BEGIN
     END IF;
     RETURN QUERY
     SELECT x.* FROM (
-        SELECT d.id, 'DEPOSIT'::text, 'IN'::text, t.public_reference, d.status::text, a.symbol, a.accounting_precision,
+        -- Customer-facing stages only (as the deposit and withdrawal APIs show
+        -- them): screening and review reasons are never revealed.
+        SELECT d.id, 'DEPOSIT'::text, 'IN'::text, t.public_reference,
+               CASE d.status WHEN 'SCREENING' THEN 'CHECKING' WHEN 'REORG_REVIEW' THEN 'UNDER_REVIEW'
+                             WHEN 'REJECTED' THEN 'FAILED' ELSE d.status::text END,
+               a.symbol, a.accounting_precision,
                n.code, d.amount_minor::text, '0'::text, NULL::text, d.blockchain_tx_hash, d.detected_at,
                withdrawals.utc(d.detected_at)
         FROM payments.deposits d
@@ -1214,7 +1219,12 @@ BEGIN
         JOIN wallets.networks n ON n.id = d.network_id
         WHERE d.user_id = p_customer
         UNION ALL
-        SELECT w.id, 'WITHDRAWAL', 'OUT', t.public_reference, w.status, a.symbol, a.accounting_precision, n.code,
+        SELECT w.id, 'WITHDRAWAL', 'OUT', t.public_reference,
+               CASE WHEN w.status = 'RESERVED' THEN 'PENDING'
+                    WHEN w.status IN ('SUBMITTING','SUBMITTED','CONFIRMING') THEN 'PROCESSING'
+                    WHEN w.status IN ('PENDING_RECONCILIATION','UNDER_REVIEW') THEN 'UNDER_REVIEW'
+                    ELSE w.status END,
+               a.symbol, a.accounting_precision, n.code,
                w.amount_minor::text, (w.network_fee_minor + w.service_fee_minor)::text, w.recipient,
                w.transaction_hash, w.created_at, withdrawals.utc(w.created_at)
         FROM payments.withdrawals w
@@ -1683,7 +1693,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
            (SELECT pw.external_wallet_id FROM custody.provider_wallets pw
             WHERE pw.provider_id = m.provider_id AND pw.environment = m.environment AND pw.status = 'CREATED'
             ORDER BY pw.completed_at DESC LIMIT 1),
-           (10::numeric ^ a.accounting_precision * 100)::text, a.accounting_precision
+           trunc(10::numeric ^ a.accounting_precision * 100)::text, a.accounting_precision
     FROM integrations.provider_assets m
     JOIN wallets.asset_networks an ON an.id = m.asset_network_id
     JOIN wallets.assets a ON a.id = an.asset_id
