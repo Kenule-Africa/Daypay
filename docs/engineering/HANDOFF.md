@@ -2,7 +2,9 @@
 
 ## Render staging database initialization · 2026-12-04
 
-Review the manual **Initialize Render staging database** workflow and its disposable PostgreSQL retry regression. The owner reports the role bootstrap succeeded. The remaining Render initialization awaits owner-authorized dispatch on `main` against `deypay_staging`. Setup, confirmation and recovery are in [deployment guide §4](../deployment/RENDER-VERCEL-SETUP.md#4-postgresql-and-migrations). Record the run evidence in [PROGRESS.md](PROGRESS.md).
+PR #35 is merged. Staging passed preflight and verified all 28 migrations through `202612050001`. The provider-owned binary HMAC grant stopped the authentication grant transaction. The registry still awaits staging verification. [Failed run](https://github.com/Kenule-Africa/Daypay/actions/runs/47407013982)
+
+After the grant repair is reviewed and merged, the owner can authorize a **new dispatch** on `main` against `deypay_staging`. The workflow rechecks the installed history and resumes the grant and registry sequence. Follow the [staging retry instructions](../deployment/RENDER-VERCEL-SETUP.md#retry-after-the-provider-owned-hmac-grant-failure) and record the new run evidence in [PROGRESS.md](PROGRESS.md).
 
 ## Automatic wallet onboarding · 2026-12-05
 

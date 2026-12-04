@@ -1,9 +1,61 @@
 -- Provision deypay_auth (runtime login) and deypay_auth_owner (NOLOGIN) first.
 -- Apply as a DBA or a migration administrator allowed to assign ownership.
 BEGIN;
+SET LOCAL search_path = pg_catalog, pg_temp;
 GRANT USAGE ON SCHEMA identity,audit,auth_crypto TO deypay_auth_owner;
 GRANT EXECUTE ON FUNCTION identity.require_session_admission(text,boolean) TO deypay_auth_owner;
-GRANT EXECUTE ON FUNCTION auth_crypto.hmac(bytea,bytea,text) TO deypay_auth_owner;
+DO $$
+DECLARE
+    crypto CONSTANT regnamespace := 'auth_crypto'::regnamespace;
+    binary_hmac CONSTANT regprocedure := 'auth_crypto.hmac(bytea,bytea,text)'::regprocedure;
+    definer CONSTANT regrole := 'deypay_auth_owner'::regrole;
+    schema_owner oid := (SELECT nspowner FROM pg_namespace WHERE oid = crypto);
+    admission_owner oid := (SELECT proowner FROM pg_proc
+        WHERE oid = 'identity.admit_public_request(text,text)'::regprocedure);
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_depend d JOIN pg_extension e ON e.oid = d.refobjid
+        WHERE d.classid = 'pg_proc'::regclass AND d.objid = binary_hmac AND d.deptype = 'e'
+          AND d.refclassid = 'pg_extension'::regclass AND e.extname = 'pgcrypto' AND e.extnamespace = crypto) THEN
+        RAISE EXCEPTION 'Expected the pgcrypto binary HMAC in auth_crypto';
+    END IF;
+
+    -- PUBLIC EXECUTE on a trusted extension is common. Its namespace must
+    -- remain private. Only the schema owner may delegate or create objects.
+    IF EXISTS (SELECT FROM pg_namespace n, aclexplode(coalesce(n.nspacl, acldefault('n', n.nspowner))) a
+        WHERE n.oid = crypto AND a.grantee <> n.nspowner
+          AND (a.grantee <> definer OR a.privilege_type <> 'USAGE' OR a.is_grantable))
+       OR NOT has_schema_privilege(definer, crypto, 'USAGE')
+       OR has_schema_privilege(definer, crypto, 'CREATE,USAGE WITH GRANT OPTION') THEN
+        RAISE EXCEPTION 'Unsafe auth_crypto schema privileges';
+    END IF;
+
+    -- An ACL alone misses inherited rights, predefined data roles and a
+    -- NOINHERIT login that can SET ROLE to a principal with effective access.
+    IF EXISTS (SELECT FROM pg_roles client JOIN pg_roles reachable
+        ON pg_has_role(client.oid, reachable.oid, 'SET')
+        OR pg_has_role(client.oid, reachable.oid, 'MEMBER WITH ADMIN OPTION')
+        WHERE (starts_with(client.rolname, 'deypay_')
+               OR (client.rolcanlogin AND has_database_privilege(client.oid, current_database(), 'CONNECT')))
+          AND NOT client.rolsuper AND client.oid NOT IN (schema_owner, current_user::regrole)
+          AND has_schema_privilege(reachable.oid, crypto, CASE WHEN client.oid = definer
+              THEN 'CREATE,USAGE WITH GRANT OPTION' ELSE 'USAGE,CREATE' END)) THEN
+        RAISE EXCEPTION 'Unexpected role can reach auth_crypto';
+    END IF;
+
+    IF NOT has_function_privilege(definer, binary_hmac, 'EXECUTE') THEN
+        IF NOT has_function_privilege(current_user, binary_hmac, 'EXECUTE WITH GRANT OPTION') THEN
+            RAISE EXCEPTION 'Authentication owner needs binary HMAC EXECUTE from an authorized grantor';
+        END IF;
+        GRANT EXECUTE ON FUNCTION auth_crypto.hmac(bytea,bytea,text) TO deypay_auth_owner;
+    END IF;
+    -- The public-admission function is also SECURITY DEFINER and calls the
+    -- binary overload under its own owner. Never extend a runtime login's ACL.
+    IF NOT has_function_privilege(definer, binary_hmac, 'EXECUTE')
+       OR NOT has_schema_privilege(admission_owner, crypto, 'USAGE')
+       OR NOT has_function_privilege(admission_owner, binary_hmac, 'EXECUTE') THEN
+        RAISE EXCEPTION 'Authentication or admission owner cannot use binary HMAC';
+    END IF;
+END $$;
 GRANT SELECT (id,email,status,email_verified_at), UPDATE (id) ON identity.users TO deypay_auth_owner;
 GRANT SELECT (user_id,password_hash), UPDATE (user_id) ON identity.password_credentials TO deypay_auth_owner;
 -- A row-locking SELECT requires an UPDATE column privilege. The definer never

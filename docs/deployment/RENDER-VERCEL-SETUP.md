@@ -2,7 +2,7 @@
 
 Practical guide for a **sandbox** deployment of this repository, with the backend on Render and the Next.js frontend on Vercel, followed by the steps to promote it to production.
 
-The owner reports the Render staging database exists and its eight role scripts succeeded. Staging migrations and service deployment await verification. Production financial flows require separate approvals. [Activation blockers](../engineering/BLOCKERS.md)
+The owner reports the eight role scripts succeeded on Render staging. The first initialization verified all 28 migrations and stopped at the authentication grants. The grants, registry and service deployment still need staging verification. [Initialization run](https://github.com/Kenule-Africa/Daypay/actions/runs/47407013982) · [Activation blockers](../engineering/BLOCKERS.md)
 
 The guide relies on these repository references:
 
@@ -122,6 +122,14 @@ The custody entrypoint requires the KEK as a file (§10).
    ```sql
    INSERT INTO integrations.provider_environment(environment) VALUES ('sandbox');
    ```
+
+### Retry after the provider-owned HMAC grant failure
+
+Run 47407013982 reached migration `202612050001`. Its authentication grant transaction rolled back at the unconditional grant on `auth_crypto.hmac(bytea,bytea,text)`. On Render, `postgres` owns that function. The revised script checks that the binary overload belongs to `pgcrypto`, checks the private schema and reachable role privileges, and verifies execution for both authentication and public admission. If the authentication owner already has effective execution, the script preserves the provider ACL. If execution is missing, only an authorized grantor can supply the binary overload's `EXECUTE` privilege to `deypay_auth_owner`. The text overload needs no grant. [PostgreSQL extension ownership](https://www.postgresql.org/docs/16/sql-createextension.html)
+
+1. After the fix is merged and the owner authorizes execution, open **Actions → Initialize Render staging database → Run workflow**. Start a fresh dispatch so it checks out the corrected `main` revision. Re-running the old job would reuse the failing revision.
+2. Select **main**, type **deypay_staging** exactly, and complete the staging environment approval. Use the existing staging secret and allowlisted runner described above.
+3. Verify that SQLx reports all 28 installed migrations through `202612050001` for this revision, followed by successful grants, registry, financial gate checks and **Staging initialization verified**. Record the new run URL, SHA and result in PROGRESS. A refused privilege check needs DBA review of the schema, role paths and binary function ACL. Preserve migration history and provider ownership throughout.
 
 ---
 
