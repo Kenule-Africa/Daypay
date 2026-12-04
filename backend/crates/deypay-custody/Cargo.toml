@@ -24,7 +24,7 @@ getrandom = "0.2"
 hex = "0.4"
 hkdf = "0.12"
 k256 = { version = "0.13", default-features = false, features = ["arithmetic", "std"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
