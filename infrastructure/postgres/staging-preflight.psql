@@ -1,0 +1,45 @@
+-- Run before SQLx can create its history table or apply any migration.
+BEGIN READ ONLY;
+SET LOCAL search_path = pg_catalog;
+DO $$
+BEGIN
+    IF current_database() <> 'deypay_staging' OR current_setting('server_version_num')::int < 160000 THEN
+        RAISE EXCEPTION 'Expected deypay_staging on PostgreSQL 16 or later';
+    END IF;
+    IF to_regclass('integrations.provider_environment') IS NOT NULL THEN
+        IF EXISTS (SELECT FROM integrations.provider_environment WHERE environment <> 'sandbox') THEN
+            RAISE EXCEPTION 'Database has a non-sandbox provider declaration';
+        END IF;
+    END IF;
+END $$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'deypay_app'
+                   AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls))
+       OR has_database_privilege('deypay_app', current_database(), 'CREATE')
+       OR has_schema_privilege('deypay_app', 'public', 'CREATE')
+       OR NOT has_database_privilege('deypay_app', current_database(), 'CONNECT')
+       OR EXISTS (SELECT FROM pg_database d, aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a
+                  WHERE d.datname = current_database() AND a.grantee = 0) THEN
+        RAISE EXCEPTION 'Check the restricted application role and database access prerequisites';
+    END IF;
+END $$;
+
+-- Ownership transfer and subsequent grants require SET and inherited access
+-- to the existing NOLOGIN owners. Creating roles can confer ADMIN alone.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT FROM unnest(ARRAY['deypay_auth_owner', 'deypay_ledger_owner', 'deypay_wallet_owner',
+            'deypay_payments_owner', 'deypay_provider_owner', 'deypay_custody_owner',
+            'deypay_deposits_owner', 'deypay_withdrawals_owner']) AS expected(name)
+        LEFT JOIN pg_roles r ON r.rolname = expected.name
+        WHERE r.oid IS NULL OR r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole
+           OR r.rolreplication OR r.rolbypassrls OR NOT pg_has_role(current_user, r.oid, 'SET')
+           OR NOT pg_has_role(current_user, r.oid, 'USAGE')
+    ) THEN
+        RAISE EXCEPTION 'Check migration login access to the existing restricted owner roles';
+    END IF;
+END $$;
+COMMIT;

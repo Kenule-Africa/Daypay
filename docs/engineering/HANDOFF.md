@@ -1,5 +1,9 @@
 # Engineering handoff
 
+## Render staging database initialization · 2026-12-04
+
+Review the manual **Initialize Render staging database** workflow and its disposable PostgreSQL retry regression. The owner reports the role bootstrap succeeded. The remaining Render initialization awaits owner-authorized dispatch on `main` against `deypay_staging`. Setup, confirmation and recovery are in [deployment guide §4](../deployment/RENDER-VERCEL-SETUP.md#4-postgresql-and-migrations). Record the run evidence in [PROGRESS.md](PROGRESS.md).
+
 ## Automatic wallet onboarding · 2026-12-05
 
 Branch `feat/automatic-wallet-onboarding` (PR pending review). New customers get custodial wallet addresses automatically once their email is verified, through the custody signer's sweep; addresses are shown after KYC (DECISIONS.md, 2026-12-05). Deployment guide: [docs/deployment/RENDER-VERCEL-SETUP.md](../deployment/RENDER-VERCEL-SETUP.md).

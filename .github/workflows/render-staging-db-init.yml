@@ -1,0 +1,42 @@
+name: Initialize Render staging database
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Type deypay_staging to authorize initialization of the existing staging database
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-deypay-staging-initialization
+  cancel-in-progress: false
+
+jobs:
+  initialize:
+    environment: staging
+    runs-on: ${{ vars.RENDER_STAGING_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - name: Require reviewed main and exact staging confirmation
+        shell: bash
+        env:
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          if [[ "$GITHUB_REPOSITORY" != Kenule-Africa/Daypay || "$GITHUB_REF" != refs/heads/main || "$CONFIRMATION" != deypay_staging ]]; then
+            echo '::error::Select main and type deypay_staging exactly.'
+            exit 1
+          fi
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install PostgreSQL client and SQLx CLI
+        run: sh scripts/install-staging-db-tools.sh
+      - name: Initialize and verify deypay_staging
+        env:
+          RENDER_STAGING_DATABASE_URL: ${{ secrets.RENDER_STAGING_DATABASE_URL }}
+        run: python3 infrastructure/runtime/initialize_render_staging.py

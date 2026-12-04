@@ -1,0 +1,37 @@
+BEGIN READ ONLY;
+DO $$
+DECLARE
+    mappings integer;
+BEGIN
+    -- Each of the four disabled routes must have its network mapping and both
+    -- environment-specific OnSwitch catalog rows in this staging database.
+    SELECT count(DISTINCT (a.symbol, n.code, pa.environment)) INTO mappings
+    FROM wallets.assets a
+    JOIN wallets.asset_networks an ON an.asset_id = a.id
+    JOIN wallets.networks n ON n.id = an.network_id
+    JOIN integrations.provider_assets pa ON pa.asset_network_id = an.id
+    JOIN integrations.providers p ON p.id = pa.provider_id
+    JOIN integrations.provider_networks pn ON pn.provider_id = p.id AND pn.network_id = n.id
+    WHERE a.symbol IN ('USDC', 'USDT') AND n.code IN ('polygon', 'solana')
+      AND p.provider_code = 'ONSWITCH' AND pn.provider_network_code = n.code AND pn.retired_at IS NULL
+      AND pa.provider_asset_code = n.code || ':' || lower(a.symbol)
+      AND pa.environment IN ('sandbox', 'production') AND pa.status = 'DOCUMENTED'
+      AND pa.token_contract = an.token_contract AND pa.token_decimals = 6
+      AND an.token_decimals = 6 AND an.status = 'DISABLED' AND NOT n.enabled;
+    IF mappings <> 8 THEN
+        RAISE EXCEPTION 'Incomplete or active initial stablecoin registry';
+    END IF;
+    IF EXISTS (SELECT FROM integrations.provider_capabilities WHERE available)
+       OR EXISTS (SELECT FROM ledger.capability_activations WHERE deactivated_at IS NULL)
+       OR EXISTS (SELECT FROM custody.signing_activations WHERE deactivated_at IS NULL)
+       OR EXISTS (SELECT FROM payments.withdrawal_activations WHERE deactivated_at IS NULL) THEN
+        RAISE EXCEPTION 'Expected financial capabilities to remain inactive';
+    END IF;
+    IF NOT (identity.auth_acl_ok() AND identity.auth_owner_ok())
+       OR has_schema_privilege('deypay_app', 'ledger', 'USAGE')
+       OR has_schema_privilege('deypay_app', 'custody', 'USAGE')
+       OR NOT has_function_privilege('deypay_app', 'wallets.customer_wallet_setup(uuid)', 'EXECUTE') THEN
+        RAISE EXCEPTION 'Application privilege verification failed';
+    END IF;
+END $$;
+COMMIT;
