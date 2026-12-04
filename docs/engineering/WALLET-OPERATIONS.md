@@ -78,7 +78,12 @@ The owner decided on 2026-12-03 to use DEYPAY's own software key-encryption key 
 
 ## 4. Custodial OnSwitch wallets and deposit addresses
 
-1. A customer requests a deposit address (Phase 6 API). If the routing selects OnSwitch, the signer claims the request and runs `custody.begin_wallet_provisioning`.
+1. **Automatic onboarding (migration `202612050001`).** Before each provisioning pass, the signer runs `custody.enqueue_automatic_provisioning`. That sweep:
+   - creates the wallet profiles of every email-verified, eligible customer;
+   - opens one request per enabled route with no address, within the creation gate `wallets.provisioning_blocker` (no KYC requirement);
+   - retries a failed route at most five times, with backoff.
+
+   Addresses are created before KYC but shown, and deposits credited, only under the deposit gate (DECISIONS.md, 2026-12-05). `wallets.customer_wallet_setup` feeds the customer's setup screen. If the routing selects OnSwitch, the signer claims each request and runs `custody.begin_wallet_provisioning`.
 2. The signer takes one of two actions:
    - **CREATE** calls `POST /wallet/create` with the name `deypay-wal-<uuid>`.
    - **RECOVER** applies after an unknown outcome. The signer looks the wallet up by that name (`GET /wallets?name=`) and recovers the key with `POST /wallet/export`. OnSwitch has no idempotency, so this name lookup is the only safe way to recover.

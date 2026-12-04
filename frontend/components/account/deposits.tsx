@@ -2,7 +2,7 @@ import { ArrowDownLeft, ArrowRight, Check, Clock, Info, Network, ServerCrash, Tr
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { DepositRefresh } from "@/components/account/deposit-refresh";
-import { CopyAddress, RequestAddress } from "@/components/account/wallet-actions";
+import { CopyAddress } from "@/components/account/wallet-actions";
 import type { Deposit, Wallet, WalletDetail, WalletNetwork } from "@/lib/contracts";
 import {
   confirmationText,
@@ -70,7 +70,7 @@ function networkState(network: WalletNetwork): { label: string; usable: boolean 
   const { deposit } = network;
   if (deposit.address_status === "active" && deposit.address) return { label: "Address ready", usable: true };
   if (deposit.address_status === "pending") return { label: "Being prepared", usable: true };
-  if (deposit.address_status === "not_requested" && deposit.available) return { label: "Get an address", usable: true };
+  if (deposit.address_status === "not_requested" && deposit.available) return { label: "Being prepared", usable: true };
   return { label: "Not available", usable: false };
 }
 
@@ -261,12 +261,16 @@ function AddressPanel({ wallet, network }: { wallet: WalletDetail; network: Wall
   if (deposit.address_status === "not_requested" && deposit.available) {
     return (
       <div>
-        <h2 className="font-display text-lg font-semibold text-ink-950">{`Get a ${title} address`}</h2>
+        <span className="inline-flex size-11 items-center justify-center rounded-feature bg-caution-soft text-caution">
+          <Clock aria-hidden className="size-5" />
+        </span>
+        <h2 className="mt-4 font-display text-lg font-semibold text-ink-950">{`Your ${title} address is on its way`}</h2>
         <p className="mt-2 max-w-lg text-[0.9375rem] leading-relaxed text-ink-600">
-          DEYPAY prepares an address that belongs to your wallet. It appears here once it has been verified.
+          DEYPAY sets up your addresses automatically. This one appears here as soon as it has been verified. Don&apos;t
+          send funds until you see it.
         </p>
-        <div className="mt-4 max-w-xs">
-          <RequestAddress walletId={wallet.id} network={network.network} />
+        <div className="mt-3">
+          <DepositRefresh active />
         </div>
       </div>
     );

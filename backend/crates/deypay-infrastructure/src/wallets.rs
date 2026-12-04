@@ -198,6 +198,29 @@ impl WalletStore for PgWallets {
         u32::try_from(provisioned).map_err(|_| WalletError::Corrupt)
     }
 
+    async fn setup(&self, customer: Uuid) -> Result<WalletSetup, WalletError> {
+        let row = self
+            .0
+            .one(
+                "SELECT stage, required_routes, ready_routes, addresses_visible, retry_at
+                 FROM wallets.customer_wallet_setup($1)",
+                vec![Arg::Id(Some(customer))],
+            )
+            .await?;
+        let stage: String = row.try_get("stage").map_err(corrupt)?;
+        let count = |name: &str| -> Result<u32, WalletError> {
+            let value: i32 = row.try_get(name).map_err(corrupt)?;
+            u32::try_from(value).map_err(|_| WalletError::Corrupt)
+        };
+        Ok(WalletSetup {
+            stage: SetupStage::parse(&stage).ok_or(WalletError::Corrupt)?,
+            required_routes: count("required_routes")?,
+            ready_routes: count("ready_routes")?,
+            addresses_visible: row.try_get("addresses_visible").map_err(corrupt)?,
+            retry_at: row.try_get("retry_at").map_err(corrupt)?,
+        })
+    }
+
     async fn wallets(
         &self,
         customer: Uuid,

@@ -87,6 +87,18 @@ impl<'a, P: KeyProtector> Provisioner<'a, P> {
         }
     }
 
+    /// Automatic onboarding (migration 202612050001): creates missing wallet
+    /// profiles of eligible customers and opens a provisioning request for
+    /// every route without an address, within the creation gate and the retry
+    /// backoff. Idempotent; returns how many requests it opened.
+    pub async fn enqueue(&self, limit: i32) -> Result<i32, CustodyError> {
+        let opened: i32 = sqlx::query_scalar("SELECT custody.enqueue_automatic_provisioning($1)")
+            .bind(limit)
+            .fetch_one(self.vault.pool())
+            .await?;
+        Ok(opened)
+    }
+
     /// Works through up to `limit` open requests. A failure on one request is
     /// logged and never holds back the others.
     pub async fn run_once(&self, limit: i32) -> Result<ProvisioningReport, CustodyError> {

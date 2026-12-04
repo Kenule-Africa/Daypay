@@ -1217,6 +1217,25 @@ The address is illustrative.
 - Duplicate blockchain events must not create duplicate credits.
 - Unsupported deposits require an exception process.
 
+## 19.9 Wallet Setup Progress (automatic onboarding) — pending owner review
+
+◆ `GET /api/v1/wallets/setup` is session-protected and read-only. It creates any missing wallet profiles, as `GET /api/v1/wallets` does, and returns:
+
+```json
+{ "data": { "stage": "addresses", "required_routes": 4, "ready_routes": 2, "addresses_visible": false, "retry_at": null } }
+```
+
+- **`stage`:**
+  - `unavailable`: nothing to set up now, because the email is unverified, the account is restricted, or no route is configured;
+  - `account`: the wallets are being created;
+  - `wallet`: no address is verified yet;
+  - `addresses`: some addresses are verified;
+  - `retrying`: a failed route will be retried automatically at `retry_at`;
+  - `attention`: automatic retries are exhausted and support is needed;
+  - `ready`: every route has a verified, persisted address.
+- **Derivation.** Every value comes from persisted provisioning state, never from elapsed time.
+- **`addresses_visible`.** True only when the deposit gate allows the customer to see addresses (KYC approved, deposits enabled, credit activation).
+- **No request route.** Addresses are provisioned by the custody signer's sweep; there is no customer request route for automatic onboarding. `POST /api/v1/wallets/{id}/deposit-addresses` remains, behind the full deposit gate, and the web app no longer uses it.
 ---
 
 # 20. INTERNAL TRANSFER APIS

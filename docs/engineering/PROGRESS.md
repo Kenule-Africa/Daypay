@@ -12,6 +12,47 @@ The wallet branch includes `main` through `16f8442`. [PR #33](https://github.com
 - **External evidence still unavailable:** no OnSwitch credentials, approved RPC endpoints, signer KEK or production runtime logins are configured for this work session. Sandbox wallet acceptance, live RPC compatibility and fund-moving tests remain unperformed.
 - The replacement browser regression checks each wallet card and withdrawal choice for its own locally served logo and visible linked credit. The withdrawal gate, exact balance, authorization and retry assertions remain in the suite.
 
+## 2026-12-05 · Automatic wallet onboarding, setup screen and Render/Vercel guide (branch `feat/automatic-wallet-onboarding` — PR pending review)
+
+Based on `main` at `62e3110` (PR #33 merged). Owner decision of 2026-12-05: create the custodial wallet after email verification, and show its addresses only after KYC (DECISIONS.md).
+
+**Implemented:**
+
+- **Migration `202612050001`:**
+  - a creation gate (`wallets.provisioning_blocker`);
+  - the signer sweep `wallets.enqueue_automatic_provisioning`, which creates wallet profiles and opens one request per route, is idempotent under concurrency, and retries at most five times with backoff;
+  - `wallets.customer_wallet_setup`, the progress derived from persisted state;
+  - `begin_provisioning` now revalidates with the creation gate.
+- **Grants.** Allowlists updated in `wallet-grants.psql` and `custody-grants.psql`.
+- **Signer.** `Provisioner::enqueue` runs before each provisioning pass.
+- **API.** `GET /api/v1/wallets/setup`.
+- **Web:**
+  - `/app/setup`: four steps driven by the backend, with polling and an automatic move to `/app/wallets` once ready;
+  - after sign-in, the overview opens the setup screen while setup is in progress;
+  - the manual "Get an address" control is removed.
+- **Deployment:**
+  - `backend/deploy/custody.Dockerfile` and `custody-entrypoint.sh`: a signer-only image, with the KEK copied from the platform's secret mount into a private 0400 file;
+  - the `custody-image` CI job;
+  - opt-in Next.js edge rewrites for Vercel (`DEYPAY_EDGE_PROXY`);
+  - `docs/deployment/RENDER-VERCEL-SETUP.md`, which includes the sandbox database reset and the fresh-account check.
+
+**Local, targeted checks** (throwaway PostgreSQL 18 cluster): migrations and the self-verifying grants applied. An SQL smoke test showed:
+
+- ACCOUNT, then two requests, and a repeat sweep opens nothing;
+- a non-KYC request passes the creation gate;
+- a failure moves to RETRYING, nothing is reopened during the backoff, and the route is retried after it;
+- an unverified customer stays UNAVAILABLE.
+
+**Not run:**
+
+- OnSwitch sandbox requests (no credentials available to the agent);
+- any deployment;
+- any database reset.
+
+The local frontend typecheck and unit run exceeded this machine's time limits, so those checks rely on CI.
+
+**GitHub Actions:** see the PR for the final commit and its run.
+
 ## 2026-12-04 · Complete wallet functionality and OnSwitch end-to-end integration (branch `feat/deypay-complete-wallet-onswitch` — PR pending owner review)
 
 Owner assignment of 2026-12-03. Based on accepted `main` `58e33ad` (PR #31 documentation and PR #32 runtime consolidation). **Nothing is activated.** No fee schedule, limit, withdrawal activation, provider capability, ledger activation, KEK file, RPC endpoint or worker deployment exists. Operations guide: [WALLET-OPERATIONS.md](WALLET-OPERATIONS.md).

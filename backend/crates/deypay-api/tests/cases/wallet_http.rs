@@ -140,6 +140,7 @@ async fn wallet_routes_require_a_customer_session(pool: PgPool) -> sqlx::Result<
     let wallet = Uuid::from_u128(7);
     for path in [
         "/api/v1/wallets".to_owned(),
+        "/api/v1/wallets/setup".to_owned(),
         format!("/api/v1/wallets/{wallet}"),
         format!("/api/v1/wallets/{wallet}/balance"),
         format!("/api/v1/wallets/{wallet}/deposit-addresses?network=base"),
@@ -387,5 +388,100 @@ async fn wallet_reads_fail_closed_when_storage_is_unavailable(pool: PgPool) -> s
         ),
         "no balance is ever substituted"
     );
+    Ok(())
+}
+
+/// Automatic onboarding progress (migration 202612050001): read-only, scoped
+/// to the signed-in customer and derived from persisted provisioning state.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn wallet_setup_reports_real_progress_and_never_premature_readiness(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (app, _) = app(&pool).await?;
+    let ada = customer(&pool, "setupada").await?;
+    let bob = customer(&pool, "setupbob").await?;
+    sqlx::query("UPDATE identity.users SET status = 'CONTACT_VERIFIED' WHERE id = ANY($1)")
+        .bind(vec![ada, bob])
+        .execute(&pool)
+        .await?;
+    let ada_cookie = login(&app, "setupada").await;
+    let bob_cookie = login(&app, "setupbob").await;
+    let setup = |cookie: &str| {
+        let app = app.clone();
+        let cookie = cookie.to_owned();
+        async move {
+            let (status, body) = get(&app, "/api/v1/wallets/setup", Some(&cookie)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body["data"].clone()
+        }
+    };
+
+    // No route is configured: nothing to set up, the dashboard is not held.
+    assert_eq!(
+        setup(&ada_cookie).await,
+        json!({"stage": "unavailable", "required_routes": 0, "ready_routes": 0,
+               "addresses_visible": false, "retry_at": null})
+    );
+
+    // A sandbox route with an eligible provider: the wallets exist (created
+    // on first read), no address is verified yet.
+    sqlx::raw_sql(
+        "INSERT INTO integrations.provider_environment(environment) VALUES ('sandbox');
+         INSERT INTO wallets.networks(code, name, chain_family, chain_identifier, enabled, deposits_enabled,
+             required_confirmations, confirmation_policy_reference, evidence_reference)
+         VALUES ('polygon', 'Polygon', 'EVM', '137', true, true, 3, 'TEST-FIXTURE', 'TEST-FIXTURE');
+         INSERT INTO wallets.asset_networks(asset_id, network_id, token_contract, token_decimals, deposit_enabled,
+             status, verification_status, evidence_reference, verified_at)
+         SELECT a.id, n.id, '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359', 6, true, 'ENABLED', 'VERIFIED',
+             'TEST-FIXTURE', now()
+         FROM wallets.assets a, wallets.networks n WHERE a.symbol = 'USDC' AND n.code = 'polygon';
+         INSERT INTO integrations.provider_capabilities(provider_id, service, environment, available,
+             verification_level, evidence_reference)
+         SELECT id, 'DEPOSIT_ADDRESS_PROVISIONING', 'sandbox', true, 'DOCUMENTED', 'TEST-FIXTURE'
+         FROM integrations.providers WHERE provider_code = 'ONSWITCH';",
+    )
+    .execute(&pool)
+    .await?;
+    let pending = setup(&ada_cookie).await;
+    assert_eq!(
+        (
+            &pending["stage"],
+            &pending["required_routes"],
+            &pending["ready_routes"]
+        ),
+        (&json!("wallet"), &json!(1), &json!(0))
+    );
+
+    // Only a verified, persisted address makes the wallet ready; without KYC
+    // approval it is not shown.
+    sqlx::query(
+        "INSERT INTO wallets.wallet_addresses(wallet_profile_id, asset_id, asset_network_id, network_id,
+             provider_id, address, status)
+         SELECT w.id, w.asset_id, an.id, an.network_id,
+             (SELECT id FROM integrations.providers WHERE provider_code = 'ONSWITCH'),
+             '0x5c4c0b5e2d3f6a1b8e9d7c6b5a4f3e2d1c0b9a8f', 'PENDING_VERIFICATION'
+         FROM wallets.wallet_profiles w JOIN wallets.asset_networks an ON an.asset_id = w.asset_id
+         WHERE w.user_id = $1 AND w.asset_symbol = 'USDC'",
+    )
+    .bind(ada)
+    .execute(&pool)
+    .await?;
+    assert_eq!(setup(&ada_cookie).await["stage"], json!("wallet"));
+    sqlx::query(
+        "UPDATE wallets.wallet_addresses SET status = 'ACTIVE', verification_status = 'VERIFIED',
+             verified_at = now(), activated_at = now(), evidence_reference = 'TEST-FIXTURE',
+             evidence_sha256 = sha256('fixture'::bytea)
+         WHERE wallet_profile_id IN (SELECT id FROM wallets.wallet_profiles WHERE user_id = $1)",
+    )
+    .bind(ada)
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        setup(&ada_cookie).await,
+        json!({"stage": "ready", "required_routes": 1, "ready_routes": 1,
+               "addresses_visible": false, "retry_at": null})
+    );
+    // Each customer sees only their own progress.
+    assert_eq!(setup(&bob_cookie).await["stage"], json!("wallet"));
     Ok(())
 }

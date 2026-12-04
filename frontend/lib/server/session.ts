@@ -14,6 +14,7 @@ import type {
   Transaction,
   Wallet,
   WalletDetail,
+  WalletSetup,
   Withdrawal,
 } from "../contracts";
 import { isDepositId } from "../deposits";
@@ -254,4 +255,18 @@ export async function loadActivity(before?: string, beforeId?: string, limit = 2
         ? { before: next.before, before_id: next.before_id }
         : null,
   };
+}
+
+export type WalletSetupState = { state: "ok"; setup: WalletSetup } | { state: "unavailable" };
+
+/**
+ * The customer's automatic wallet setup progress. The API creates missing
+ * wallet profiles on read; addresses come only from the custody signer.
+ */
+export async function loadWalletSetup(next = "/app/setup"): Promise<WalletSetupState> {
+  const result = await customerRead("/api/v1/wallets/setup");
+  if (result === "expired") leaveExpired(next);
+  if (result?.status !== 200) return { state: "unavailable" };
+  const data = (result.body as { data?: WalletSetup }).data;
+  return data && typeof data.stage === "string" ? { state: "ok", setup: data } : { state: "unavailable" };
 }

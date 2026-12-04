@@ -199,7 +199,7 @@ let output = "";
 function reset() {
   state = {
     ready: true, me: 200, legal: 200, wallets: 200, transactions: 200, deposits: 200, activity: 200,
-    send: false, withdraw: false, seen: [],
+    send: false, withdraw: false, setup: null, seen: [],
   };
 }
 
@@ -237,6 +237,10 @@ before(async () => {
             ],
           },
         });
+      }
+      if (req.url === "/api/v1/wallets/setup") {
+        if (!state.setup) return json(res, 404, { error: { code: "NOT_FOUND" } });
+        return json(res, 200, { data: state.setup });
       }
       if (req.url === `/api/v1/wallets/${usdtWallet.id}`) {
         return json(res, 200, { data: { ...usdtWallet, capabilities: { deposit: false, send: state.send }, networks: [] } });
@@ -985,6 +989,70 @@ test("activity, withdrawal and withdraw pages fit phones and lay out tables only
       }
       await context.close();
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+const setupAt = (stage, ready = 0, required = 2, visible = false) => ({
+  stage, required_routes: required, ready_routes: ready, addresses_visible: visible, retry_at: null,
+});
+
+test("after sign-in, a wallet still being set up shows the setup screen first", async () => {
+  state.setup = setupAt("wallet");
+  const overview = await get("/app", signedIn);
+  assert.equal(overview.status, 307);
+  assert.equal(new URL(overview.headers.get("location"), origin).pathname, "/app/setup");
+  // The customer may continue meanwhile; nothing is requested on their behalf.
+  assert.equal((await get("/app?setup=later", signedIn)).status, 200);
+  const html = await (await get("/app/setup", signedIn)).text();
+  for (const shown of ["Creating your account", "Setting up your secure wallet", "Preparing your wallet addresses",
+    "Your wallet is ready", 'data-step="wallet" data-state="current"']) {
+    assert.ok(html.includes(shown), shown);
+  }
+  for (const hidden of ["Get an address", "Request address", 'data-step="ready" data-state="done"']) {
+    assert.ok(!html.includes(hidden), hidden);
+  }
+  assert.equal(state.seen.filter(entry => entry.url.includes("deposit-addresses")).length, 0);
+});
+
+test("nothing to set up, or a settled setup, never holds the account area", async () => {
+  state.setup = setupAt("unavailable", 0, 0);
+  assert.equal((await get("/app", signedIn)).status, 200);
+  const setup = await get("/app/setup", signedIn);
+  assert.equal(setup.status, 307);
+  assert.equal(new URL(setup.headers.get("location"), origin).pathname, "/app");
+  state.setup = setupAt("ready", 2, 2);
+  assert.equal((await get("/app", signedIn)).status, 200);
+  state.setup = null;
+  assert.equal((await get("/app", signedIn)).status, 200, "an unavailable setup service never blocks the account");
+});
+
+test("the setup screen follows confirmed backend progress, then opens the wallet dashboard", async () => {
+  state.setup = setupAt("wallet");
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 360, height: 780 } });
+    await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+    const page = await context.newPage();
+    const answers = [setupAt("addresses", 1), setupAt("retrying", 1), setupAt("ready", 2)];
+    const polled = [];
+    await page.route("**/api/v1/wallets/setup", async route => {
+      const answer = answers[Math.min(polled.length, answers.length - 1)];
+      polled.push(answer.stage);
+      return route.fulfill({ json: { data: answer } });
+    });
+    await page.goto(origin + "/app/setup");
+    const step = key => page.locator(`[data-step="${key}"]`);
+    assert.equal(await step("wallet").getAttribute("data-state"), "current");
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 0, `no horizontal overflow at 360px (${overflow}px)`);
+    await page.getByText("1 of 2 addresses ready").waitFor();
+    assert.equal(await step("ready").getAttribute("data-state"), "pending", "never ready early");
+    await page.locator('[data-step="addresses"][data-state="retrying"]').waitFor();
+    await page.getByRole("heading", { name: "Your wallet is ready" }).waitFor();
+    await page.waitForURL(url => new URL(url).pathname === "/app/wallets");
+    assert.deepEqual(polled.slice(0, 3), ["addresses", "retrying", "ready"]);
   } finally {
     await browser.close();
   }

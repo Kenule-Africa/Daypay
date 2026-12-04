@@ -99,6 +99,17 @@ jobs:
         if: always()
         run: if test -f .env; then docker compose down --volumes; fi
 
+  custody-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Build the custody signer image and check its boundaries
+        run: bash scripts/custody-image-ci.sh
+
   release:
     runs-on: ubuntu-24.04
     timeout-minutes: 55

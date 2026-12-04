@@ -165,6 +165,15 @@ async fn start(check_only: bool) -> ExitCode {
             }
         };
         if let Some(provisioner) = &provisioner {
+            // Customers never request addresses: the sweep opens them first.
+            match provisioner.enqueue(50).await {
+                Ok(opened) if opened > 0 => {
+                    tracing::info!(opened, "automatic deposit-address requests opened");
+                    busy = true;
+                }
+                Ok(_) => {}
+                Err(error) => tracing::error!(%error, "automatic provisioning sweep failed"),
+            }
             match provisioner.run_once(10).await {
                 Ok(report) => busy |= report.worked(),
                 Err(error) => tracing::error!(%error, "custodial wallet provisioning pass failed"),

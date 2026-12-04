@@ -174,6 +174,66 @@ pub enum DepositAddress {
     Pending { created: bool },
 }
 
+/// Automatic wallet onboarding progress, derived by the database from durable
+/// provisioning state only (migration 202612050001), never from time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupStage {
+    /// Nothing to set up now: email unverified, account restricted, or no
+    /// route configured with an eligible provider.
+    Unavailable,
+    /// Eligible; the wallet profiles are being created.
+    Account,
+    /// Routes to provision; no address verified yet.
+    Wallet,
+    /// Some, not all, routes have a verified address.
+    Addresses,
+    /// A route failed and will be retried automatically.
+    Retrying,
+    /// A route exhausted its automatic retries; support resolves it.
+    Attention,
+    /// Every route has a verified, persisted address.
+    Ready,
+}
+
+impl SetupStage {
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "UNAVAILABLE" => Self::Unavailable,
+            "ACCOUNT" => Self::Account,
+            "WALLET" => Self::Wallet,
+            "ADDRESSES" => Self::Addresses,
+            "RETRYING" => Self::Retrying,
+            "ATTENTION" => Self::Attention,
+            "READY" => Self::Ready,
+            _ => return None,
+        })
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unavailable => "unavailable",
+            Self::Account => "account",
+            Self::Wallet => "wallet",
+            Self::Addresses => "addresses",
+            Self::Retrying => "retrying",
+            Self::Attention => "attention",
+            Self::Ready => "ready",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WalletSetup {
+    pub stage: SetupStage,
+    pub required_routes: u32,
+    pub ready_routes: u32,
+    /// Whether the customer may see the addresses now (the deposit gate:
+    /// KYC approved, deposits enabled, credit activation).
+    pub addresses_visible: bool,
+    /// When a failed route is retried (RFC 3339, UTC).
+    pub retry_at: Option<String>,
+}
+
 /// Customer wallet persistence. Every method takes the authenticated customer;
 /// no wallet is ever looked up without its owner.
 pub trait WalletStore: Sync {
@@ -200,6 +260,11 @@ pub trait WalletStore: Sync {
         wallet: Uuid,
         network: &str,
     ) -> impl Future<Output = Result<DepositAddress, WalletError>> + Send;
+    /// The customer's automatic onboarding progress.
+    fn setup(
+        &self,
+        customer: Uuid,
+    ) -> impl Future<Output = Result<WalletSetup, WalletError>> + Send;
 }
 
 pub struct WalletService<S, G> {
@@ -229,6 +294,17 @@ impl<S: WalletStore, G: FinancialGate> WalletService<S, G> {
             Err(problem) => return Err(problem),
         }
         self.store.wallets(customer, None).await
+    }
+
+    /// Automatic onboarding progress. Creates any missing wallet profiles
+    /// first, as [`Self::wallets`] does; addresses are provisioned by the
+    /// custody signer's sweep, never by the customer.
+    pub async fn setup(&self, customer: Uuid) -> Result<WalletSetup, WalletError> {
+        match self.store.initialize(customer).await {
+            Ok(_) | Err(WalletError::NotEligible) => {}
+            Err(problem) => return Err(problem),
+        }
+        self.store.setup(customer).await
     }
 
     pub async fn wallet(&self, customer: Uuid, wallet: Uuid) -> Result<Wallet, WalletError> {
@@ -673,5 +749,24 @@ mod tests {
         let report = run(provisioner.run_once(10)).unwrap();
         assert_eq!((report.submitted, report.looked_up), (0, 1));
         assert_eq!(*provisioner.providers[0].1.lock().unwrap(), vec!["lookup"]);
+    }
+
+    #[test]
+    fn setup_stages_parse_strictly_and_never_invent_readiness() {
+        for stage in [
+            SetupStage::Unavailable,
+            SetupStage::Account,
+            SetupStage::Wallet,
+            SetupStage::Addresses,
+            SetupStage::Retrying,
+            SetupStage::Attention,
+            SetupStage::Ready,
+        ] {
+            let stored = stage.as_str().to_ascii_uppercase();
+            assert_eq!(SetupStage::parse(&stored), Some(stage));
+        }
+        for bad in ["", "ready", "DONE", "READY ", "COMPLETE"] {
+            assert_eq!(SetupStage::parse(bad), None, "{bad}");
+        }
     }
 }
