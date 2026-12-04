@@ -28,7 +28,7 @@ Never put real secrets in this file, in Git or in CI logs. Every value below is 
 | OnSwitch **sandbox** service key | The provider. Keep sandbox and production keys in different places (§9). |
 | Resend account and API key (optional for a first sandbox) | Verification and password-reset email. |
 | Polygon and Solana RPC endpoints (HTTPS) | The chain lane. Only needed once deposits or withdrawals are tested on chain. |
-| An administrator workstation with `psql` 16+ and `sqlx-cli` | Roles, migrations, grants and the registry (§4). It can be any machine with network access to the database. |
+| GitHub Actions and an authorized staging database administrator | The DBA provisions role and database access. Actions installs PostgreSQL client 16 and SQLx CLI 0.8.6 for the remaining staging initialization (§4). |
 
 ---
 
@@ -94,15 +94,10 @@ The custody entrypoint requires the KEK as a file (§10).
 
 ## 4. PostgreSQL and migrations
 
-1. **Create the database.** Create a Render PostgreSQL 16 instance (`deypay-db`) in the same region as the services. Use the internal connection string for Render services and the external one, with TLS, for the administrator workstation. The admin login must be able to create roles (`CREATEROLE`) and the `pgcrypto` extension. Check this on a throwaway instance first **(confirm on the platform)**.
-2. **Bootstrap the roles and the app login.** From the repository root on the admin workstation, with `PG*` variables pointing at the admin login:
+1. **Identify the existing database.** Its PostgreSQL name is `deypay_staging`. Render labels the containing project environment **Production**. Use the **External Database URL** from this specific database's Connect menu for GitHub Actions. Render services use the internal URL.
+2. **Check the DBA prerequisites.** The owner reports all eight role scripts have already succeeded. The restricted `deypay_app` role is a separate prerequisite. The DBA must have withdrawn PUBLIC database access and schema CREATE and granted the required service-specific CONNECT privileges. The staging migration login needs authority to install `pgcrypto` in `auth_crypto`, create the migration objects, assign their documented owners and reapply grants. An existing production provider declaration blocks initialization. See [Runtime rollout](../engineering/RUNTIME.md).
 
-   ```sh
-   psql -X -v ON_ERROR_STOP=1 -f infrastructure/postgres/auth-roles.psql   # once per cluster, before migrations
-   sh infrastructure/runtime/database.sh roles
-   ```
-
-   Create the runtime logins with strong, distinct passwords. Grant each only its role. The authentication logins follow AUTHENTICATION-RELEASE.md.
+   Runtime logins are provisioned separately, with strong, distinct passwords. Grant each only its role. The authentication logins follow AUTHENTICATION-RELEASE.md.
 
    ```sql
    CREATE ROLE <api_login>       LOGIN PASSWORD '<…>' IN ROLE deypay_app;
@@ -115,15 +110,13 @@ The custody entrypoint requires the KEK as a file (§10).
    -- Only when approved: deposit processor, chain lane (observer + verifier), withdrawal executor.
    ```
 
-3. **Migrate, grant and seed the registry.**
+3. **Initialize from GitHub Actions after owner authorization.**
 
-   ```sh
-   DATABASE_URL='<admin url>' sh infrastructure/runtime/database.sh migrate
-   sh infrastructure/runtime/database.sh grants      # each script checks itself and aborts on any excess privilege
-   sh infrastructure/runtime/database.sh registry    # Polygon/Solana USDC/USDT rows; enables nothing
-   ```
-
-   Migrations are forward-only and never deleted. Rerunning `grants` and `registry` is safe.
+   - Configure the GitHub **staging** environment for deployments from `main` only. Store the migration login's external URL as the environment secret `RENDER_STAGING_DATABASE_URL`. Restrict environment approval to the owner where required reviewers are available. Otherwise the owner must control dispatch access or withhold the secret until authorization. Use percent-encoding for reserved characters in credentials. The runner accepts the plain Render URL or the single option `sslmode=require` or `sslmode=verify-full`. Both clients verify the certificate and hostname.
+   - Use an approved GitHub-hosted Ubuntu 24.04 runner whose egress is allowed by the database firewall. The default label is `ubuntu-24.04`. For a GitHub-hosted runner with assigned static egress, set the repository variable `RENDER_STAGING_RUNNER` to its label. Keep the Render allowlist narrow. [Render external access](https://render.com/docs/postgresql-creating-connecting#restricting-external-access) · [GitHub environment protection](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+   - After the reviewed workflow is merged, the owner selects **Actions → Initialize Render staging database → Run workflow**, selects `main`, and types `deypay_staging` exactly. Dispatches are serialized. The job checks the connected database, server version, application privileges and any provider declaration before writing.
+   - `database.sh migrate` runs the checked-out `backend/migrations` with SQLx and checks `sqlx migrate info`. The workflow requires every version to be installed with a matching checksum. It then runs `database.sh grants` and `database.sh registry`, verifies the disabled USDC/USDT routes on Polygon and Solana, checks application privileges, and checks that financial gates are inactive. The registry includes catalog mappings for both provider environments inside this staging database.
+   - Record the run URL, commit SHA, last verified migration version and final result in [PROGRESS.md](../engineering/PROGRESS.md). On failure, use the reported stage and SQL file/line when available. Have the DBA check firewall/TLS, role ownership, database ACLs or registry state privately. After correction and owner authorization, dispatch again. SQLx resumes from committed history and the existing grants and registry can be reapplied. Keep the database, its contents and its migration history intact.
 4. **Declare the environment.** Declare the provider environment once, as the DBA, and install the authentication release (AUTHENTICATION-RELEASE.md, "Database installation and activation", step 3). Use the HTTPS origin from §14.
 
    ```sql
@@ -171,7 +164,7 @@ Keep `DEYPAY_EDGE_PROXY` off on the Rust services; it is a frontend setting.
 - **Customer traffic.** Browsers talk only to `https://<app.example.com>` on Vercel. Vercel forwards `/api/v1/auth/{login,refresh,logout,forgot-password,reset-password,sessions,sessions/:id}` to `deypay-auth` and every other `/api/*` path to `deypay-api` (§8). The Next.js server's own requests go to `API_BASE_URL`.
 - **Webhooks.** OnSwitch calls `deypay-webhooks` directly at its Render HTTPS URL, or at a custom domain such as `https://hooks.<example.com>`. Webhooks are never routed through Vercel.
 - **Background workers** need no inbound traffic. They reach PostgreSQL over Render's private network and OnSwitch and RPC providers over HTTPS.
-- **The database** is reached only from Render's private network and from the admin workstation's allowed IP, over TLS.
+- **The database** is reached from Render's private network and approved administrative sources. Staging initialization uses the GitHub-hosted runner's allowlisted egress and verified TLS (§4).
 
 ---
 

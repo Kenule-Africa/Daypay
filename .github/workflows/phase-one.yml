@@ -9,6 +9,42 @@ permissions:
   contents: read
 
 jobs:
+  staging-init-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: deypay_staging
+          POSTGRES_PASSWORD: disposable-test-password
+        ports:
+          - 127.0.0.1:5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install staging client versions
+        run: sh scripts/install-staging-db-tools.sh
+      - name: Check target guards, migration history and retry on disposable PostgreSQL
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: deypay_staging
+          PGUSER: postgres
+          PGPASSWORD: disposable-test-password
+        run: |
+          python3 -m unittest scripts.test_render_staging
+          psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE deypay_app LOGIN;
+          REVOKE ALL ON DATABASE deypay_staging FROM PUBLIC;
+          GRANT CONNECT ON DATABASE deypay_staging TO deypay_app;
+          SQL
+          sh infrastructure/runtime/database.sh roles
+          python3 -m scripts.test_render_staging --disposable
+
   backend:
     runs-on: ubuntu-24.04
     timeout-minutes: 25

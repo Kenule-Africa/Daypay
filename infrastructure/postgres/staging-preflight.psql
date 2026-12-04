@@ -1,0 +1,28 @@
+-- Run before SQLx can create its history table or apply any migration.
+BEGIN READ ONLY;
+SET LOCAL search_path = pg_catalog;
+DO $$
+BEGIN
+    IF current_database() <> 'deypay_staging' OR current_setting('server_version_num')::int < 160000 THEN
+        RAISE EXCEPTION 'Expected deypay_staging on PostgreSQL 16 or later';
+    END IF;
+    IF to_regclass('integrations.provider_environment') IS NOT NULL THEN
+        IF EXISTS (SELECT FROM integrations.provider_environment WHERE environment <> 'sandbox') THEN
+            RAISE EXCEPTION 'Database has a non-sandbox provider declaration';
+        END IF;
+    END IF;
+END $$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'deypay_app'
+                   AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls))
+       OR has_database_privilege('deypay_app', current_database(), 'CREATE')
+       OR has_schema_privilege('deypay_app', 'public', 'CREATE')
+       OR NOT has_database_privilege('deypay_app', current_database(), 'CONNECT')
+       OR EXISTS (SELECT FROM pg_database d, aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a
+                  WHERE d.datname = current_database() AND a.grantee = 0) THEN
+        RAISE EXCEPTION 'Check the restricted application role and database access prerequisites';
+    END IF;
+END $$;
+COMMIT;
