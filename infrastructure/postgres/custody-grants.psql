@@ -56,6 +56,7 @@ GRANT EXECUTE ON FUNCTION
     wallets.begin_provisioning(uuid),
     wallets.record_provisioning_result(uuid,text,text,text,text,text),
     wallets.verify_deposit_address(uuid,text,bytea),
+    wallets.enqueue_automatic_provisioning(integer),
     integrations.declared_environment()
 TO deypay_custody_owner;
 
@@ -94,7 +95,8 @@ GRANT EXECUTE ON FUNCTION
     custody.record_provider_wallet(uuid,uuid,text,jsonb,bytea),
     custody.complete_wallet_provisioning(uuid,uuid,uuid,text,jsonb,bytea),
     custody.confirm_wallet_provisioning(uuid),
-    custody.fail_wallet_provisioning(uuid,text)
+    custody.fail_wallet_provisioning(uuid,text),
+    custody.enqueue_automatic_provisioning(integer)
 TO deypay_custody_signer;
 -- The cipher-less interfaces of the first custody release are superseded by
 -- their AES-256-GCM-aware versions (migration 202612040001).
@@ -207,10 +209,11 @@ BEGIN
                         'wallets.begin_provisioning(uuid)'::regprocedure::oid,
                         'wallets.record_provisioning_result(uuid,text,text,text,text,text)'::regprocedure::oid,
                         'wallets.verify_deposit_address(uuid,text,bytea)'::regprocedure::oid,
+                        'wallets.enqueue_automatic_provisioning(integer)'::regprocedure::oid,
                         'integrations.declared_environment()'::regprocedure::oid)
       AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE a.grantee = 0);
     IF offending IS NOT NULL THEN
-        RAISE EXCEPTION 'The custody owner may execute only its ten foreign functions: %', offending;
+        RAISE EXCEPTION 'The custody owner may execute only its eleven foreign functions: %', offending;
     END IF;
     -- CUS-REV-001: the withdrawal and the customer proof are read only through
     -- the locking interface, so every decision holds their rows until it ends.
@@ -286,6 +289,7 @@ BEGIN
         ('deypay_custody_signer', 'custody.complete_wallet_provisioning(uuid,uuid,uuid,text,jsonb,bytea)'),
         ('deypay_custody_signer', 'custody.confirm_wallet_provisioning(uuid)'),
         ('deypay_custody_signer', 'custody.fail_wallet_provisioning(uuid,text)'),
+        ('deypay_custody_signer', 'custody.enqueue_automatic_provisioning(integer)'),
         ('deypay_custody_controller', 'custody.place_freeze(text,uuid,text,uuid)'),
         ('deypay_custody_controller', 'custody.suspend_key_signing(uuid,text,uuid)'),
         ('deypay_custody_controller', 'custody.revoke_signing_authorization(uuid,text,uuid)'),

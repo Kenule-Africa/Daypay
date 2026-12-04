@@ -52,7 +52,8 @@ GRANT EXECUTE ON FUNCTION
     wallets.customer_wallets(uuid,uuid),
     wallets.customer_wallet_networks(uuid,uuid),
     wallets.supported_networks(text),
-    wallets.request_deposit_address(uuid,uuid,text)
+    wallets.request_deposit_address(uuid,uuid,text),
+    wallets.customer_wallet_setup(uuid)
 TO deypay_app;
 
 -- Provider-integration workers: provisioning results and address verification.
@@ -157,6 +158,7 @@ BEGIN
         ('deypay_app', 'wallets.customer_wallet_networks(uuid,uuid)'),
         ('deypay_app', 'wallets.supported_networks(text)'),
         ('deypay_app', 'wallets.request_deposit_address(uuid,uuid,text)'),
+        ('deypay_app', 'wallets.customer_wallet_setup(uuid)'),
         ('deypay_wallet_provisioner', 'wallets.provisioning_work(integer)'),
         ('deypay_wallet_provisioner', 'wallets.begin_provisioning(uuid)'),
         ('deypay_wallet_provisioner', 'wallets.record_provisioning_result(uuid,text,text,text,text,text)'),
@@ -176,6 +178,8 @@ BEGIN
         ('deypay_custody_owner', 'wallets.begin_provisioning(uuid)'),
         ('deypay_custody_owner', 'wallets.record_provisioning_result(uuid,text,text,text,text,text)'),
         ('deypay_custody_owner', 'wallets.verify_deposit_address(uuid,text,bytea)'),
+        -- Automatic onboarding (custody-grants.psql): the signer's sweep.
+        ('deypay_custody_owner', 'wallets.enqueue_automatic_provisioning(integer)'),
         -- Withdrawals (withdrawal-grants.psql): the locked spending wallet and address forms.
         ('deypay_withdrawals_owner', 'wallets.lock_wallet_for_spending(uuid,uuid)'),
         ('deypay_withdrawals_owner', 'wallets.canonical_address(text,text)'),

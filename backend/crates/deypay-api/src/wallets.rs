@@ -27,6 +27,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 const WALLETS: &str = "/api/v1/wallets";
+const SETUP: &str = "/api/v1/wallets/setup";
 const WALLET: &str = "/api/v1/wallets/{wallet_id}";
 const BALANCE: &str = "/api/v1/wallets/{wallet_id}/balance";
 const DEPOSIT_ADDRESSES: &str = "/api/v1/wallets/{wallet_id}/deposit-addresses";
@@ -51,6 +52,7 @@ type Api = State<Arc<WalletApi>>;
 pub fn routes(api: Arc<WalletApi>) -> Router {
     Router::new()
         .route(WALLETS, get(list))
+        .route(SETUP, get(setup))
         .route(WALLET, get(detail))
         .route(BALANCE, get(balance))
         .route(
@@ -67,6 +69,7 @@ pub fn unavailable() -> Router {
     let closed = any(|| async { unavailable_response() });
     [
         WALLETS,
+        SETUP,
         WALLET,
         BALANCE,
         DEPOSIT_ADDRESSES,
@@ -235,6 +238,24 @@ fn network_json(network: &WalletNetwork) -> Value {
         },
         "withdrawal": {"available": network.withdrawal_available},
     })
+}
+
+/// Automatic onboarding progress for the setup screen. Read-only for the
+/// customer: addresses are provisioned by the custody signer, never on request.
+async fn setup(State(api): Api, customer: AuthenticatedCustomer) -> Response {
+    match api.service.setup(customer.id()).await {
+        Ok(setup) => json_response(
+            StatusCode::OK,
+            json!({"data": {
+                "stage": setup.stage.as_str(),
+                "required_routes": setup.required_routes,
+                "ready_routes": setup.ready_routes,
+                "addresses_visible": setup.addresses_visible,
+                "retry_at": setup.retry_at,
+            }}),
+        ),
+        Err(problem) => failure(problem),
+    }
 }
 
 async fn list(State(api): Api, customer: AuthenticatedCustomer) -> Response {

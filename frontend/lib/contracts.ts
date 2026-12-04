@@ -308,3 +308,25 @@ export type ActivityItem = {
 };
 
 export type ActivityCursor = { before: string; before_id: string };
+
+// Automatic wallet onboarding (GET /api/v1/wallets/setup). Every stage comes
+// from persisted provisioning state; the interface never infers progress
+// from time.
+export type WalletSetupStage =
+  | "unavailable"
+  | "account"
+  | "wallet"
+  | "addresses"
+  | "retrying"
+  | "attention"
+  | "ready";
+
+export type WalletSetup = {
+  stage: WalletSetupStage;
+  required_routes: number;
+  ready_routes: number;
+  /** Whether the customer may see the addresses now (KYC and deposit gates). */
+  addresses_visible: boolean;
+  /** When a failed route is retried automatically (UTC). */
+  retry_at: string | null;
+};

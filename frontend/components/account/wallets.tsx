@@ -1,6 +1,6 @@
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, Clock, ExternalLink, Info, Network, ServerCrash } from "lucide-react";
 import Link from "next/link";
-import { CopyAddress, RequestAddress } from "@/components/account/wallet-actions";
+import { CopyAddress } from "@/components/account/wallet-actions";
 import { Badge } from "@/components/ui/badge";
 import { IconCredit, NetworkIcon, TokenIcon } from "@/components/ui/token-icon";
 import type { Wallet, WalletDetail, WalletNetwork } from "@/lib/contracts";
@@ -166,7 +166,9 @@ function NetworkRow({ wallet, network }: { wallet: WalletDetail; network: Wallet
         {deposit.address_status === "active" && deposit.address ? (
           <CopyAddress address={deposit.address.address} />
         ) : deposit.address_status === "not_requested" && deposit.available ? (
-          <RequestAddress walletId={wallet.id} network={network.network} />
+          <Badge tone="caution">
+            <Clock aria-hidden /> Being prepared
+          </Badge>
         ) : (
           <Badge tone={deposit.address_status === "pending" ? "caution" : "soon"}>
             <Clock aria-hidden /> {addressStatus[deposit.address_status]}

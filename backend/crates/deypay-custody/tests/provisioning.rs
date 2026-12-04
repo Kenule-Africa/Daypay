@@ -507,3 +507,230 @@ async fn duplicate_provider_wallets_are_never_chosen_silently(pool: PgPool) {
         ("PENDING".into(), None)
     );
 }
+
+// ---------------------------------------------------------------------------
+// Automatic wallet onboarding (migration 202612050001): no customer request.
+// ---------------------------------------------------------------------------
+
+/// A registered customer whose email is verified (no wallet yet, no KYC).
+async fn registered(world: &World, tag: u8) -> Uuid {
+    let id = Uuid::from_u128(0x00A0_0000 + u128::from(tag));
+    sqlx::query(
+        "INSERT INTO identity.users(id, email, email_verified_at, status) VALUES ($1, $2, now(), 'CONTACT_VERIFIED')",
+    )
+    .bind(id)
+    .bind(format!("onboarding-{tag}@provisioning.test"))
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    id
+}
+
+/// The customer's setup progress as the API reads it.
+async fn setup_status(world: &World, customer: Uuid) -> (String, i32, i32, bool, Option<String>) {
+    sqlx::query_as(
+        "SELECT stage, required_routes, ready_routes, addresses_visible, retry_at
+         FROM wallets.customer_wallet_setup($1)",
+    )
+    .bind(customer)
+    .fetch_one(&world.app)
+    .await
+    .unwrap()
+}
+
+/// What the customer is shown for one USDC network.
+async fn shown(world: &World, customer: Uuid, network: &str) -> (String, Option<String>) {
+    sqlx::query_as(
+        "SELECT n.address_status, n.address FROM wallets.wallet_profiles w,
+             wallets.customer_wallet_networks($1, w.id) n
+         WHERE w.user_id = $1 AND w.asset_symbol = 'USDC' AND n.network_code = $2",
+    )
+    .bind(customer)
+    .bind(network)
+    .fetch_one(&world.app)
+    .await
+    .unwrap()
+}
+
+async fn requests(world: &World, customer: Uuid) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT n.code, r.status FROM wallets.wallet_provisioning_requests r
+         JOIN wallets.wallet_profiles w ON w.id = r.wallet_profile_id
+         JOIN wallets.asset_networks an ON an.id = r.asset_network_id
+         JOIN wallets.networks n ON n.id = an.network_id
+         WHERE w.user_id = $1 ORDER BY n.code, r.created_at",
+    )
+    .bind(customer)
+    .fetch_all(&world.pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_new_customer_is_provisioned_automatically_and_sees_addresses_only_after_kyc(
+    pool: PgPool,
+) {
+    let world = setup(pool).await;
+    let (simulator, origin) = simulator().await;
+    let (vault, api) = provisioner_parts(&world, &origin).await;
+    let provisioner = Provisioner::new(&vault, &api, 60);
+    let ada = registered(&world, 1).await;
+    assert_eq!(setup_status(&world, ada).await.0, "ACCOUNT");
+
+    // The sweep creates the wallets and one request per route, once.
+    assert_eq!(provisioner.enqueue(50).await.unwrap(), 2);
+    assert_eq!(provisioner.enqueue(50).await.unwrap(), 0);
+    assert_eq!(
+        requests(&world, ada).await,
+        [
+            ("polygon".to_owned(), "PENDING".to_owned()),
+            ("solana".to_owned(), "PENDING".to_owned())
+        ]
+    );
+    assert_eq!(
+        setup_status(&world, ada).await,
+        ("WALLET".into(), 2, 0, false, None)
+    );
+
+    // One custodial wallet serves both networks; nothing is ready before both
+    // addresses are verified and persisted.
+    let report = provisioner.run_once(1).await.unwrap();
+    assert_eq!(report.attached, 1);
+    assert_eq!(setup_status(&world, ada).await.0, "ADDRESSES");
+    assert_eq!(provisioner.run_once(10).await.unwrap().attached, 1);
+    assert_eq!(
+        setup_status(&world, ada).await,
+        ("READY".into(), 2, 2, false, None)
+    );
+    assert_eq!(simulator.lock().unwrap().creations, 1);
+
+    // The addresses belong to this customer, per network, with their keys
+    // sealed; without KYC approval they stay hidden.
+    let (_, evm, solana) = wallet_keys(1);
+    let owned: Vec<(String, String)> = sqlx::query_as(
+        "SELECT n.code, a.address FROM wallets.wallet_addresses a
+         JOIN wallets.wallet_profiles w ON w.id = a.wallet_profile_id
+         JOIN wallets.networks n ON n.id = a.network_id
+         WHERE w.user_id = $1 AND a.status = 'ACTIVE' AND a.verification_status = 'VERIFIED' ORDER BY n.code",
+    )
+    .bind(ada)
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        owned,
+        [
+            ("polygon".to_owned(), evm.clone()),
+            ("solana".to_owned(), solana.clone())
+        ]
+    );
+    let sealed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM custody.wallet_keys WHERE customer_id = $1 AND cipher = 'AES256GCM'",
+    )
+    .bind(ada)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(sealed, 2);
+    assert_eq!(shown(&world, ada, "polygon").await, ("HIDDEN".into(), None));
+
+    // KYC approval (the existing deposit gate) shows them; nothing is redone.
+    sqlx::query("UPDATE identity.users SET status = 'KYC_APPROVED' WHERE id = $1")
+        .bind(ada)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(setup_status(&world, ada).await.3, true);
+    assert_eq!(
+        shown(&world, ada, "polygon").await,
+        ("ACTIVE".into(), Some(evm))
+    );
+    assert_eq!(provisioner.enqueue(50).await.unwrap(), 0);
+    assert_eq!(simulator.lock().unwrap().creations, 1);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn existing_customers_are_provisioned_once_even_when_sweeps_race(pool: PgPool) {
+    let world = setup(pool).await;
+    let (_simulator, origin) = simulator().await;
+    let (vault, api) = provisioner_parts(&world, &origin).await;
+    let provisioner = Provisioner::new(&vault, &api, 60);
+    // An existing customer with wallets and an earlier manual Polygon request,
+    // and one with wallets and no request at all.
+    let (bob, bob_wallet) = world.customer(4).await;
+    world.request(bob, bob_wallet, "polygon").await;
+    let (carol, _) = world.customer(5).await;
+    let (first, second) = tokio::join!(provisioner.enqueue(50), provisioner.enqueue(50));
+    assert_eq!(first.unwrap() + second.unwrap(), 3);
+    assert_eq!(
+        requests(&world, bob).await,
+        [
+            ("polygon".to_owned(), "PENDING".to_owned()),
+            ("solana".to_owned(), "PENDING".to_owned())
+        ]
+    );
+    assert_eq!(requests(&world, carol).await.len(), 2);
+    assert_eq!(provisioner.enqueue(50).await.unwrap(), 0);
+    // An unverified or restricted customer gets nothing.
+    let unverified = Uuid::from_u128(0x00A0_00FF);
+    sqlx::query("INSERT INTO identity.users(id, email, status) VALUES ($1, 'unverified@provisioning.test', 'REGISTERED')")
+        .bind(unverified)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let dan = registered(&world, 6).await;
+    sqlx::query("UPDATE identity.users SET status = 'SUSPENDED' WHERE id = $1")
+        .bind(dan)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(provisioner.enqueue(50).await.unwrap(), 0);
+    assert_eq!(setup_status(&world, unverified).await.0, "UNAVAILABLE");
+    assert_eq!(setup_status(&world, dan).await.0, "UNAVAILABLE");
+    assert!(requests(&world, dan).await.is_empty());
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_failing_route_is_retried_with_backoff_then_needs_attention(pool: PgPool) {
+    let world = setup(pool).await;
+    let (simulator, origin) = simulator().await;
+    let (vault, api) = provisioner_parts(&world, &origin).await;
+    let provisioner = Provisioner::new(&vault, &api, 60);
+    let eve = registered(&world, 7).await;
+    // The provider reports a Solana address the issued key does not control.
+    simulator.lock().unwrap().next = NextCreate::ForeignSolana;
+    assert_eq!(provisioner.enqueue(50).await.unwrap(), 2);
+    let report = provisioner.run_once(10).await.unwrap();
+    assert_eq!((report.attached, report.failed), (1, 1));
+    let (stage, required, ready, _, retry_at) = setup_status(&world, eve).await;
+    assert_eq!((stage.as_str(), required, ready), ("RETRYING", 2, 1));
+    assert!(retry_at.is_some(), "the next attempt time is reported");
+    // Not before the backoff; then retried, at most five times in all.
+    assert_eq!(provisioner.enqueue(50).await.unwrap(), 0);
+    for _ in 0..4 {
+        sqlx::query(
+            "UPDATE wallets.wallet_provisioning_requests SET completed_at = completed_at - interval '2 hours'
+             WHERE status = 'FAILED'",
+        )
+        .execute(&world.pool)
+        .await
+        .unwrap();
+        assert_eq!(provisioner.enqueue(50).await.unwrap(), 1);
+        assert_eq!(provisioner.run_once(10).await.unwrap().failed, 1);
+    }
+    sqlx::query(
+        "UPDATE wallets.wallet_provisioning_requests SET completed_at = completed_at - interval '2 hours'
+         WHERE status = 'FAILED'",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(provisioner.enqueue(50).await.unwrap(), 0);
+    assert_eq!(
+        setup_status(&world, eve).await,
+        ("ATTENTION".into(), 2, 1, false, None)
+    );
+    // One provider wallet throughout; the Solana address is never attached.
+    assert_eq!(simulator.lock().unwrap().creations, 1);
+    assert_eq!(shown(&world, eve, "solana").await.1, None);
+}

@@ -1,5 +1,16 @@
 # Engineering handoff
 
+## Automatic wallet onboarding · 2026-12-05
+
+Branch `feat/automatic-wallet-onboarding` (PR pending review). New customers get custodial wallet addresses automatically once their email is verified, through the custody signer's sweep; addresses are shown after KYC (DECISIONS.md, 2026-12-05). Deployment guide: [docs/deployment/RENDER-VERCEL-SETUP.md](../deployment/RENDER-VERCEL-SETUP.md).
+
+**Next actions:**
+
+1. Review the PR.
+2. Deploy a sandbox per the guide. Nothing has been deployed yet.
+3. Run the fresh-account check (guide §18).
+4. Dispatch the `wallet_lifecycle` sandbox acceptance and record whether OnSwitch's key derives the Solana address. Until it does, Solana routes end in "attention" after five attempts.
+
 ## Complete wallet and OnSwitch branch · 2026-12-04
 
 Branch `feat/deypay-complete-wallet-onswitch`, synchronized with `main` at `16f8442`. [PR #33](https://github.com/Kenule-Africa/Daypay/pull/33) tracks final-commit CI and owner review. Status, CI runs and local evidence: [PROGRESS.md](PROGRESS.md). Operations and activation: [WALLET-OPERATIONS.md](WALLET-OPERATIONS.md). Open items: [BLOCKERS.md](BLOCKERS.md).
