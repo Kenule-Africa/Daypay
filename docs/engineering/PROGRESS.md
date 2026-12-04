@@ -2,9 +2,13 @@
 
 ## Render staging database initialization · 2026-12-04
 
+PR #35 merged at `6233dc5189c34811648d77b130987896cb67559e`. The authorized staging run passed preflight and verified all 28 migrations through `202612050001`. It stopped at `auth-grants.psql:6` before registry verification. The owner confirmed provider ownership of both HMAC overloads and effective binary execution for the authentication owner. [Staging run](https://github.com/Kenule-Africa/Daypay/actions/runs/47407013982)
+
+The grant repair checks restricted schema access, existing effective execution and grant authority separately. It preserves the provider ACL when access is already available. Review of the remaining initialization grants found no other grant targeting a pgcrypto member. The disposable PostgreSQL 16 regression covers a non-owner migration login, existing access, unsafe schema and membership paths, rollback on missing authority and a narrow authorized grant. Live retry awaits owner authorization after merge.
+
 The owner reports the eight role scripts succeeded on the existing `deypay_staging` database. The manual **Initialize Render staging database** workflow now covers forward SQLx migrations, history verification, grants and stablecoin registry checks. The [deployment guide §4](../deployment/RENDER-VERCEL-SETUP.md#4-postgresql-and-migrations) documents the staging secret, target checks, owner confirmation and retries.
 
-The [PR #35](https://github.com/Kenule-Africa/Daypay/pull/35) checks exercise an isolated PostgreSQL 16 fixture. The first initialization and retry passed at `7e2e40188ada844d12d9ee57920d1d1884ae2146`. The follow-up exercises a migration login with only the database and definer-role ownership it needs. Live execution and staging verification await owner authorization after merge. Record the authorized run URL, SHA, last migration and outcome here when available. [Initial regression run](https://github.com/Kenule-Africa/Daypay/actions/runs/47399488802/job/145273743401)
+The [PR #35](https://github.com/Kenule-Africa/Daypay/pull/35) checks exercised an isolated PostgreSQL 16 fixture. The first initialization and retry passed at `7e2e40188ada844d12d9ee57920d1d1884ae2146`. The follow-up exercised a migration login with the database and definer-role ownership it needs. [Initial regression run](https://github.com/Kenule-Africa/Daypay/actions/runs/47399488802/job/145273743401)
 
 ## 2026-12-04 · Wallet release and asset review follow-up (branch `feat/deypay-complete-wallet-onswitch`)
 

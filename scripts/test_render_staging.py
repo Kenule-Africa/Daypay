@@ -32,14 +32,86 @@ class StagingConnectionTests(unittest.TestCase):
                 connection_environment(url)
 
 
+def check_provider_owned_hmac(env):
+    # Only the disposable provider account prepares ACL fixtures. All
+    # initialization and grant attempts use the non-superuser migration login.
+    provider = {**env, "PGUSER": "postgres", "PGPASSWORD": "disposable-test-password"}
+    psql = ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose"]
+    binary = "auth_crypto.hmac(bytea,bytea,text)"
+    textual = "auth_crypto.hmac(text,text,text)"
+
+    def query(sql, connection=env):
+        return subprocess.run(psql, input=sql, env=connection, text=True,
+                              stdout=subprocess.PIPE, check=True).stdout.strip()
+
+    def check_grants(expected_error=None):
+        result = subprocess.run([*psql, "-f", "infrastructure/postgres/auth-grants.psql"],
+                                env=env, text=True, capture_output=True)
+        if expected_error:
+            if not result.returncode or expected_error not in result.stderr:
+                raise AssertionError(f"Expected grant refusal: {expected_error}. {result.stderr}")
+        elif result.returncode or "01007:" in result.stderr:
+            raise AssertionError(f"Unexpected grant failure or privilege-not-granted warning: {result.stderr}")
+
+    query(f"GRANT EXECUTE ON FUNCTION {binary}, {textual} TO fixture_migrator", provider)
+    functions = f"FROM pg_proc WHERE oid IN ('{binary}'::regprocedure, '{textual}'::regprocedure)"
+    if query(f"""SELECT count(*) = 2 AND bool_and(proowner = 'postgres'::regrole
+        AND NOT pg_has_role(current_user, proowner, 'MEMBER')
+        AND has_function_privilege('public', oid, 'EXECUTE')
+        AND has_function_privilege(current_user, oid, 'EXECUTE')
+        AND NOT has_function_privilege(current_user, oid, 'EXECUTE WITH GRANT OPTION'))
+        {functions}""") != "t":
+        raise AssertionError("Fixture must have provider-owned HMAC and no migration grant option")
+    acl_query = f"SELECT oid, proowner, proacl {functions} ORDER BY oid"
+    original = query(acl_query)
+    check_grants()
+    initialize(env)
+    if query(acl_query) != original:
+        raise AssertionError("Managed HMAC ownership or ACL changed on retry")
+    if query("""SET ROLE deypay_auth_owner;
+        SELECT octet_length(auth_crypto.hmac('data'::bytea,'key'::bytea,'sha256')) = 32""") != "t":
+        raise AssertionError("Authentication definer cannot execute binary HMAC")
+
+    query("GRANT USAGE ON SCHEMA auth_crypto TO PUBLIC", provider)
+    check_grants("Unsafe auth_crypto schema privileges")
+    query("REVOKE USAGE ON SCHEMA auth_crypto FROM PUBLIC", provider)
+    query("""CREATE ROLE fixture_worker LOGIN NOINHERIT;
+        GRANT CONNECT ON DATABASE deypay_staging TO fixture_worker;
+        GRANT deypay_auth_owner TO fixture_worker WITH INHERIT FALSE, SET TRUE""", provider)
+    check_grants("Unexpected role can reach auth_crypto")
+    query("REVOKE deypay_auth_owner FROM fixture_worker", provider)
+    query("GRANT pg_read_all_data TO fixture_worker WITH INHERIT TRUE, SET FALSE", provider)
+    check_grants("Unexpected role can reach auth_crypto")
+    query("REVOKE pg_read_all_data FROM fixture_worker", provider)
+
+    # The text overload still has PUBLIC EXECUTE and the migrator can call
+    # both. Neither fact can supply the definer's missing binary permission.
+    query(f"REVOKE EXECUTE ON FUNCTION {binary} FROM PUBLIC", provider)
+    query("REVOKE USAGE ON SCHEMA auth_crypto FROM deypay_auth_owner", provider)
+    check_grants("Authentication owner needs binary HMAC EXECUTE")
+    if query("SELECT has_schema_privilege('deypay_auth_owner','auth_crypto','USAGE')") != "f":
+        raise AssertionError("Failed authentication grants did not roll back")
+
+    query(f"GRANT EXECUTE ON FUNCTION {binary} TO fixture_migrator WITH GRANT OPTION", provider)
+    text_acl = query(f"SELECT proacl FROM pg_proc WHERE oid = '{textual}'::regprocedure")
+    initialize(env)
+    check_grants()
+    if query(f"""SELECT count(*) = 1 FROM pg_proc p, aclexplode(p.proacl) a
+        WHERE p.oid = '{binary}'::regprocedure AND a.grantee = 'deypay_auth_owner'::regrole
+          AND a.privilege_type = 'EXECUTE' AND NOT a.is_grantable""") != "t":
+        raise AssertionError("Missing narrow, explicit HMAC grant")
+    if query(f"SELECT proacl FROM pg_proc WHERE oid = '{textual}'::regprocedure") != text_acl:
+        raise AssertionError("The unused text HMAC overload was modified")
+
+
 def disposable_regression():
     # A complete, independent fixture. No Render URL or runner PG* overrides.
     env = {key: os.environ[key] for key in ("PATH", "HOME")}
     env.update(PGHOST="127.0.0.1", PGPORT="5432", PGDATABASE="deypay_staging",
                PGUSER="fixture_migrator", PGPASSWORD="disposable-migration-password",
                DATABASE_URL="postgresql://127.0.0.1:5432/deypay_staging")
-    for _ in range(2):
-        initialize(env)
+    initialize(env)
+    check_provider_owned_hmac(env)
 
     for db in ("postgres", "deypay_staging"):
         if db == "deypay_staging":
