@@ -36,7 +36,7 @@ def disposable_regression():
     # A complete, independent fixture. No Render URL or runner PG* overrides.
     env = {key: os.environ[key] for key in ("PATH", "HOME")}
     env.update(PGHOST="127.0.0.1", PGPORT="5432", PGDATABASE="deypay_staging",
-               PGUSER="postgres", PGPASSWORD="disposable-test-password",
+               PGUSER="fixture_migrator", PGPASSWORD="disposable-migration-password",
                DATABASE_URL="postgresql://127.0.0.1:5432/deypay_staging")
     for _ in range(2):
         initialize(env)

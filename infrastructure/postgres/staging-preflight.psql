@@ -25,4 +25,21 @@ BEGIN
         RAISE EXCEPTION 'Check the restricted application role and database access prerequisites';
     END IF;
 END $$;
+
+-- Ownership transfer and subsequent grants require SET and inherited access
+-- to the existing NOLOGIN owners. Creating roles can confer ADMIN alone.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT FROM unnest(ARRAY['deypay_auth_owner', 'deypay_ledger_owner', 'deypay_wallet_owner',
+            'deypay_payments_owner', 'deypay_provider_owner', 'deypay_custody_owner',
+            'deypay_deposits_owner', 'deypay_withdrawals_owner']) AS expected(name)
+        LEFT JOIN pg_roles r ON r.rolname = expected.name
+        WHERE r.oid IS NULL OR r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole
+           OR r.rolreplication OR r.rolbypassrls OR NOT pg_has_role(current_user, r.oid, 'SET')
+           OR NOT pg_has_role(current_user, r.oid, 'USAGE')
+    ) THEN
+        RAISE EXCEPTION 'Check migration login access to the existing restricted owner roles';
+    END IF;
+END $$;
 COMMIT;

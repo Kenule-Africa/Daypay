@@ -37,12 +37,17 @@ jobs:
           PGPASSWORD: disposable-test-password
         run: |
           python3 -m unittest scripts.test_render_staging
+          sh infrastructure/runtime/database.sh roles
           psql -X -v ON_ERROR_STOP=1 <<'SQL'
           CREATE ROLE deypay_app LOGIN;
+          CREATE ROLE fixture_migrator LOGIN PASSWORD 'disposable-migration-password';
+          ALTER DATABASE deypay_staging OWNER TO fixture_migrator;
+          GRANT deypay_auth_owner, deypay_ledger_owner, deypay_wallet_owner, deypay_payments_owner,
+                deypay_provider_owner, deypay_custody_owner, deypay_deposits_owner, deypay_withdrawals_owner
+                TO fixture_migrator;
           REVOKE ALL ON DATABASE deypay_staging FROM PUBLIC;
           GRANT CONNECT ON DATABASE deypay_staging TO deypay_app;
           SQL
-          sh infrastructure/runtime/database.sh roles
           python3 -m scripts.test_render_staging --disposable
 
   backend:

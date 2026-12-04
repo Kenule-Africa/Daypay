@@ -2,7 +2,7 @@
 
 Practical guide for a **sandbox** deployment of this repository, with the backend on Render and the Next.js frontend on Vercel, followed by the steps to promote it to production.
 
-**Status:** this guide is prepared from the repository's code and configuration. **No deployment has been made or verified.** Production financial flows stay off until each is approved separately, as listed in [BLOCKERS.md](../engineering/BLOCKERS.md).
+The owner reports the Render staging database exists and its eight role scripts succeeded. Staging migrations and service deployment await verification. Production financial flows require separate approvals. [Activation blockers](../engineering/BLOCKERS.md)
 
 The guide relies on these repository references:
 
@@ -347,7 +347,7 @@ Withdrawals, deposit crediting and the chain lane remain disabled until then.
 
 ## 18. Sandbox development database: reset and fresh-account check
 
-Use this only on a **disposable sandbox** database that holds no real customer or financial records.
+This procedure requires a separately authorized **disposable sandbox** with no real customer or financial records. For the existing `deypay_staging` database, use the forward-only workflow in §4.
 
 1. **Confirm the target.** Before anything destructive, run as the admin:
 
@@ -358,7 +358,7 @@ Use this only on a **disposable sandbox** database that holds no real customer o
    Stop unless the database is the sandbox one you intend to reset and the environment is `sandbox`. **Never reset production.** Get the owner's explicit authorization for every reset.
 2. **Stop the writers.** Stop `deypay-custody`, the workers and the APIs.
 3. **Recreate.** For a hosted sandbox, create a **new** Render PostgreSQL instance, or drop and recreate the sandbox database as its owner. Locally with Compose, `docker compose down --volumes` (LOCAL-DEVELOPMENT.md) removes only the local volume.
-4. **Initialize.** Run §4 from the start: roles, logins, migrations (all migrations, in order), grants, registry, environment and authentication release. Then follow §15, steps 4–6.
+4. **Initialize the disposable database.** Follow the [runtime database rollout](../engineering/RUNTIME.md) for the application login, database ACLs and the `database.sh roles`, `migrate` and `grants` commands. Run `database.sh registry` against that same disposable database. Apply its sandbox environment and authentication release (§4, step 4), then follow §15, steps 4–6.
 5. **Check onboarding with a fresh customer:**
    1. Register at `https://<app.example.com>/register` and confirm the email link.
    2. Sign in. The app opens **Setting up your secure wallet**, which reflects the backend's progress.

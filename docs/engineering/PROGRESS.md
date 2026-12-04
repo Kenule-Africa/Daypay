@@ -4,7 +4,7 @@
 
 The owner reports the eight role scripts succeeded on the existing `deypay_staging` database. The manual **Initialize Render staging database** workflow now covers forward SQLx migrations, history verification, grants and stablecoin registry checks. The [deployment guide §4](../deployment/RENDER-VERCEL-SETUP.md#4-postgresql-and-migrations) documents the staging secret, target checks, owner confirmation and retries.
 
-The PR checks exercise an isolated PostgreSQL fixture. Live execution and staging verification await owner authorization after merge. Record the authorized run URL, SHA, last migration and outcome here when available.
+The [PR #35](https://github.com/Kenule-Africa/Daypay/pull/35) checks exercise an isolated PostgreSQL 16 fixture. The first initialization and retry passed at `7e2e40188ada844d12d9ee57920d1d1884ae2146`. The follow-up exercises a migration login with only the database and definer-role ownership it needs. Live execution and staging verification await owner authorization after merge. Record the authorized run URL, SHA, last migration and outcome here when available. [Initial regression run](https://github.com/Kenule-Africa/Daypay/actions/runs/47399488802/job/145273743401)
 
 ## 2026-12-04 · Wallet release and asset review follow-up (branch `feat/deypay-complete-wallet-onswitch`)
 
