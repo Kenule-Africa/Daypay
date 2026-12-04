@@ -43,7 +43,9 @@ Owner assignment of 2026-12-03. Based on accepted `main` `58e33ad` (PR #31 docum
 | `268df96` | 47232179683 | Backend failed: 407 passed, 1 failed. The fee-estimate reference amount carried numeric scale; it is now `trunc(...)`, fixed in `89a0375`. Frontend and release jobs passed. |
 | `89a0375` | 47237739756 | **All three jobs passed.** Backend: 408 passed, 0 failed, 1 ignored (the sandbox test), including withdrawals 10, provisioning 4, custody 18, deposits 14, ledger 18, transfers 6, wallets 9 and providers 11. Frontend: lint, build, typecheck and the full Node and browser suite, including the new withdrawal, activity and 360 px overflow tests. Release job passed. |
 
-Later commits add the API HTTP case `withdrawal_http.rs`, the sandbox wallet acceptance test and documentation. The PR records the final head and its run.
+| `8c6dcae` / `0293b53` | 47242585658 / 47242756730 | Frontend and release passed. Backend: 409 passed, 1 failed. The new API case expected 409 on a repeated cancellation, but cancellation is idempotent by design: it returns the cancelled withdrawal, and the release happens once. The test and API §21.6 were corrected in the next commit. |
+
+The PR records the final head and its run.
 
 **Local, targeted checks** (throwaway PostgreSQL 18 cluster, never the owner's databases):
 

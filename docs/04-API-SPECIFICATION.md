@@ -1415,7 +1415,7 @@ Branch `feat/deypay-complete-wallet-onswitch`. These routes follow §20.7's auth
 **History and cancellation.**
 
 - ◆ `GET /api/v1/withdrawals` (`limit` 1–100 and `cursor`; `meta.next_cursor`) and `GET /api/v1/withdrawals/{id}` return only the caller's withdrawals. Anything else returns 404 `TRANSACTION_NOT_FOUND`.
-- ◆ `POST /api/v1/withdrawals/{id}/cancel` works only while `cancellable` (reserved and never submitted). It releases the full reservation. Otherwise it returns 409 `NOT_CANCELLABLE`.
+- ◆ `POST /api/v1/withdrawals/{id}/cancel` works only while `cancellable` (reserved and never submitted) and releases the full reservation. Repeating it returns the cancelled withdrawal; the reservation is released only once. Otherwise it returns 409 `NOT_CANCELLABLE`.
 
 **Errors.**
 

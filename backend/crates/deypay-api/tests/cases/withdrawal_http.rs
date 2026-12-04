@@ -568,7 +568,9 @@ async fn a_withdrawal_is_quoted_confirmed_accepted_once_and_cancelled_over_http(
         ),
         (&json!("cancelled"), &json!(false))
     );
-    let (status, _, body) = call(
+    // A repeated cancellation returns the same cancelled withdrawal; the
+    // reservation is released once (the balance is checked below).
+    let (status, _, again) = call(
         &app,
         Method::POST,
         &cancel,
@@ -578,8 +580,8 @@ async fn a_withdrawal_is_quoted_confirmed_accepted_once_and_cancelled_over_http(
     )
     .await;
     assert_eq!(
-        (status, code(&body)),
-        (StatusCode::CONFLICT, "NOT_CANCELLABLE")
+        (status, &again["data"]["stage"]),
+        (StatusCode::OK, &json!("cancelled"))
     );
     let (_, _, activity) = call(
         &app,
