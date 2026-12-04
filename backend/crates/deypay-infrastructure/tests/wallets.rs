@@ -1910,12 +1910,6 @@ async fn provider_submission_revalidates_eligibility(pool: PgPool) {
     let usdc = world.usdc;
     let scenarios = [
         (
-            "kyc",
-            "UPDATE identity.users SET status = 'KYC_PENDING' WHERE id = '{customer}'".to_owned(),
-            String::new(),
-            "KYC_REQUIRED",
-        ),
-        (
             "restricted",
             "INSERT INTO compliance.account_restrictions(user_id, restriction_type, reason_code, active)
              VALUES ('{customer}', 'FINANCIAL', 'TEST', true)"
@@ -1943,20 +1937,6 @@ async fn provider_submission_revalidates_eligibility(pool: PgPool) {
                  lift_reason = 'Resolved' WHERE asset_id = '{usdc}' AND active"
             ),
             "ASSET_ON_HOLD",
-        ),
-        (
-            "credit-deactivated",
-            format!(
-                "UPDATE ledger.capability_activations SET deactivated_at = now(), deactivated_by = session_user,
-                 deactivation_reason = 'Approval withdrawn'
-                 WHERE capability = 'CUSTOMER_CREDIT' AND asset_id = '{usdc}' AND deactivated_at IS NULL"
-            ),
-            format!(
-                "INSERT INTO ledger.capability_activations(capability, asset_id, approval_reference,
-                     max_operation_minor)
-                 VALUES ('CUSTOMER_CREDIT', '{usdc}', 'TEST-FIXTURE', {CEILING})"
-            ),
-            "DEPOSITS_NOT_ENABLED",
         ),
         (
             "contract-deposits-off",
@@ -2007,6 +1987,62 @@ async fn provider_submission_revalidates_eligibility(pool: PgPool) {
         assert_eq!(
             world.latest_request(wallet).await,
             ("FAILED".to_owned(), Some(reason.to_owned()), 0),
+            "{name}"
+        );
+        if !restore.is_empty() {
+            world.admin(&restore).await;
+        }
+    }
+
+    // Owner decision 2026-12-05 (migration 202612050001): KYC approval and the
+    // CUSTOMER_CREDIT activation decide whether an address is shown and a
+    // deposit credited, not whether it is created. A request whose customer
+    // lost KYC approval, or whose asset lost its credit activation, is still
+    // submitted once; the address is recorded and stays hidden (asserted in
+    // deypay-custody tests/provisioning.rs).
+    let creation_only = [
+        (
+            "kyc",
+            "UPDATE identity.users SET status = 'KYC_PENDING' WHERE id = '{customer}'".to_owned(),
+            String::new(),
+            "0x00000000000000000000000000000000000000f3",
+        ),
+        (
+            "credit-deactivated",
+            format!(
+                "UPDATE ledger.capability_activations SET deactivated_at = now(), deactivated_by = session_user,
+                 deactivation_reason = 'Approval withdrawn'
+                 WHERE capability = 'CUSTOMER_CREDIT' AND asset_id = '{usdc}' AND deactivated_at IS NULL"
+            ),
+            format!(
+                "INSERT INTO ledger.capability_activations(capability, asset_id, approval_reference,
+                     max_operation_minor)
+                 VALUES ('CUSTOMER_CREDIT', '{usdc}', 'TEST-FIXTURE', {CEILING})"
+            ),
+            "0x00000000000000000000000000000000000000f4",
+        ),
+    ];
+    for (name, revoke, restore, address) in creation_only {
+        let (customer, wallet) = world.requested(name).await;
+        world
+            .admin(&revoke.replace("{customer}", &customer.to_string()))
+            .await;
+        let before = (a.requests(), addresses().await);
+        a.answer(provisioned(address, &format!("a-wallet-{name}")))
+            .confirm(confirmed());
+        let report = run(&store, vec![&a]).await.unwrap();
+        assert_eq!(
+            report.submitted, 1,
+            "{name}: creation does not wait for the deposit gate"
+        );
+        assert_eq!(
+            (a.requests(), addresses().await),
+            (before.0 + 1, before.1 + 1),
+            "{name}: asked once, one address recorded"
+        );
+        assert_eq!(
+            world.latest_request(wallet).await.0,
+            "PROVISIONED",
             "{name}"
         );
         if !restore.is_empty() {

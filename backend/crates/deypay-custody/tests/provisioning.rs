@@ -538,14 +538,20 @@ async fn setup_status(world: &World, customer: Uuid) -> (String, i32, i32, bool,
     .unwrap()
 }
 
-/// What the customer is shown for one USDC network.
+/// What the customer is shown for one USDC network, read as the API does.
 async fn shown(world: &World, customer: Uuid, network: &str) -> (String, Option<String>) {
-    sqlx::query_as(
-        "SELECT n.address_status, n.address FROM wallets.wallet_profiles w,
-             wallets.customer_wallet_networks($1, w.id) n
-         WHERE w.user_id = $1 AND w.asset_symbol = 'USDC' AND n.network_code = $2",
+    let wallet: Uuid = sqlx::query_scalar(
+        "SELECT id FROM wallets.wallet_profiles WHERE user_id = $1 AND asset_symbol = 'USDC'",
     )
     .bind(customer)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    sqlx::query_as(
+        "SELECT address_status, address FROM wallets.customer_wallet_networks($1, $2) WHERE network_code = $3",
+    )
+    .bind(customer)
+    .bind(wallet)
     .bind(network)
     .fetch_one(&world.app)
     .await
@@ -640,7 +646,7 @@ async fn a_new_customer_is_provisioned_automatically_and_sees_addresses_only_aft
         .execute(&world.pool)
         .await
         .unwrap();
-    assert_eq!(setup_status(&world, ada).await.3, true);
+    assert!(setup_status(&world, ada).await.3);
     assert_eq!(
         shown(&world, ada, "polygon").await,
         ("ACTIVE".into(), Some(evm))
