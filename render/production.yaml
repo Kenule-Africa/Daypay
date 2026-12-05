@@ -45,30 +45,45 @@ services:
         sync: false
       - key: DEYPAY_LOGIN_ORIGIN
         sync: false
-      - key: DEYPAY_AUTH_DATABASE_URL
+  - type: web
+    name: deypay-auth-production
+    runtime: docker
+    # Must equal the production database's region; it cannot change after creation.
+    region: oregon
+    plan: starter
+    branch: main
+    autoDeployTrigger: "off"
+    dockerfilePath: backend/deploy/auth.Dockerfile
+    dockerContext: backend
+    healthCheckPath: /health/ready
+    numInstances: 1
+    maxShutdownDelaySeconds: 90
+    buildFilter:
+      paths:
+        - backend/**
+    envVars:
+      - key: RUST_IMAGE
         sync: false
-      - key: AUTH_DB_MAX_CONNECTIONS
+      - key: RUNTIME_IMAGE
+        sync: false
+      - key: APP_ENV
+        value: production
+      - key: LOG_LEVEL
+        value: info
+      - key: PORT
+        value: "10000"
+      - key: SHUTDOWN_GRACE_SECONDS
+        value: "75"
+      - key: DATABASE_URL
+        sync: false
+      - key: DB_MAX_CONNECTIONS
         value: "4"
+      - key: DEYPAY_LOGIN_MODE
+        value: enabled
+      - key: DEYPAY_AUTH_RELEASE
+        sync: false
       - key: DEYPAY_AUTH_SIGNING_KEY_FILE
         value: /etc/secrets/auth-signing-key
-      - key: ONSWITCH_ENABLED
-        value: "true"
-      - key: ONSWITCH_ENVIRONMENT
-        value: production
-      - key: ONSWITCH_SERVICE_KEY
-        sync: false
-      - key: ONSWITCH_TIMEOUT_SECONDS
-        value: "20"
-      - key: WEBHOOKS_DATABASE_URL
-        sync: false
-      - key: WEBHOOKS_DB_MAX_CONNECTIONS
-        value: "2"
-      - key: PROVIDER_DATABASE_URL
-        sync: false
-      - key: PROVIDER_DB_MAX_CONNECTIONS
-        value: "3"
-      - key: PROVIDER_WORKER_CONCURRENCY
-        value: "1"
   - type: worker
     name: deypay-finops-production
     runtime: docker
@@ -109,16 +124,6 @@ services:
         value: "10"
       - key: CUSTODY_PROVISIONING_ENABLED
         value: "false"
-      - key: ONSWITCH_ENABLED
-        value: "true"
-      - key: ONSWITCH_ENVIRONMENT
-        value: production
-      - key: ONSWITCH_SERVICE_KEY
-        sync: false
-      - key: ONSWITCH_TIMEOUT_SECONDS
-        value: "20"
-      - key: ONSWITCH_WALLET_CALLBACK_URL
-        sync: false
       - key: DEPOSIT_CREDITING_ENABLED
         value: "false"
       - key: WITHDRAWAL_EXECUTION_ENABLED

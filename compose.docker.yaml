@@ -1,0 +1,113 @@
+name: deypay-docker
+x-service: &service
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ["/tmp:noexec,nosuid,nodev,size=32m,mode=1777"]
+  stop_grace_period: 90s
+  pids_limit: 128
+  mem_limit: 256m
+x-http: &http
+  test: ["CMD", "/usr/local/bin/probe.sh"]
+  interval: 10s
+  timeout: 4s
+  retries: 6
+services:
+  postgres:
+    extends: {file: compose.yaml, service: postgres}
+    image: ${POSTGRES_IMAGE:?}
+    ports: !reset []
+    networks: [core-db, auth-db, finops-db]
+    mem_limit: 512m
+    stop_grace_period: 90s
+    environment:
+      POSTGRES_INITDB_ARGS: "--auth-local=peer --auth-host=scram-sha-256"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        install -o postgres -g postgres -m 0400 /tls/tls.key /tmp/postgres.key
+        exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tls/tls.crt -c ssl_key_file=/tmp/postgres.key -c hba_file=/tls/pg_hba.conf
+    volumes:
+      - ./secrets/docker/postgres/tls.key:/tls/tls.key:ro
+      - ./secrets/docker/postgres/tls.crt:/tls/tls.crt:ro
+      - ./infrastructure/runtime/pg_hba.conf:/tls/pg_hba.conf:ro
+      - ./infrastructure/postgres:/workspace/infrastructure/postgres:ro
+      - ./infrastructure/runtime/database.sh:/workspace/database.sh:ro
+  core:
+    <<: *service
+    image: ${CORE_IMAGE:?}
+    env_file: ./secrets/docker/core.env
+    environment: {APP_ENV: local, PORT: "8000", DB_MAX_CONNECTIONS: "3"}
+    networks:
+      core-edge: {aliases: [api]}
+      core-db: {}
+    volumes: ["./secrets/docker/ca.crt:/certs/ca.crt:ro"]
+    depends_on: {postgres: {condition: service_healthy}}
+    healthcheck: *http
+  auth:
+    <<: *service
+    image: ${AUTH_IMAGE:?}
+    env_file: ./secrets/docker/auth.env
+    environment: {APP_ENV: local, PORT: "8000", DB_MAX_CONNECTIONS: "2"}
+    networks: [auth-edge, auth-db]
+    volumes: ["./secrets/docker/ca.crt:/certs/ca.crt:ro"]
+    depends_on: {postgres: {condition: service_healthy}}
+    healthcheck: *http
+  finops:
+    <<: *service
+    image: ${FINOPS_IMAGE:?}
+    env_file: ./secrets/docker/finops.env
+    environment: {APP_ENV: local}
+    networks: [finops-db]
+    cap_add: [SETUID, SETGID, CHOWN, DAC_OVERRIDE, KILL]
+    tmpfs: ["/run/deypay:noexec,nosuid,nodev,size=1m"]
+    volumes: ["./secrets/docker/ca.crt:/certs/ca.crt:ro"]
+    depends_on: {postgres: {condition: service_healthy}}
+    healthcheck:
+      test: [CMD-SHELL, "test -s /run/deypay/custody/kek && test -r /proc/1/task/1/children && test -n \"$$(cat /proc/1/task/1/children)\""]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+  frontend:
+    <<: *service
+    image: ${FRONTEND_IMAGE:?}
+    environment: {API_BASE_URL: "http://api:8000"}
+    networks: [web-edge, core-edge]
+    mem_limit: 384m
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+  ingress:
+    <<: *service
+    image: ${NGINX_IMAGE:?}
+    user: "10108:10108"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        envsubst '$$DEYPAY_HOST $$WEBHOOK_RATE $$WEBHOOK_ENABLED' < /etc/deypay/nginx.conf.template > /tmp/nginx.conf
+        exec nginx -c /tmp/nginx.conf -g 'daemon off;'
+    environment: {DEYPAY_HOST: localhost, WEBHOOK_RATE: 5r/s, WEBHOOK_ENABLED: "0"}
+    ports: ["127.0.0.1:${HTTPS_PORT:-8443}:8443"]
+    networks: [loopback, core-edge, auth-edge, web-edge]
+    volumes:
+      - ./infrastructure/runtime/nginx.conf.template:/etc/deypay/nginx.conf.template:ro
+      - ./secrets/docker/ingress/tls.key:/run/secrets/tls.key:ro
+      - ./secrets/docker/ingress/tls.crt:/run/secrets/tls.crt:ro
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/health/live"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+volumes:
+  pgdata: {}
+networks:
+  loopback: {}
+  core-db: {internal: true}
+  auth-db: {internal: true}
+  finops-db: {internal: true}
+  core-edge: {internal: true}
+  auth-edge: {internal: true}
+  web-edge: {internal: true}

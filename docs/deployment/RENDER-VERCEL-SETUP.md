@@ -22,7 +22,7 @@ Never put real secrets in this file, in Git or in CI logs. Every value below is 
 | Account or tool | Used for |
 |---|---|
 | GitHub access to `Kenule-Africa/Daypay` | Render and Vercel deploy from the repository. |
-| Render workspace | The `deypay-core` web service, the `deypay-finops` worker and PostgreSQL. |
+| Render workspace | The Core and Auth web services, the FinOps worker and PostgreSQL. |
 | Vercel team or project | The Next.js frontend. |
 | A domain you control, for example `<app.example.com>` | One HTTPS origin for customers: Vercel serves it and proxies the APIs. |
 | OnSwitch **sandbox** service key | The provider. Keep sandbox and production keys in different places (§9). |
@@ -34,44 +34,13 @@ Never put real secrets in this file, in Git or in CI logs. Every value below is 
 
 ## 2. Services and their roles
 
-Staging and production use the **same topology**, defined by `render/staging.yaml` and `render/production.yaml`. CI (`scripts/render-blueprint.test.mjs`) refuses any structural difference between them. Process details are in [RUNTIME.md](../engineering/RUNTIME.md#render-topology).
-
-| Service | Type | Image | What runs inside |
-|---|---|---|---|
-| `deypay-core-staging` | Render Web Service, public | `backend/deploy/core.Dockerfile` | One process (UID 10101). It serves the customer API, the login and session verifier and the OnSwitch webhooks, and runs the email and provider-job lanes. Each part uses its own database login and pool. |
-| `deypay-finops-staging` | Render Background Worker, no inbound traffic | `backend/deploy/finops.Dockerfile` | Each process listed in `FINOPS_PROCESSES` runs under its own Unix account with only its own login and secrets. The processes are `custody` (the signer, including automatic wallet onboarding), `deposits`, `withdrawals` and `chain`. Staging starts with `custody` only. |
-| `deypay_staging` | Existing Render PostgreSQL 18 | n/a | The staging database (§4). Production uses a separate database. |
-| Vercel project | Next.js | `frontend/` | The customer origin (§7, §8). |
-
-**Why two Render services.** The core holds only ordinary customer, verifier, webhook, email and provider-read identities. The finops worker holds the custody KEK, payout execution, ledger crediting and chain evidence, and never receives inbound traffic. Inside finops, each identity is separated by a Unix account. Running one service per identity would add services without adding security. Two security exceptions apply: the verifier shares the core process, and the core holds OnSwitch's fund-moving key. Both are recorded in [DECISIONS.md](../engineering/DECISIONS.md) and gated in [BLOCKERS.md](../engineering/BLOCKERS.md).
-
-The previous nine-service plan (`deypay-api`, `deypay-auth`, `deypay-webhooks`, `deypay-provider`, `deypay-email`, `deypay-custody`, `deypay-deposits`, `deypay-chain`, `deypay-withdrawals`) is superseded. Do not create those services. If any already exist, suspend them after the core and finops are verified (§15).
-
----
+Each environment has Core and Auth as distinct public HTTPS web services, FinOps as a background worker, one managed PostgreSQL and Vercel for Next.js. Each service builds its matching `backend/deploy/*.Dockerfile`. The [runtime table](../engineering/RUNTIME.md#render-topology) lists the credentials and UIDs. A separate Render Auth web service is required because Vercel cannot route ordinary external rewrites to a private Render hostname. A Render background worker has no inbound address. [Render private networking](https://render.com/docs/private-network) · [Vercel external rewrites](https://vercel.com/docs/routing/rewrites#rewrites-to-external-origins)
 
 ## 3. Creating the services from the Blueprint
 
-1. **Pin the build images.** Both Dockerfiles require digest-pinned images, the same way `scripts/render-runtime-ci.sh` pins them:
+After deployment approval, select the environment's Blueprint on reviewed main. Check the PostgreSQL region before creation. Set the same digest-pinned Rust and Debian build images used by CI. Configure the web services with independent restricted logins in `DATABASE_URL`. Only Auth receives the verifier key in `/etc/secrets/auth-signing-key`. Core gets the approved reader origin. Both use the same release UUID. FinOps takes the signer login and base64-encoded KEK through its own environment. Only scheduled, explicitly enabled children receive their own provider secrets. Secret groups shared across the services defeat this boundary.
 
-   ```sh
-   docker pull rust:bookworm && docker image inspect -f '{{index .RepoDigests 0}}' rust:bookworm
-   docker pull debian:bookworm-slim && docker image inspect -f '{{index .RepoDigests 0}}' debian:bookworm-slim
-   ```
-
-   Render passes service environment variables to Docker builds as build arguments, so `RUST_IMAGE` and `RUNTIME_IMAGE` are ordinary service variables. They are not secrets.
-2. **Check the region.** Both Blueprints set `region: oregon`. The services must be in the database's region to reach it over the private network, and a region cannot change after creation. If `deypay_staging` is elsewhere, change `region` in both Blueprints through a reviewed PR first.
-3. **Create the Blueprint.** In the Render Dashboard choose **New → Blueprint**, connect `Kenule-Africa/Daypay`, select branch `main` and set the Blueprint path to `render/staging.yaml` **(confirm on the platform)**. Render lists both services.
-4. **Enter the prompted values.** Render prompts for every `sync: false` variable only at creation. Later changes go in each service's **Environment** tab. Do not create a variable you are not using: an empty or unused identity refuses startup (§5).
-   - **Core:** `RUST_IMAGE`, `RUNTIME_IMAGE`, `DATABASE_URL`, `DEYPAY_AUTH_RELEASE`, `DEYPAY_LOGIN_ORIGIN`, `DEYPAY_AUTH_DATABASE_URL`, `ONSWITCH_SERVICE_KEY`, `WEBHOOKS_DATABASE_URL` and `PROVIDER_DATABASE_URL`.
-   - **Finops:** `RUST_IMAGE`, `RUNTIME_IMAGE`, `CUSTODY_DATABASE_URL`, `CUSTODY_KEK_BASE64` (§10), `ONSWITCH_SERVICE_KEY` and `ONSWITCH_WALLET_CALLBACK_URL` (§11).
-5. **Add the verifier key to the core.** In `deypay-core-staging`, open **Environment → Secret Files** and add `auth-signing-key`, containing the 64-hex-character release key ([AUTHENTICATION-RELEASE.md](../engineering/AUTHENTICATION-RELEASE.md), step 3). The Blueprint points `DEYPAY_AUTH_SIGNING_KEY_FILE` at `/etc/secrets/auth-signing-key` **(confirm on the platform)**. Never add a secret file to finops; it refuses to start with one.
-6. **Network placement.** Keep both services in the same Render project environment as the database, or keep that environment's network isolation disabled, so they reach it over the private network **(confirm on the platform)**.
-
-**Builds and deploys.** Render builds each image from the deployed commit, with the same Dockerfiles CI builds in its `render-runtime` job. Staging uses `autoDeployTrigger: checksPass`, so it deploys `main` only after its GitHub checks pass. Production deploys are manual. A Rust release build needs several GB of memory. If a Render build runs out of memory, build the same Dockerfiles on a runner, push them to a private registry, and switch the services to **Deploy an existing image** with registry credentials.
-
-**Startup checks.** The core refuses financial-operations or standalone-worker configuration, an enabled feature without its login, a login without its feature, and two workloads on one login. The database then verifies each login's exact role before the listener opens. The finops supervisor refuses core identities, a generic `DATABASE_URL`, secret files, unknown or duplicate processes, missing logins and stray credentials. Each finops process then applies its own checks.
-
----
+The staging Blueprint follows passing main checks. Production uses manual promotion. Confirm service-specific environment values, mounts, TLS hostname verification and the ability to drop Unix identities during the first authorized staging acceptance.
 
 ## 4. PostgreSQL and migrations
 
@@ -82,13 +51,12 @@ The previous nine-service plan (`deypay-api`, `deypay-auth`, `deypay-webhooks`, 
 
    ```sql
    ALTER ROLE deypay_app  LOGIN PASSWORD '<…>';   -- deypay-core DATABASE_URL
-   ALTER ROLE deypay_auth LOGIN PASSWORD '<…>';   -- deypay-core DEYPAY_AUTH_DATABASE_URL
-   CREATE ROLE <webhooks_login>  LOGIN PASSWORD '<…>' IN ROLE deypay_provider_webhooks;  -- core
-   CREATE ROLE <provider_login>  LOGIN PASSWORD '<…>' IN ROLE deypay_provider_worker;    -- core
+   ALTER ROLE deypay_auth LOGIN PASSWORD '<…>';   -- deypay-auth DATABASE_URL
+   CREATE ROLE <provider_login>  LOGIN PASSWORD '<…>' IN ROLE deypay_provider_worker;    -- optional FinOps provider child
    CREATE ROLE <signer_login>    LOGIN PASSWORD '<…>' IN ROLE deypay_custody_signer;     -- finops
    ALTER ROLE <signer_login> SET statement_timeout = '30s';
    ALTER ROLE <signer_login> SET idle_in_transaction_session_timeout = '30s';
-   -- When email is enabled: the dedicated email login through `database.sh email-grants` (RUNTIME.md).
+   -- When email is enabled: grant only the matching verification or reset worker functions to its separate mail login (§5).
    -- Only when approved: deposit processor, chain lane (observer + verifier), withdrawal executor (finops).
    ```
 
@@ -131,20 +99,11 @@ Run 47407013982 reached migration `202612050001`. Its authentication grant trans
 
 The Blueprints set every non-secret value. The tables below show what each service needs and what the code enforces. `APP_ENV` is `staging` for the sandbox and `production` only for production.
 
-**Database TLS.** In staging and production every pool requires `verify-full` TLS, whatever `sslmode` the URL carries. Use the Render database hostname whose certificate matches, with the system CA bundle that both images include **(confirm on the platform: internal or external URL)**. A mismatch shows as a startup refusal or a readiness 503.
+**Database TLS.** In staging and production every pool requires `verify-full` TLS, whatever `sslmode` the URL carries. Use the Render database hostname whose certificate matches, with the system CA bundle that all three images include **(confirm on the platform: internal or external URL)**. A mismatch shows as a startup refusal or a readiness 503.
 
-### `deypay-core`
+### Core and Auth
 
-| Purpose | Variables | Notes |
-|---|---|---|
-| Listener and drain | `PORT=10000`, `SHUTDOWN_GRACE_SECONDS=75` | Binds `0.0.0.0:$PORT` unless `API_BIND_ADDR` is set. Render health check: `/health/ready`. `maxShutdownDelaySeconds: 90`. |
-| Customer API | `DATABASE_URL` †, `DB_MAX_CONNECTIONS=5` | The restricted `deypay_app` login itself (§4). |
-| Verifier | `DEYPAY_LOGIN_MODE=enabled`, `DEYPAY_AUTH_RELEASE`, `DEYPAY_LOGIN_ORIGIN=https://<app.example.com>`, `DEYPAY_AUTH_DATABASE_URL` †, `AUTH_DB_MAX_CONNECTIONS=4`, `DEYPAY_AUTH_SIGNING_KEY_FILE=/etc/secrets/auth-signing-key` | The `deypay_auth` login itself. Login mode and the verifier login are required together. |
-| Webhooks and provider jobs | `ONSWITCH_ENABLED=true`, `ONSWITCH_ENVIRONMENT`, `ONSWITCH_SERVICE_KEY` †, `ONSWITCH_TIMEOUT_SECONDS=20`, `WEBHOOKS_DATABASE_URL` † (2), `PROVIDER_DATABASE_URL` † (3), `PROVIDER_WORKER_CONCURRENCY=1` | Both logins are required when OnSwitch is enabled and refused when it is not. Concurrency is at most `PROVIDER_DB_MAX_CONNECTIONS`. |
-| Email (add when enabling) | `EMAIL_DATABASE_URL` † (3), `EMAIL_VERIFICATION_ENABLED` and/or `PASSWORD_RECOVERY_ENABLED`, `EMAIL_PROVIDER=resend`, `EMAIL_FROM`, `RESEND_API_KEY` †, `EMAIL_VERIFY_TOKEN_KEY` †, `EMAIL_VERIFY_BASE_URL=https://<app.example.com>/verify-email`, `PASSWORD_RESET_TOKEN_KEY` †, `PASSWORD_RESET_BASE_URL=https://<app.example.com>/reset-password` | Add these together, then redeploy. An enabled flow needs the email login, and an email secret needs an enabled flow. [LOCAL-EMAIL-VERIFICATION.md](../engineering/LOCAL-EMAIL-VERIFICATION.md) lists the limits. |
-| Registration | `DEYPAY_REGISTRATION_MODE` and the screening settings | As in AUTHENTICATION-RELEASE.md. |
-
-The core refuses `CUSTODY_*`, `DEPOSITS_`, `WITHDRAWALS_` and `CHAIN_DATABASE_URL`, RPC URLs, `FINOPS_PROCESSES`, `WORKER_MODE`, `RUNTIME_PROFILE`, `ONSWITCH_WALLET_CALLBACK_URL`, and any financial activation flag other than `false`.
+Both bind the Render `PORT` and expose independent `/health/ready` endpoints. Set `DEYPAY_LOGIN_MODE=enabled` and the approved `DEYPAY_AUTH_RELEASE` when provisioning the release. Core uses `deypay_app` plus `DEYPAY_LOGIN_ORIGIN`. Auth uses `deypay_auth` and the matching signing-key file. Core can enable verification mail with its separate `EMAIL_DATABASE_URL`, verification key and delivery configuration. Auth can enable recovery with the screening dataset, `PASSWORD_RECOVERY_ENABLED=true`, `RECOVERY_EMAIL_DATABASE_URL`, reset-token key, exact reset URL and approved delivery settings. Apply only `email-verification-worker-grants.psql` to the Core mail login and only `password-recovery-worker-grants.psql` to Auth's recovery-mail login, using the respective `worker_role` psql variable. Use separate keys and provider credentials. Retire previous shared mail grants before enabling either lane.
 
 ### `deypay-finops`
 
@@ -152,19 +111,19 @@ The core refuses `CUSTODY_*`, `DEPOSITS_`, `WITHDRAWALS_` and `CHAIN_DATABASE_UR
 |---|---|---|
 | all | `APP_ENV`, `LOG_LEVEL`, `SHUTDOWN_GRACE_SECONDS=75`, `FINOPS_PROCESSES=custody` | `maxShutdownDelaySeconds: 90`; one instance. |
 | `custody` (UID 10111) | `CUSTODY_DATABASE_URL` †, `CUSTODY_DB_MAX_CONNECTIONS=2`, `CUSTODY_KEY_PROTECTOR=SOFTWARE_KEK_AES256GCM`, `CUSTODY_KEK_BASE64` †, `CUSTODY_POLL_SECONDS=10`, `CUSTODY_PROVISIONING_ENABLED`, and with provisioning `ONSWITCH_ENABLED`, `ONSWITCH_ENVIRONMENT`, `ONSWITCH_SERVICE_KEY` †, `ONSWITCH_TIMEOUT_SECONDS`, `ONSWITCH_WALLET_CALLBACK_URL` | The signer login (§4). KEK handling is in §10. |
+| `provider` (UID 10105), optional | `PROVIDER_DATABASE_URL`, `ONSWITCH_ENABLED=true`, `ONSWITCH_ENVIRONMENT`, `ONSWITCH_SERVICE_KEY` | Restricted provider-job login for existing lookup and catalog work. |
 | `deposits` (UID 10107), only when approved | `DEPOSITS_DATABASE_URL` †, `DEPOSIT_CREDITING_ENABLED=true`, optional `DEPOSIT_CREDITING_BATCH`, `WORKER_POLL_MS` | The deposit-processor login. |
-| `withdrawals` (UID 10109), only when approved | `WITHDRAWALS_DATABASE_URL` †, `WITHDRAWAL_EXECUTION_ENABLED=true`, optional `WITHDRAWAL_EXECUTION_BATCH`, and the four `ONSWITCH_*` values | Also blocked by the fund-moving key exception (BLOCKERS.md). |
+| `withdrawals` (UID 10109), only when approved | `WITHDRAWALS_DATABASE_URL` †, `WITHDRAWAL_EXECUTION_ENABLED=true`, optional `WITHDRAWAL_EXECUTION_BATCH`, and the four `ONSWITCH_*` values | Subject to financial and provider activation gates. |
 | `chain` (UID 10110), only when approved | `CHAIN_DATABASE_URL` †, `CHAIN_OBSERVER_ENABLED=true`, `POLYGON_RPC_URL` † and/or `SOLANA_RPC_URL` †, `CHAIN_RPC_TIMEOUT_SECONDS`, optional `CHAIN_OBSERVER_BATCH` | Holds no provider key. |
 
-To add a process, append it to `FINOPS_PROCESSES` and add its login and settings in one change. A listed process whose activation flag is not `true` exits at startup and stops the worker; this is deliberate. An unlisted process's login or RPC URL refuses startup. The OnSwitch key reaches only custody, when provisioning, and withdrawals.
+To add a process, append it to `FINOPS_PROCESSES` and add its login and settings in one change. A listed process whose activation flag is not `true` exits at startup and stops the worker; this is deliberate. An unlisted process's login or RPC URL refuses startup. The OnSwitch key reaches only custody, when provisioning, and the selected provider or withdrawal child.
 
 ---
 
 ## 6. HTTPS, networking and service communication
 
-- **Customer traffic.** Browsers talk only to `https://<app.example.com>` on Vercel. Vercel forwards every `/api/*` path to `deypay-core` (§8). The Next.js server's own requests go to `API_BASE_URL`.
-- **Webhooks.** OnSwitch calls `deypay-core` directly at `https://<deypay-core host>/api/v1/webhooks/onswitch`, either its `onrender.com` hostname or a custom domain. Webhooks are never routed through Vercel.
-- **Health.** `/health/live` and `/health/ready` are reachable at the core's own hostname, not through Vercel. They return only `{"status":…}`.
+- Browsers send API requests to the canonical Vercel HTTPS origin. The seven verifier routes use Auth's public HTTPS origin. All remaining customer routes use Core. Access to either public service independently enforces its database permissions and application checks.
+- Both web services expose minimal health responses. FinOps has no inbound endpoint. OnSwitch callback intake is disabled (§11).
 - **Finops** accepts no inbound traffic. It reaches PostgreSQL over Render's private network and reaches OnSwitch, and later RPC providers, over HTTPS.
 - **The database** is reached from Render's private network and approved administrative sources. Staging initialization uses the GitHub-hosted runner's allowlisted egress and verified TLS (§4).
 
@@ -193,7 +152,7 @@ These are set in Vercel project settings for the Production and Preview environm
 |---|---|---|
 | `DEYPAY_EDGE_PROXY` | `1` | Makes Next.js proxy `/api/*` the way the ingress does (`next.config.mjs` `edgeRewrites`). The browser stays on one origin: the session cookie stays `__Host-` and first-party, and the CSP keeps `connect-src 'self'`. |
 | `API_BASE_URL` | `https://<deypay-core-staging>.onrender.com` | The core. Used by the proxy and by server-side rendering. Must be an HTTPS origin with no path. |
-| `DEYPAY_AUTH_BASE_URL` | the same core origin | The credential paths. The core serves them, so it equals `API_BASE_URL`. |
+| `DEYPAY_AUTH_BASE_URL` | `https://<deypay-auth-staging>.onrender.com` | Separate Auth HTTPS origin for the seven credential and session-control routes. |
 
 If `DEYPAY_EDGE_PROXY=1` is set while either URL is missing, not HTTPS, or carries a path or credentials, the build fails. That is deliberate. With `DEYPAY_EDGE_PROXY` unset, nothing is proxied: this is the default, used behind the repository's own HTTPS ingress.
 
@@ -234,48 +193,19 @@ Rotation and residual risk are in WALLET-OPERATIONS.md §3. The self-hosted cust
 
 ---
 
-## 11. Webhooks: URL, authentication and replay protection
+## 11. Webhooks
 
-- **URL.** `https://<deypay-core host>/api/v1/webhooks/onswitch`. Set it as `ONSWITCH_WALLET_CALLBACK_URL` on finops so new wallets register it. Configure it in the OnSwitch dashboard where OnSwitch asks for one.
-- **Authentication.** OnSwitch signs the raw body with the service key (`x-switch-signature`, HMAC-SHA256 hex). The core verifies the signature in constant time before anything is stored, and records the delivery through the webhook login only. Bodies are capped at 64 KiB.
-- **Replays.** The webhook inbox stores one record per event identity, so a repeated delivery changes nothing. OnSwitch's timestamp header is not signed and gives no replay window. Deposits still need chain evidence before any credit, so a replayed or forged event can never move money.
-- **Key exposure.** The same key authorizes OnSwitch payouts, so the public core holds a fund-moving key (BLOCKERS.md, "Render runtime activation").
-
----
+OnSwitch signs the raw body with its service key, which can also authorize payouts. Neither public service can hold that key. Keep callback registration, wallet provisioning and dependent financial operations closed. The retained intake verifies the original bytes and acknowledges only after durable, deduplicated storage. Restoring callback service requires a provider-supported verification-only credential or another owner-reviewed trust boundary. [Provider capability evidence](../engineering/PROVIDER-CAPABILITIES.md)
 
 ## 12. Environment variables by service
 
-Variables marked † are secrets. Enter them in the Render Dashboard or Vercel, never in the repository. "Blueprint" means the value is committed in `render/*.yaml`.
-
-| Variable | Example format | Service |
-|---|---|---|
-| `RUST_IMAGE`, `RUNTIME_IMAGE` | `rust:bookworm@sha256:<digest>`, `debian:bookworm-slim@sha256:<digest>` | core, finops (Docker build arguments) |
-| `APP_ENV`, `LOG_LEVEL`, `SHUTDOWN_GRACE_SECONDS` | `staging`, `info`, `75` (Blueprint) | core, finops |
-| `PORT` | `10000` (Blueprint) | core |
-| `DATABASE_URL` †, `DB_MAX_CONNECTIONS` | `postgresql://deypay_app:<password>@<host>:5432/deypay_staging`, `5` | core |
-| `DEYPAY_AUTH_DATABASE_URL` †, `AUTH_DB_MAX_CONNECTIONS` | the `deypay_auth` login, `4` | core |
-| `DEYPAY_LOGIN_MODE`, `DEYPAY_AUTH_RELEASE`, `DEYPAY_LOGIN_ORIGIN` | `enabled`, `<uuid>`, `https://<app.example.com>` | core |
-| `DEYPAY_AUTH_SIGNING_KEY_FILE` (secret file `auth-signing-key` †) | `/etc/secrets/auth-signing-key` | core |
-| `WEBHOOKS_DATABASE_URL` †, `PROVIDER_DATABASE_URL` †, their `*_DB_MAX_CONNECTIONS`, `PROVIDER_WORKER_CONCURRENCY` | own logins, `2`, `3`, `1` | core |
-| `ONSWITCH_ENABLED`, `ONSWITCH_ENVIRONMENT`, `ONSWITCH_TIMEOUT_SECONDS` | `true`, `sandbox`, `20` | core, finops |
-| `ONSWITCH_SERVICE_KEY` † | `<sandbox key>` | core, finops |
-| `EMAIL_DATABASE_URL` † and the email settings | see §5 | core, when email is enabled |
-| `FINOPS_PROCESSES` | `custody` | finops |
-| `CUSTODY_DATABASE_URL` †, `CUSTODY_DB_MAX_CONNECTIONS` | the signer login, `2` | finops |
-| `CUSTODY_KEY_PROTECTOR`, `CUSTODY_KEK_BASE64` † | `SOFTWARE_KEK_AES256GCM`, base64 of the KEK file (§10) | finops |
-| `CUSTODY_PROVISIONING_ENABLED`, `CUSTODY_POLL_SECONDS` | `true` in staging, `false` in production until approved; `10` | finops |
-| `ONSWITCH_WALLET_CALLBACK_URL` | `https://<deypay-core host>/api/v1/webhooks/onswitch` | finops |
-| `DEPOSIT_CREDITING_ENABLED`, `WITHDRAWAL_EXECUTION_ENABLED`, `CHAIN_OBSERVER_ENABLED` | `false` until approved (Blueprint) | finops |
-| `DEPOSITS_`, `WITHDRAWALS_`, `CHAIN_DATABASE_URL` †, `POLYGON_RPC_URL` †, `SOLANA_RPC_URL` † | only with approvals (§5) | finops |
-| `DEYPAY_EDGE_PROXY`, `API_BASE_URL`, `DEYPAY_AUTH_BASE_URL` | `1`, the core origin (both) | Vercel frontend |
-
----
+The environment-specific Blueprints are the authoritative defaults. §5 lists optional lanes and §8 lists Vercel origins. Enter secrets in the matching service's secret store. Use a distinct role and credential per pool. AWS portability depends only on equivalent OCI execution, verified PostgreSQL TLS, HTTPS ingress and separate workload identities.
 
 ## 13. Persistence, backup and recovery
 
 - **Database backups.** Use Render PostgreSQL's paid plans with point-in-time recovery for anything beyond a throwaway sandbox. Test a restore into a separate instance before relying on it **(confirm on the platform)**.
 - **What backups contain.** They include ciphertext and wrapped keys, never the KEK. Back up the KEK separately and offline (§10). A database restore without its KEK version cannot decrypt the sealed keys.
-- **Restoring.** After a restore, keep `deypay-finops` and `deypay-core` suspended. Reapply `database.sh grants` (it verifies itself), check `sqlx migrate info`, then start the services in the order in §15.
+- **Restoring.** After a restore, keep all three application services suspended. Reapply `database.sh grants` (it verifies itself), check `sqlx migrate info`, then start the services in the order in §15.
 
 ---
 
@@ -293,19 +223,10 @@ Variables marked † are secrets. Enter them in the Render Dashboard or Vercel, 
 ## 15. Deployment order and verification checklist
 
 1. **Database** (§4): roles, runtime logins, migrations, grants, registry, provider environment and authentication release. The hosted staging initializer verified migrations, grants and registry in run 47511081721. Confirm the service logins, sandbox provider declaration and authentication release before startup.
-2. **Services** (§3): create both from `render/staging.yaml` with their values, the verifier key file and the KEK.
-3. **Core.** `https://<deypay-core host>/health/ready` returns 200. The log shows `DeyPay core listening` with `verifier: true`, `webhooks: true` and `lanes: 1`. An unsigned `POST /api/v1/webhooks/onswitch` returns 401.
-4. **Finops.** The log shows `Started custody as UID 10111`, then `custody signer configuration accepted` with `provisioning: true`. The worker stays running.
-5. **Vercel** (§8): set both origins to the core and redeploy. `https://<app.example.com>/status` loads, and `/login` renders.
-6. **Provider catalog.** Within a minute the core log shows the catalog check. `integrations.provider_assets` statuses change from `DOCUMENTED`; expect `CATALOG_VERIFIED` for listed assets.
-7. **Sandbox routes for onboarding**, as the DBA under change control:
-   - enable the networks and USDC/USDT asset networks you want to test (`enabled`, `deposits_enabled`, `deposit_enabled`, `status = 'ENABLED'`);
-   - add a `DEPOSIT_ADDRESS_PROVISIONING` capability row for the `sandbox` environment, with its evidence reference.
-8. **Check automatic onboarding** (§18).
-9. **Retire superseded services.** Suspend any services created from the previous nine-service plan.
-10. **Later, and only with approvals:** add `deposits`, `chain` or `withdrawals` to `FINOPS_PROCESSES` (§5, WALLET-OPERATIONS.md §6).
-
----
+2. Create the three services after owner approval. Check readiness independently for Core and Auth. Verify that FinOps starts the selected children under their restricted UIDs and accepts no inbound connections.
+3. Set distinct Core and Auth origins in Vercel. At the canonical site, check cookie attributes, approved-origin login, cross-origin refusal, authenticated customer reads and session revocation with an approved disposable account.
+4. Confirm callbacks return a non-success and financial activation stays closed. Optional FinOps provider lookups require a sandbox key and the sandbox database declaration.
+5. Verify lease recovery, shutdown and secret isolation before retiring superseded services. Onboarding and financial operations retain their separate prerequisites (§18 and the activation register).
 
 ## 16. Troubleshooting
 
@@ -327,7 +248,7 @@ Variables marked † are secrets. Enter them in the Render Dashboard or Vercel, 
 | Signer: "custody signer not started; custody stays disabled" | The KEK is malformed or `CUSTODY_KEY_PROTECTOR` is wrong. Check `CUSTODY_KEK_BASE64` (§10). |
 | Setup screen stays "Setting up your secure wallet" | Finops isn't running or provisioning is disabled; no route is enabled; there is no sandbox capability row; or OnSwitch refused the key (logs show `PROVIDER_*` codes). Check `wallets.wallet_provisioning_requests.last_error_code`. |
 | Setup screen shows "Your wallet needs a hand" | A route failed five times. A typical case is the Solana key-derivation question (BLOCKERS.md). Check `last_error_code` and resolve it with an operator. |
-| OnSwitch webhooks get 401 | The core's key differs from the key OnSwitch signs with, or the environment doesn't match. |
+| Callback returns a non-success | Intake is closed by design (§11). |
 
 ---
 
@@ -336,7 +257,7 @@ Variables marked † are secrets. Enter them in the Render Dashboard or Vercel, 
 Promotion is a new deployment of the **same topology** from `render/production.yaml`, not a switch:
 
 - a separate production database declaring `production`;
-- `deypay-core-production` and `deypay-finops-production`, with `APP_ENV=production`, `ONSWITCH_ENVIRONMENT=production` and production keys;
+- `deypay-core-production`, `deypay-auth-production` and `deypay-finops-production`, with `APP_ENV=production`, `ONSWITCH_ENVIRONMENT=production` and production keys;
 - a new KEK, never the sandbox one;
 - a new authentication release and the production domain;
 - manual deploys of an approved commit only (`autoDeployTrigger: off`).
@@ -345,7 +266,7 @@ Production starts with `CUSTODY_PROVISIONING_ENABLED=false`. Change it only once
 
 Before any customer funds:
 
-- Complete the approvals in BLOCKERS.md: custody facts, the Solana derivation result, RPC providers, fees, limits, ceilings, screening policy and legal publication. Include the two runtime exceptions: verifier co-location and the fund-moving key in the core.
+- Complete the approvals in BLOCKERS.md: custody facts, the Solana derivation result, RPC providers, fees, limits, ceilings, screening policy and legal publication. Obtain provider evidence for scoped callback authentication before enabling callback-dependent functionality.
 - Run the sandbox acceptance workflow and record its evidence.
 - Enable each financial route as data, with approval references (WALLET-OPERATIONS.md §6).
 
@@ -364,10 +285,10 @@ This procedure requires a separately authorized **disposable sandbox** with no r
    ```
 
    Stop unless the database is the sandbox one you intend to reset and the environment is `sandbox`. **Never reset production.** Get the owner's explicit authorization for every reset.
-2. **Stop the writers.** Suspend `deypay-finops`, then `deypay-core`.
-3. **Recreate.** For a hosted sandbox, create a **new** Render PostgreSQL instance, or drop and recreate the sandbox database as its owner. Locally with Compose, `docker compose down --volumes` (LOCAL-DEVELOPMENT.md) removes only the local volume.
-4. **Initialize the disposable database.** Follow the [runtime database rollout](../engineering/RUNTIME.md) for the application login, database ACLs and the `database.sh roles`, `migrate` and `grants` commands. Run `database.sh registry` against that same disposable database. Apply its sandbox environment and authentication release (§4, step 4), then resume the services and follow §15, steps 3–7.
-5. **Check onboarding with a fresh customer:**
+2. **Stop the writers.** Drain all three services.
+3. **Recreate.** For a hosted sandbox, create a **new** Render PostgreSQL instance, or drop and recreate the sandbox database as its owner. Local recovery uses a new isolated named volume as described in LOCAL-DEVELOPMENT.md.
+4. **Initialize the disposable database.** Follow the [runtime database rollout](../engineering/RUNTIME.md) for the application login, database ACLs and the `database.sh roles`, `migrate` and `grants` commands. Run `database.sh registry` against that same disposable database. Apply its sandbox environment and authentication release (§4, step 4), then follow the authorized application checks in §15.
+5. **Once the callback and activation gates are cleared, check onboarding with a fresh customer:**
    1. Register at `https://<app.example.com>/register` and confirm the email link.
    2. Sign in. The app opens **Setting up your secure wallet**, which reflects the backend's progress.
    3. Within a few signer polls, `wallets.customer_wallet_setup('<customer id>')` reports `WALLET`, then `ADDRESSES`, then `READY`, and the browser moves to `/app/wallets` on its own.

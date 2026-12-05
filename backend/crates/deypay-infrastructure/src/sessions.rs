@@ -69,11 +69,16 @@ impl PgSessions {
             .ok()
             .and_then(|s| s.parse().ok())
             .ok_or("Missing authentication policy release")?;
-        let path = std::env::var_os("DEYPAY_AUTH_SIGNING_KEY_FILE")
-            .ok_or("Missing authentication key mount")?;
-        let encoded = Zeroizing::new(
-            std::fs::read_to_string(path).map_err(|_| "Cannot read authentication key")?,
-        );
+        let encoded = match (
+            std::env::var_os("DEYPAY_AUTH_SIGNING_KEY_FILE"),
+            std::env::var("DEYPAY_AUTH_SIGNING_KEY"),
+        ) {
+            (Some(path), Err(std::env::VarError::NotPresent)) => Zeroizing::new(
+                std::fs::read_to_string(path).map_err(|_| "Cannot read authentication key")?,
+            ),
+            (None, Ok(value)) => Zeroizing::new(value),
+            _ => return Err("Configure exactly one verifier key source"),
+        };
         let mut key = Zeroizing::new([0; 32]);
         hex::decode_to_slice(encoded.trim_end(), key.as_mut())
             .map_err(|_| "Invalid authentication key")?;

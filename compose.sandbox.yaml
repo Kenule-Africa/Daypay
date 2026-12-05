@@ -1,0 +1,9 @@
+# Optional outbound access only for the FinOps sandbox adapter.
+services:
+  finops:
+    networks:
+      finops-db: {}
+      provider-egress: {}
+    env_file: ./secrets/docker/provider.env
+networks:
+  provider-egress: {}

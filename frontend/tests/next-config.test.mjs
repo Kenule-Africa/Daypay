@@ -21,6 +21,7 @@ test("the edge proxy is off by default and refuses insecure or ambiguous origins
   assert.deepEqual(edgeRewrites({}), []);
   assert.deepEqual(edgeRewrites({ API_BASE_URL: "https://api.example.test" }), []);
   for (const env of [
+    { API_BASE_URL: "https://api.example.test", DEYPAY_AUTH_BASE_URL: "https://api.example.test/" },
     { API_BASE_URL: "http://api.example.test", DEYPAY_AUTH_BASE_URL: "https://auth.example.test" },
     { API_BASE_URL: "https://api.example.test/prefix", DEYPAY_AUTH_BASE_URL: "https://auth.example.test" },
     { API_BASE_URL: "https://user:pw@api.example.test", DEYPAY_AUTH_BASE_URL: "https://auth.example.test" },

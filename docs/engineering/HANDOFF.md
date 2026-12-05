@@ -1,28 +1,8 @@
 # Engineering handoff
 
-## Render runtime consolidation · 2026-12-05
+## PR #38 · three backend services
 
-Branch `feat/claude-runtime-consolidation`, [PR #38](https://github.com/Kenule-Africa/Daypay/pull/38) (draft), pending owner review. CI evidence: [PROGRESS.md](PROGRESS.md). Each environment specifies two Render services, defined by `render/staging.yaml` and `render/production.yaml`:
-
-- `deypay-core` is public. It serves the customer API, the verifier and the OnSwitch webhooks, and runs the email and provider-job lanes. Each part has its own login and pool.
-- `deypay-finops` accepts no inbound traffic. It runs the custody signer now, and later deposits, withdrawals and chain. Each process runs under its own Unix account.
-
-The consolidated application services still await deployment. See [RUNTIME.md](RUNTIME.md#render-topology) for the topology and the [deployment guide](../deployment/RENDER-VERCEL-SETUP.md) for the steps (§3 and §15).
-
-**Open gates** (BLOCKERS.md, "Render runtime activation"):
-
-1. The owner and Security must accept or reject running the verifier inside the core. Hosted login on the core waits for this.
-2. The core holds OnSwitch's service key, which signs webhooks and also authorizes payouts. Production withdrawal execution waits for an accepted control.
-3. Three platform behaviours need confirming on Render:
-   - finops can change UID with `setpriv`;
-   - the database certificate verifies under verify-full for the URL used;
-   - the Blueprint and secret-file paths are correct.
-
-**Next actions:**
-
-1. The owner reviews the PR.
-2. After merge, deploy staging following guide §3 and §15.
-3. Once both services are verified, suspend any services created from the earlier nine-service plan.
+The owner assigned the existing `feat/claude-runtime-consolidation` branch to Codex. Core serves customer requests and verification mail, Auth verifies credentials and handles recovery, and FinOps runs private financial and provider processes. The Blueprints use two web services and one background worker. See the [runtime boundaries](RUNTIME.md#render-topology), [Docker commands](LOCAL-DEVELOPMENT.md) and [activation register](BLOCKERS.md). The PR remains open for independent review. The exact-head Actions rollup on the PR is the verification record.
 
 ## Render staging PostgreSQL 18 initialization
 

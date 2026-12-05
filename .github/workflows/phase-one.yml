@@ -2,7 +2,7 @@ name: Phase 1 verification
 on:
   pull_request:
   push:
-    branches: [main, "feat/**"]
+    branches: [main] # Feature heads are already verified by pull_request.
   workflow_dispatch:
 
 permissions:
@@ -171,8 +171,20 @@ jobs:
           node-version: 22
       - name: Check that staging and production Blueprints are one topology
         run: node --test scripts/render-blueprint.test.mjs
-      - name: Build the core and finops images and run them as Render does
+      - name: Verify the Core, Auth and FinOps images with restricted logins and TLS
         run: bash scripts/render-runtime-ci.sh
+      - name: Transfer the tested images to Compose integration
+        run: |
+          revision=$(git rev-parse HEAD)
+          images=()
+          for role in core auth finops; do images+=("deypay/$role:$revision"); done
+          docker save "${images[@]}" | gzip -1 > "$RUNNER_TEMP/backend.tar.gz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: runtime-backend
+          path: ${{ runner.temp }}/backend.tar.gz
+          compression-level: 0
+          retention-days: 1
 
   release:
     runs-on: ubuntu-24.04
@@ -189,6 +201,18 @@ jobs:
         run: node --test scripts/runtime-release.test.mjs
       - name: Build exact-revision images and test the isolated HTTPS stack
         run: bash scripts/runtime-release-ci.sh
+      - name: Transfer the tested images to Compose integration
+        run: |
+          revision=$(git rev-parse HEAD)
+          images=()
+          for role in frontend; do images+=("deypay/$role:$revision"); done
+          docker save "${images[@]}" | gzip -1 > "$RUNNER_TEMP/frontend.tar.gz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: runtime-frontend
+          path: ${{ runner.temp }}/frontend.tar.gz
+          compression-level: 0
+          retention-days: 1
 
   frontend:
     runs-on: ubuntu-24.04
@@ -222,3 +246,66 @@ jobs:
       - name: Publish failing frontend tests as annotations
         if: failure()
         run: node ../scripts/annotate-node-test-failures.mjs "$RUNNER_TEMP/frontend-tests.tap"
+
+  docker-integration:
+    needs: [render-runtime, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: runtime-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/images
+      - name: Test the verified images through local HTTPS, migration, outage and restore
+        run: |
+          for role in backend frontend; do docker load -i "$RUNNER_TEMP/images/$role.tar.gz"; done
+          bash scripts/docker-integration-ci.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verified-${{ github.event.pull_request.head.sha || github.sha }}
+          path: verified/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+
+  publish-images:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [backend, frontend, custody-image, staging-init-regression, docker-integration]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-${{ github.sha }}
+          path: verified
+      - name: Publish the verified bytes and capture registry digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          docker load -i verified/images.tar.gz
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          grep -E '^(REVISION|POSTGRES_IMAGE|NGINX_IMAGE)=' verified/images.env > images.env
+          for role in core auth finops frontend; do
+            id=$(sed -n "s/^${role^^}_IMAGE=//p" verified/images.env)
+            test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$id")" = "$GITHUB_SHA"
+            name="ghcr.io/${GITHUB_REPOSITORY,,}-$role"
+            docker tag "$id" "$name:$GITHUB_SHA"
+            docker push "$name:$GITHUB_SHA"
+            digest=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$name:$GITHUB_SHA" | grep -E "^$name@sha256:[0-9a-f]{64}$")
+            echo "${role^^}_IMAGE=$digest" >> images.env
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ghcr-${{ github.sha }}
+          path: images.env
+          retention-days: 90

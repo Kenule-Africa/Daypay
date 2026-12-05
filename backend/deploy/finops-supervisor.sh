@@ -28,9 +28,9 @@ shopt -s nullglob
 log() { printf '{"level":"%s","target":"deypay_finops","message":"%s"}\n' "$1" "$2" >&2; }
 refuse() { log ERROR "$1"; exit 2; }
 
-declare -A UIDS=([custody]=10111 [deposits]=10107 [withdrawals]=10109 [chain]=10110)
+declare -A UIDS=([custody]=10111 [deposits]=10107 [withdrawals]=10109 [chain]=10110 [provider]=10105)
 declare -A DATABASE=([custody]=CUSTODY_DATABASE_URL [deposits]=DEPOSITS_DATABASE_URL
-    [withdrawals]=WITHDRAWALS_DATABASE_URL [chain]=CHAIN_DATABASE_URL)
+    [withdrawals]=WITHDRAWALS_DATABASE_URL [chain]=CHAIN_DATABASE_URL [provider]=PROVIDER_DATABASE_URL)
 ONSWITCH=(ONSWITCH_ENABLED ONSWITCH_ENVIRONMENT ONSWITCH_SERVICE_KEY ONSWITCH_TIMEOUT_SECONDS)
 
 [[ "$(id -u)" == 0 ]] || refuse "The supervisor must start as root to separate process identities"
@@ -39,7 +39,7 @@ command -v setpriv >/dev/null || refuse "setpriv is unavailable; identities cann
 # Configuration that belongs to the public core, the standalone worker or the
 # file-based KEK path: present here it means a misrouted secret or identity.
 for name in DATABASE_URL DB_MAX_CONNECTIONS WORKER_MODE RUNTIME_PROFILE CUSTODY_KEK_FILE CUSTODY_KEK_SOURCE \
-    DEYPAY_AUTH_DATABASE_URL DEYPAY_AUTH_SIGNING_KEY_FILE WEBHOOKS_DATABASE_URL PROVIDER_DATABASE_URL \
+    DEYPAY_AUTH_DATABASE_URL DEYPAY_AUTH_SIGNING_KEY DEYPAY_AUTH_SIGNING_KEY_FILE WEBHOOKS_DATABASE_URL RECOVERY_EMAIL_DATABASE_URL \
     EMAIL_DATABASE_URL RESEND_API_KEY EMAIL_VERIFY_TOKEN_KEY PASSWORD_RESET_TOKEN_KEY; do
     [[ -v $name ]] && refuse "$name does not belong to the financial-operations deployment"
 done
@@ -54,11 +54,11 @@ for role in "${requested[@]}"; do
     [[ -v "listed[$role]" ]] && refuse "FINOPS_PROCESSES names a process twice"
     listed[$role]=1
 done
-((${#listed[@]})) || refuse "FINOPS_PROCESSES must name at least one of custody, deposits, withdrawals, chain"
+((${#listed[@]})) || refuse "FINOPS_PROCESSES must name at least one of custody, deposits, withdrawals, chain, provider"
 
 # Every listed process has its own login; no unlisted process leaves a credential.
 logins=()
-for role in custody deposits withdrawals chain; do
+for role in custody deposits withdrawals chain provider; do
     variable=${DATABASE[$role]}
     if [[ -v "listed[$role]" ]]; then
         [[ -n "${!variable:-}" ]] || refuse "$variable is required for the $role process"
@@ -117,6 +117,10 @@ launch() {
             copy CUSTODY_KEY_PROTECTOR CUSTODY_POLL_SECONDS CUSTODY_PROVISIONING_ENABLED
             [[ $provisioning == true ]] && copy "${ONSWITCH[@]}" ONSWITCH_WALLET_CALLBACK_URL
             ;;
+        provider)
+            env[WORKER_MODE]=provider
+            copy WORKER_POLL_MS PROVIDER_WORKER_CONCURRENCY "${ONSWITCH[@]}"
+            ;;
         deposits)
             env[WORKER_MODE]=deposits
             copy WORKER_POLL_MS DEPOSIT_CREDITING_ENABLED DEPOSIT_CREDITING_BATCH
@@ -147,7 +151,7 @@ stop_all() {
 }
 trap stop_all TERM INT
 
-for role in custody deposits withdrawals chain; do
+for role in custody deposits withdrawals chain provider; do
     [[ -v "listed[$role]" ]] || continue
     (trap - TERM INT; launch "$role") &
     running[$!]=$role

@@ -1,8 +1,4 @@
-//! The consolidated `deypay-core` router (DECISIONS.md 2026-12-05): every
-//! surface answers on its own paths through its own guard, and the closed
-//! credential routes return when the verifier is absent. The pools point at
-//! an unreachable server: each asserted response is decided before any store
-//! is touched, which also proves the guards run first.
+//! Each service exercises its own route guards before reaching storage.
 use axum::{
     Router,
     body::Body,
@@ -85,8 +81,8 @@ async fn status(app: &Router, method: Method, path: &str, origin: Option<&str>) 
 }
 
 #[tokio::test]
-async fn one_listener_routes_each_surface_through_its_own_guard() {
-    let app = runtime::core_routes(customer(), Some(verifier()), Some(webhooks()));
+async fn isolated_services_enforce_their_route_guards() {
+    let app = verifier();
     // The verifier, not the closed stub, owns the credential routes.
     assert_eq!(
         status(
@@ -122,6 +118,7 @@ async fn one_listener_routes_each_surface_through_its_own_guard() {
             StatusCode::SERVICE_UNAVAILABLE
         );
     }
+    let app = webhooks();
     // Unsigned provider deliveries are refused before anything is recorded.
     assert_eq!(
         status(&app, Method::POST, "/api/v1/webhooks/onswitch", None).await,
@@ -131,6 +128,7 @@ async fn one_listener_routes_each_surface_through_its_own_guard() {
         status(&app, Method::POST, "/api/v1/webhooks/unknown", None).await,
         StatusCode::NOT_FOUND
     );
+    let app = customer();
     // Customer routes need a session cookie; cross-origin writes are refused.
     for path in ["/api/v1/deposits", "/api/v1/withdrawals", "/api/v1/wallets"] {
         assert_eq!(
@@ -158,7 +156,7 @@ async fn one_listener_routes_each_surface_through_its_own_guard() {
 
 #[tokio::test]
 async fn without_the_verifier_and_webhooks_their_routes_stay_closed() {
-    let app = runtime::core_routes(customer(), None, None);
+    let app = customer().merge(deypay_api::login::routes(None));
     for path in [
         "/api/v1/auth/login",
         "/api/v1/auth/refresh",

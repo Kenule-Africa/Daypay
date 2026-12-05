@@ -211,10 +211,11 @@ services:
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
-        envsubst '$$DEYPAY_HOST $$WEBHOOK_RATE' < /etc/deypay/nginx.conf.template > /tmp/nginx.conf
+        envsubst '$$DEYPAY_HOST $$WEBHOOK_RATE $$WEBHOOK_ENABLED' < /etc/deypay/nginx.conf.template > /tmp/nginx.conf
         exec nginx -c /tmp/nginx.conf -g 'daemon off;'
     environment:
       DEYPAY_HOST: ${DEYPAY_HOST:?Supply the canonical HTTPS hostname}
+      WEBHOOK_ENABLED: "1"
       WEBHOOK_RATE: ${WEBHOOK_RATE:-5r/s}
     depends_on:
       frontend: { condition: service_healthy }

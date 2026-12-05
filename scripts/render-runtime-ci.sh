@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the two Render images (backend/deploy/core.Dockerfile and
+# Builds the three Render images (backend/deploy/core.Dockerfile and
 # finops.Dockerfile) at the exact revision and runs them the way Render does:
 # configuration from environment variables only, the platform PORT, hosted
 # (staging) TLS verification, and a PostgreSQL 16 with migrations, grants and
@@ -36,7 +36,7 @@ finops="deypay/finops:$REVISION"
 network=deypay-render-ci
 work=$(mktemp -d)
 cleanup() {
-    docker rm -f core finops finops-drain postgres >/dev/null 2>&1 || true
+    docker rm -f core auth finops finops-drain postgres >/dev/null 2>&1 || true
     docker network rm "$network" >/dev/null 2>&1 || true
     sudo rm -rf "$work"
 }
@@ -45,7 +45,7 @@ trap cleanup EXIT
 phase=build
 git archive --output="$work/source.tar" "$REVISION" backend
 mkdir "$work/src" && tar -xf "$work/source.tar" -C "$work/src"
-for name in core finops; do
+for name in core auth finops; do
     image="deypay/$name:$REVISION"
     docker build --progress=plain -f "$work/src/backend/deploy/$name.Dockerfile" --build-arg REVISION="$REVISION" \
         --build-arg RUST_IMAGE="$RUST_IMAGE" --build-arg RUNTIME_IMAGE="$RUNTIME_IMAGE" -t "$image" "$work/src/backend"
@@ -68,6 +68,11 @@ docker run --rm --entrypoint sh "$finops" -ec '
     for other in deypay-core deypay-api deypay-auth deypay-provider-webhooks; do
         test ! -e "/usr/local/bin/$other"
     done'
+
+docker run --rm --entrypoint sh "deypay/auth:$REVISION" -ec '
+    test "$(id -u):$(id -g)" = 10102:10102
+    test -x /usr/local/bin/deypay-auth
+    for other in deypay-core deypay-worker deypay-custody-signer; do test ! -e "/usr/local/bin/$other"; done'
 
 phase=database
 docker network create --internal "$network" >/dev/null
@@ -123,7 +128,8 @@ withdrawals_url=$(login test_withdrawals deypay_withdrawal_executor)
 
 # HTTP from inside the internal network; prints the status code (000 when unreachable).
 cat > "$work/http.sh" <<'EOF'
-exec 3<>/dev/tcp/core/10000 2>/dev/null || { echo 000; exit 0; }
+host=${4:-core}
+exec 3<>/dev/tcp/$host/10000 2>/dev/null || { echo 000; exit 0; }
 body='{}'
 headers="Host: core\r\nContent-Type: application/json\r\nContent-Length: ${#body}\r\n"
 [[ -n "${3:-}" ]] && headers+="Origin: $3\r\n"
@@ -192,9 +198,7 @@ compose() {
 
 phase=core-startup
 core_vars=(APP_ENV=staging PORT=10000 LOG_LEVEL=info SHUTDOWN_GRACE_SECONDS=20
-    DATABASE_URL="$app_url" ONSWITCH_ENABLED=true ONSWITCH_ENVIRONMENT=sandbox
-    ONSWITCH_SERVICE_KEY=disposable-test-only WEBHOOKS_DATABASE_URL="$webhooks_url"
-    PROVIDER_DATABASE_URL="$provider_url")
+    DATABASE_URL="$app_url")
 compose core_vars
 docker run -d --name core --network "$network" -v "$work/certs:/certs:ro" "${args[@]}" "$core" >/dev/null
 eventually 200 GET /health/ready
@@ -204,7 +208,7 @@ test "$(docker top core -eo pid,uid | awk 'NR > 1 { print $2 }' | sort -u)" = 10
 phase=core-routing
 expect 200 GET /health/live
 # Unsigned provider deliveries are refused before anything is recorded.
-expect 401 POST /api/v1/webhooks/onswitch
+expect 404 POST /api/v1/webhooks/onswitch
 expect 404 POST /api/v1/webhooks/unknown
 # Login is not enabled in this run: credential and customer routes stay closed.
 expect 503 POST /api/v1/auth/login https://pay.example.test
@@ -228,13 +232,34 @@ compose core_vars WITHDRAWAL_EXECUTION_ENABLED=true
 refused "Financial activation runs only" "${args[@]}" "$core"
 compose core_vars DEPOSIT_CREDITING_ENABLED=true
 refused "Financial activation runs only" "${args[@]}" "$core"
-# The database refuses a pool under another workload's login.
-compose core_vars WEBHOOKS_DATABASE_URL="$provider_url" PROVIDER_DATABASE_URL="$webhooks_url"
-refused "Workload database permissions or connectivity unavailable" "${args[@]}" "$core"
+for key in ONSWITCH_SERVICE_KEY DEYPAY_AUTH_SIGNING_KEY DEYPAY_AUTH_SIGNING_KEY_FILE WEBHOOKS_DATABASE_URL PROVIDER_DATABASE_URL; do
+    compose core_vars "$key=disposable-test-only"
+    refused "refused by the public core" "${args[@]}" "$core"
+done
 compose core_vars DATABASE_URL="$deposits_url"
 refused "Restricted application database login unavailable" "${args[@]}" "$core"
-compose core_vars PROVIDER_DATABASE_URL="$webhooks_url"
-refused "own database login" "${args[@]}" "$core"
+
+# Run a real verifier with a disposable test release on the isolated CI database.
+auth_password=$(openssl rand -hex 32)
+auth_key=$(openssl rand -hex 32)
+release=$(cat /proc/sys/kernel/random/uuid)
+admin -v pw="$auth_password" -v key="$auth_key" -v release="$release" <<'SQL'
+ALTER ROLE deypay_auth LOGIN PASSWORD :'pw';
+INSERT INTO identity.auth_policy(id,enabled,environment,origin,security_ref,product_ref,audit_ref,
+ signing_key,allowed_states,idle_seconds,absolute_seconds,total_limit,identifier_limit,memory_kib,passes,lanes,slots,assertion_seconds)
+VALUES (:'release',true,'staging','https://pay.example.test','ci-test','ci-test','ci-test',
+ decode(:'key','hex'),ARRAY['CONTACT_VERIFIED'],300,600,20,5,19456,2,1,1,30);
+SQL
+docker run -d --name auth --network "$network" -v "$work/certs:/certs:ro" -e APP_ENV=staging -e PORT=10000 \
+    -e DATABASE_URL="postgres://deypay_auth:$auth_password@postgres/deypay?sslrootcert=/certs/ca.crt" \
+    -e DEYPAY_LOGIN_MODE=enabled -e DEYPAY_AUTH_RELEASE="$release" -e DEYPAY_AUTH_SIGNING_KEY="$auth_key" \
+    "deypay/auth:$REVISION" >/dev/null
+eventually 200 GET /health/ready "" auth
+expect 403 POST /api/v1/auth/login https://wrong.example auth
+expect 404 GET /api/v1/wallets "" auth
+expect 404 POST /api/v1/webhooks/onswitch "" auth
+docker stop -t 40 auth >/dev/null
+test "$(docker inspect -f '{{.State.ExitCode}}' auth)" = 0
 
 phase=core-drain
 docker stop -t 40 core >/dev/null
@@ -356,10 +381,10 @@ refused "custody exited unexpectedly" "${args[@]}" "$finops"
 
 phase=logs
 # No disposable secret ever reaches a log.
-for container in core finops finops-drain; do
+for container in core auth finops finops-drain; do
     docker logs "$container" > "$work/$container.log" 2>&1
     for secret in "${app_url#*:*:}" "${webhooks_url#*:*:}" "${provider_url#*:*:}" "${custody_url#*:*:}" \
-        "${deposits_url#*:*:}" "$kek" disposable-test-only; do
+        "${deposits_url#*:*:}" "$kek" "$auth_key" "$auth_password" disposable-test-only; do
         never grep -qF -- "${secret%%@*}" "$work/$container.log"
     done
 done

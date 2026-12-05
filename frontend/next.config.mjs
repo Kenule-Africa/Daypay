@@ -51,12 +51,15 @@ export function edgeRewrites(env = process.env) {
   if (env.DEYPAY_EDGE_PROXY !== "1") return [];
   const origin = value => {
     const url = value ? new URL(value) : null;
-    if (!url || url.protocol !== "https:" || url.pathname !== "/" || url.search || url.username) {
+    if (!url || url.protocol !== "https:" || url.pathname !== "/" || url.search || url.hash || url.password || url.username) {
       throw new Error("DEYPAY_EDGE_PROXY needs HTTPS origins in API_BASE_URL and DEYPAY_AUTH_BASE_URL");
     }
     return url.origin;
   };
-  return proxyRewrites(origin(env.API_BASE_URL), origin(env.DEYPAY_AUTH_BASE_URL));
+  const api = origin(env.API_BASE_URL);
+  const auth = origin(env.DEYPAY_AUTH_BASE_URL);
+  if (api === auth) throw new Error("Core and Auth require distinct HTTPS origins");
+  return proxyRewrites(api, auth);
 }
 
 export default function config(phase) {

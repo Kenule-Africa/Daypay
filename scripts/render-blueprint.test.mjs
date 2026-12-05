@@ -63,10 +63,11 @@ const VALUE_DIFFERENCES = new Set(["APP_ENV", "ONSWITCH_ENVIRONMENT", "CUSTODY_P
 // A path to a secret file (`*_FILE`) and the protector name are not secrets.
 const secret = key => /(DATABASE_URL|_KEY|KEK|RPC_URL|TOKEN)/.test(key) && !/(_FILE|_PROTECTOR)$/.test(key);
 
-test("staging and production deploy the same two services", () => {
+test("staging and production deploy the same three services", () => {
   for (const services of [staging, production]) {
     assert.deepEqual(services.map(s => [s.type, s.runtime, s.dockerfilePath, s.dockerContext]), [
       ["web", "docker", "backend/deploy/core.Dockerfile", "backend"],
+      ["web", "docker", "backend/deploy/auth.Dockerfile", "backend"],
       ["worker", "docker", "backend/deploy/finops.Dockerfile", "backend"],
     ]);
   }
@@ -91,17 +92,17 @@ test("staging and production deploy the same two services", () => {
 });
 
 test("environment values match each environment", () => {
-  for (const [services, app, provider] of [
+  for (const [services, app] of [
     [staging, "staging", "sandbox"],
     [production, "production", "production"],
   ]) {
     for (const service of services) {
       const value = key => service.env.find(e => e.key === key)?.value;
       assert.equal(value("APP_ENV"), app);
-      assert.equal(value("ONSWITCH_ENVIRONMENT"), provider);
+      assert.equal(value("ONSWITCH_ENVIRONMENT"), undefined);
     }
   }
-  const provisioning = services => services[1].env.find(e => e.key === "CUSTODY_PROVISIONING_ENABLED").value;
+  const provisioning = services => services[2].env.find(e => e.key === "CUSTODY_PROVISIONING_ENABLED").value;
   assert.equal(provisioning(production), "false", "production provisioning waits for its approvals");
 });
 
@@ -125,7 +126,7 @@ test("secrets are never committed and no process uses the database owner login",
 });
 
 test("the public core holds no financial-operations identity and activates nothing", () => {
-  const refused = new Set([...rustList("FINANCIAL_OPERATIONS_ONLY"), ...rustList("FINANCIAL_ACTIVATION_FLAGS")]);
+  const refused = new Set([...rustList("FINANCIAL_OPERATIONS_ONLY"), ...rustList("ISOLATED_CREDENTIALS"), ...rustList("FINANCIAL_ACTIVATION_FLAGS")]);
   assert.ok(refused.has("CUSTODY_KEK_BASE64") && refused.has("WITHDRAWALS_DATABASE_URL"));
   for (const core of [staging[0], production[0]]) {
     assert.equal(core.healthCheckPath, "/health/ready");
@@ -147,7 +148,7 @@ test("the financial-operations worker holds no core identity and keeps execution
     "CUSTODY_KEK_SOURCE",
     "WORKER_MODE",
   ]);
-  for (const finops of [staging[1], production[1]]) {
+  for (const finops of [staging[2], production[2]]) {
     const value = key => finops.env.find(e => e.key === key)?.value;
     for (const variable of finops.env) assert.ok(!core.has(variable.key), `${variable.key} on finops`);
     assert.equal(finops.healthCheckPath, undefined);
@@ -163,5 +164,16 @@ test("Render's shutdown delay covers the drain deadline", () => {
     const delay = Number(service.maxShutdownDelaySeconds);
     assert.ok(delay <= 300 && grace + 10 <= delay, service.name);
     assert.deepEqual(service.paths, ["backend/**"]);
+  }
+});
+
+test("only the independent verifier receives the signing key", () => {
+  for (const [core, auth, finops] of [staging, production]) {
+    assert.equal(auth.healthCheckPath, "/health/ready");
+    assert.deepEqual(auth.env.filter(v => v.key.endsWith("DATABASE_URL")).map(v => v.key), ["DATABASE_URL"]);
+    assert.equal(auth.env.find(v => v.key === "DEYPAY_AUTH_SIGNING_KEY_FILE").value, "/etc/secrets/auth-signing-key");
+    for (const service of [core, finops]) assert.ok(!service.env.some(v => v.key.startsWith("DEYPAY_AUTH_SIGNING_KEY")));
+    assert.ok(!auth.env.some(v => /^(ONSWITCH_|CUSTODY_|FINOPS_|WEBHOOKS_)/.test(v.key)));
+    assert.equal(finops.env.find(v => v.key === "CUSTODY_PROVISIONING_ENABLED").value, "false");
   }
 });

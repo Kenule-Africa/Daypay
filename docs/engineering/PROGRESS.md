@@ -1,6 +1,10 @@
 # Engineering progress
 
-## Render runtime consolidation · 2026-12-05
+## PR #38 three-service revision
+
+The existing workspace includes PR #39 and its PostgreSQL 16/18 regression matrix. Core, Auth and FinOps use isolated images, logins and credentials. The Docker integration job checks the actual HTTPS stack, independent Auth failure and local backup recovery. PR artifacts carry content-addressed images. Reviewed main builds can publish the same bytes to GHCR. Hosted staging database initialization was already verified in run 47511081721 as recorded below. Application deployment and provider activation remain pending. Use the [PR checks](https://github.com/Kenule-Africa/Daypay/pull/38/checks) for results at the current revision.
+
+## Historical two-service runtime consolidation · 2026-12-05
 
 Branch `feat/claude-runtime-consolidation` ([PR #38](https://github.com/Kenule-Africa/Daypay/pull/38), draft, pending owner review). The consolidated application services await deployment. Topology and exceptions: [RUNTIME.md](RUNTIME.md#render-topology), [DECISIONS.md](DECISIONS.md) (2026-12-05) and [BLOCKERS.md](BLOCKERS.md) ("Render runtime activation").
 

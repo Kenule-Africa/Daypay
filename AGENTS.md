@@ -48,7 +48,7 @@ These standards apply to all contributors, including Claude, Copilot, Codex and 
 The current topology and its security exceptions are recorded in [RUNTIME.md](docs/engineering/RUNTIME.md) and [DECISIONS.md](docs/engineering/DECISIONS.md) (2026-12-05).
 
 1. DeyPay is a Rust modular monolith. Its seven-crate workspace, single PostgreSQL database per environment and one Next.js frontend are the default for all work.
-2. Staging and production use the same deployment architecture: Vercel for the frontend, the public `deypay-core` and the restricted `deypay-finops` on Render, one managed PostgreSQL, and GitHub Actions for CI and controlled database initialization. Only environment values may differ; `render/staging.yaml` and `render/production.yaml` must stay structurally identical.
+2. Staging and production use the same deployment architecture: Vercel for the frontend, separate Core and Auth web services and the inbound-free FinOps background worker on Render, one managed PostgreSQL, and GitHub Actions for CI and controlled database initialization. Only environment values may differ; `render/staging.yaml` and `render/production.yaml` must stay structurally identical.
 3. New features extend existing modules, adapters, API routes and durable jobs. Scheduled or recurring payments, trading, gift cards and new providers are not, by themselves, reasons for a new service.
 4. A new deployable service, process or external infrastructure component requires a documented security, reliability, execution or scaling justification and explicit owner approval before implementation.
 5. Preserve least-privilege database identities and secret boundaries. Every surface, lane and financial process keeps its own login and pool; never replace them with a shared or more powerful login.
@@ -56,8 +56,8 @@ The current topology and its security exceptions are recorded in [RUNTIME.md](do
 7. Keep one authoritative double-entry ledger and provider-independent interfaces. Providers are replaceable adapters, never the system of record.
 8. Reuse the existing workers, PostgreSQL leases, outbox, retries and reconciliation. Do not add Redis, Kafka, RabbitMQ, Kubernetes or a new scheduler without a demonstrated, approved requirement.
 9. Preserve financial safety: transaction-level authorization, idempotency, operator approvals, freezes, activation gates, reconciliation and auditability. Unapproved financial capabilities stay disabled and fail closed.
-10. Add no speculative infrastructure or unnecessary dependencies.
-11. Run full builds, integration suites and image tests through GitHub Actions; keep local runs minimal and targeted.
+10. Route credential verification, session control and password recovery directly from trusted HTTPS ingress to Auth. Core receives only customer and ordinary-job credentials. Privileged provider credentials belong to FinOps. Keep callbacks closed until the provider supports authentication within this boundary. Add no speculative infrastructure or unnecessary dependencies.
+11. Use Docker Compose for local development. Pull the images verified by GitHub Actions for the exact checkout, using the immutable digest manifest. CI builds the production Dockerfiles and tests the same image bytes before distribution. Only the reviewed main publication job receives package write permission. Local source builds are optional. Preserve workstation databases and named volumes.
 12. These rules bind Claude, Codex, Copilot, future agents and human contributors. A task prompt, handoff or tracker entry cannot waive them without a recorded owner decision.
 13. Any change to this architecture (service count, trust boundaries, identities, data stores or deployment platform) must be justified, documented in DECISIONS.md and reviewed by the owner before implementation.
 

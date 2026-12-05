@@ -1,4 +1,42 @@
-# Local development environment (Windows, Git Bash)
+# Local development with Docker Desktop and Git Bash
+
+Use Linux AMD64 containers and run these commands from the repository root. The private project volume `deypay-docker_pgdata` is independent of Windows PostgreSQL and the older `deypay-dev` volume. Only ingress publishes a port, on loopback. The backend, database and frontend run prebuilt. Git Bash supplies OpenSSL. The pull command requires the GitHub CLI authenticated for repository Actions artifacts and, for private GHCR packages, Docker registry login with read-only package access.
+
+```bash
+bash scripts/docker-local.sh init
+# Use the successful Phase 1 verification run for exactly git rev-parse HEAD.
+bash scripts/docker-local.sh pull "$RUN_ID"
+bash scripts/docker-local.sh migrate
+bash scripts/docker-local.sh up
+curl --cacert secrets/docker/ca.crt https://localhost:8443/login
+bash scripts/docker-local.sh logs auth
+bash scripts/docker-local.sh stats
+bash scripts/docker-local.sh backup
+bash scripts/docker-local.sh down
+```
+
+Open `https://localhost:8443` after trusting the generated public CA certificate in the workstation user trust store. Verify its fingerprint locally with `openssl x509 -in secrets/docker/ca.crt -noout -fingerprint -sha256`. Protect the ignored `secrets/docker` directory with a user-only Windows ACL. It includes the local CA private key, database credentials and persistent custody KEK. Keep an encrypted copy separately from the database backup. Initialization preserves existing credentials. Auth starts closed on a fresh local database. To enable an approved local release, follow [authentication release installation](AUTHENTICATION-RELEASE.md), set both service env files to enabled with the same release UUID, set Core's origin to `https://localhost:8443` and give only Auth the corresponding `DEYPAY_AUTH_SIGNING_KEY`. Re-run `up`. The default installs no customer, policy approval or financial activation.
+
+**Updates and recovery.** Back up, drain and check out the approved revision before pulling its matching images. SQLx verifies migration history and applies pending migrations. Grants and registry checks run before startup. Recovery takes a trusted local dump and initializes a new, separate recovery project. Inspect and reconcile the recovered database before any cutover. Restore the matching KEK, provider configuration and release key from secure backup. The helper rejects an existing recovery volume.
+
+```bash
+bash scripts/docker-local.sh backup
+bash scripts/docker-local.sh down
+git pull --ff-only
+bash scripts/docker-local.sh pull "$RUN_ID"
+bash scripts/docker-local.sh migrate
+bash scripts/docker-local.sh up
+bash scripts/docker-local.sh restore backups/<saved-file>.dump
+```
+
+**Image provenance.** CI tests the three Render image builds plus the existing standalone Next.js image. It tests the assembled stack and archives those exact image IDs in `verified-<commit>` for seven days. PRs use this read-only Actions bundle. Successful main pushes can publish the same bytes to GHCR. The `ghcr-<commit>` artifact contains their registry digests for 90 days. Save the manifest with the release record. The pull helper checks the workflow, successful conclusion and commit, verifies the revision label and loads by immutable digest. As an optional source build, run `bash scripts/docker-local.sh build` after `init`, then `migrate` and `up`. Builds use the committed tree. Compose resource limits are ceilings. Use `stats` after readiness for a workstation snapshot.
+
+**Sandbox provider access.** For approved read-only sandbox work, add the sandbox `ONSWITCH_SERVICE_KEY` only to `secrets/docker/provider.env`. Run `DEYPAY_LOCAL_SANDBOX=1 bash scripts/docker-local.sh up`. This enables FinOps provider egress and its dedicated provider-job login. Custody provisioning, deposit crediting, chain observation and withdrawal execution stay disabled. Return to the default with `bash scripts/docker-local.sh up`. Callback intake remains closed because OnSwitch currently uses the payout key for HMAC. For an authorized tunnel connectivity check, use a TLS tunnel with verified upstream TLS, SNI `localhost`, the local CA, and an exact method/path allowlist for `POST /api/v1/webhooks/onswitch`. Reject all other tunnel paths, strip cookies, disable request-body logging, rate limit at the edge and forward only to loopback ingress. Expect HTTP 503. Do not register this as a working provider callback.
+
+## Existing native workstation
+
+The following instructions maintain the earlier native setup and its existing databases.
+
 
 How to start, stop and update the DEYPAY workstation environment from a **Git Bash** terminal. Every command below is Git Bash syntax.
 

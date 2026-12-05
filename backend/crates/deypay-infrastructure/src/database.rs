@@ -53,6 +53,36 @@ pub async fn customer_login_ready(pool: &PgPool) -> bool {
     )
 }
 
+/// Check the identity even when a fresh local verifier has no active release.
+pub async fn verifier_login_ready(pool: &PgPool) -> bool {
+    let check = sqlx::query_scalar::<_, bool>("SELECT current_user = 'deypay_auth' AND session_user = current_user
+        AND EXISTS (SELECT FROM pg_roles WHERE rolname=current_user AND NOT
+          (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls))
+        AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname <> current_user AND pg_has_role(oid,'MEMBER'))
+        AND NOT EXISTS (SELECT FROM pg_database WHERE datname=current_database() AND pg_has_role(datdba,'MEMBER'))");
+    matches!(check.fetch_one(pool).await, Ok(true))
+}
+
+/// A public verification-mail login cannot claim reset links, and vice versa.
+pub async fn mail_flow_isolated(pool: &PgPool, verification: bool) -> bool {
+    let prefix = if verification {
+        "%password_reset_email"
+    } else {
+        "%verification_email"
+    };
+    matches!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT NOT EXISTS (SELECT FROM pg_proc p
+        WHERE p.pronamespace='integrations'::regnamespace AND p.proname LIKE $1
+        AND has_function_privilege(p.oid,'EXECUTE'))"
+        )
+        .bind(prefix)
+        .fetch_one(pool)
+        .await,
+        Ok(true)
+    )
+}
+
 pub use sqlx::PgPool as DatabasePool;
 
 #[derive(Clone, Copy)]

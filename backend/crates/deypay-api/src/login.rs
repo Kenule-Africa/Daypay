@@ -86,22 +86,12 @@ impl CustomerAuth {
         environment: Environment,
         pool: sqlx_pool::DatabasePool,
     ) -> Result<Option<Arc<Self>>, &'static str> {
-        if std::env::var_os("DEYPAY_AUTH_SIGNING_KEY_FILE").is_some()
+        if (std::env::var_os("DEYPAY_AUTH_SIGNING_KEY_FILE").is_some()
+            || std::env::var_os("DEYPAY_AUTH_SIGNING_KEY").is_some())
             || std::env::var_os("DEYPAY_AUTH_DATABASE_URL").is_some()
         {
             return Err("Verifier secrets must be isolated from the general API");
         }
-        Self::beside_verifier(environment, pool)
-    }
-
-    /// The consolidated core, where the verifier runs in the same process
-    /// (DECISIONS.md, 2026-12-05). This guard still reads sessions only
-    /// through the customer login's pool and never receives the verifier's
-    /// key or login; the verifier is built separately from its own settings.
-    pub fn beside_verifier(
-        environment: Environment,
-        pool: sqlx_pool::DatabasePool,
-    ) -> Result<Option<Arc<Self>>, &'static str> {
         match std::env::var("DEYPAY_LOGIN_MODE").as_deref() {
             Err(std::env::VarError::NotPresent) | Ok("off") => return Ok(None),
             Ok("enabled") => {}
