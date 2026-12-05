@@ -11,14 +11,16 @@ set -euo pipefail
 log=$(mktemp)
 exec > >(tee -a "$log") 2>&1
 phase=setup
-# A failure is published as an annotation with the end of its output.
+# A failure is published as an annotation naming the failed step (its source
+# text, never expanded values) with the end of its output.
 report() {
-    local tail
+    local tail step
     sleep 1  # let tee write the failing step's own output first
+    step=$(printf '%s\n' "$2" | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')
     tail=$(tail -n 30 "$log" | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')
-    echo "::error title=render runtime: $phase failed::$tail"
+    echo "::error title=render runtime: $phase failed at line $1::$step%0A$tail"
 }
-trap report ERR
+trap 'report "$LINENO" "$BASH_COMMAND"' ERR
 pin() {
     docker pull -q "$1" >&2
     docker image inspect -f '{{index .RepoDigests 0}}' "$1"
@@ -293,10 +295,13 @@ never grep -Eq '^(CUSTODY_KEK_BASE64|CUSTODY_DATABASE_URL|DEPOSITS_DATABASE_URL|
 grep -qx 'WORKER_MODE=deposits' "$work/deposits.env"
 grep -q '^DATABASE_URL=postgres://test_deposits:' "$work/deposits.env"
 never grep -Eq '^(CUSTODY_|ONSWITCH_)' "$work/deposits.env"
+# The kernel ends the Groups line with a space even when there are none.
 for pid in "$custody" "$deposits"; do
-    docker exec finops grep -qx $'NoNewPrivs:\t1' "/proc/$pid/status"
-    docker exec finops grep -qx $'CapEff:\t0000000000000000' "/proc/$pid/status"
-    docker exec finops grep -Eqx $'Groups:\t?' "/proc/$pid/status"
+    docker exec finops grep -E '^(NoNewPrivs|CapEff|Groups):' "/proc/$pid/status" > "$work/status"
+    grep -qx $'NoNewPrivs:\t1' "$work/status" &&
+        grep -qx $'CapEff:\t0000000000000000' "$work/status" &&
+        grep -Eqx $'Groups:[\t ]*' "$work/status" ||
+        { echo "process $pid kept privileges:"; cat -A "$work/status"; false; }
 done
 
 phase=finops-failure
