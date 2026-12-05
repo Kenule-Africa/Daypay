@@ -84,6 +84,7 @@ GRANT EXECUTE ON FUNCTION deposits.record_provider_observation(uuid) TO deypay_p
 
 DO $$
 DECLARE
+    staging_admin oid;
     candidates CONSTANT text[] := ARRAY['deypay_app','deypay_auth','deypay_wallet_provisioner',
         'deypay_ledger_poster','deypay_ledger_evidence','deypay_ledger_controller','deypay_ledger_reader',
         'deypay_provider_worker','deypay_provider_webhooks','deypay_deposit_processor','deypay_deposit_observer',
@@ -94,6 +95,10 @@ DECLARE
     runtime text[];
     offending text;
 BEGIN
+    IF current_database() = 'deypay_staging' AND session_user = 'deypay_staging_user'
+       AND current_user = session_user AND to_regprocedure('pg_temp.checked_staging_admin()') IS NOT NULL THEN
+        SELECT current_user::regrole INTO staging_admin WHERE pg_temp.checked_staging_admin() = current_user::regrole;
+    END IF;
     -- Only roles that exist; privilege functions fail on unknown roles.
     runtime := ARRAY(SELECT c.name FROM unnest(candidates) AS c(name) WHERE EXISTS (SELECT FROM pg_roles WHERE rolname = c.name));
 
@@ -168,7 +173,7 @@ BEGIN
     -- API holds no deposit role; the evidence and the credit stay with
     -- different logins, and an operator login never also credits.
     SELECT string_agg(r.rolname, ', ') INTO offending FROM pg_roles r
-    WHERE NOT r.rolsuper AND r.rolname <> 'deypay_deposits_owner'
+    WHERE NOT r.rolsuper AND r.oid IS DISTINCT FROM staging_admin AND r.rolname <> 'deypay_deposits_owner'
       AND pg_has_role(r.oid, 'deypay_deposits_owner', 'MEMBER')
       AND (r.rolname = ANY (runtime)
            OR (r.rolcanlogin AND (pg_has_role(r.oid, 'deypay_deposit_processor', 'MEMBER')
@@ -178,7 +183,7 @@ BEGIN
         RAISE EXCEPTION 'Runtime logins must not act as deypay_deposits_owner: %', offending;
     END IF;
     SELECT string_agg(r.rolname, ', ') INTO offending FROM pg_roles r
-    WHERE NOT r.rolsuper
+    WHERE NOT r.rolsuper AND r.oid IS DISTINCT FROM staging_admin
       AND ((r.rolname = 'deypay_app' AND (pg_has_role(r.oid, 'deypay_deposit_processor', 'MEMBER')
                 OR pg_has_role(r.oid, 'deypay_deposit_observer', 'MEMBER')))
            OR (pg_has_role(r.oid, 'deypay_deposit_processor', 'MEMBER')

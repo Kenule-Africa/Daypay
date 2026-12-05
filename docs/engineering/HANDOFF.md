@@ -1,10 +1,10 @@
 # Engineering handoff
 
-## Render staging database initialization · 2026-12-04
+## Render staging PostgreSQL 18 initialization
 
-PRs #35 and #36 are merged. Staging passed preflight, verified all 28 migrations through `202612050001`, and passed authentication grants. The ledger grant transaction failed. The registry and final financial-gate checks still await staging verification. The archived log reports the block terminator. The exact server assertion requires the retained Render error or a new owner-authorized run with the improved diagnostics. [Staging run](https://github.com/Kenule-Africa/Daypay/actions/runs/47412948631)
+The owner confirmed eight approved owner memberships and fifteen direct bootstrap ADMIN-only runtime grants on the migration login that owns ten inspected schemas. The staging proof checks its existing administrative authority and rejects alternate runtime access, delegation to other principals, and unexpected owner membership. Every service must use a distinct, restricted credential. PostgreSQL 16 and 18 fixtures cover first initialization, retry, and adversarial grants.
 
-The DBA should check the reported condition and role topology before making a targeted correction. After merge and owner authorization, use a fresh dispatch on `main` against `deypay_staging` and record the SHA, run URL and result in PROGRESS. [Staging diagnosis and retry](../deployment/RENDER-VERCEL-SETUP.md#retry-after-the-ledger-grant-failure)
+After merge and owner authorization, start a fresh **Initialize Render staging database** dispatch on **main**, confirm **deypay_staging**, and approve the staging environment. Record the SHA and run URL after the 28 migrations, grants, registry and disabled gates verify. The last hosted evidence still ends at the ledger assertion. [Staging run](https://github.com/Kenule-Africa/Daypay/actions/runs/47412948631) ? [Retry runbook](../deployment/RENDER-VERCEL-SETUP.md#retry-after-the-ledger-grant-failure)
 
 ## Automatic wallet onboarding · 2026-12-05
 

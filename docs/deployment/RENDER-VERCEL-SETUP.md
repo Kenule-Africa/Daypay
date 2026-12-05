@@ -47,7 +47,7 @@ All Rust services use one image built from `backend/Dockerfile`. The image conta
 | `deypay-deposits` | Background Worker | `deypay-worker`, with `WORKER_MODE=deposits` | Deposit crediting. Leave it off until approved. |
 | `deypay-chain` | Background Worker | `deypay-worker`, with `RUNTIME_PROFILE=chain` | RPC finality for deposits and withdrawals. Off until RPC is approved. |
 | `deypay-withdrawals` | Background Worker | `deypay-worker`, with `RUNTIME_PROFILE=withdrawals` | Withdrawal execution. **Off** until approved. |
-| `deypay-db` | PostgreSQL 16 | n/a | The database. |
+| `deypay-db` | PostgreSQL 18 on Render staging | n/a | The database. |
 
 A minimal sandbox for registration and automatic wallet onboarding needs only `deypay-db`, `deypay-api`, `deypay-auth`, `deypay-webhooks`, `deypay-provider` and `deypay-custody`, plus the Vercel frontend.
 
@@ -125,30 +125,13 @@ The custody entrypoint requires the KEK as a file (§10).
 
 ### Retry after the ledger grant failure
 
-Run 47412948631 retained only `ledger-grants.psql:287`, the end of a validation block. The log cannot distinguish an incompatible role membership from an unexpected routine privilege or another error inside that block. The updated initializer reports the checked-in assertion text when it matches. It discards database-supplied identifiers, record values and connection details. For other errors, it reports a safe category or the PL/pgSQL block line when available.
+The owner confirmed that the PostgreSQL 18 login `deypay_staging_user` owns the ten inspected application schemas and most objects. It has eight approved owner memberships and fifteen runtime memberships granted by `postgres` with ADMIN true, INHERIT false and SET false. The previous ledger assertion counted these creator grants as runtime memberships and rejected the same topology in CI. The historical Actions log retained only the end of that assertion block. [Staging run](https://github.com/Kenule-Africa/Daypay/actions/runs/47412948631)
 
-**DBA diagnosis.** First look for the PostgreSQL ERROR and PL/pgSQL CONTEXT at **2026-12-04 19:54:45 UTC** in the retained Render logs. Share only the static condition. If a membership conflict is suspected, an authorized DBA can run this read-only query privately as the staging migration login on `deypay_staging`. It returns only capability names and flags.
+**Keep the staging administrator credential exclusive to the protected initialization workflow and authorized administration.** Every API, signer and worker must use its own restricted credential. PostgreSQL can verify role paths but cannot identify a service using a copied administrator password. ADMIN lets this login delegate a runtime role or change its own access. Its existing ownership of the ledger trust anchors already places it inside the privileged administration boundary. [PostgreSQL role attributes](https://www.postgresql.org/docs/18/role-attributes.html)
 
-```sql
-SELECT r.rolname AS capability,
-       pg_has_role(current_user, r.oid, 'MEMBER') AS member,
-       pg_has_role(current_user, r.oid, 'USAGE') AS inherited,
-       pg_has_role(current_user, r.oid, 'SET') AS can_set_role,
-       EXISTS (SELECT FROM pg_auth_members m WHERE m.roleid = r.oid
-               AND m.member = current_user::regrole AND m.admin_option
-               AND NOT (m.inherit_option OR m.set_option)) AS direct_admin_only
-FROM pg_roles r
-WHERE r.rolname IN ('deypay_ledger_owner', 'deypay_ledger_poster', 'deypay_ledger_evidence',
-                    'deypay_ledger_controller', 'deypay_ledger_reader', 'deypay_app',
-                    'deypay_wallet_provisioner', 'deypay_provider_worker', 'deypay_provider_webhooks',
-                    'deypay_custody_signer', 'deypay_custody_controller', 'deypay_deposit_processor',
-                    'deypay_deposit_observer', 'deypay_withdrawal_executor', 'deypay_withdrawal_verifier')
-ORDER BY r.rolname;
-```
+The initializer checks the authenticated session and database, all expected roles, the owner memberships, and the ledger schema and its activation and operator-binding table owners. For an empty database with no migration history it requires actual database ownership. It accepts only direct bootstrap-superuser ADMIN-only edges to the named runtime roles. It checks alternate paths, unrelated administrator memberships, other grantees of the administrator or owner roles, and delegable paths to runtime identities. An active financial operator binding on the administrator also blocks initialization. Each financial grant transaction repeats the proof. All other roles still face the original membership and privilege assertions, including ADMIN-only and indirect membership.
 
-For this query, the migration login should show `member = true` only for `deypay_ledger_owner`. The remaining rows represent runtime capabilities that conflict with its required owner memberships. PostgreSQL 16 gives a non-superuser role creator an automatic membership with ADMIN enabled and SET and INHERIT disabled. That edge satisfies the ledger's MEMBER check and permits delegation. The original CI setup created roles as the superuser. The revised fixture exercises non-superuser role creation, the resulting owner/runtime conflict, and the full installation with separated memberships. [PostgreSQL 16 role attributes](https://www.postgresql.org/docs/16/role-attributes.html)
-
-**Correction and retry.** If the owner/runtime conflict is confirmed, have the authorized role administrator trace direct and indirect memberships, including the grantor in `pg_auth_members`. Remove only confirmed conflicting runtime memberships from administrative principals under change control. Keep the eight required NOLOGIN owner roles and the migration login's approved access to them. An automatic bootstrap-superuser grant can require Render support to remove. Other module checks also inspect cluster-wide memberships, so simply selecting another login can leave the offending principal in place. For a different assertion, correct the specific role assignment, object ACL, ownership or search path it identifies before retrying.
+If a check fails, the workflow reports a static condition. An authorized DBA should inspect the indicated ownership or membership path privately, including its grantor and all three option bits. Preserve the existing memberships and object owners while investigating. Unexpected delegation or actual runtime access needs its own reviewed correction. The deployment owner must resolve any shared service credential before retrying.
 
 After the fix is merged and the owner authorizes a retry, start a **new** **Actions → Initialize Render staging database → Run workflow** dispatch on **main**. Type **deypay_staging**, use the existing staging secret and approved runner, and complete the staging environment approval. Check for all 28 installed migrations, successful grants, registry checks and **Staging initialization verified**. Record the new run URL, SHA and result in PROGRESS. The retry requires neither a reset nor a change to migration history or financial activation data.
 

@@ -1,5 +1,9 @@
 # Engineering progress
 
+## PostgreSQL 18 staging administrator classification
+
+Render evidence confirms that the staging migration login owns ten inspected schemas and most objects, with eight approved owner memberships and fifteen bootstrap runtime memberships. The latter have ADMIN true and both INHERIT and SET false. The previous installation classified this role creator as a runtime login. The staging path now verifies its identity, existing trust-anchor ownership and isolation, and checks every other role under the original financial rules. The PostgreSQL 16/18 Actions fixture creates the memberships through PostgreSQL itself and exercises initialization, retry and adverse role/privilege cases. All 28 migrations remain installed on Render; registry and final inactive-gate verification await an owner-authorized dispatch. [Retry procedure](../deployment/RENDER-VERCEL-SETUP.md#retry-after-the-ledger-grant-failure)
+
 ## Render staging ledger grant investigation · 2026-12-05
 
 At `fbab14ca733266dedeebebf4f5bbec58d645f7a9`, all five Phase 1 jobs passed. Staging subsequently verified all 28 migrations through `202612050001` and passed authentication grants, then rolled back the ledger grant transaction. The archived runner output identifies the end of the validation block and omits the server exception. The historical staging assertion remains unconfirmed. The registry and final financial gates still need live verification. [Phase 1 run](https://github.com/Kenule-Africa/Daypay/actions/runs/47412873025) · [Staging run](https://github.com/Kenule-Africa/Daypay/actions/runs/47412948631)
