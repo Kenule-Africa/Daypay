@@ -5,13 +5,16 @@
 # (staging) TLS verification, and a PostgreSQL 16 with migrations, grants and
 # one restricted login per workload. Everything runs on an internal Docker
 # network, so no process can reach a real provider. Disposable values only.
-set -Eeuo pipefail
+# No -E: ERR fires only for a failed top-level step, never for the expected
+# failures that the helpers below examine.
+set -euo pipefail
 log=$(mktemp)
 exec > >(tee -a "$log") 2>&1
 phase=setup
 # A failure is published as an annotation with the end of its output.
 report() {
     local tail
+    sleep 1  # let tee write the failing step's own output first
     tail=$(tail -n 30 "$log" | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')
     echo "::error title=render runtime: $phase failed::$tail"
 }
@@ -169,13 +172,29 @@ refused() {
         return 1
     fi
 }
+# Sets "args" to -e flags for the named NAME=value array with the given
+# overrides. An override replaces its name rather than adding a second -e for
+# it, so no check depends on how a repeated name is resolved.
+compose() {
+    local -n vars=$1
+    shift
+    local -A seen=()
+    local item
+    args=()
+    for item in "$@" "${vars[@]}"; do
+        [[ -v "seen[${item%%=*}]" ]] && continue
+        seen[${item%%=*}]=1
+        args+=(-e "$item")
+    done
+}
 
 phase=core-startup
-core_env=(-e APP_ENV=staging -e PORT=10000 -e LOG_LEVEL=info -e SHUTDOWN_GRACE_SECONDS=20
-    -e DATABASE_URL="$app_url" -e ONSWITCH_ENABLED=true -e ONSWITCH_ENVIRONMENT=sandbox
-    -e ONSWITCH_SERVICE_KEY=disposable-test-only -e WEBHOOKS_DATABASE_URL="$webhooks_url"
-    -e PROVIDER_DATABASE_URL="$provider_url")
-docker run -d --name core --network "$network" -v "$work/certs:/certs:ro" "${core_env[@]}" "$core" >/dev/null
+core_vars=(APP_ENV=staging PORT=10000 LOG_LEVEL=info SHUTDOWN_GRACE_SECONDS=20
+    DATABASE_URL="$app_url" ONSWITCH_ENABLED=true ONSWITCH_ENVIRONMENT=sandbox
+    ONSWITCH_SERVICE_KEY=disposable-test-only WEBHOOKS_DATABASE_URL="$webhooks_url"
+    PROVIDER_DATABASE_URL="$provider_url")
+compose core_vars
+docker run -d --name core --network "$network" -v "$work/certs:/certs:ro" "${args[@]}" "$core" >/dev/null
 eventually 200 GET /health/ready
 # `docker top` requires the PID column in its ps output.
 test "$(docker top core -eo pid,uid | awk 'NR > 1 { print $2 }' | sort -u)" = 10101
@@ -199,15 +218,21 @@ eventually 200 GET /health/ready
 
 phase=core-refusals
 # Financial operations never start in the public core.
-refused "refused by the public core" "${core_env[@]}" -e CUSTODY_KEK_BASE64=a2VrCg== "$core"
-refused "refused by the public core" "${core_env[@]}" -e WITHDRAWALS_DATABASE_URL="$withdrawals_url" "$core"
-refused "Financial activation runs only" "${core_env[@]}" -e WITHDRAWAL_EXECUTION_ENABLED=true "$core"
-refused "Financial activation runs only" "${core_env[@]}" -e DEPOSIT_CREDITING_ENABLED=true "$core"
+compose core_vars CUSTODY_KEK_BASE64=a2VrCg==
+refused "refused by the public core" "${args[@]}" "$core"
+compose core_vars WITHDRAWALS_DATABASE_URL="$withdrawals_url"
+refused "refused by the public core" "${args[@]}" "$core"
+compose core_vars WITHDRAWAL_EXECUTION_ENABLED=true
+refused "Financial activation runs only" "${args[@]}" "$core"
+compose core_vars DEPOSIT_CREDITING_ENABLED=true
+refused "Financial activation runs only" "${args[@]}" "$core"
 # The database refuses a pool under another workload's login.
-swapped=("${core_env[@]}" -e WEBHOOKS_DATABASE_URL="$provider_url" -e PROVIDER_DATABASE_URL="$webhooks_url")
-refused "Workload database permissions or connectivity unavailable" "${swapped[@]}" "$core"
-refused "Restricted application database login unavailable" "${core_env[@]}" -e DATABASE_URL="$deposits_url" "$core"
-refused "own database login" "${core_env[@]}" -e PROVIDER_DATABASE_URL="$webhooks_url" "$core"
+compose core_vars WEBHOOKS_DATABASE_URL="$provider_url" PROVIDER_DATABASE_URL="$webhooks_url"
+refused "Workload database permissions or connectivity unavailable" "${args[@]}" "$core"
+compose core_vars DATABASE_URL="$deposits_url"
+refused "Restricted application database login unavailable" "${args[@]}" "$core"
+compose core_vars PROVIDER_DATABASE_URL="$webhooks_url"
+refused "own database login" "${args[@]}" "$core"
 
 phase=core-drain
 docker stop -t 40 core >/dev/null
@@ -216,12 +241,15 @@ logged core '"DeyPay core stopped"'
 
 phase=finops-startup
 kek=$(printf '# disposable CI value\nkek-ci=%s\n' "$(openssl rand -hex 32)" | base64 -w0)
-finops_env=(-e APP_ENV=staging -e LOG_LEVEL=info -e SHUTDOWN_GRACE_SECONDS=20 -e FINOPS_PROCESSES=custody,deposits
-    -e CUSTODY_DATABASE_URL="$custody_url" -e CUSTODY_KEY_PROTECTOR=SOFTWARE_KEK_AES256GCM
-    -e CUSTODY_KEK_BASE64="$kek" -e CUSTODY_PROVISIONING_ENABLED=false -e CUSTODY_POLL_SECONDS=5
-    -e DEPOSITS_DATABASE_URL="$deposits_url" -e DEPOSIT_CREDITING_ENABLED=true
-    -e ONSWITCH_SERVICE_KEY=disposable-test-only)
-start_finops() { docker run -d --name "$1" --network "$network" -v "$work/certs:/certs:ro" "${finops_env[@]}" "$finops" >/dev/null; }
+finops_vars=(APP_ENV=staging LOG_LEVEL=info SHUTDOWN_GRACE_SECONDS=20 FINOPS_PROCESSES=custody,deposits
+    CUSTODY_DATABASE_URL="$custody_url" CUSTODY_KEY_PROTECTOR=SOFTWARE_KEK_AES256GCM
+    CUSTODY_KEK_BASE64="$kek" CUSTODY_PROVISIONING_ENABLED=false CUSTODY_POLL_SECONDS=5
+    DEPOSITS_DATABASE_URL="$deposits_url" DEPOSIT_CREDITING_ENABLED=true
+    ONSWITCH_SERVICE_KEY=disposable-test-only)
+start_finops() {
+    compose finops_vars
+    docker run -d --name "$1" --network "$network" -v "$work/certs:/certs:ro" "${args[@]}" "$finops" >/dev/null
+}
 # "uid pid executable" for each financial process inside a container.
 processes() {
     docker exec "$1" bash -c 'for p in /proc/[0-9]*; do
@@ -287,22 +315,31 @@ test "$(docker inspect -f '{{.State.ExitCode}}' finops-drain)" = 0
 logged finops-drain 'Every financial process drained'
 
 phase=finops-refusals
-base=(-e APP_ENV=staging -e CUSTODY_DATABASE_URL="$custody_url" -e CUSTODY_KEY_PROTECTOR=SOFTWARE_KEK_AES256GCM -e CUSTODY_KEK_BASE64="$kek")
-refused "FINOPS_PROCESSES must name" "${base[@]}" "$finops"
-refused "FINOPS_PROCESSES names an unknown process" "${base[@]}" -e FINOPS_PROCESSES=custody,api "$finops"
-refused "must start as root" --user 10111 "${base[@]}" -e FINOPS_PROCESSES=custody "$finops"
-refused "does not belong" "${base[@]}" -e FINOPS_PROCESSES=custody -e DATABASE_URL="$custody_url" "$finops"
-refused "does not belong" "${base[@]}" -e FINOPS_PROCESSES=custody -e WEBHOOKS_DATABASE_URL="$webhooks_url" "$finops"
+signer_vars=(APP_ENV=staging CUSTODY_DATABASE_URL="$custody_url" CUSTODY_KEY_PROTECTOR=SOFTWARE_KEK_AES256GCM CUSTODY_KEK_BASE64="$kek")
+compose signer_vars
+refused "FINOPS_PROCESSES must name" "${args[@]}" "$finops"
+compose signer_vars FINOPS_PROCESSES=custody,api
+refused "FINOPS_PROCESSES names an unknown process" "${args[@]}" "$finops"
+compose signer_vars FINOPS_PROCESSES=custody
+refused "must start as root" --user 10111 "${args[@]}" "$finops"
+compose signer_vars FINOPS_PROCESSES=custody DATABASE_URL="$custody_url"
+refused "does not belong" "${args[@]}" "$finops"
+compose signer_vars FINOPS_PROCESSES=custody WEBHOOKS_DATABASE_URL="$webhooks_url"
+refused "does not belong" "${args[@]}" "$finops"
 printf 'kek-file=%s\n' "$(openssl rand -hex 32)" > "$work/secret-file"
-refused "Secret files are refused" "${base[@]}" -e FINOPS_PROCESSES=custody -v "$work/secret-file:/etc/secrets/custody-kek:ro" "$finops"
-refused "is set but deposits is not in FINOPS_PROCESSES" "${base[@]}" -e FINOPS_PROCESSES=custody -e DEPOSITS_DATABASE_URL="$deposits_url" "$finops"
-refused "own database login" "${base[@]}" -e FINOPS_PROCESSES=custody,deposits -e DEPOSITS_DATABASE_URL="$custody_url" "$finops"
+compose signer_vars FINOPS_PROCESSES=custody
+refused "Secret files are refused" "${args[@]}" -v "$work/secret-file:/etc/secrets/custody-kek:ro" "$finops"
+compose signer_vars FINOPS_PROCESSES=custody DEPOSITS_DATABASE_URL="$deposits_url"
+refused "is set but deposits is not in FINOPS_PROCESSES" "${args[@]}" "$finops"
+compose signer_vars FINOPS_PROCESSES=custody,deposits DEPOSITS_DATABASE_URL="$custody_url"
+refused "own database login" "${args[@]}" "$finops"
 refused "not valid base64" -e APP_ENV=staging -e FINOPS_PROCESSES=custody -e CUSTODY_DATABASE_URL="$custody_url" -e CUSTODY_KEK_BASE64='%%%' "$finops"
 # A listed process without its activation flag fails closed and takes the deployment down.
 refused "withdrawals exited unexpectedly" -e APP_ENV=staging -e FINOPS_PROCESSES=withdrawals \
     -e WITHDRAWALS_DATABASE_URL="$withdrawals_url" -e WITHDRAWAL_EXECUTION_ENABLED=false "$finops"
 # The custody signer refuses a login that is not its own.
-refused "custody exited unexpectedly" "${base[@]}" -e FINOPS_PROCESSES=custody -e CUSTODY_DATABASE_URL="$deposits_url" "$finops"
+compose signer_vars FINOPS_PROCESSES=custody CUSTODY_DATABASE_URL="$deposits_url"
+refused "custody exited unexpectedly" "${args[@]}" "$finops"
 
 phase=logs
 # No disposable secret ever reaches a log.
