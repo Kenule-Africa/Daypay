@@ -161,7 +161,9 @@ while ((${#running[@]})); do
     wait -n -p exited "${!running[@]}"
     code=$?
     set -e
-    [[ -n "$exited" ]] || continue  # a signal interrupted the wait; its trap ran
+    # A signal interrupted the wait and its trap ran; bash then leaves the -p
+    # variable unset, so it is read with a default under set -u.
+    [[ -n "${exited:-}" ]] || continue
     role=${running[$exited]}
     unset "running[$exited]"
     if ((stopping)); then
