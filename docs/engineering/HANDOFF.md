@@ -2,9 +2,9 @@
 
 ## Render staging database initialization · 2026-12-04
 
-PR #35 is merged. Staging passed preflight and verified all 28 migrations through `202612050001`. The provider-owned binary HMAC grant stopped the authentication grant transaction. The registry still awaits staging verification. [Failed run](https://github.com/Kenule-Africa/Daypay/actions/runs/47407013982)
+PRs #35 and #36 are merged. Staging passed preflight, verified all 28 migrations through `202612050001`, and passed authentication grants. The ledger grant transaction failed. The registry and final financial-gate checks still await staging verification. The archived log reports the block terminator. The exact server assertion requires the retained Render error or a new owner-authorized run with the improved diagnostics. [Staging run](https://github.com/Kenule-Africa/Daypay/actions/runs/47412948631)
 
-After the grant repair is reviewed and merged, the owner can authorize a **new dispatch** on `main` against `deypay_staging`. The workflow rechecks the installed history and resumes the grant and registry sequence. Follow the [staging retry instructions](../deployment/RENDER-VERCEL-SETUP.md#retry-after-the-provider-owned-hmac-grant-failure) and record the new run evidence in [PROGRESS.md](PROGRESS.md).
+The DBA should check the reported condition and role topology before making a targeted correction. After merge and owner authorization, use a fresh dispatch on `main` against `deypay_staging` and record the SHA, run URL and result in PROGRESS. [Staging diagnosis and retry](../deployment/RENDER-VERCEL-SETUP.md#retry-after-the-ledger-grant-failure)
 
 ## Automatic wallet onboarding · 2026-12-05
 

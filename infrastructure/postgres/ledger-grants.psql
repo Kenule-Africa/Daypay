@@ -129,7 +129,8 @@ DECLARE
         'deypay_ledger_controller','deypay_ledger_reader','deypay_wallet_owner','deypay_wallet_provisioner',
         'deypay_payments_owner','deypay_custody_owner','deypay_custody_signer','deypay_custody_controller',
         'deypay_deposits_owner','deypay_deposit_processor','deypay_deposit_observer','deypay_withdrawals_owner',
-        'deypay_withdrawal_executor','deypay_withdrawal_verifier'];
+        'deypay_withdrawal_executor','deypay_withdrawal_verifier','deypay_auth','deypay_auth_owner',
+        'deypay_provider_worker','deypay_provider_webhooks','deypay_provider_owner'];
     runtime text[];
     offending text;
 BEGIN
@@ -140,11 +141,14 @@ BEGIN
         SELECT 1 FROM pg_class c CROSS JOIN unnest(runtime) AS r(name)
         WHERE c.relnamespace IN ('ledger'::regnamespace, 'operations'::regnamespace) AND c.relkind IN ('r','p')
           AND EXISTS (SELECT FROM pg_roles WHERE rolname = r.name)
-          AND has_table_privilege(r.name, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE')) THEN
+          AND (has_table_privilege(r.name, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE')
+               OR has_any_column_privilege(r.name, c.oid, 'INSERT,UPDATE'))) THEN
         RAISE EXCEPTION 'A runtime role can write ledger tables directly';
     END IF;
     IF has_table_privilege('deypay_ledger_owner', 'ledger.capability_activations', 'INSERT,UPDATE,DELETE,TRUNCATE')
-       OR has_table_privilege('deypay_ledger_owner', 'ledger.operator_logins', 'INSERT,UPDATE,DELETE,TRUNCATE') THEN
+       OR has_table_privilege('deypay_ledger_owner', 'ledger.operator_logins', 'INSERT,UPDATE,DELETE,TRUNCATE')
+       OR has_any_column_privilege('deypay_ledger_owner', 'ledger.capability_activations', 'INSERT,UPDATE')
+       OR has_any_column_privilege('deypay_ledger_owner', 'ledger.operator_logins', 'INSERT,UPDATE') THEN
         RAISE EXCEPTION 'Ledger functions must not be able to write activations or operator bindings';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'deypay_app')

@@ -1,5 +1,13 @@
 # Engineering progress
 
+## Render staging ledger grant investigation · 2026-12-05
+
+At `fbab14ca733266dedeebebf4f5bbec58d645f7a9`, all five Phase 1 jobs passed. Staging subsequently verified all 28 migrations through `202612050001` and passed authentication grants, then rolled back the ledger grant transaction. The archived runner output identifies the end of the validation block and omits the server exception. The historical staging assertion remains unconfirmed. The registry and final financial gates still need live verification. [Phase 1 run](https://github.com/Kenule-Africa/Daypay/actions/runs/47412873025) · [Staging run](https://github.com/Kenule-Africa/Daypay/actions/runs/47412948631)
+
+The new PostgreSQL 16 fixture uses a non-superuser role creator. It checks the owner/runtime conflict produced by automatic ADMIN-only memberships, rejects a login holding both poster and evidence, and checks excess function and column ACLs. With separated roles it runs the full initializer twice on the same database and compares SQLx history. The ledger verifier now also inspects column writes and the authentication and provider roles. Existing ownership, posting, evidence and activation checks continue to apply. No role or ACL correction is applied automatically to a hosted database.
+
+All fourteen grant scripts remain in their repository order. The first six grant restricted application table, column or routine access. Authentication checks the provider-owned HMAC separately. The ledger, wallet, payments, provider, custody, deposit and withdrawal scripts grant their domain interfaces and validate ownership and privileges. Their cross-role restrictions also apply to existing login memberships. The [deployment guide](../deployment/RENDER-VERCEL-SETUP.md#retry-after-the-ledger-grant-failure) records the evidence needed to distinguish a role configuration issue from other failures in the same block.
+
 ## Render staging database initialization · 2026-12-04
 
 PR #35 merged at `6233dc5189c34811648d77b130987896cb67559e`. The authorized staging run passed preflight and verified all 28 migrations through `202612050001`. It stopped at `auth-grants.psql:6` before registry verification. The owner confirmed provider ownership of both HMAC overloads and effective binary execution for the authentication owner. [Staging run](https://github.com/Kenule-Africa/Daypay/actions/runs/47407013982)
