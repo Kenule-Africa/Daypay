@@ -18,6 +18,7 @@ extra=()
 
 init() {
     if [[ -f $cfg/initialized ]]; then echo "Using existing local configuration."; return; fi
+    if docker volume inspect deypay-docker_pgdata >/dev/null 2>&1; then die "Existing Docker database found. Recover its matching secrets before initializing."; fi
     mkdir -p secrets
     mkdir "$cfg" || die "Incomplete configuration at $cfg. Recover its secrets before continuing."
     mkdir "$cfg"/{postgres,ingress}
@@ -67,6 +68,9 @@ COMMIT;
 SQL
 }
 migrate() {
+    local writers
+    writers=$(compose ps --status running --services core auth finops)
+    [[ -z $writers ]] || die "Drain application services with down before migrating."
     database_roles
     # Only the short-lived migration process receives the local administrative secret.
     local POSTGRES_PASSWORD

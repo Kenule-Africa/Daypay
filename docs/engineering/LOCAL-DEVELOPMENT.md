@@ -26,7 +26,7 @@ git pull --ff-only
 bash scripts/docker-local.sh pull "$RUN_ID"
 bash scripts/docker-local.sh migrate
 bash scripts/docker-local.sh up
-bash scripts/docker-local.sh restore backups/<saved-file>.dump
+bash scripts/docker-local.sh restore "$BACKUP_FILE"  # Path printed by backup
 ```
 
 **Image provenance.** CI tests the three Render image builds plus the existing standalone Next.js image. It tests the assembled stack and archives those exact image IDs in `verified-<commit>` for seven days. PRs use this read-only Actions bundle. Successful main pushes can publish the same bytes to GHCR. The `ghcr-<commit>` artifact contains their registry digests for 90 days. Save the manifest with the release record. The pull helper checks the workflow, successful conclusion and commit, verifies the revision label and loads by immutable digest. As an optional source build, run `bash scripts/docker-local.sh build` after `init`, then `migrate` and `up`. Builds use the committed tree. Compose resource limits are ceilings. Use `stats` after readiness for a workstation snapshot.

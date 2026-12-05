@@ -36,6 +36,9 @@ test "$(status -X POST -H 'Origin: https://wrong.example' "$origin/api/v1/auth/l
 test "$(status "$origin/api/v1/auth/sessions")" = 401
 test "$(status "$origin/api/v1/wallets")" = 401
 test "$(status -X POST "$origin/api/v1/webhooks/onswitch")" = 503
+cookie_headers=$(mktemp)
+test "$(status -D "$cookie_headers" -X POST -H "Origin: $origin" "$origin/api/v1/auth/logout")" = 200
+tr -d '\r' < "$cookie_headers" | grep -iqx 'set-cookie: __Host-deypay_session=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0'
 dc stop auth
 test "$(status -X POST "$origin/api/v1/auth/login")" = 502
 test "$(status "$origin/api/v1/wallets")" = 401

@@ -36,7 +36,7 @@ finops="deypay/finops:$REVISION"
 network=deypay-render-ci
 work=$(mktemp -d)
 cleanup() {
-    docker rm -f core auth finops finops-drain postgres >/dev/null 2>&1 || true
+    docker rm -f core auth finops finops-drain finops-provider postgres >/dev/null 2>&1 || true
     docker network rm "$network" >/dev/null 2>&1 || true
     sudo rm -rf "$work"
 }
@@ -351,6 +351,16 @@ docker stop -t 40 finops-drain >/dev/null
 code=$(docker inspect -f '{{.State.ExitCode}}' finops-drain)
 [[ $code == 0 ]] || { echo "finops-drain exited $code:"; docker logs finops-drain 2>&1 | tail -n 20; false; }
 logged finops-drain 'Every financial process drained'
+
+phase=finops-provider
+docker run -d --name finops-provider --network "$network" -v "$work/certs:/certs:ro" \
+    -e APP_ENV=staging -e FINOPS_PROCESSES=provider -e PROVIDER_DATABASE_URL="$provider_url" \
+    -e ONSWITCH_ENVIRONMENT=sandbox -e ONSWITCH_ENABLED=true -e ONSWITCH_SERVICE_KEY=disposable-test-only "$finops" >/dev/null
+for _ in $(seq 60); do logged finops-provider 'job handlers active' && break; sleep 1; done
+logged finops-provider 'job handlers active'
+test "$(processes finops-provider | awk '$3 ~ /deypay-worker$/ {print $1}')" = 10105
+docker stop -t 90 finops-provider >/dev/null
+test "$(docker inspect -f '{{.State.ExitCode}}' finops-provider)" = 0
 
 phase=finops-refusals
 signer_vars=(APP_ENV=staging CUSTODY_DATABASE_URL="$custody_url" CUSTODY_KEY_PROTECTOR=SOFTWARE_KEK_AES256GCM CUSTODY_KEK_BASE64="$kek")
