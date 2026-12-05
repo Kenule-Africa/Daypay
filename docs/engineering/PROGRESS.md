@@ -1,5 +1,29 @@
 # Engineering progress
 
+## Render runtime consolidation · 2026-12-05
+
+Branch `feat/claude-runtime-consolidation` ([PR #38](https://github.com/Kenule-Africa/Daypay/pull/38), draft, pending owner review). Nothing has been deployed, and no database, Render or Vercel setting has changed. Topology and exceptions: [RUNTIME.md](RUNTIME.md#render-topology), [DECISIONS.md](DECISIONS.md) (2026-12-05) and [BLOCKERS.md](BLOCKERS.md) ("Render runtime activation").
+
+Every listed commit passed `backend`, `frontend`, `custody-image`, `staging-init-regression` and `release`. `backend` covers fmt, clippy `-D warnings`, the workspace build and `cargo test --workspace`, including the new `core_routing` test and the runtime and config unit tests. The new `render-runtime` job builds both Render images and runs them against PostgreSQL 16 with verified TLS. It needed these iterations:
+
+| Commit | Push run | `render-runtime` |
+|---|---|---|
+| `5f13a36` implementation | [47493609955](https://github.com/Kenule-Africa/Daypay/actions/runs/47493609955) | Failed after the image checks: `docker top` needs a PID column. |
+| `5e59e83` docs, CI fixes | [47495980645](https://github.com/Kenule-Africa/Daypay/actions/runs/47495980645) | Core startup, routing and outage passed. The refusals failed: the overrides repeated an `-e` name that was already set. |
+| `68da7f7` CI fix | [47496897296](https://github.com/Kenule-Africa/Daypay/actions/runs/47496897296) | All core checks and finops startup passed. Isolation failed: the kernel ends `Groups:` with a space. |
+| `05e5a1c` CI fix | [47497560731](https://github.com/Kenule-Africa/Daypay/actions/runs/47497560731) | Isolation and the failure checks passed. The drain stopped the container before the processes had installed their handlers. |
+| `5f66bca` CI fix | [47498605900](https://github.com/Kenule-Africa/Daypay/actions/runs/47498605900) | A **supervisor defect**: a signal-interrupted `wait -n -p` leaves the variable unset, and `set -u` aborted the drain. |
+| `8f58b05` supervisor fix | [47500168181](https://github.com/Kenule-Africa/Daypay/actions/runs/47500168181) | Passed every phase: core startup, routing, outage, refusals and drain; finops identities, isolation, failure, drain and refusals; and no secret in any log. |
+
+**Local checks.** These ran locally:
+
+- `cargo check` on the workspace, before CI: passed.
+- `node --test scripts/render-blueprint.test.mjs`: 6/6 passed.
+- `bash -n` on both shell scripts: passed.
+- A Git Bash reproduction of the interrupted `wait -n -p`: confirmed the defect.
+
+There were no local database or image runs, under the CI-first policy.
+
 ## Render staging ledger grant investigation · 2026-12-05
 
 At `fbab14ca733266dedeebebf4f5bbec58d645f7a9`, all five Phase 1 jobs passed. Staging subsequently verified all 28 migrations through `202612050001` and passed authentication grants, then rolled back the ledger grant transaction. The archived runner output identifies the end of the validation block and omits the server exception. The historical staging assertion remains unconfirmed. The registry and final financial gates still need live verification. [Phase 1 run](https://github.com/Kenule-Africa/Daypay/actions/runs/47412873025) · [Staging run](https://github.com/Kenule-Africa/Daypay/actions/runs/47412948631)

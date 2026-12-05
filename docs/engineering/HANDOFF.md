@@ -2,7 +2,7 @@
 
 ## Render runtime consolidation · 2026-12-05
 
-Branch `feat/claude-runtime-consolidation`, PR pending owner review. Each environment now runs two Render services, defined by `render/staging.yaml` and `render/production.yaml`:
+Branch `feat/claude-runtime-consolidation`, [PR #38](https://github.com/Kenule-Africa/Daypay/pull/38) (draft), pending owner review. CI evidence: [PROGRESS.md](PROGRESS.md). Each environment now runs two Render services, defined by `render/staging.yaml` and `render/production.yaml`:
 
 - `deypay-core` is public. It serves the customer API, the verifier and the OnSwitch webhooks, and runs the email and provider-job lanes. Each part has its own login and pool.
 - `deypay-finops` accepts no inbound traffic. It runs the custody signer now, and later deposits, withdrawals and chain. Each process runs under its own Unix account.
