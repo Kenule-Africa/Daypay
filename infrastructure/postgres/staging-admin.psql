@@ -1,0 +1,79 @@
+-- Private to this psql connection. Ordinary grant callers use the strict
+-- MEMBER checks. Only the authenticated staging administrator invokes this
+-- proof, in the same transaction as each module's membership assertions.
+SELECT current_database() = 'deypay_staging' AND session_user = 'deypay_staging_user'
+       AND current_user = session_user AS check_staging_admin \gset
+\if :check_staging_admin
+CREATE FUNCTION pg_temp.checked_staging_admin() RETURNS oid
+LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
+DECLARE
+    actor CONSTANT oid := current_user::regrole;
+    owners CONSTANT name[] := ARRAY['deypay_auth_owner','deypay_ledger_owner','deypay_wallet_owner',
+        'deypay_payments_owner','deypay_provider_owner','deypay_custody_owner',
+        'deypay_deposits_owner','deypay_withdrawals_owner'];
+    runtime CONSTANT name[] := ARRAY['deypay_app','deypay_auth','deypay_ledger_poster','deypay_ledger_evidence',
+        'deypay_ledger_controller','deypay_ledger_reader','deypay_wallet_provisioner','deypay_provider_worker',
+        'deypay_provider_webhooks','deypay_custody_signer','deypay_custody_controller','deypay_deposit_processor',
+        'deypay_deposit_observer','deypay_withdrawal_executor','deypay_withdrawal_verifier'];
+BEGIN
+    IF current_database() <> 'deypay_staging' OR session_user <> 'deypay_staging_user'
+       OR current_user <> session_user THEN
+        RETURN NULL;
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = ANY(runtime) AND pg_has_role(actor, oid, 'MEMBER')) THEN
+        RETURN NULL;
+    END IF;
+
+    IF EXISTS (SELECT FROM pg_roles WHERE oid = actor AND (rolsuper OR rolreplication OR rolbypassrls)) THEN
+        RAISE EXCEPTION 'Unexpected privileged staging administrator attributes';
+    END IF;
+    -- Prove existing administrative authority. On an empty database only its
+    -- actual owner qualifies. On a migrated one require both ledger trust anchors.
+    IF to_regnamespace('ledger') IS NULL THEN
+        IF NOT EXISTS (SELECT FROM pg_database WHERE datname = current_database() AND datdba = actor)
+           OR to_regclass('public._sqlx_migrations') IS NOT NULL THEN
+            RAISE EXCEPTION 'Staging administrator lacks bootstrap database ownership';
+        END IF;
+    ELSIF (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = 'ledger' AND n.nspowner = actor AND c.relkind = 'r' AND c.relowner = actor
+             AND c.relname IN ('capability_activations','operator_logins')) <> 2 THEN
+        RAISE EXCEPTION 'Staging administrator must own the ledger schema and its trust anchors';
+    ELSIF EXISTS (SELECT FROM ledger.operator_logins WHERE login_name = session_user AND revoked_at IS NULL) THEN
+        RAISE EXCEPTION 'Staging administrator is bound to a financial operator';
+    END IF;
+
+    IF EXISTS (SELECT FROM unnest(owners || runtime) expected(name)
+               LEFT JOIN pg_roles r ON r.rolname = expected.name
+               WHERE r.oid IS NULL OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication
+                  OR r.rolbypassrls OR (r.rolcanlogin AND r.rolname NOT IN ('deypay_app','deypay_auth'))
+                  OR (r.rolname = ANY(owners) AND
+                      NOT (pg_has_role(actor,r.oid,'USAGE') AND pg_has_role(actor,r.oid,'SET')))) THEN
+        RAISE EXCEPTION 'Expected restricted staging owner and runtime roles';
+    END IF;
+    -- Inspect every first edge of every route to a runtime capability. Only
+    -- a direct grant from the bootstrap superuser (OID 10) to that same role
+    -- qualifies. MEMBER includes mixed-option chains that USAGE and SET miss.
+    IF EXISTS (SELECT FROM pg_auth_members m JOIN pg_roles cap ON cap.rolname = ANY(runtime)
+               WHERE m.member = actor AND pg_has_role(m.roleid,cap.oid,'MEMBER')
+                 AND (m.roleid <> cap.oid OR m.grantor <> 10 OR NOT m.admin_option
+                      OR m.inherit_option OR m.set_option)) THEN
+        RAISE EXCEPTION 'Staging administrator has a non-bootstrap path to a runtime role';
+    END IF;
+    IF EXISTS (SELECT FROM pg_auth_members m JOIN pg_roles target ON target.oid = m.roleid
+               WHERE m.member = actor AND target.rolname <> ALL(owners || runtime)) THEN
+        RAISE EXCEPTION 'Staging administrator has an unreviewed role membership';
+    END IF;
+    -- No other ordinary principal can administer or assume this login or
+    -- an owner. No ordinary principal can delegate even an intermediate
+    -- runtime identity (including a worker login with a capability membership).
+    IF EXISTS (SELECT FROM pg_auth_members m JOIN pg_roles grantee ON grantee.oid = m.member
+               JOIN pg_roles target ON target.oid = m.roleid
+               WHERE m.member <> actor AND NOT grantee.rolsuper AND
+                 (m.roleid = actor OR target.rolname = ANY(owners)
+                  OR (m.admin_option AND EXISTS (SELECT FROM pg_roles cap WHERE cap.rolname = ANY(runtime)
+                                                 AND pg_has_role(target.oid,cap.oid,'MEMBER'))))) THEN
+        RAISE EXCEPTION 'Untrusted role can reach the staging administrator, an owner, or runtime delegation';
+    END IF;
+    RETURN actor;
+END $$;
+\endif

@@ -17,7 +17,11 @@ def psql_failure_detail(stderr):
     if not path.is_file():
         return ""
     detail = f" at {error[1]}:{error[2]}"
-    for template in re.findall(r"\bRAISE EXCEPTION\s+'([^'\n]+)'", path.read_text(encoding="utf-8")):
+    # A checked helper can raise inside the calling grant/preflight block.
+    source = path.read_text(encoding="utf-8")
+    if "pg_temp.checked_staging_admin()" in source:
+        source += path.with_name("staging-admin.psql").read_text(encoding="utf-8")
+    for template in re.findall(r"\bRAISE EXCEPTION\s+'([^'\n]+)'", source):
         if template == error[3] or (template.endswith(": %") and error[3].startswith(template[:-1])):
             return f"{detail} ({template.removesuffix(': %')})"
     for prefix, condition in (("permission denied for ", "insufficient PostgreSQL privilege"),

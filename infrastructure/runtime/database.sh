@@ -14,7 +14,11 @@ case "${1:-}" in
         sqlx migrate info --source backend/migrations ;;
     grants)
         for module in phase-two registration profile email-verification-api username-availability public-admission auth ledger wallet payments provider custody deposit withdrawal; do
-            psql_admin -f "infrastructure/postgres/$module-grants.psql"
+            if [ "${PGDATABASE:-}" = deypay_staging ] && [ "${PGUSER:-}" = deypay_staging_user ]; then
+                psql_admin -f infrastructure/postgres/staging-admin.psql -f "infrastructure/postgres/$module-grants.psql"
+            else
+                psql_admin -f "infrastructure/postgres/$module-grants.psql"
+            fi
         done ;;
     registry)
         # The verified stablecoin registry (networks, token contracts, provider

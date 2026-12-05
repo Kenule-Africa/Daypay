@@ -2,12 +2,12 @@
 
 ## Render runtime consolidation · 2026-12-05
 
-Branch `feat/claude-runtime-consolidation`, [PR #38](https://github.com/Kenule-Africa/Daypay/pull/38) (draft), pending owner review. CI evidence: [PROGRESS.md](PROGRESS.md). Each environment now runs two Render services, defined by `render/staging.yaml` and `render/production.yaml`:
+Branch `feat/claude-runtime-consolidation`, [PR #38](https://github.com/Kenule-Africa/Daypay/pull/38) (draft), pending owner review. CI evidence: [PROGRESS.md](PROGRESS.md). Each environment specifies two Render services, defined by `render/staging.yaml` and `render/production.yaml`:
 
 - `deypay-core` is public. It serves the customer API, the verifier and the OnSwitch webhooks, and runs the email and provider-job lanes. Each part has its own login and pool.
 - `deypay-finops` accepts no inbound traffic. It runs the custody signer now, and later deposits, withdrawals and chain. Each process runs under its own Unix account.
 
-Nothing has been deployed, and no database, Render or Vercel setting has changed. See [RUNTIME.md](RUNTIME.md#render-topology) for the topology and the [deployment guide](../deployment/RENDER-VERCEL-SETUP.md) for the steps (§3 and §15).
+The consolidated application services still await deployment. See [RUNTIME.md](RUNTIME.md#render-topology) for the topology and the [deployment guide](../deployment/RENDER-VERCEL-SETUP.md) for the steps (§3 and §15).
 
 **Open gates** (BLOCKERS.md, "Render runtime activation"):
 
@@ -17,7 +17,6 @@ Nothing has been deployed, and no database, Render or Vercel setting has changed
    - finops can change UID with `setpriv`;
    - the database certificate verifies under verify-full for the URL used;
    - the Blueprint and secret-file paths are correct.
-4. Codex's staging ledger-grant retry must pass before either service starts.
 
 **Next actions:**
 
@@ -25,11 +24,11 @@ Nothing has been deployed, and no database, Render or Vercel setting has changed
 2. After merge, deploy staging following guide §3 and §15.
 3. Once both services are verified, suspend any services created from the earlier nine-service plan.
 
-## Render staging database initialization · 2026-12-04
+## Render staging PostgreSQL 18 initialization
 
-PRs #35 and #36 are merged. Staging passed preflight, verified all 28 migrations through `202612050001`, and passed authentication grants. The ledger grant transaction failed. The registry and final financial-gate checks still await staging verification. The archived log reports the block terminator. The exact server assertion requires the retained Render error or a new owner-authorized run with the improved diagnostics. [Staging run](https://github.com/Kenule-Africa/Daypay/actions/runs/47412948631)
+The owner confirmed eight approved owner memberships and fifteen direct bootstrap ADMIN-only runtime grants on the migration login that owns ten inspected schemas. The staging proof checks its existing administrative authority and rejects alternate runtime access, delegation to other principals, and unexpected owner membership. Every service must use a distinct, restricted credential. PostgreSQL 16 and 18 fixtures cover first initialization, retry, and adversarial grants.
 
-The DBA should check the reported condition and role topology before making a targeted correction. After merge and owner authorization, use a fresh dispatch on `main` against `deypay_staging` and record the SHA, run URL and result in PROGRESS. [Staging diagnosis and retry](../deployment/RENDER-VERCEL-SETUP.md#retry-after-the-ledger-grant-failure)
+The hosted retry succeeded on the PR #39 merge, `63c7d0536f73e3d68876be8b0fa545f5501bef50`. It verified all 28 migrations through `202612050001`, applied the grants and registry, and confirmed the financial gates were inactive. Before starting the services, confirm their restricted logins, the sandbox provider declaration and the authentication release under §4 of the deployment guide. [Hosted staging run 47511081721](https://github.com/Kenule-Africa/Daypay/actions/runs/47511081721)
 
 ## Automatic wallet onboarding · 2026-12-05
 

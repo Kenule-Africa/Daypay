@@ -2,7 +2,7 @@
 
 ## Render runtime consolidation · 2026-12-05
 
-Branch `feat/claude-runtime-consolidation` ([PR #38](https://github.com/Kenule-Africa/Daypay/pull/38), draft, pending owner review). Nothing has been deployed, and no database, Render or Vercel setting has changed. Topology and exceptions: [RUNTIME.md](RUNTIME.md#render-topology), [DECISIONS.md](DECISIONS.md) (2026-12-05) and [BLOCKERS.md](BLOCKERS.md) ("Render runtime activation").
+Branch `feat/claude-runtime-consolidation` ([PR #38](https://github.com/Kenule-Africa/Daypay/pull/38), draft, pending owner review). The consolidated application services await deployment. Topology and exceptions: [RUNTIME.md](RUNTIME.md#render-topology), [DECISIONS.md](DECISIONS.md) (2026-12-05) and [BLOCKERS.md](BLOCKERS.md) ("Render runtime activation").
 
 Every listed commit passed `backend`, `frontend`, `custody-image`, `staging-init-regression` and `release`. `backend` covers fmt, clippy `-D warnings`, the workspace build and `cargo test --workspace`, including the new `core_routing` test and the runtime and config unit tests. The new `render-runtime` job builds both Render images and runs them against PostgreSQL 16 with verified TLS. It needed these iterations:
 
@@ -24,9 +24,15 @@ Every listed commit passed `backend`, `frontend`, `custody-image`, `staging-init
 
 There were no local database or image runs, under the CI-first policy.
 
+## PostgreSQL 18 staging administrator classification
+
+Render evidence confirms that the staging migration login owns ten inspected schemas and most objects, with eight approved owner memberships and fifteen bootstrap runtime memberships. The latter have ADMIN true and both INHERIT and SET false. The previous installation classified this role creator as a runtime login. The staging path now verifies its identity, existing trust-anchor ownership and isolation, and checks every other role under the original financial rules. The PostgreSQL 16/18 Actions fixture creates the memberships through PostgreSQL itself and exercises initialization, retry and adverse role/privilege cases. [Retry procedure](../deployment/RENDER-VERCEL-SETUP.md#retry-after-the-ledger-grant-failure)
+
+On 2026-12-05 the protected staging initialization job succeeded on `main` at PR #39 merge commit `63c7d0536f73e3d68876be8b0fa545f5501bef50`. All seven reported job steps succeeded. SQLx verified 28 installed migrations through `202612050001`. The initializer applied the grants and seeded the registry. Its final checks verified application privileges, the four disabled USDC/USDT routes on Polygon and Solana and their eight provider catalog mappings. Provider capabilities, ledger operations, custody signing and withdrawal execution were inactive at verification. [Hosted staging run 47511081721](https://github.com/Kenule-Africa/Daypay/actions/runs/47511081721)
+
 ## Render staging ledger grant investigation · 2026-12-05
 
-At `fbab14ca733266dedeebebf4f5bbec58d645f7a9`, all five Phase 1 jobs passed. Staging subsequently verified all 28 migrations through `202612050001` and passed authentication grants, then rolled back the ledger grant transaction. The archived runner output identifies the end of the validation block and omits the server exception. The historical staging assertion remains unconfirmed. The registry and final financial gates still need live verification. [Phase 1 run](https://github.com/Kenule-Africa/Daypay/actions/runs/47412873025) · [Staging run](https://github.com/Kenule-Africa/Daypay/actions/runs/47412948631)
+At `fbab14ca733266dedeebebf4f5bbec58d645f7a9`, all five Phase 1 jobs passed. Staging subsequently verified all 28 migrations through `202612050001` and passed authentication grants, then rolled back the ledger grant transaction. The archived runner output identifies the end of the validation block and omits the server exception. The historical staging assertion remains unconfirmed. That run stopped before the registry and final financial-gate checks. [Phase 1 run](https://github.com/Kenule-Africa/Daypay/actions/runs/47412873025) · [Staging run](https://github.com/Kenule-Africa/Daypay/actions/runs/47412948631)
 
 On `bf08a7f1b0e61fc9be8a7c9cfa4f6a1862c4ddde`, the PostgreSQL 16 regression demonstrated four distinct failures at the same ledger block terminator. Admin-only creator memberships triggered “Runtime ledger logins must not act as deypay_ledger_owner”. A poster/evidence login, extra function execution and a column write each triggered a different assertion. With separated roles, the full initializer succeeded twice against the same database with identical SQLx history. The ledger verifier now also checks column writes and the authentication and provider roles. The follow-up tests the later module owner/runtime checks against the staging preflight. Hosted role and ACL corrections require separate authorization. [Disposable regression](https://github.com/Kenule-Africa/Daypay/actions/runs/47487170754/job/145571379885) · [PR #37](https://github.com/Kenule-Africa/Daypay/pull/37)
 

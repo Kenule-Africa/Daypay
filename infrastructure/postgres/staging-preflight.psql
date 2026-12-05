@@ -1,4 +1,5 @@
 -- Run before SQLx can create its history table or apply any migration.
+\ir staging-admin.psql
 BEGIN READ ONLY;
 SET LOCAL search_path = pg_catalog;
 DO $$
@@ -42,6 +43,13 @@ BEGIN
         RAISE EXCEPTION 'Check migration login access to the existing restricted owner roles';
     END IF;
 
+    -- The checked Render administrator is already the trust-anchor owner.
+    -- Every other migration session follows the original membership policy.
+    IF current_database() = 'deypay_staging' AND session_user = 'deypay_staging_user' AND current_user = session_user THEN
+        IF pg_temp.checked_staging_admin() IS NOT NULL THEN
+            RETURN;
+        END IF;
+    END IF;
     -- This principal can act as the ledger owner. The ledger installation
     -- excludes any such login holding a runtime role, including ADMIN-only
     -- creator memberships. Detect that configuration before SQLx writes.
