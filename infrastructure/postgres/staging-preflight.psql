@@ -41,5 +41,27 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'Check migration login access to the existing restricted owner roles';
     END IF;
+
+    -- This principal can act as the ledger owner. The ledger installation
+    -- excludes any such login holding a runtime role, including ADMIN-only
+    -- creator memberships. Detect that configuration before SQLx writes.
+    IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AND EXISTS (
+        SELECT FROM pg_roles r WHERE r.rolname IN ('deypay_ledger_poster', 'deypay_ledger_evidence',
+            'deypay_ledger_controller', 'deypay_ledger_reader')
+          AND pg_has_role(current_user, r.oid, 'MEMBER')
+    ) THEN
+        RAISE EXCEPTION 'Migration login holds both ledger owner and runtime memberships';
+    END IF;
+    -- The migration login can act as every module owner above. Each of these
+    -- memberships is already forbidden to that login by its module's grants.
+    IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AND EXISTS (
+        SELECT FROM pg_roles r WHERE r.rolname IN ('deypay_app', 'deypay_wallet_provisioner',
+            'deypay_provider_webhooks', 'deypay_provider_worker', 'deypay_custody_signer',
+            'deypay_custody_controller', 'deypay_deposit_processor', 'deypay_deposit_observer',
+            'deypay_withdrawal_executor', 'deypay_withdrawal_verifier')
+          AND pg_has_role(current_user, r.oid, 'MEMBER')
+    ) THEN
+        RAISE EXCEPTION 'Migration login holds both module owner and application or worker memberships';
+    END IF;
 END $$;
 COMMIT;

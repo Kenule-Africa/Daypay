@@ -2,7 +2,7 @@
 
 Practical guide for a **sandbox** deployment of this repository, with the backend on Render and the Next.js frontend on Vercel, followed by the steps to promote it to production.
 
-The owner reports the eight role scripts succeeded on Render staging. The first initialization verified all 28 migrations and stopped at the authentication grants. The grants, registry and service deployment still need staging verification. [Initialization run](https://github.com/Kenule-Africa/Daypay/actions/runs/47407013982) · [Activation blockers](../engineering/BLOCKERS.md)
+Render staging has all 28 migrations through `202612050001`. On the PR #36 merge, preflight and authentication grants passed. The ledger grant transaction failed. The stablecoin registry and final financial-gate verification still await staging evidence. [Ledger grant run](https://github.com/Kenule-Africa/Daypay/actions/runs/47412948631) · [Activation blockers](../engineering/BLOCKERS.md)
 
 The guide relies on these repository references:
 
@@ -122,6 +122,35 @@ The custody entrypoint requires the KEK as a file (§10).
    ```sql
    INSERT INTO integrations.provider_environment(environment) VALUES ('sandbox');
    ```
+
+### Retry after the ledger grant failure
+
+Run 47412948631 retained only `ledger-grants.psql:287`, the end of a validation block. The log cannot distinguish an incompatible role membership from an unexpected routine privilege or another error inside that block. The updated initializer reports the checked-in assertion text when it matches. It discards database-supplied identifiers, record values and connection details. For other errors, it reports a safe category or the PL/pgSQL block line when available.
+
+**DBA diagnosis.** First look for the PostgreSQL ERROR and PL/pgSQL CONTEXT at **2026-12-04 19:54:45 UTC** in the retained Render logs. Share only the static condition. If a membership conflict is suspected, an authorized DBA can run this read-only query privately as the staging migration login on `deypay_staging`. It returns only capability names and flags.
+
+```sql
+SELECT r.rolname AS capability,
+       pg_has_role(current_user, r.oid, 'MEMBER') AS member,
+       pg_has_role(current_user, r.oid, 'USAGE') AS inherited,
+       pg_has_role(current_user, r.oid, 'SET') AS can_set_role,
+       EXISTS (SELECT FROM pg_auth_members m WHERE m.roleid = r.oid
+               AND m.member = current_user::regrole AND m.admin_option
+               AND NOT (m.inherit_option OR m.set_option)) AS direct_admin_only
+FROM pg_roles r
+WHERE r.rolname IN ('deypay_ledger_owner', 'deypay_ledger_poster', 'deypay_ledger_evidence',
+                    'deypay_ledger_controller', 'deypay_ledger_reader', 'deypay_app',
+                    'deypay_wallet_provisioner', 'deypay_provider_worker', 'deypay_provider_webhooks',
+                    'deypay_custody_signer', 'deypay_custody_controller', 'deypay_deposit_processor',
+                    'deypay_deposit_observer', 'deypay_withdrawal_executor', 'deypay_withdrawal_verifier')
+ORDER BY r.rolname;
+```
+
+For this query, the migration login should show `member = true` only for `deypay_ledger_owner`. The remaining rows represent runtime capabilities that conflict with its required owner memberships. PostgreSQL 16 gives a non-superuser role creator an automatic membership with ADMIN enabled and SET and INHERIT disabled. That edge satisfies the ledger's MEMBER check and permits delegation. The original CI setup created roles as the superuser. The revised fixture exercises non-superuser role creation, the resulting owner/runtime conflict, and the full installation with separated memberships. [PostgreSQL 16 role attributes](https://www.postgresql.org/docs/16/role-attributes.html)
+
+**Correction and retry.** If the owner/runtime conflict is confirmed, have the authorized role administrator trace direct and indirect memberships, including the grantor in `pg_auth_members`. Remove only confirmed conflicting runtime memberships from administrative principals under change control. Keep the eight required NOLOGIN owner roles and the migration login's approved access to them. An automatic bootstrap-superuser grant can require Render support to remove. Other module checks also inspect cluster-wide memberships, so simply selecting another login can leave the offending principal in place. For a different assertion, correct the specific role assignment, object ACL, ownership or search path it identifies before retrying.
+
+After the fix is merged and the owner authorizes a retry, start a **new** **Actions → Initialize Render staging database → Run workflow** dispatch on **main**. Type **deypay_staging**, use the existing staging secret and approved runner, and complete the staging environment approval. Check for all 28 installed migrations, successful grants, registry checks and **Staging initialization verified**. Record the new run URL, SHA and result in PROGRESS. The retry requires neither a reset nor a change to migration history or financial activation data.
 
 ### Retry after the provider-owned HMAC grant failure
 
