@@ -138,12 +138,15 @@ SELECT r.rolname AS capability,
                AND m.member = current_user::regrole AND m.admin_option
                AND NOT (m.inherit_option OR m.set_option)) AS direct_admin_only
 FROM pg_roles r
-WHERE r.rolname IN ('deypay_ledger_owner', 'deypay_ledger_poster',
-                    'deypay_ledger_evidence', 'deypay_ledger_controller', 'deypay_ledger_reader')
+WHERE r.rolname IN ('deypay_ledger_owner', 'deypay_ledger_poster', 'deypay_ledger_evidence',
+                    'deypay_ledger_controller', 'deypay_ledger_reader', 'deypay_app',
+                    'deypay_wallet_provisioner', 'deypay_provider_worker', 'deypay_provider_webhooks',
+                    'deypay_custody_signer', 'deypay_custody_controller', 'deypay_deposit_processor',
+                    'deypay_deposit_observer', 'deypay_withdrawal_executor', 'deypay_withdrawal_verifier')
 ORDER BY r.rolname;
 ```
 
-The migration login needs owner access and must remain separate from the four runtime capabilities. PostgreSQL 16 gives a non-superuser role creator an automatic membership with ADMIN enabled and SET and INHERIT disabled. That edge satisfies the ledger's MEMBER check and permits delegation. The original CI setup created roles as the superuser. The revised fixture exercises non-superuser role creation, the resulting owner/runtime conflict, and the full installation with separated memberships. [PostgreSQL 16 role attributes](https://www.postgresql.org/docs/16/role-attributes.html)
+For this query, the migration login should show `member = true` only for `deypay_ledger_owner`. The remaining rows represent runtime capabilities that conflict with its required owner memberships. PostgreSQL 16 gives a non-superuser role creator an automatic membership with ADMIN enabled and SET and INHERIT disabled. That edge satisfies the ledger's MEMBER check and permits delegation. The original CI setup created roles as the superuser. The revised fixture exercises non-superuser role creation, the resulting owner/runtime conflict, and the full installation with separated memberships. [PostgreSQL 16 role attributes](https://www.postgresql.org/docs/16/role-attributes.html)
 
 **Correction and retry.** If the owner/runtime conflict is confirmed, have the authorized role administrator trace direct and indirect memberships, including the grantor in `pg_auth_members`. Remove only confirmed conflicting runtime memberships from administrative principals under change control. Keep the eight required NOLOGIN owner roles and the migration login's approved access to them. An automatic bootstrap-superuser grant can require Render support to remove. Other module checks also inspect cluster-wide memberships, so simply selecting another login can leave the offending principal in place. For a different assertion, correct the specific role assignment, object ACL, ownership or search path it identifies before retrying.
 

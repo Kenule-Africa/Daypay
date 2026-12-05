@@ -58,6 +58,15 @@ def check_ledger_installation(env):
             raise AssertionError(f"Expected {condition}. Got {detail}")
         print(f"Expected grant refusal{detail}", flush=True)
 
+    def expect_preflight_refusal(condition):
+        try:
+            initialize(env)
+        except SystemExit as error:
+            if f"({condition})" not in str(error):
+                raise
+        else:
+            raise AssertionError("Preflight accepted conflicting migration login")
+
     # PG16 creates the ADMIN-only edges itself. They confer membership even
     # before the role creator can inherit or SET ROLE to either capability.
     if query("""SELECT count(*) = 4 AND bool_and(m.admin_option AND NOT m.inherit_option AND NOT m.set_option
@@ -66,13 +75,7 @@ def check_ledger_installation(env):
           AND r.rolname IN ('deypay_ledger_poster','deypay_ledger_evidence','deypay_ledger_reader',
                             'deypay_ledger_controller')""") != "t":
         raise AssertionError("Missing PG16 role-creator memberships")
-    try:
-        initialize(env)
-    except SystemExit as error:
-        if "(Migration login holds both ledger owner and runtime memberships)" not in str(error):
-            raise
-    else:
-        raise AssertionError("Preflight accepted conflicting migration login")
+    expect_preflight_refusal("Migration login holds both ledger owner and runtime memberships")
     if query("SELECT to_regclass('public._sqlx_migrations') IS NULL") != "t":
         raise AssertionError("Preflight wrote migration history")
 
@@ -107,6 +110,19 @@ def check_ledger_installation(env):
     query("GRANT UPDATE (status) ON ledger.accounts TO deypay_ledger_reader", provider)
     expect_grants_refusal("A runtime role can write ledger tables directly")
     query("REVOKE UPDATE (status) ON ledger.accounts FROM deypay_ledger_reader", provider)
+
+    # Each later module must refuse its own owner/runtime conflict. Check the
+    # preflight and the actual grant sequence separately to keep them aligned.
+    for capability, owner in (("deypay_wallet_provisioner", "deypay_wallet_owner"),
+                              ("deypay_app", "deypay_payments_owner"),
+                              ("deypay_provider_worker", "deypay_provider_owner"),
+                              ("deypay_custody_signer", "deypay_custody_owner"),
+                              ("deypay_deposit_processor", "deypay_deposits_owner"),
+                              ("deypay_withdrawal_executor", "deypay_withdrawals_owner")):
+        query(f"GRANT {capability} TO fixture_migrator WITH ADMIN TRUE, INHERIT FALSE, SET FALSE", provider)
+        expect_preflight_refusal("Migration login holds both module owner and application or worker memberships")
+        expect_grants_refusal(f"Runtime logins must not act as {owner}")
+        query(f"REVOKE {capability} FROM fixture_migrator", provider)
 
 
 def check_provider_owned_hmac(env):
