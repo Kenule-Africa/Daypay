@@ -153,6 +153,22 @@ jobs:
       - name: Build the custody signer image and check its boundaries
         run: bash scripts/custody-image-ci.sh
 
+  render-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Check that staging and production Blueprints are one topology
+        run: node --test scripts/render-blueprint.test.mjs
+      - name: Build the core and finops images and run them as Render does
+        run: bash scripts/render-runtime-ci.sh
+
   release:
     runs-on: ubuntu-24.04
     timeout-minutes: 55

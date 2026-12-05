@@ -1,0 +1,125 @@
+# DeyPay on Render: staging. production.yaml is the same topology; CI
+# (scripts/render-blueprint.test.mjs) refuses any structural difference.
+# Guide: docs/deployment/RENDER-VERCEL-SETUP.md. Every `sync: false` value is
+# entered in the Render Dashboard, never committed. Do not use `fromDatabase`:
+# each process connects with its own restricted login, never the owner login.
+services:
+  - type: web
+    name: deypay-core-staging
+    runtime: docker
+    # Must equal the staging database's region; it cannot change after creation.
+    region: oregon
+    plan: starter
+    branch: main
+    autoDeployTrigger: checksPass
+    dockerfilePath: backend/deploy/core.Dockerfile
+    dockerContext: backend
+    healthCheckPath: /health/ready
+    numInstances: 1
+    maxShutdownDelaySeconds: 90
+    buildFilter:
+      paths:
+        - backend/**
+    envVars:
+      - key: RUST_IMAGE
+        sync: false
+      - key: RUNTIME_IMAGE
+        sync: false
+      - key: APP_ENV
+        value: staging
+      - key: LOG_LEVEL
+        value: info
+      - key: PORT
+        value: "10000"
+      - key: SHUTDOWN_GRACE_SECONDS
+        value: "75"
+      - key: DATABASE_URL
+        sync: false
+      - key: DB_MAX_CONNECTIONS
+        value: "5"
+      - key: DEYPAY_LOGIN_MODE
+        value: enabled
+      - key: DEYPAY_AUTH_RELEASE
+        sync: false
+      - key: DEYPAY_LOGIN_ORIGIN
+        sync: false
+      - key: DEYPAY_AUTH_DATABASE_URL
+        sync: false
+      - key: AUTH_DB_MAX_CONNECTIONS
+        value: "4"
+      - key: DEYPAY_AUTH_SIGNING_KEY_FILE
+        value: /etc/secrets/auth-signing-key
+      - key: ONSWITCH_ENABLED
+        value: "true"
+      - key: ONSWITCH_ENVIRONMENT
+        value: sandbox
+      - key: ONSWITCH_SERVICE_KEY
+        sync: false
+      - key: ONSWITCH_TIMEOUT_SECONDS
+        value: "20"
+      - key: WEBHOOKS_DATABASE_URL
+        sync: false
+      - key: WEBHOOKS_DB_MAX_CONNECTIONS
+        value: "2"
+      - key: PROVIDER_DATABASE_URL
+        sync: false
+      - key: PROVIDER_DB_MAX_CONNECTIONS
+        value: "3"
+      - key: PROVIDER_WORKER_CONCURRENCY
+        value: "1"
+  - type: worker
+    name: deypay-finops-staging
+    runtime: docker
+    region: oregon
+    plan: starter
+    branch: main
+    autoDeployTrigger: checksPass
+    dockerfilePath: backend/deploy/finops.Dockerfile
+    dockerContext: backend
+    # One instance: leases already prevent double execution during deploys.
+    numInstances: 1
+    maxShutdownDelaySeconds: 90
+    buildFilter:
+      paths:
+        - backend/**
+    envVars:
+      - key: RUST_IMAGE
+        sync: false
+      - key: RUNTIME_IMAGE
+        sync: false
+      - key: APP_ENV
+        value: staging
+      - key: LOG_LEVEL
+        value: info
+      - key: SHUTDOWN_GRACE_SECONDS
+        value: "75"
+      - key: FINOPS_PROCESSES
+        value: custody
+      - key: CUSTODY_DATABASE_URL
+        sync: false
+      - key: CUSTODY_DB_MAX_CONNECTIONS
+        value: "2"
+      - key: CUSTODY_KEY_PROTECTOR
+        value: SOFTWARE_KEK_AES256GCM
+      - key: CUSTODY_KEK_BASE64
+        sync: false
+      - key: CUSTODY_POLL_SECONDS
+        value: "10"
+      - key: CUSTODY_PROVISIONING_ENABLED
+        value: "true"
+      - key: ONSWITCH_ENABLED
+        value: "true"
+      - key: ONSWITCH_ENVIRONMENT
+        value: sandbox
+      - key: ONSWITCH_SERVICE_KEY
+        sync: false
+      - key: ONSWITCH_TIMEOUT_SECONDS
+        value: "20"
+      - key: ONSWITCH_WALLET_CALLBACK_URL
+        sync: false
+      - key: DEPOSIT_CREDITING_ENABLED
+        value: "false"
+      - key: WITHDRAWAL_EXECUTION_ENABLED
+        value: "false"
+      - key: CHAIN_OBSERVER_ENABLED
+        value: "false"

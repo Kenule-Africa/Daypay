@@ -1,4 +1,6 @@
 //! One long-lived task per lane. PostgreSQL owns attempts, leases and recovery.
+//! Shared by the standalone worker and the consolidated `deypay-core` process,
+//! which supervises its HTTP listener the same way.
 use std::{
     future::Future,
     time::{Duration, Instant},
@@ -45,7 +47,8 @@ pub async fn run<E, F>(
 }
 
 /// Unexpected task exits take the instance out of service so its restart policy
-/// restores every configured lane. Other worker identities run independently.
+/// restores every configured lane (and, in `deypay-core`, the listener). Other
+/// process identities run independently.
 pub async fn supervise(
     mut tasks: JoinSet<()>,
     stop: watch::Sender<bool>,

@@ -1,5 +1,30 @@
 # Engineering handoff
 
+## Render runtime consolidation · 2026-12-05
+
+Branch `feat/claude-runtime-consolidation`, [PR #38](https://github.com/Kenule-Africa/Daypay/pull/38) (draft), pending owner review. CI evidence: [PROGRESS.md](PROGRESS.md). Each environment now runs two Render services, defined by `render/staging.yaml` and `render/production.yaml`:
+
+- `deypay-core` is public. It serves the customer API, the verifier and the OnSwitch webhooks, and runs the email and provider-job lanes. Each part has its own login and pool.
+- `deypay-finops` accepts no inbound traffic. It runs the custody signer now, and later deposits, withdrawals and chain. Each process runs under its own Unix account.
+
+Nothing has been deployed, and no database, Render or Vercel setting has changed. See [RUNTIME.md](RUNTIME.md#render-topology) for the topology and the [deployment guide](../deployment/RENDER-VERCEL-SETUP.md) for the steps (§3 and §15).
+
+**Open gates** (BLOCKERS.md, "Render runtime activation"):
+
+1. The owner and Security must accept or reject running the verifier inside the core. Hosted login on the core waits for this.
+2. The core holds OnSwitch's service key, which signs webhooks and also authorizes payouts. Production withdrawal execution waits for an accepted control.
+3. Three platform behaviours need confirming on Render:
+   - finops can change UID with `setpriv`;
+   - the database certificate verifies under verify-full for the URL used;
+   - the Blueprint and secret-file paths are correct.
+4. Codex's staging ledger-grant retry must pass before either service starts.
+
+**Next actions:**
+
+1. The owner reviews the PR.
+2. After merge, deploy staging following guide §3 and §15.
+3. Once both services are verified, suspend any services created from the earlier nine-service plan.
+
 ## Render staging database initialization · 2026-12-04
 
 PRs #35 and #36 are merged. Staging passed preflight, verified all 28 migrations through `202612050001`, and passed authentication grants. The ledger grant transaction failed. The registry and final financial-gate checks still await staging verification. The archived log reports the block terminator. The exact server assertion requires the retained Render error or a new owner-authorized run with the improved diagnostics. [Staging run](https://github.com/Kenule-Africa/Daypay/actions/runs/47412948631)

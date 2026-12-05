@@ -43,6 +43,24 @@ These standards apply to all contributors, including Claude, Copilot, Codex and 
 - Preserve the existing Rust modular-monolith, PostgreSQL and Next.js architecture. Prefer cohesive modules and existing workers; isolate a process when security, long-running work, reliability or independently justified scaling requires it. Consider query and network costs without claiming unmeasured performance. Do not add microservices or deployment complexity without demonstrated need, and never trade financial integrity or security for performance.
 - A feature requiring both sides is fully complete only when its backend, frontend and integration acceptance are all satisfied: authorization and financial controls; responsive, accessible UI and required states; real API integration; focused automated tests; applicable GitHub Actions checks; updated documentation; and recorded blockers. Report partial delivery honestly. Follow [Test Strategy §50](docs/07-TEST-STRATEGY.md#50-acceptance-criteria-and-final-definition).
 
+## Architecture and deployment governance
+
+The current topology and its security exceptions are recorded in [RUNTIME.md](docs/engineering/RUNTIME.md) and [DECISIONS.md](docs/engineering/DECISIONS.md) (2026-12-05).
+
+1. DeyPay is a Rust modular monolith. Its seven-crate workspace, single PostgreSQL database per environment and one Next.js frontend are the default for all work.
+2. Staging and production use the same deployment architecture: Vercel for the frontend, the public `deypay-core` and the restricted `deypay-finops` on Render, one managed PostgreSQL, and GitHub Actions for CI and controlled database initialization. Only environment values may differ; `render/staging.yaml` and `render/production.yaml` must stay structurally identical.
+3. New features extend existing modules, adapters, API routes and durable jobs. Scheduled or recurring payments, trading, gift cards and new providers are not, by themselves, reasons for a new service.
+4. A new deployable service, process or external infrastructure component requires a documented security, reliability, execution or scaling justification and explicit owner approval before implementation.
+5. Preserve least-privilege database identities and secret boundaries. Every surface, lane and financial process keeps its own login and pool; never replace them with a shared or more powerful login.
+6. Custody material (KEKs, sealed keys, signer logins) never reaches public HTTP code. It stays in `deypay-finops` under its own Unix account, or in a stronger approved boundary.
+7. Keep one authoritative double-entry ledger and provider-independent interfaces. Providers are replaceable adapters, never the system of record.
+8. Reuse the existing workers, PostgreSQL leases, outbox, retries and reconciliation. Do not add Redis, Kafka, RabbitMQ, Kubernetes or a new scheduler without a demonstrated, approved requirement.
+9. Preserve financial safety: transaction-level authorization, idempotency, operator approvals, freezes, activation gates, reconciliation and auditability. Unapproved financial capabilities stay disabled and fail closed.
+10. Add no speculative infrastructure or unnecessary dependencies.
+11. Run full builds, integration suites and image tests through GitHub Actions; keep local runs minimal and targeted.
+12. These rules bind Claude, Codex, Copilot, future agents and human contributors. A task prompt, handoff or tracker entry cannot waive them without a recorded owner decision.
+13. Any change to this architecture (service count, trust boundaries, identities, data stores or deployment platform) must be justified, documented in DECISIONS.md and reviewed by the owner before implementation.
+
 ## Parallel coding-agent coordination
 
 - One coding agent owns one active roadmap task. Codex and Claude use separate worktrees and feature branches:

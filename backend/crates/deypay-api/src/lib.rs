@@ -7,6 +7,7 @@ pub mod profile;
 pub mod provider_webhooks;
 pub mod registration;
 mod registration_config;
+pub mod runtime;
 pub mod sessions;
 pub mod transfers;
 pub mod usernames;

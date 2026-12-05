@@ -15,13 +15,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let auth = VerifierAuth::from_env(&settings).await?;
     let recovery = deypay_api::login::recovery::RecoverySettings::from_env()?;
     let addr = api_bind(std::env::var("API_BIND_ADDR").ok().as_deref())?;
-    let routes =
-        auth.routes()
-            .merge(auth.recovery_routes(recovery))
-            .merge(deypay_common::http::probes(move || {
-                let auth = auth.clone();
-                async move { auth.ready().await }
-            }));
+    let routes = deypay_api::runtime::verifier_routes(&auth, recovery).merge(
+        deypay_common::http::probes(move || {
+            let auth = auth.clone();
+            async move { auth.ready().await }
+        }),
+    );
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let shutdown = shutdown_signal()?;
     tracing::info!(address=%listener.local_addr()?, "Verifier listening");

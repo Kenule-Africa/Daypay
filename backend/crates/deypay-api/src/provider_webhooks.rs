@@ -1,10 +1,13 @@
 //! Provider webhook intake (API §36, IMP-P8-008/009).
 //!
-//! Served only by the dedicated `deypay-provider-webhooks` listener. OnSwitch
-//! signs webhooks with its service key, so only that process holds the key;
-//! the customer API never does. A delivery is acknowledged (any 2xx, per
-//! OnSwitch's `webhook.md`) only after it is authenticated and durably
-//! recorded; otherwise the provider delivers it again. Nothing here changes a
+//! Served by `deypay-core` on Render and by the dedicated
+//! `deypay-provider-webhooks` listener in the self-hosted release, through the
+//! webhook login only. OnSwitch signs webhooks with its service key, so the
+//! process serving this route holds that key; the standalone customer API
+//! never does (DECISIONS.md 2026-12-05 records the core exception). A
+//! delivery is acknowledged (any 2xx, per OnSwitch's `webhook.md`) only after
+//! it is authenticated and durably recorded; otherwise the provider delivers
+//! it again. Nothing here changes a
 //! balance: the worker applies recorded events through the provider lifecycle.
 use crate::profile::{error, json_response};
 use axum::{

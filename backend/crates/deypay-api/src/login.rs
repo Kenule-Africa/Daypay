@@ -80,6 +80,8 @@ pub type CustomerAuth = SessionGuard<PgSessionReader>;
 pub type VerifierAuth = BrowserAuth<PgSessions, Argon2idHasher>;
 
 impl CustomerAuth {
+    /// The standalone general API (`deypay-api`): its process never receives
+    /// verifier secrets.
     pub fn from_env(
         environment: Environment,
         pool: sqlx_pool::DatabasePool,
@@ -89,6 +91,17 @@ impl CustomerAuth {
         {
             return Err("Verifier secrets must be isolated from the general API");
         }
+        Self::beside_verifier(environment, pool)
+    }
+
+    /// The consolidated core, where the verifier runs in the same process
+    /// (DECISIONS.md, 2026-12-05). This guard still reads sessions only
+    /// through the customer login's pool and never receives the verifier's
+    /// key or login; the verifier is built separately from its own settings.
+    pub fn beside_verifier(
+        environment: Environment,
+        pool: sqlx_pool::DatabasePool,
+    ) -> Result<Option<Arc<Self>>, &'static str> {
         match std::env::var("DEYPAY_LOGIN_MODE").as_deref() {
             Err(std::env::VarError::NotPresent) | Ok("off") => return Ok(None),
             Ok("enabled") => {}
@@ -101,8 +114,18 @@ impl CustomerAuth {
             .and_then(|v| v.parse().ok())
             .ok_or("Missing authentication release")?;
         let origin = std::env::var("DEYPAY_LOGIN_ORIGIN").map_err(|_| "Missing browser origin")?;
+        Self::reader(environment, pool, release, origin).map(Some)
+    }
+
+    /// A guard reading sessions of `release` for `origin` through `pool`.
+    pub fn reader(
+        environment: Environment,
+        pool: sqlx_pool::DatabasePool,
+        release: Uuid,
+        origin: String,
+    ) -> Result<Arc<Self>, &'static str> {
         let browser = BrowserOrigin::parse(&origin).ok_or("Invalid browser origin")?;
-        Ok(Some(Arc::new(Self {
+        Ok(Arc::new(Self {
             store: Arc::new(PgSessionReader {
                 pool,
                 release,
@@ -110,7 +133,7 @@ impl CustomerAuth {
                 origin,
             }),
             origin: browser,
-        })))
+        }))
     }
     pub async fn ready(&self) -> bool {
         self.store.ready().await

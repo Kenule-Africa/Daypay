@@ -1,9 +1,8 @@
 //! Process entry point for durable background work.
-mod scheduler;
-
 use deypay_common::{
     config::Settings,
     runtime::{init_logging, shutdown_signal},
+    scheduler,
 };
 use deypay_infrastructure::{
     database::{self, WorkloadAccess},

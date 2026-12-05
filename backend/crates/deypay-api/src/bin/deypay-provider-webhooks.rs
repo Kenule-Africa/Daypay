@@ -1,20 +1,15 @@
-//! Dedicated provider webhook listener with its own deployment identity
-//! (API §36, IMP-P8-008). It is the only process that holds a provider's
-//! webhook verification key, and its database login holds only
+//! Dedicated provider webhook listener of the self-hosted release, with its own
+//! deployment identity (API §36, IMP-P8-008). On Render, `deypay-core` serves
+//! the same route through the same login. It holds the provider's webhook
+//! verification key, and its database login holds only
 //! deypay_provider_webhooks. Route POST /api/v1/webhooks/{provider} here at the
 //! trusted HTTPS ingress, never to the customer API.
-use deypay_api::provider_webhooks;
-use deypay_application::providers::{WebhookAuthenticator, WebhookIntake};
+use deypay_api::runtime::webhook_routes;
 use deypay_common::{
     config::{Settings, api_bind},
     runtime::{init_logging, shutdown_signal},
 };
-use deypay_infrastructure::{
-    database,
-    onswitch::{OnSwitchConfig, OnSwitchWebhooks},
-    providers::PgWebhookInbox,
-};
-use std::sync::Arc;
+use deypay_infrastructure::{database, onswitch::OnSwitchConfig};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -27,12 +22,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !access.ready(&pool).await {
         return Err("Webhook database permissions or connectivity unavailable".into());
     }
-    let inbox = PgWebhookInbox::new(pool.clone(), config.environment());
-    let authenticators: Vec<Arc<dyn WebhookAuthenticator>> =
-        vec![Arc::new(OnSwitchWebhooks::new(config))];
-    let intake = Arc::new(WebhookIntake::new(authenticators, inbox));
     let ready = pool.clone();
-    let app = provider_webhooks::routes(intake).merge(deypay_common::http::probes(move || {
+    let app = webhook_routes(config, pool.clone()).merge(deypay_common::http::probes(move || {
         let pool = ready.clone();
         async move { access.ready(&pool).await }
     }));

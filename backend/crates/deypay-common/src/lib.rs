@@ -5,3 +5,4 @@ pub mod email;
 #[cfg(feature = "axum")]
 pub mod http;
 pub mod runtime;
+pub mod scheduler;
