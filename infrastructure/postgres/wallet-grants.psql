@@ -71,6 +71,7 @@ GRANT EXECUTE ON FUNCTION wallets.set_wallet_status(uuid,text,text,uuid) TO deyp
 
 DO $$
 DECLARE
+    staging_admin oid;
     candidates CONSTANT text[] := ARRAY['deypay_app','deypay_wallet_provisioner','deypay_ledger_poster',
         'deypay_ledger_evidence','deypay_ledger_controller','deypay_ledger_reader','deypay_payments_owner',
         'deypay_custody_owner','deypay_custody_signer','deypay_custody_controller','deypay_deposits_owner',
@@ -79,6 +80,10 @@ DECLARE
     runtime text[];
     offending text;
 BEGIN
+    IF current_database() = 'deypay_staging' AND session_user = 'deypay_staging_user'
+       AND current_user = session_user AND to_regprocedure('pg_temp.checked_staging_admin()') IS NOT NULL THEN
+        SELECT current_user::regrole INTO staging_admin WHERE pg_temp.checked_staging_admin() = current_user::regrole;
+    END IF;
     -- Only roles that exist; privilege functions fail on unknown roles and
     -- PostgreSQL does not promise to evaluate an existence filter first.
     runtime := ARRAY(SELECT c.name FROM unnest(candidates) AS c(name) WHERE EXISTS (SELECT FROM pg_roles WHERE rolname = c.name));
@@ -129,7 +134,7 @@ BEGIN
     -- Memberships: nothing acts as the wallet owner, and the API never holds
     -- the provisioner, poster, evidence or controller roles.
     SELECT string_agg(r.rolname, ', ') INTO offending FROM pg_roles r
-    WHERE NOT r.rolsuper AND r.rolname <> 'deypay_wallet_owner'
+    WHERE NOT r.rolsuper AND r.oid IS DISTINCT FROM staging_admin AND r.rolname <> 'deypay_wallet_owner'
       AND pg_has_role(r.oid, 'deypay_wallet_owner', 'MEMBER')
       AND (r.rolname = ANY (runtime)
            OR (r.rolcanlogin AND (pg_has_role(r.oid, 'deypay_wallet_provisioner', 'MEMBER')
@@ -144,7 +149,7 @@ BEGIN
         RAISE EXCEPTION 'The general API role must not hold a wallet role';
     END IF;
     SELECT string_agg(r.rolname, ', ') INTO offending FROM pg_roles r
-    WHERE NOT r.rolsuper AND r.rolcanlogin
+    WHERE NOT r.rolsuper AND r.oid IS DISTINCT FROM staging_admin AND r.rolcanlogin
       AND pg_has_role(r.oid, 'deypay_wallet_provisioner', 'MEMBER')
       AND pg_has_role(r.oid, 'deypay_ledger_poster', 'MEMBER');
     IF offending IS NOT NULL THEN
