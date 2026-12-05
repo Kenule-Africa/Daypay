@@ -24,6 +24,9 @@ BEGIN
         RETURN NULL;
     END IF;
 
+    IF EXISTS (SELECT FROM pg_roles WHERE oid = actor AND (rolsuper OR rolreplication OR rolbypassrls)) THEN
+        RAISE EXCEPTION 'Unexpected privileged staging administrator attributes';
+    END IF;
     -- Prove existing administrative authority. On an empty database only its
     -- actual owner qualifies. On a migrated one require both ledger trust anchors.
     IF to_regnamespace('ledger') IS NULL THEN
@@ -35,6 +38,8 @@ BEGIN
            WHERE n.nspname = 'ledger' AND n.nspowner = actor AND c.relkind = 'r' AND c.relowner = actor
              AND c.relname IN ('capability_activations','operator_logins')) <> 2 THEN
         RAISE EXCEPTION 'Staging administrator must own the ledger schema and its trust anchors';
+    ELSIF EXISTS (SELECT FROM ledger.operator_logins WHERE login_name = session_user AND revoked_at IS NULL) THEN
+        RAISE EXCEPTION 'Staging administrator is bound to a financial operator';
     END IF;
 
     IF EXISTS (SELECT FROM unnest(owners || runtime) expected(name)
@@ -46,8 +51,8 @@ BEGIN
         RAISE EXCEPTION 'Expected restricted staging owner and runtime roles';
     END IF;
     -- Inspect every first edge of every route to a runtime capability. Only
-    -- a direct bootstrap-superuser grant (PostgreSQL OID 10) to that very role can be discounted. MEMBER
-    -- intentionally includes mixed-option chains that USAGE and SET miss.
+    -- a direct grant from the bootstrap superuser (OID 10) to that same role
+    -- qualifies. MEMBER includes mixed-option chains that USAGE and SET miss.
     IF EXISTS (SELECT FROM pg_auth_members m JOIN pg_roles cap ON cap.rolname = ANY(runtime)
                WHERE m.member = actor AND pg_has_role(m.roleid,cap.oid,'MEMBER')
                  AND (m.roleid <> cap.oid OR m.grantor <> 10 OR NOT m.admin_option

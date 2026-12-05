@@ -99,6 +99,12 @@ def check_ledger_installation(env):
     unsafe_path = "Staging administrator has a non-bootstrap path to a runtime role"
     unsafe_delegation = "Untrusted role can reach the staging administrator, an owner, or runtime delegation"
     for change, restore, condition in (
+        ("GRANT fixture_bridge TO deypay_staging_user",
+         "REVOKE fixture_bridge FROM deypay_staging_user", "Staging administrator has an unreviewed role membership"),
+        ("GRANT deypay_ledger_reader TO fixture_bridge WITH ADMIN TRUE; SET ROLE fixture_bridge; "
+         "GRANT deypay_ledger_reader TO deypay_staging_user WITH ADMIN TRUE, INHERIT FALSE, SET FALSE",
+         "SET ROLE fixture_bridge; REVOKE deypay_ledger_reader FROM deypay_staging_user; RESET ROLE; "
+         "REVOKE deypay_ledger_reader FROM fixture_bridge", unsafe_path),
         ("GRANT deypay_ledger_reader TO deypay_staging_user WITH SET TRUE",
          "GRANT deypay_ledger_reader TO deypay_staging_user WITH SET FALSE", unsafe_path),
         ("GRANT deypay_wallet_provisioner TO deypay_staging_user WITH INHERIT TRUE",
@@ -120,6 +126,14 @@ def check_ledger_installation(env):
         query(restore, provider)
     if query(memberships) != edges:
         raise AssertionError("Adversarial cases failed to restore the fixture")
+
+    query("""WITH person AS (
+            INSERT INTO identity.users(email,status) VALUES ('operator@example.invalid','REGISTERED') RETURNING id)
+        INSERT INTO ledger.operator_logins(login_name,user_id,approval_reference)
+        SELECT 'deypay_staging_user',id,'disposable-fixture' FROM person""", provider)
+    expect_preflight_refusal("Staging administrator is bound to a financial operator")
+    query("""UPDATE ledger.operator_logins SET revoked_at = now(), revoked_by = current_user
+             WHERE login_name = 'deypay_staging_user' AND revoked_at IS NULL""", provider)
 
     query("""CREATE ROLE fixture_conflicting_login LOGIN;
         GRANT deypay_ledger_poster, deypay_ledger_evidence TO fixture_conflicting_login""", provider)
