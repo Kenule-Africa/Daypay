@@ -177,7 +177,8 @@ core_env=(-e APP_ENV=staging -e PORT=10000 -e LOG_LEVEL=info -e SHUTDOWN_GRACE_S
     -e PROVIDER_DATABASE_URL="$provider_url")
 docker run -d --name core --network "$network" -v "$work/certs:/certs:ro" "${core_env[@]}" "$core" >/dev/null
 eventually 200 GET /health/ready
-test "$(docker top core -eo uid | tail -n +2 | sort -u)" = 10101
+# `docker top` requires the PID column in its ps output.
+test "$(docker top core -eo pid,uid | awk 'NR > 1 { print $2 }' | sort -u)" = 10101
 
 phase=core-routing
 expect 200 GET /health/live
@@ -250,14 +251,14 @@ deposits=$(pid_of finops deypay-worker)
 test "$(docker exec finops stat -c '%a %u' /run/deypay/custody/kek)" = "400 10111"
 test "$(docker exec finops stat -c '%a %u' /run/deypay/custody)" = "700 10111"
 # Another identity cannot read the KEK, another process's environment or the supervisor's.
-never docker exec -u 10107 finops cat /run/deypay/custody/kek
-never docker exec -u 10107 finops cat "/proc/$custody/environ"
-never docker exec -u 10111 finops cat "/proc/$deposits/environ"
-never docker exec -u 10111 finops cat /proc/1/environ
-# Each process received only its own names.
-for role in custody deposits; do
-    docker exec finops sh -c "tr '\0' '\n' < /proc/${!role}/environ" > "$work/$role.env"
-done
+never docker exec -u 10107:10107 finops cat /run/deypay/custody/kek
+never docker exec -u 10107:10107 finops cat "/proc/$custody/environ"
+never docker exec -u 10111:10111 finops cat "/proc/$deposits/environ"
+never docker exec -u 10111:10111 finops cat /proc/1/environ
+# Each process received only its own names. Without CAP_SYS_PTRACE, only the
+# owning identity can read a process's environment.
+docker exec -u 10111:10111 finops sh -c "tr '\0' '\n' < /proc/$custody/environ" > "$work/custody.env"
+docker exec -u 10107:10107 finops sh -c "tr '\0' '\n' < /proc/$deposits/environ" > "$work/deposits.env"
 grep -qx 'CUSTODY_KEK_FILE=/run/deypay/custody/kek' "$work/custody.env"
 grep -q '^DATABASE_URL=postgres://test_custody:' "$work/custody.env"
 never grep -Eq '^(CUSTODY_KEK_BASE64|CUSTODY_DATABASE_URL|DEPOSITS_DATABASE_URL|ONSWITCH_SERVICE_KEY)=' "$work/custody.env"
@@ -272,7 +273,8 @@ done
 
 phase=finops-failure
 # One process failing stops the container, so the platform restarts all of it.
-docker exec finops kill -KILL "$deposits"
+# The slim image has no kill binary; use the shell builtin.
+docker exec finops bash -c "kill -KILL $deposits"
 code=$(timeout 60 docker wait finops)
 test "$code" != 0
 logged finops 'deposits exited unexpectedly'
