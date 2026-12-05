@@ -315,8 +315,16 @@ logged finops 'deposits exited unexpectedly'
 phase=finops-drain
 start_finops finops-drain
 running finops-drain
+# Stop only after both processes have passed their checks and installed their
+# shutdown handlers; a TERM before that ends a process by default (143).
+for _ in $(seq 60); do
+    logged finops-drain 'custody signer configuration accepted' && logged finops-drain 'job handlers active' && break
+    sleep 1
+done
+sleep 2
 docker stop -t 40 finops-drain >/dev/null
-test "$(docker inspect -f '{{.State.ExitCode}}' finops-drain)" = 0
+code=$(docker inspect -f '{{.State.ExitCode}}' finops-drain)
+[[ $code == 0 ]] || { echo "finops-drain exited $code:"; docker logs finops-drain 2>&1 | tail -n 20; false; }
 logged finops-drain 'Every financial process drained'
 
 phase=finops-refusals
