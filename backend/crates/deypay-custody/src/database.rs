@@ -1,6 +1,6 @@
 //! The custody signer's own database connection and login check.
 
-use deypay_common::config::{Environment, Settings};
+use deypay_shared::config::{Environment, Settings};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{ConnectOptions, PgPool};
 use std::time::Duration;

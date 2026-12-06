@@ -436,46 +436,49 @@ dependencies = [
 ]
 
 [[package]]
-name = "deypay-api"
+name = "deypay-auth"
 version = "0.1.0"
 dependencies = [
+ "argon2",
  "axum",
- "deypay-application",
- "deypay-common",
- "deypay-infrastructure",
- "image",
+ "deypay-providers",
+ "deypay-shared",
+ "getrandom 0.2.17",
+ "hex",
+ "hmac",
  "percent-encoding",
+ "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "sqlx",
  "tokio",
- "tower",
  "tracing",
- "uuid",
- "zeroize",
-]
-
-[[package]]
-name = "deypay-application"
-version = "0.1.0"
-dependencies = [
- "deypay-domain",
- "hex",
- "serde_json",
- "sha2",
  "unicode-properties",
  "uuid",
  "zeroize",
 ]
 
 [[package]]
-name = "deypay-common"
+name = "deypay-core"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "deypay-auth",
+ "deypay-finops",
+ "deypay-shared",
+ "getrandom 0.2.17",
+ "hex",
+ "image",
+ "percent-encoding",
+ "serde_json",
+ "sha2",
+ "sqlx",
  "tokio",
  "tracing",
- "tracing-subscriber",
+ "unicode-properties",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -486,10 +489,9 @@ dependencies = [
  "axum",
  "bs58",
  "chacha20poly1305",
- "deypay-application",
- "deypay-common",
- "deypay-domain",
- "deypay-infrastructure",
+ "deypay-finops",
+ "deypay-providers",
+ "deypay-shared",
  "ed25519-dalek",
  "getrandom 0.2.17",
  "hex",
@@ -508,26 +510,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "deypay-domain"
+name = "deypay-finops"
 version = "0.1.0"
 dependencies = [
- "uuid",
-]
-
-[[package]]
-name = "deypay-infrastructure"
-version = "0.1.0"
-dependencies = [
- "argon2",
- "deypay-application",
- "deypay-common",
- "deypay-domain",
+ "axum",
+ "deypay-providers",
+ "deypay-shared",
  "getrandom 0.2.17",
  "hex",
- "hmac",
- "image",
  "reqwest",
- "serde",
  "serde_json",
  "sha2",
  "sqlx",
@@ -538,15 +529,56 @@ dependencies = [
 ]
 
 [[package]]
-name = "deypay-worker"
+name = "deypay-providers"
 version = "0.1.0"
 dependencies = [
- "deypay-common",
- "deypay-infrastructure",
- "getrandom 0.2.17",
+ "deypay-shared",
+ "hex",
+ "hmac",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
  "tokio",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "deypay-runtime"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bs58",
+ "deypay-auth",
+ "deypay-core",
+ "deypay-finops",
+ "deypay-providers",
+ "deypay-shared",
+ "ed25519-dalek",
+ "getrandom 0.2.17",
+ "hex",
+ "image",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "tokio",
+ "tower",
  "tracing",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "deypay-shared"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 

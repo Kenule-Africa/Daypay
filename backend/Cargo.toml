@@ -1,11 +1,11 @@
 [workspace]
 members = [
-    "crates/deypay-domain",
-    "crates/deypay-application",
-    "crates/deypay-infrastructure",
-    "crates/deypay-common",
-    "crates/deypay-api",
-    "crates/deypay-worker",
+    "crates/deypay-core",
+    "crates/deypay-auth",
+    "crates/deypay-finops",
+    "crates/deypay-providers",
+    "crates/deypay-shared",
+    "crates/deypay-runtime",
     "crates/deypay-custody",
 ]
 resolver = "3"
@@ -19,12 +19,30 @@ publish = false
 unsafe_code = "forbid"
 
 [workspace.dependencies]
-sha2 = "0.10"
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+argon2 = { version = "0.5.3", features = ["zeroize"] }
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
+bs58 = { version = "0.5", default-features = false, features = ["alloc"] }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
+getrandom = "0.2"
+hex = "0.4"
+hkdf = "0.12"
+hmac = "0.12"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+k256 = { version = "0.13", default-features = false, features = ["arithmetic", "std"] }
+percent-encoding = "2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-uuid = "1"
-axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
-sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-native-roots", "postgres"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time"] }
+sha2 = "0.10"
+sha3 = { version = "0.10", default-features = false }
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-native-roots", "postgres", "uuid", "json", "macros", "migrate"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync", "io-util"] }
+tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json"] }
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+url = "2"
+uuid = "1"
+zeroize = "1"

@@ -15,7 +15,7 @@
 //! private keys are held in zeroizing buffers.
 
 use crate::secret::SecretText;
-use deypay_common::config::Environment;
+use deypay_shared::config::Environment;
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Method, StatusCode, Url};
 use serde::Deserialize;

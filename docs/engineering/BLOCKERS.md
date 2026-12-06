@@ -1,5 +1,12 @@
 # Blockers and release gates
 
+## Single-deployment release gates · 2026-12-06
+
+The prior hosted staging initialization gate is resolved for `63c7d0536f73e3d68876be8b0fa545f5501bef50`. The protected job verified the installed history, grants, registry and inactive gates. The owner has not authorized a hosted run of the new grant scripts or backend, a provider transaction, or live activation. [Staging evidence](https://github.com/Kenule-Africa/Daypay/actions/runs/47511081721)
+
+Before admitting the unified image on Render, verify the selected environment's ability to drop process privileges, protect credentials and sockets, reach the intended database over verified TLS, and stay inside its connection and resource budget. Authentication release approval, custody key recovery, chain evidence, provider acceptance and the financial gates below continue to apply.
+
+
 | Affected work | Condition | Owner and clearance evidence |
 |---|---|---|
 | Further KYC verification implementation · IMP-P4-005–010 | Owner-directed hold until the first integrated account UI and internal transaction validation are complete, followed by explicit owner authorization to resume. IMP-P4-005/006/007 code is present only in draft PR #10; P4-008/009/010 remain unassigned. This is a development deferral, not cancellation of KYC requirements and not authorization for unrestricted financial services. | Preserve accepted P4-001–004 and PR #10 evidence. Resume only on owner authorization; retain the separate KYC/eligibility gate for every applicable live financial operation. |

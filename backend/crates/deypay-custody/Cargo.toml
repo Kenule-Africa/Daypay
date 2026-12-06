@@ -14,31 +14,30 @@ workspace = true
 # so a provider-issued private key never leaves this process. The public API
 # crate does not depend on this crate.
 [dependencies]
-deypay-common = { path = "../deypay-common" }
-deypay-domain = { path = "../deypay-domain" }
-aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
-bs58 = { version = "0.5", default-features = false, features = ["alloc"] }
-chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
-ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
-getrandom = "0.2"
-hex = "0.4"
-hkdf = "0.12"
-k256 = { version = "0.13", default-features = false, features = ["arithmetic", "std"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+deypay-shared = { path = "../deypay-shared" }
+aes-gcm.workspace = true
+bs58.workspace = true
+chacha20poly1305.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+hkdf.workspace = true
+k256.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-sha3 = { version = "0.10", default-features = false }
+sha3.workspace = true
 sqlx = { workspace = true, features = ["uuid", "json"] }
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
-zeroize = "1"
+zeroize.workspace = true
 
 [dev-dependencies]
+deypay-providers = { path = "../deypay-providers" }
+deypay-finops = { path = "../deypay-finops" }
 axum.workspace = true
-deypay-application = { path = "../deypay-application" }
-deypay-infrastructure = { path = "../deypay-infrastructure" }
 sqlx = { workspace = true, features = ["macros", "migrate", "uuid", "json"] }
 
 [features]
@@ -52,10 +51,17 @@ postgres-tests = ["test-key-protector"]
 name = "deypay-custody-signer"
 path = "src/bin/deypay-custody-signer.rs"
 
+
 [[test]]
 name = "custody"
+path = "../../tests/security/custody.rs"
 required-features = ["postgres-tests"]
 
 [[test]]
+name = "onswitch_wallet_sandbox"
+path = "../../tests/security/onswitch_wallet_sandbox.rs"
+
+[[test]]
 name = "provisioning"
+path = "../../tests/security/provisioning.rs"
 required-features = ["postgres-tests"]

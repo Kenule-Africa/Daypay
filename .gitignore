@@ -29,7 +29,7 @@ pgpass.conf
 *.sql.zst
 *.sql.zip
 !**/migrations/**/*.sql
-!backend/crates/deypay-infrastructure/tests/cases/*.sql
+!backend/tests/integration/cases/*.sql
 dumps/
 backups/
 pgdata/

@@ -1,10 +1,14 @@
 # Engineering handoff
 
-## Render staging PostgreSQL 18 initialization
+## Single backend deployment · 2026-12-06
 
-The owner confirmed eight approved owner memberships and fifteen direct bootstrap ADMIN-only runtime grants on the migration login that owns ten inspected schemas. The staging proof checks its existing administrative authority and rejects alternate runtime access, delegation to other principals, and unexpected owner membership. Every service must use a distinct, restricted credential. PostgreSQL 16 and 18 fixtures cover first initialization, retry, and adversarial grants.
+The active branch is `refactor/deypay-single-deployment`, based on accepted main at `28b6a65`. The owner approved one backend image with isolated Core, Auth and FinOps processes, including a separate custody signer. Auth owns both financial proof-confirmation grants. Verify the refactor against the final PR head before acceptance. [Runtime contract](RUNTIME.md) · [Worktree scope](TASKS.md) · [Source map](CODEBASE-MAP.md)
 
-After merge and owner authorization, start a fresh **Initialize Render staging database** dispatch on **main**, confirm **deypay_staging**, and approve the staging environment. Record the SHA and run URL after the 28 migrations, grants, registry and disabled gates verify. The last hosted evidence still ends at the ledger assertion. [Staging run](https://github.com/Kenule-Africa/Daypay/actions/runs/47412948631) ? [Retry runbook](../deployment/RENDER-VERCEL-SETUP.md#retry-after-the-ledger-grant-failure)
+Render staging initialization succeeded on `63c7d0536f73e3d68876be8b0fa545f5501bef50`. The workflow verified all 28 migrations through `202612050001`, grants, registry and inactive financial gates. The refactor uses disposable databases for its PostgreSQL 16/18 checks. Hosted rollout and live operations require separate authorization. [Staging run 47511081721](https://github.com/Kenule-Africa/Daypay/actions/runs/47511081721) · [Remaining release gates](BLOCKERS.md)
+
+## Earlier engineering handoffs
+
+The dated handoffs below describe their respective revisions. Use the current runtime and deployment guides for service layout, database setup and commands.
 
 ## Automatic wallet onboarding · 2026-12-05
 

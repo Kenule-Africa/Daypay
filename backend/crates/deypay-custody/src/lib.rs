@@ -17,6 +17,7 @@ pub mod database;
 pub mod envelope;
 pub mod keys;
 pub mod onswitch;
+pub mod policy;
 pub mod protector;
 pub mod provisioning;
 pub mod secret;

@@ -1094,6 +1094,9 @@ Webhook receipt alone must not establish verified settlement.
 
 # 29. IDEMPOTENCY AND CONCURRENCY TESTING
 
+Exercise Core submission and Auth confirmation over their production routes and distinct database identities. Check effective privileges including role membership, single-use/expired or mismatched proofs, replay, and concurrent financial work across instances. Run isolation checks against the built Linux image. Verify effective process identities, absence of secrets in the router, denial of access to other processes’ secret files and private sockets, webhook byte preservation, restart recovery and bounded shutdown. Retain the PostgreSQL 16/18 staging-initializer regression in CI.
+
+
 ## 29.1 Duplicate Requests
 
 Repeated requests create one financial effect.

@@ -11,13 +11,13 @@
 pub use crate::envelope::Cipher;
 use crate::envelope::{self, EnvelopeError, KeyBinding, SealedKey};
 use crate::keys::{self, KeyError, KeyFormat};
-use crate::protector::{KeyProtector, ProtectorError};
-use crate::secret::{DataKey, RandomnessUnavailable, SecretKey};
-use deypay_domain::custody::{
+use crate::policy::{
     CustodyAction, CustomerId, KeyAlgorithm, KeyLifecycle, NetworkId, RootKeyId,
     SigningAuthorizationId, SigningDecision, WalletKeyId,
 };
-use deypay_domain::wallet::ChainFamily;
+use crate::protector::{KeyProtector, ProtectorError};
+use crate::secret::{DataKey, RandomnessUnavailable, SecretKey};
+use deypay_shared::types::wallet::ChainFamily;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgRow;

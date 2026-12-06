@@ -17,11 +17,11 @@
 //! root-key protector, bound to the record, version and root key by the wrap
 //! context.
 
+use crate::policy::{CustomerId, KeyAlgorithm, NetworkId, RootKeyId, WalletKeyId};
 use crate::secret::{DataKey, RandomnessUnavailable, SecretKey, random};
 use aes_gcm::Aes256Gcm;
 use chacha20poly1305::aead::{AeadInPlace, KeyInit};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
-use deypay_domain::custody::{CustomerId, KeyAlgorithm, NetworkId, RootKeyId, WalletKeyId};
 use zeroize::Zeroizing;
 
 const KEY_CONTEXT: &[u8] = b"deypay/custody/wallet-key/v1\0";

@@ -22,11 +22,11 @@
 
 use crate::keys::{self, KeyFormat};
 use crate::onswitch::{ApiError, ProviderWallet, WalletApi};
+use crate::policy::{CustomerId, KeyAlgorithm, NetworkId};
 use crate::protector::KeyProtector;
 use crate::secret::SecretText;
 use crate::vault::{CustodyError, ImportRequest, Vault};
-use deypay_domain::custody::{CustomerId, KeyAlgorithm, NetworkId};
-use deypay_domain::wallet::ChainFamily;
+use deypay_shared::types::wallet::ChainFamily;
 use sqlx::Row;
 use uuid::Uuid;
 

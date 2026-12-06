@@ -6,7 +6,7 @@
 
 use crate::secret::SecretKey;
 use crate::vault::{ChainSigner, ChainSignerError, SigningIntent};
-use deypay_domain::wallet::ChainFamily;
+use deypay_shared::types::wallet::ChainFamily;
 use ed25519_dalek::Signer;
 
 pub struct BindingDigestTestSigner;

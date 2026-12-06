@@ -19,14 +19,14 @@
 //! Usage: `deypay-custody-signer [--check]`. `--check` validates the
 //! configuration, the database login and the KEK file, then exits.
 
-use deypay_common::config::Settings;
-use deypay_common::runtime::{init_logging, shutdown_signal};
 use deypay_custody::onswitch::{WalletApi, WalletApiConfig};
 use deypay_custody::provisioning::Provisioner;
 use deypay_custody::secret::SecretKey;
 use deypay_custody::vault::{ChainSigner, ChainSignerError, SigningIntent, Vault};
 use deypay_custody::{TEST_PROTECTOR_COMPILED, database, poll_interval, protector};
-use deypay_domain::wallet::ChainFamily;
+use deypay_shared::config::Settings;
+use deypay_shared::telemetry::{init_logging, shutdown_signal};
+use deypay_shared::types::wallet::ChainFamily;
 use std::process::ExitCode;
 use std::time::Duration;
 

@@ -1,0 +1,110 @@
+[package]
+name = "deypay-runtime"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json.workspace = true
+url.workspace = true
+axum.workspace = true
+deypay-auth = { path = "../deypay-auth" }
+deypay-core = { path = "../deypay-core" }
+deypay-finops = { path = "../deypay-finops" }
+deypay-providers = { path = "../deypay-providers" }
+deypay-shared = { path = "../deypay-shared" }
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+getrandom.workspace = true
+hex.workspace = true
+image.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+tower.workspace = true
+uuid.workspace = true
+
+[features]
+postgres-tests = []
+
+[[bin]]
+name = "deypay-core"
+path = "src/routing/core.rs"
+
+[[bin]]
+name = "deypay-auth"
+path = "src/routing/auth.rs"
+
+[[bin]]
+name = "deypay-finops"
+path = "src/routing/finops.rs"
+
+[[bin]]
+name = "deypay-worker"
+path = "src/workers/main.rs"
+
+[[example]]
+name = "local_verification_outbox"
+test = true
+
+[[test]]
+name = "deposits"
+path = "../../tests/financial/deposits.rs"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "email_verification"
+path = "../../tests/integration/email_verification.rs"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "ledger"
+path = "../../tests/financial/ledger.rs"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "login_password"
+path = "../../tests/security/login_password.rs"
+
+[[test]]
+name = "onswitch_sandbox"
+path = "../../tests/integration/onswitch_sandbox.rs"
+
+[[test]]
+name = "persistence"
+path = "../../tests/integration/persistence.rs"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "providers"
+path = "../../tests/financial/providers.rs"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "registration"
+path = "../../tests/integration/registration.rs"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "registration_http"
+path = "../../tests/integration/registration_http.rs"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "transfers"
+path = "../../tests/financial/transfers.rs"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "wallets"
+path = "../../tests/financial/wallets.rs"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "withdrawals"
+path = "../../tests/financial/withdrawals.rs"
+required-features = ["postgres-tests"]

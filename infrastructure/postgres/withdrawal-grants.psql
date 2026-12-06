@@ -9,7 +9,7 @@
 -- the end aborts the whole transaction if any rule below does not hold.
 --
 -- No runtime role writes a withdrawal, quote, fee, limit or activation record.
--- The customer API quotes, confirms, submits, cancels and reads only the
+-- Auth confirms withdrawal challenges. Core quotes, submits, cancels and reads only the
 -- authenticated customer's withdrawals; the executor talks to the provider;
 -- the chain verifier records final chain evidence and settles; operators
 -- review with two people. Fee schedules, limits and execution activations are
@@ -95,13 +95,31 @@ BEGIN
 END $$;
 REVOKE CREATE ON SCHEMA withdrawals FROM deypay_withdrawals_owner;
 
-GRANT USAGE ON SCHEMA withdrawals TO deypay_app, deypay_withdrawal_executor, deypay_withdrawal_verifier,
+GRANT USAGE ON SCHEMA withdrawals TO deypay_auth, deypay_app, deypay_withdrawal_executor, deypay_withdrawal_verifier,
     deypay_ledger_controller;
+-- Upgrade existing installations as well as granting fresh databases. Only the
+-- verifier and the function owner may issue this type of transaction proof.
+REVOKE EXECUTE ON FUNCTION withdrawals.confirm_withdrawal(uuid,text,uuid,text) FROM PUBLIC, deypay_app;
+DO $proof$
+DECLARE
+    proof CONSTANT regprocedure := 'withdrawals.confirm_withdrawal(uuid,text,uuid,text)'::regprocedure;
+    grantee name;
+BEGIN
+    FOR grantee IN
+        SELECT DISTINCT r.rolname
+        FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
+        JOIN pg_roles r ON r.oid = a.grantee
+        WHERE p.oid = proof AND a.grantee <> p.proowner AND r.rolname <> 'deypay_auth'
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM %I CASCADE', proof, grantee);
+    END LOOP;
+END $proof$;
+GRANT EXECUTE ON FUNCTION withdrawals.confirm_withdrawal(uuid,text,uuid,text) TO deypay_auth;
+
 -- Customer API: always called with the authenticated customer's identifier
 -- and the digest of that customer's session cookie.
 GRANT EXECUTE ON FUNCTION
     withdrawals.quote_withdrawal(uuid,text,text,text,text,text),
-    withdrawals.confirm_withdrawal(uuid,text,uuid,text),
     withdrawals.submit_withdrawal(uuid,text,text,text,uuid),
     withdrawals.cancel_withdrawal(uuid,text,uuid),
     withdrawals.customer_withdrawals(uuid,uuid,integer),
@@ -269,10 +287,21 @@ BEGIN
             offending;
     END IF;
 
+    -- Direct grants, inherited grants and privileges reachable by SET ROLE must
+    -- all keep proof issuance separate from movement. Cluster memberships are
+    -- DBA-owned; an unsafe membership stops installation.
+    IF EXISTS (SELECT FROM pg_roles r
+        WHERE (pg_has_role('deypay_app', r.oid, 'SET')
+               AND has_function_privilege(r.oid, 'withdrawals.confirm_withdrawal(uuid,text,uuid,text)', 'EXECUTE'))
+           OR (pg_has_role('deypay_auth', r.oid, 'SET')
+               AND has_function_privilege(r.oid, 'withdrawals.submit_withdrawal(uuid,text,text,text,uuid)', 'EXECUTE'))) THEN
+        RAISE EXCEPTION 'Core and Auth must use separate withdrawals proof and execution privileges';
+    END IF;
+
     -- Every role executes exactly its withdrawal interface.
     WITH allowed(role_name, routine) AS (VALUES
         ('deypay_app', 'withdrawals.quote_withdrawal(uuid,text,text,text,text,text)'::regprocedure),
-        ('deypay_app', 'withdrawals.confirm_withdrawal(uuid,text,uuid,text)'),
+        ('deypay_auth', 'withdrawals.confirm_withdrawal(uuid,text,uuid,text)'),
         ('deypay_app', 'withdrawals.submit_withdrawal(uuid,text,text,text,uuid)'),
         ('deypay_app', 'withdrawals.cancel_withdrawal(uuid,text,uuid)'),
         ('deypay_app', 'withdrawals.customer_withdrawals(uuid,uuid,integer)'),
