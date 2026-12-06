@@ -33,6 +33,22 @@ sed -i 's/^DEYPAY_LANES=$/DEYPAY_LANES=webhooks/' "$DEYPAY_DOCKER_CONFIG/runtime
 printf '%s\n' WEBHOOKS_ONSWITCH_ENABLED=true WEBHOOKS_ONSWITCH_ENVIRONMENT=sandbox WEBHOOKS_ONSWITCH_SERVICE_KEY=ci-fixture-only >> "$DEYPAY_DOCKER_CONFIG/runtime.env"
 dc up -d --wait --wait-timeout 120
 test "$(request --data '{}' https://localhost:8443/api/v1/webhooks/onswitch)" = 401
+# Duplicate delivery through the real gateway and database must create one durable event.
+body='{ "event": "ci-unknown-event" }'
+signature=$(printf '%s' "$body" | openssl dgst -sha256 -hmac ci-fixture-only -hex | awk '{print $NF}')
+printf '%s\n' DEYPAY_POOL_BUDGET=8 >> "$DEYPAY_DOCKER_CONFIG/runtime.env"
+dc up -d --scale api=2 --wait --wait-timeout 120
+# Exercise both replicas directly; ingress DNS alone cannot guarantee distribution.
+for replica in 1 2; do
+    dc exec -T --index "$replica" --user 10108:10108 api bash -ec '
+        exec 3<>/dev/tcp/127.0.0.1/8000
+        printf "POST /api/v1/webhooks/onswitch HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nx-switch-signature: %s\r\nContent-Length: %s\r\n\r\n%s" "$1" "${#2}" "$2" >&3
+        read -r protocol status rest <&3
+        test "$status" = 200
+    ' check "$signature" "$body"
+done
+test "$(dc exec -T --user postgres postgres psql -At -d deypay -c 'SELECT count(*) FROM integrations.webhook_events')" = 1
+dc up -d --scale api=1 --wait --wait-timeout 120
 dc stop postgres
 if dc exec -T api /usr/local/bin/probe.sh; then exit 1; fi
 dc up -d --wait --wait-timeout 120

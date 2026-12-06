@@ -51,3 +51,5 @@ next-env.d.ts
 .DS_Store
 Thumbs.db
 .vscode/
+!backend/crates/deypay-auth/src/credentials/
+!backend/crates/deypay-auth/src/credentials/*.rs

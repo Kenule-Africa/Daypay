@@ -151,6 +151,22 @@ async fn start(check_only: bool) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // Report role readiness without adding a listener or exposing a signing operation.
+    if let Some(path) = std::env::var_os("DEYPAY_CUSTODY_HEALTH_FILE") {
+        let health_pool = pool.clone();
+        tokio::spawn(async move {
+            loop {
+                if database::verify_signer_login(&health_pool).await.is_ok() {
+                    if std::fs::write(&path, b"ready").is_err() {
+                        tracing::error!("Cannot publish custody readiness");
+                    }
+                } else {
+                    let _ = std::fs::remove_file(&path);
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+    }
     let vault = Vault::new(pool, key_protector);
     let provisioner = wallets
         .as_ref()

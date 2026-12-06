@@ -284,6 +284,9 @@ pub fn command(
     directory(&dir, lane.uid, GATEWAY, 0o2750)
         .map_err(|_| "Cannot create private socket directory")?;
     let _ = fs::remove_file(dir.join("http.sock"));
+    if lane.name == "custody" {
+        let _ = fs::remove_file(dir.join("ready"));
+    }
     let mut c = restricted(lane.uid, &format!("/usr/local/bin/{}", lane.binary));
     c.env("APP_ENV", environment)
         .env("DB_MAX_CONNECTIONS", connections(lane, values)?.to_string())
@@ -292,6 +295,9 @@ pub fn command(
         .env("DEYPAY_INTERNAL_SOCKET", dir.join("http.sock"));
     if matches!(lane.uid, 10101 | 10102 | 10103 | 10107) {
         c.env("DEYPAY_DB_SOCKET", relay::DIRECTORY);
+    }
+    if lane.name == "custody" {
+        c.env("DEYPAY_CUSTODY_HEALTH_FILE", dir.join("ready"));
     }
     if lane.name == "core" {
         c.env("DEYPAY_REQUIRE_RESTRICTED_ROLE", "1");
@@ -303,10 +309,8 @@ pub fn command(
         c.env("WORKER_MODE", lane.name);
     }
     for (k, v) in values {
-        if k.ends_with("_FILE") {
-            if k != "DEYPAY_SCREENING_FILE" {
-                return Err("Use the supervisor protected secret inputs");
-            }
+        if k.ends_with("_FILE") && k != "DEYPAY_SCREENING_FILE" {
+            return Err("Use the supervisor protected secret inputs");
         }
         c.env(k, v);
     }

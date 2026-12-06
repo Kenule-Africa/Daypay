@@ -8,7 +8,7 @@ use std::{
 };
 use tokio::signal::unix::{SignalKind, signal};
 
-struct Children(Vec<Child>);
+struct Children(Vec<Child>, bool);
 impl Children {
     fn spawn(&mut self, mut cmd: Command) -> Result<(), &'static str> {
         self.0.push(
@@ -23,17 +23,31 @@ impl Children {
 }
 impl Drop for Children {
     fn drop(&mut self) {
-        for child in self.0.iter_mut().rev() {
+        fn signal(child: &mut Child, name: &str) {
             if matches!(child.try_wait(), Ok(None)) {
                 let _ = Command::new("/bin/kill")
                     .env_clear()
-                    .args(["-TERM", &child.id().to_string()])
+                    .args([name, &child.id().to_string()])
                     .status();
             }
         }
+        if self.1
+            && let Some(router) = self.0.last_mut()
+        {
+            signal(router, "-QUIT");
+        }
+        // The first child is the fixed database relay. Preserve established
+        // PostgreSQL streams while workers finish transactions and HTTP drains.
+        for child in self.0.iter_mut().skip(1).rev().skip(usize::from(self.1)) {
+            signal(child, "-TERM");
+        }
         let deadline = Instant::now() + Duration::from_secs(78);
         while Instant::now() < deadline
-            && self.0.iter_mut().any(|p| matches!(p.try_wait(), Ok(None)))
+            && self
+                .0
+                .iter_mut()
+                .skip(1)
+                .any(|p| matches!(p.try_wait(), Ok(None)))
         {
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -94,7 +108,7 @@ async fn supervise() -> Result<(), &'static str> {
     let port = isolation::port()?;
     isolation::directory(Path::new(ROOT), 0, 0, 0o711)
         .map_err(|_| "Cannot create private runtime root")?;
-    let mut children = Children(Vec::new());
+    let mut children = Children(Vec::new(), false);
     let url = url::Url::parse(&settings["core"]["DATABASE_URL"]).map_err(|_| "Invalid Core DSN")?;
     let port_db = url.port().unwrap_or(5432);
     let relay_dir = Path::new(isolation::relay::DIRECTORY);
@@ -108,6 +122,14 @@ async fn supervise() -> Result<(), &'static str> {
         .arg(port_db.to_string())
         .arg(total.to_string());
     children.spawn(relay)?;
+    let socket = relay_dir.join(format!(".s.PGSQL.{port_db}"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !socket.exists() {
+        if Instant::now() >= deadline || children.stopped() {
+            return Err("PostgreSQL relay failed to start");
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     let empty = BTreeMap::new();
     for lane in LANES {
         let configured = settings.get(lane.name);
@@ -129,10 +151,7 @@ async fn supervise() -> Result<(), &'static str> {
     health.arg("health").args(
         LANES
             .iter()
-            .filter(|l| {
-                l.name != "custody"
-                    && (settings.contains_key(l.name) || matches!(l.name, "auth" | "webhooks"))
-            })
+            .filter(|l| settings.contains_key(l.name) || matches!(l.name, "auth" | "webhooks"))
             .map(|l| l.name),
     );
     children.spawn(health)?;
@@ -149,6 +168,7 @@ async fn supervise() -> Result<(), &'static str> {
         "daemon off;",
     ]);
     children.spawn(nginx)?;
+    children.1 = true;
     loop {
         tokio::select! {
             _=term.recv()=>return Ok(()),

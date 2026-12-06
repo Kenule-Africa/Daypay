@@ -7,6 +7,13 @@ use tokio::{
 };
 
 async fn check(lane: String) -> bool {
+    if lane == "custody" {
+        return std::fs::metadata("/run/deypay/custody/ready")
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age < Duration::from_secs(15));
+    }
     let probe = async {
         let mut stream = UnixStream::connect(format!("/run/deypay/{lane}/http.sock")).await?;
         stream

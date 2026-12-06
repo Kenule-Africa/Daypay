@@ -105,7 +105,6 @@ jobs:
           status=0
           cargo clippy --locked -p deypay-runtime --all-targets --features postgres-tests -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
           cargo test --locked --no-fail-fast -p deypay-runtime --features postgres-tests --test persistence --test registration --test ledger --test wallets --test transfers --test providers --test deposits --test withdrawals 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
-          cargo clippy --locked -p deypay-runtime --all-targets --features postgres-tests -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
           cargo test --locked --no-fail-fast -p deypay-runtime --features postgres-tests --test registration_http --test email_verification 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
           # Secure custody: the vault, signing gate, dual control and freezes
           # against the production migrations and grants. The test-only key
