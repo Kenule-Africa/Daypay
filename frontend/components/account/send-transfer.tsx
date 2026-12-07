@@ -2,6 +2,7 @@
 
 import { ArrowLeft, CircleCheck, Search, Send } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/field";
@@ -15,6 +16,7 @@ import {
   newIdempotencyKey,
   normalizeHandle,
   transferFailure,
+  transactionStatus,
   validAmount,
 } from "@/lib/transfers";
 import { displayAmount } from "@/lib/wallets";
@@ -33,6 +35,7 @@ const failure = (result: ApiFailure) => transferFailure(result.code, result.reas
  * and Idempotency-Key, so the transfer can never happen twice.
  */
 export function SendTransfer({ wallets, initialAsset }: { wallets: Wallet[]; initialAsset?: string }) {
+  const router = useRouter();
   const [step, setStep] = React.useState<Step>({ name: "compose" });
   const [username, setUsername] = React.useState("");
   const [recipient, setRecipient] = React.useState<Recipient | null>(null);
@@ -128,6 +131,7 @@ export function SendTransfer({ wallets, initialAsset }: { wallets: Wallet[]; ini
     setPending(false);
     if (result.ok) {
       setStep({ name: "done", result: result.data });
+      router.refresh();
       return;
     }
     const uncertain = result.status === 0 || (result.status >= 500 && result.reason !== "transfers_not_enabled");
@@ -151,7 +155,9 @@ export function SendTransfer({ wallets, initialAsset }: { wallets: Wallet[]; ini
           <CircleCheck aria-hidden className="size-6" />
         </span>
         <h2 className="mt-5 font-display text-xl font-semibold text-ink-950">
-          {displayAmount(result.amount)} {result.asset} sent to {counterpartyName(result.recipient)}
+          {result.status === "completed"
+            ? `${displayAmount(result.amount)} ${result.asset} sent to ${counterpartyName(result.recipient)}`
+            : `${transactionStatus[result.status].label}: ${displayAmount(result.amount)} ${result.asset} to ${counterpartyName(result.recipient)}`}
         </h2>
         <p className="mt-2 text-[0.9375rem] text-ink-600">
           Reference <span className="font-mono text-ink-900">{result.reference}</span>. The recipient sees the same

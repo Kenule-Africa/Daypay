@@ -602,7 +602,7 @@ FR-WAL-006: The system shall prevent deposits to unsupported networks from being
 
 FR-WAL-007: The system shall display available balances.
 
-FR-WAL-008: The system shall distinguish available, pending and reserved balances.
+FR-WAL-008: Accounting shall distinguish available, pending and reserved funds. Customer wallet and dashboard balances show only the available, spendable amount. Activity and receipts show the actual transaction outcome. A reservation reduces availability once, settlement consumes it, confirmed release restores the applicable amount once, and unknown outcomes await reconciliation.
 
 FR-WAL-009: The system shall allow customers to copy wallet addresses.
 

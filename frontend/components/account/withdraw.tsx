@@ -14,7 +14,7 @@ import type { Withdrawal, WithdrawalProof, WithdrawalQuote, WalletDetail, Wallet
 import { newIdempotencyKey, validAmount } from "@/lib/transfers";
 import { cn } from "@/lib/utils";
 import { displayAmount } from "@/lib/wallets";
-import { addressHint, addressLooksValid, countdown, secondsLeft, withdrawalFailure } from "@/lib/withdrawals";
+import { addressHint, addressLooksValid, countdown, secondsLeft, withdrawalStage, withdrawalFailure } from "@/lib/withdrawals";
 
 type Step =
   | { name: "compose" }
@@ -67,6 +67,7 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
   const network = wallet?.networks.find(n => n.network === networkCode && usable(n)) ?? null;
   const [recipient, setRecipient] = React.useState("");
   const [amount, setAmount] = React.useState("");
+  const router = useRouter();
   const [step, setStep] = React.useState<Step>({ name: "compose" });
   const [pending, setPending] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -145,6 +146,7 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
     setPending(false);
     if (result.ok) {
       setStep({ name: "done", withdrawal: result.data });
+      router.refresh();
       return;
     }
     // Nothing definite came back: the same key and token make a retry safe.
@@ -169,7 +171,7 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
         </span>
         <h2 className="mt-5 font-display text-xl font-semibold text-ink-950">Withdrawal accepted</h2>
         <p className="mt-2 max-w-xl text-[0.9375rem] leading-relaxed text-ink-600">
-          {`${displayAmount(withdrawal.total) ?? withdrawal.total} ${withdrawal.asset} is reserved from your balance. DEYPAY sends ${displayAmount(withdrawal.amount) ?? withdrawal.amount} ${withdrawal.asset} on ${withdrawal.network_name}, and the withdrawal completes once the network has finalised it.`}
+          {displayAmount(withdrawal.amount)} {withdrawal.asset} on {withdrawal.network_name}. {withdrawalStage[withdrawal.stage].detail}
         </p>
         <p className="mt-2 text-sm text-ink-500">
           Reference <span className="font-mono text-ink-900">{withdrawal.reference}</span>

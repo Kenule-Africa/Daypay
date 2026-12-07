@@ -38,7 +38,7 @@ export const transactionStatus: Record<TransactionStatus, { label: string; tone:
   awaiting_authorization: { label: "Awaiting confirmation", tone: "neutral" },
   pending: { label: "Pending", tone: "caution" },
   processing: { label: "Processing", tone: "caution" },
-  completed: { label: "Completed", tone: "positive" },
+  completed: { label: "Successful", tone: "positive" },
   failed: { label: "Failed", tone: "danger" },
   cancelled: { label: "Cancelled", tone: "neutral" },
   under_review: { label: "Under review", tone: "caution" },

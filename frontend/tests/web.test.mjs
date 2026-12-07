@@ -198,7 +198,7 @@ let output = "";
 
 function reset() {
   state = {
-    ready: true, me: 200, legal: 200, wallets: 200, transactions: 200, deposits: 200, activity: 200,
+    transferStatus: null, ready: true, me: 200, legal: 200, wallets: 200, transactions: 200, deposits: 200, activity: 200,
     send: false, withdraw: false, setup: null, seen: [],
   };
 }
@@ -262,7 +262,7 @@ before(async () => {
       if (req.headers.cookie !== `${SESSION}=${TOKEN}`) return json(res, 401, { error: { code: "AUTHENTICATION_REQUIRED" } });
       if (state.activity !== 200) return json(res, state.activity, { error: { code: "SERVICE_UNAVAILABLE" } });
       if (req.url === "/api/v1/activity?limit=20") {
-        return json(res, 200, { data: activityItems, meta: { next: ACTIVITY_CURSOR } });
+        return json(res, 200, { data: activityItems.map(item => item.id === sent.id && state.transferStatus ? { ...item, status: state.transferStatus } : item), meta: { next: ACTIVITY_CURSOR } });
       }
       const older = new URLSearchParams({ limit: "20", ...ACTIVITY_CURSOR }).toString();
       if (req.url === `/api/v1/activity?${older}`) return json(res, 200, { data: [], meta: { next: null } });
@@ -278,7 +278,7 @@ before(async () => {
       if (req.url === "/api/v1/transactions?limit=20") {
         return json(res, 200, { data: [sent, received], meta: { next_cursor: null } });
       }
-      if (req.url === `/api/v1/transactions/${sent.id}`) return json(res, 200, { data: sent });
+      if (req.url === `/api/v1/transactions/${sent.id}`) return json(res, 200, { data: { ...sent, status: state.transferStatus ?? sent.status } });
       return json(res, 404, { error: { code: "TRANSACTION_NOT_FOUND", message: "Transaction not found", details: {} } });
     }
     switch (req.url) {
@@ -513,19 +513,20 @@ test("legal documents render Markdown as text, never as markup", async () => {
   assert.equal((await get("/legal/not-a-document/1.0")).status, 404);
 });
 
-test("wallets render the ledger balances the API returns, exactly", async () => {
+test("wallets show only the spendable ledger balance", async () => {
   const response = await get("/app/wallets", signedIn);
   assert.equal(response.status, 200);
   assert.match(response.headers.get("cache-control") ?? "", /no-store/);
   const html = await response.text();
   for (const shown of [
-    "1,234,569.50",
+    "Available balance",
     "1,234,567.50",
     "USDT",
     "Identity verification is needed",
   ]) {
     assert.ok(html.includes(shown), shown);
   }
+  assert.doesNotMatch(html, />Reserved(?: balance)?<|Total balance|1,234,569\.50/i);
   const reads = state.seen.filter(entry => entry.url === "/api/v1/wallets");
   assert.ok(reads.length >= 1);
   for (const read of reads) assert.equal(read.cookie, signedIn, "only the session cookie is forwarded");
@@ -545,6 +546,8 @@ test("wallet details show a deposit address only once it is verified", async () 
   const response = await get(`/app/wallets/${usdcWallet.id}`, signedIn);
   assert.equal(response.status, 200);
   const html = await response.text();
+  assert.match(html, /1,234,567\.50/);
+  assert.doesNotMatch(html, />Reserved(?: balance)?<|Total balance|1,234,569\.50/i);
   assert.ok(html.includes(VERIFIED_ADDRESS));
   assert.ok(html.includes("Copy address"));
   assert.ok(html.includes("Being prepared"), "a pending address is described, never invented");
@@ -932,11 +935,25 @@ test("the browser validates the address, confirms the quoted terms and retries a
   }
 });
 
+test("activity and the payment receipt agree on the recorded transfer outcome", async () => {
+  for (const [status, label] of Object.entries({
+    pending: "Pending", processing: "Processing", completed: "Successful", failed: "Failed",
+    reversed: "Reversed", refunded: "Refunded",
+  })) {
+    state.transferStatus = status;
+    for (const path of ["/app/activity", `/app/payments/${sent.id}`]) {
+      const html = await (await get(path, signedIn)).text();
+      assert.ok(html.includes(sent.reference));
+      assert.ok(html.includes(`>${label}<`), `${path} should show ${label}`);
+    }
+  }
+});
+
 test("activity lists deposits, withdrawals and transfers exactly, each linked to its own details", async () => {
   const html = await (await get("/app/activity", signedIn)).text();
   for (const shown of [
     processingWithdrawal.reference, creditedDeposit.reference, sent.reference, "10.00", "250.00", "25.50",
-    "Withdrawal", "Deposit", "Sent to @bobmensah", "Processing", "Credited", "Completed",
+    "Withdrawal", "Deposit", "Sent to @bobmensah", "Processing", "Credited", "Successful",
     `/app/withdrawals/${processingWithdrawal.id}`, `/app/deposits/${creditedDeposit.id}`, `/app/payments/${sent.id}`,
     `before=${encodeURIComponent(ACTIVITY_CURSOR.before)}`,
   ]) {

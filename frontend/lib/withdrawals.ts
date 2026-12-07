@@ -43,7 +43,7 @@ export const withdrawalStage: Record<WithdrawalStage, { label: string; tone: Ton
   pending: {
     label: "Pending",
     tone: "caution",
-    detail: "Your funds are reserved and the withdrawal is queued for sending. You can still cancel it.",
+    detail: "Your withdrawal is queued. Your available balance already reflects the amount and fees. You can still cancel it.",
   },
   processing: {
     label: "Processing",
@@ -54,22 +54,22 @@ export const withdrawalStage: Record<WithdrawalStage, { label: string; tone: Ton
     label: "Under review",
     tone: "caution",
     detail:
-      "DEYPAY is confirming this withdrawal's outcome. Your funds stay reserved until it is settled or returned. Contact support with the reference if you have questions.",
+      "DEYPAY is confirming this withdrawal's outcome. The amount remains unavailable while we check. Contact support with the reference if you have questions.",
   },
   completed: {
-    label: "Completed",
+    label: "Successful",
     tone: "positive",
     detail: "The network has finalised this withdrawal.",
   },
   failed: {
-    label: "Not sent",
+    label: "Failed",
     tone: "danger",
-    detail: "This withdrawal wasn't executed. The reserved amount, including fees, is back in your available balance.",
+    detail: "This withdrawal wasn't executed. The amount, including fees, is back in your available balance.",
   },
   cancelled: {
     label: "Cancelled",
     tone: "neutral",
-    detail: "You cancelled this withdrawal before it was sent. The reserved amount is back in your available balance.",
+    detail: "You cancelled this withdrawal before it was sent. The amount, including fees, is back in your available balance.",
   },
 };
 
@@ -146,8 +146,8 @@ const activityStatus: Record<string, { label: string; tone: Tone }> = {
   processing: { label: "Processing", tone: "caution" },
   under_review: { label: "Under review", tone: "caution" },
   pending_reconciliation: { label: "Being confirmed", tone: "caution" },
-  completed: { label: "Completed", tone: "positive" },
-  failed: { label: "Not completed", tone: "danger" },
+  completed: { label: "Successful", tone: "positive" },
+  failed: { label: "Failed", tone: "danger" },
   cancelled: { label: "Cancelled", tone: "neutral" },
   refunded: { label: "Refunded", tone: "neutral" },
 };
@@ -184,7 +184,7 @@ export function activityHref(item: Pick<ActivityItem, "type" | "id">): string {
 
 /** Only entries that move without anyone's action are worth refreshing for. */
 export function activityInProgress(item: Pick<ActivityItem, "status">): boolean {
-  return ["detected", "confirming", "checking", "pending", "processing"].includes(item.status);
+  return ["detected", "confirming", "checking", "pending", "processing", "under_review", "pending_reconciliation"].includes(item.status);
 }
 
 /** The `before`/`before_id` query of the next page, or null when the cursor is malformed. */

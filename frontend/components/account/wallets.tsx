@@ -93,26 +93,12 @@ export function WalletList({ wallets }: { wallets: Wallet[] }) {
             </div>
             {wallet.balance ? (
               <div>
-                <p className="text-sm text-ink-500">Total balance</p>
+                <p className="text-sm text-ink-500">Available balance</p>
                 <Amount
-                  value={wallet.balance.total}
+                  value={wallet.balance.available}
                   asset={wallet.asset}
                   className="mt-1 block font-display text-3xl font-semibold text-ink-950"
                 />
-                <dl className="mt-4 grid grid-cols-2 gap-3 rounded-panel bg-paper p-3.5 text-sm">
-                  <div>
-                    <dt className="text-ink-500">Available</dt>
-                    <dd className="mt-0.5 font-medium text-ink-900">
-                      <Amount value={wallet.balance.available} asset={wallet.asset} />
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-ink-500">Reserved</dt>
-                    <dd className="mt-0.5 font-medium text-ink-900">
-                      <Amount value={wallet.balance.reserved} asset={wallet.asset} />
-                    </dd>
-                  </div>
-                </dl>
               </div>
             ) : (
               <p className="text-[0.9375rem] text-ink-600">This wallet is still being set up.</p>
@@ -193,24 +179,10 @@ export function WalletDetailView({ wallet }: { wallet: WalletDetail }) {
         </div>
         {wallet.balance ? (
           <>
-            <p className="mt-6 text-sm text-ink-300">Total balance</p>
+            <p className="mt-6 text-sm text-ink-300">Available balance</p>
             <p className="mt-1 font-display text-4xl font-semibold text-white sm:text-5xl">
-              <Amount value={wallet.balance.total} asset={wallet.asset} />
+              <Amount value={wallet.balance.available} asset={wallet.asset} />
             </p>
-            <dl className="mt-6 grid grid-cols-2 gap-3 rounded-panel bg-white/[0.06] p-4 text-sm">
-              <div>
-                <dt className="text-ink-300">Available</dt>
-                <dd className="mt-0.5 font-medium text-white">
-                  <Amount value={wallet.balance.available} asset={wallet.asset} />
-                </dd>
-              </div>
-              <div>
-                <dt className="text-ink-300">Reserved</dt>
-                <dd className="mt-0.5 font-medium text-white">
-                  <Amount value={wallet.balance.reserved} asset={wallet.asset} />
-                </dd>
-              </div>
-            </dl>
           </>
         ) : (
           <p className="mt-6 text-ink-300">This wallet is still being set up.</p>

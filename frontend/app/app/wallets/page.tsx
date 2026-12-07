@@ -15,7 +15,7 @@ export default async function WalletsPage() {
       <PageHeader
         eyebrow="Wallets"
         title="Your digital dollars"
-        description="Balances come straight from DEYPAY's ledger. Available funds are yours to use once payments open; reserved funds are held for operations in progress."
+        description="View the amount available to spend in each wallet."
       />
       <div className="mb-6">
         <Link

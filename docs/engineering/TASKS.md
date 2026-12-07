@@ -482,7 +482,7 @@ Current state on `main` (2026-12-03):
 
 - **§30.1, In testing.** Registration, sign-in, email verification and password recovery screens use the real APIs. They came in with the early account frontend (PR #15, merged at `b4a17fe`), the sign-in redirect and Windows startup fixes (PR #17, `9dfe83e`) and the protected-page navigation tests (PR #19, `a9bf52b`); CI passed on each merge commit. Pending: the owner browser walkthrough, and IMP-P3-002 hosted email delivery.
 - **§30.2, In progress.** Profile completion and account status are delivered. The KYC screens wait for Phase 4 to resume.
-- **§30.3, In progress.** The USDC and USDT wallet pages show the ledger's available and reserved amounts (PR #20, `1386d1b`). Recent transactions wait for Phase 15.
+- **§30.3, In progress.** The USDC and USDT wallet pages show only the available ledger amount. Reservation and settlement remain internal accounting operations. Recent transactions wait for Phase 15.
 - **§30.4, In progress.** Internal transfer pages are delivered (PR #23); stablecoin deposit pages and status/history are delivered in PR #30. Deposit-address provisioning and provider acceptance remain blocked; withdrawals and other receive/send flows are not implemented.
 - **§30.7, In progress.** Internal-transfer history and deposit history are delivered. A unified cross-type transaction history remains in Phase 15.
 - **§30.8, In progress.** Session listing and revocation are delivered. Step-up authorization and the account-restriction views are not built yet.

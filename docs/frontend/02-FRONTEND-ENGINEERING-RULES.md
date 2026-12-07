@@ -76,3 +76,7 @@ Use Next.js route groups/layouts where beneficial. Prefer small feature modules 
 - No decorative borders on UI surfaces; real Lucide icons and consistently styled shadcn/ui primitives are used.
 - Automated quality checks pass, and manual mobile/desktop acceptance covers relevant widths and states.
 - No fake money, fabricated claims, false activation of deferred features, or unnecessary rewrites.
+
+### Wallet balance presentation
+
+Render the API-provided available amount on every customer balance surface. Reserved and total amounts are internal accounting information. Refresh wallet data after an accepted transaction or cancellation. Show the server-reported status in history and receipts, including reversals and refunds. Leave deductions, settlement and returns to the ledger.
