@@ -60,7 +60,14 @@ function token(message, page) {
 // After a restart: the synthetic customer from JOURNEY_STATE still signs in and sees its wallets.
 if (process.argv.includes("--relogin")) {
   const state = JSON.parse(readFileSync(process.env.JOURNEY_STATE, "utf8"));
-  const again = await call("/api/v1/auth/login", { method: "POST", json: { identifier: state.email, password: state.password } });
+  const login = () => call("/api/v1/auth/login", { method: "POST", json: { identifier: state.email, password: state.password } });
+  let again = await login();
+  if (again.status === 429) {
+    // The approved policy admits 5 logins per identifier per minute; wait for the next window.
+    ok("the per-identifier login limit is enforced");
+    await sleep(61000);
+    again = await login();
+  }
   assert.equal(again.status, 200);
   assert.equal((await call("/api/v1/wallets", { session: again.issued })).status, 200);
   ok("the customer, credentials and wallets persist across restarts");

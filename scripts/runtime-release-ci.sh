@@ -66,7 +66,7 @@ dc up -d --wait --wait-timeout 120 || true
 status=$(curl -sS --cacert "$DEYPAY_DOCKER_CONFIG/ca.crt" -o /dev/null -w '%{http_code}' -H 'content-type: application/json' \
     -H 'origin: https://localhost:8443' --data @<(jq -c '{identifier:.email,password:.password}' "$RUNNER_TEMP/journey.json") \
     https://localhost:8443/api/v1/auth/login || true)
-test "$status" != 200
+test "$status" != 200 && test "$status" != 429
 cp "$RUNNER_TEMP/runtime.env.saved" "$env"
 dc up -d --wait --wait-timeout 120
 journey --relogin
