@@ -15,7 +15,7 @@ bash scripts/docker-local.sh stats
 bash scripts/docker-local.sh down
 ```
 
-Open `https://localhost:8443` using the locally generated CA in `$HOME/.deypay/docker/ca.crt`. Keep its private key and the private configuration directory protected with the Windows account ACL. Reuse that directory when updating images. For an upgrade, back up first, check out the matching reviewed revision, repeat the verified artifact download and pull, then run `up`. The helper preserves the Docker volume and reapplies the migrations and grants idempotently. Optional source builds use `sh infrastructure/runtime/build.sh` with the Git revision and digest-pinned base images required by the script.
+Open `https://localhost:8443` using the locally generated CA in `$HOME/.deypay/docker/ca.crt`. On Windows, initialization sets a private NTFS ACL for the current account before generating any keys. Reuse that directory when updating images. For an upgrade, back up first, check out the matching reviewed revision, repeat the verified artifact download and pull, then run `up`. The helper preserves the Docker volume and reapplies the migrations and grants idempotently. Optional source builds use `sh infrastructure/runtime/build.sh` with the Git revision and digest-pinned base images required by the script.
 
 ```bash
 bash scripts/docker-local.sh migrate

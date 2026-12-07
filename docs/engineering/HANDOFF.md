@@ -6,6 +6,8 @@ The active branch is `refactor/deypay-single-deployment`, based on accepted main
 
 Render staging initialization succeeded on `63c7d0536f73e3d68876be8b0fa545f5501bef50`. The workflow verified all 28 migrations through `202612050001`, grants, registry and inactive financial gates. The refactor uses disposable databases for its PostgreSQL 16/18 checks. Hosted rollout and live operations require separate authorization. [Staging run 47511081721](https://github.com/Kenule-Africa/Daypay/actions/runs/47511081721) · [Remaining release gates](BLOCKERS.md)
 
+The Windows Git Bash smoke used an isolated Compose project and volume on Docker Desktop 29.9.3. With runtime images from `527f73d`, all four containers reached healthy. A post-start sample measured API 5.6 MiB, frontend 97.3 MiB, ingress 2.8 MiB and PostgreSQL 81.2 MiB. These are per-container measurements on the owner's workstation with optional lanes disabled. Review the exact final PR run and its image artifact for release evidence.
+
 ## Earlier engineering handoffs
 
 The dated handoffs below describe their respective revisions. Use the current runtime and deployment guides for service layout, database setup and commands.

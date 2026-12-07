@@ -19,6 +19,9 @@ require_local_engine() {
 compose() {
     docker compose -p "$project" --env-file "$(hostpath "$config/images.env")" -f "$(hostpath "$root/compose.yaml")" "$@"
 }
+# Native Windows OpenSSL writes CRLF. Store a single hexadecimal password
+# without a platform-specific line ending for PostgreSQL and DSN consumers.
+new_password() { openssl rand -hex 32 | tr -d '\r\n'; }
 cert() {
     local dir=$1 name=$2 san=$3
     openssl req -new -newkey rsa:3072 -nodes -subj "/CN=$name" -keyout "$dir/tls.key" -out "$dir/server.csr" 2>/dev/null
@@ -59,8 +62,8 @@ init() {
     if ! command -v cygpath >/dev/null; then
         chmod 0444 "$config/ca.crt" "$config/ingress/tls.crt" "$config/ingress/tls.key"
     fi
-    openssl rand -hex 32 > "$config/postgres/password"
-    openssl rand -hex 32 > "$config/logins/core"
+    new_password > "$config/postgres/password"
+    new_password > "$config/logins/core"
     printf 'APP_ENV=local\nDEYPAY_LANES=\nCORE_DATABASE_URL=postgresql://deypay_app:%s@postgres/deypay?sslmode=verify-full&sslrootcert=/opt/deypay/ca.crt\nCORE_DB_MAX_CONNECTIONS=3\n' \
         "$(cat "$config/logins/core")" > "$config/runtime.env"
     echo "Created private Docker configuration in $config"
@@ -111,7 +114,7 @@ pg() {
     # Authenticate even administrative retries against the volume's current password.
     compose exec -T postgres sh -ec '
         export PGHOST=postgres PGDATABASE=deypay PGUSER=postgres PGSSLMODE=verify-full PGSSLROOTCERT=/bootstrap/ca.crt
-        PGPASSWORD=$(cat /bootstrap/password); export PGPASSWORD
+        PGPASSWORD=$(tr -d "\r\n" < /bootstrap/password); export PGPASSWORD
         exec "$@"
     ' postgres-admin "$@"
 }
@@ -142,7 +145,7 @@ migrate() {
     done
     network=$(docker network ls -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.network=database")
     [[ $network =~ ^[0-9a-f]+$ ]] || fail "Cannot identify this Compose project's private database network"
-    printf 'postgresql://postgres:%s@postgres/deypay?sslmode=verify-full&sslrootcert=/opt/deypay/ca.crt\n' "$(cat "$config/postgres/password")" |
+    printf 'postgresql://postgres:%s@postgres/deypay?sslmode=verify-full&sslrootcert=/opt/deypay/ca.crt\n' "$(tr -d '\r\n' < "$config/postgres/password")" |
         docker run --rm -i --read-only --cap-drop ALL --security-opt no-new-privileges --user 10120:10120 \
             --network "$network" --mount "type=bind,source=$(hostpath "$config/ca.crt"),target=/opt/deypay/ca.crt,readonly" \
             --entrypoint /usr/local/bin/deypay-migrate "$DEYPAY_API_IMAGE"
@@ -165,7 +168,7 @@ lane_db() {
         custody) login=docker_custody; role=deypay_custody_signer;;
         *) fail "Expected auth, email, webhooks, provider, deposits, withdrawals, chain or custody";;
     esac
-    if [[ ! -f $config/logins/$lane ]]; then (set -C; openssl rand -hex 32 > "$config/logins/$lane"); fi
+    if [[ ! -f $config/logins/$lane ]]; then (set -C; new_password > "$config/logins/$lane"); fi
     secret=$(cat "$config/logins/$lane"); [[ $secret =~ ^[0-9a-f]{64}$ ]] || fail "Invalid private login file"
     {
         printf '\\set credential %s\n' "$secret"
