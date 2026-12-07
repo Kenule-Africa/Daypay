@@ -209,7 +209,7 @@ impl TryFrom<&KycCase> for KycCaseState {
 /// a concurrent change cannot be overwritten.
 ///
 /// ```
-/// use crate::compliance::state::{KycActor, KycCaseCommand, KycCaseState, KycCaseStatus};
+/// use deypay_core::compliance::state::{KycActor, KycCaseCommand, KycCaseState, KycCaseStatus};
 /// use uuid::Uuid;
 ///
 /// let case = KycCaseState {
@@ -228,7 +228,7 @@ impl TryFrom<&KycCase> for KycCaseState {
 /// Code outside this module cannot forge a transition:
 ///
 /// ```compile_fail,E0451
-/// use crate::compliance::state::{KycCaseCommand, KycCaseStatus, KycCaseTransition};
+/// use deypay_core::compliance::state::{KycCaseCommand, KycCaseStatus, KycCaseTransition};
 ///
 /// let forged = KycCaseTransition {
 ///     from: KycCaseStatus::PendingProvider,
