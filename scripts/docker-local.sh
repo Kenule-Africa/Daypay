@@ -37,16 +37,28 @@ init() {
     mkdir -p "$(dirname "$config")"
     destination=$(hostpath "$(dirname "$config")")/$(basename "$config")
     case "$destination/" in "$(hostpath "$root")/"*) fail "Store Docker credentials outside the checkout";; esac
-    mkdir -m 0700 "$config"
-    mkdir -m 0700 "$config/postgres" "$config/logins"
-    mkdir -m 0755 "$config/ingress"
+    if command -v cygpath >/dev/null; then
+        # NTFS enforces Windows ACLs. Limit inheritance before writing any keys.
+        local sid
+        sid=$("$SYSTEMROOT/System32/whoami.exe" /user /fo csv /nh | cut -d '"' -f 4)
+        [[ $sid =~ ^S-[0-9-]+$ ]] || fail "Cannot resolve the current Windows account SID"
+        mkdir "$config"
+        icacls.exe "$(hostpath "$config")" /inheritance:r /grant:r "*$sid:(OI)(CI)F" >/dev/null
+        mkdir "$config/postgres" "$config/logins" "$config/ingress"
+    else
+        mkdir -m 0700 "$config"
+        mkdir -m 0700 "$config/postgres" "$config/logins"
+        mkdir -m 0755 "$config/ingress"
+    fi
     openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 730 -subj "/CN=DeyPay local CA" \
         -addext "basicConstraints=critical,CA:TRUE" -keyout "$config/ca.key" -out "$config/ca.crt" 2>/dev/null
     cert "$config/postgres" postgres DNS:postgres
     cert "$config/ingress" localhost DNS:localhost,IP:127.0.0.1
     cp "$config/ca.crt" "$config/postgres/ca.crt"
     # The parent is private. In the containers only the intended leaves are mounted.
-    chmod 0444 "$config/ca.crt" "$config/ingress/tls.crt" "$config/ingress/tls.key"
+    if ! command -v cygpath >/dev/null; then
+        chmod 0444 "$config/ca.crt" "$config/ingress/tls.crt" "$config/ingress/tls.key"
+    fi
     openssl rand -hex 32 > "$config/postgres/password"
     openssl rand -hex 32 > "$config/logins/core"
     printf 'APP_ENV=local\nDEYPAY_LANES=\nCORE_DATABASE_URL=postgresql://deypay_app:%s@postgres/deypay?sslmode=verify-full&sslrootcert=/opt/deypay/ca.crt\nCORE_DB_MAX_CONNECTIONS=3\n' \
@@ -61,7 +73,7 @@ manifest() {
         [[ ! ${found[$key]+x} ]] || fail "Duplicate release field"
         case "$key" in
             REVISION) [[ $value =~ ^[0-9a-f]{40}$ ]] || fail "Invalid release revision";;
-            API_ID|FRONTEND_ID) [[ $value =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Invalid image ID";;
+            API_ID|FRONTEND_ID|API_MANIFEST_ID|FRONTEND_MANIFEST_ID) [[ $value =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Invalid image ID";;
             NGINX_IMAGE|POSTGRES_IMAGE) [[ $value =~ ^(docker\.io/library/)?(postgres|nginx)@sha256:[0-9a-f]{64}$ ]] || fail "Invalid base image digest";;
             DEYPAY_API_IMAGE|DEYPAY_FRONTEND_IMAGE)
                 [[ $value =~ ^(ghcr\.io/kenule-africa/deypay-(api|frontend)@sha256:[0-9a-f]{64}|deypay/deypay-(api|frontend):[0-9a-f]{40})$ ]] || fail "Invalid application image reference";;
@@ -70,14 +82,14 @@ manifest() {
         found[$key]=1
         export "$key=$value"
     done < "$file"
-    [[ ${#found[@]} = 7 ]] || fail "Incomplete release manifest"
+    [[ ${#found[@]} = 9 ]] || fail "Incomplete release manifest"
     [[ $DEYPAY_API_IMAGE == */deypay-api[@:]* && $DEYPAY_FRONTEND_IMAGE == */deypay-frontend[@:]* \
         && $NGINX_IMAGE == *nginx@* && $POSTGRES_IMAGE == *postgres@* ]] || fail "Release component mismatch"
 }
 verify_image() {
     local result
     result=$(docker image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{.Os}}/{{.Architecture}}' "$1")
-    [[ $result = "$2 $REVISION linux/amd64" ]] || fail "Image content, platform or revision mismatch"
+    [[ $result = "$2 $REVISION linux/amd64" || $result = "$3 $REVISION linux/amd64" ]] || fail "Image content, platform or revision mismatch"
 }
 select_release() {
     local file=$1 dir
@@ -88,8 +100,8 @@ select_release() {
     elif [[ -f $dir/images.tar.gz ]]; then
         docker image load --input "$(hostpath "$dir/images.tar.gz")"
     fi
-    verify_image "$DEYPAY_API_IMAGE" "$API_ID"
-    verify_image "$DEYPAY_FRONTEND_IMAGE" "$FRONTEND_ID"
+    verify_image "$DEYPAY_API_IMAGE" "$API_ID" "$API_MANIFEST_ID"
+    verify_image "$DEYPAY_FRONTEND_IMAGE" "$FRONTEND_ID" "$FRONTEND_MANIFEST_ID"
     docker pull "$POSTGRES_IMAGE"; docker pull "$NGINX_IMAGE"
     local tmp; tmp=$(mktemp "$config/.images.XXXXXX")
     cp "$file" "$tmp"; mv -f "$tmp" "$config/images.env"
@@ -190,7 +202,7 @@ export DEYPAY_DOCKER_CONFIG; DEYPAY_DOCKER_CONFIG=$(hostpath "$config")
 if [[ $cmd = pull ]]; then select_release "${1:?Expected an Actions images.env path}"; exit; fi
 manifest "$config/images.env"
 case "$cmd" in
-    up) verify_image "$DEYPAY_API_IMAGE" "$API_ID"; verify_image "$DEYPAY_FRONTEND_IMAGE" "$FRONTEND_ID"
+    up) verify_image "$DEYPAY_API_IMAGE" "$API_ID" "$API_MANIFEST_ID"; verify_image "$DEYPAY_FRONTEND_IMAGE" "$FRONTEND_ID" "$FRONTEND_MANIFEST_ID"
         migrate
         node infrastructure/runtime/verify-release.mjs "$project"
         compose up -d --wait --wait-timeout 180;;
@@ -198,7 +210,7 @@ case "$cmd" in
     health) compose ps; compose exec -T api /usr/local/bin/probe.sh;;
     logs) compose logs --tail 100 "$@";;
     stats) ids=$(compose ps -q); [[ -n $ids ]] || fail "Stack is stopped"; docker stats --no-stream $ids;;
-    migrate) verify_image "$DEYPAY_API_IMAGE" "$API_ID"; migrate;;
+    migrate) verify_image "$DEYPAY_API_IMAGE" "$API_ID" "$API_MANIFEST_ID"; migrate;;
     lane-db) lane_db "${1:?Expected a lane name}";;
     backup) out=${1:?Expected a new private dump file}
         ( set -C; pg pg_dump --format=custom > "$out" ) || fail "Backup did not complete; keep the previous verified backup."

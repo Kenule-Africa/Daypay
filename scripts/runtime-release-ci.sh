@@ -11,8 +11,16 @@ sh infrastructure/runtime/build.sh
 api="deypay/deypay-api:$REVISION"; frontend="deypay/deypay-frontend:$REVISION"
 localstack() { bash scripts/docker-local.sh "$@"; }
 localstack init
+docker image save "$api" "$frontend" | gzip -1 > "$out/images.tar.gz"
+# Docker Desktop uses the OCI manifest digest as the image ID. The classic
+# engine uses the configuration digest. Both come from the exact tested bundle.
+index=$(tar -xzOf "$out/images.tar.gz" index.json)
+manifest_digest() {
+    jq -er --arg image "docker.io/$1" '.manifests[] | select(.annotations["io.containerd.image.name"] == $image) | .digest' <<< "$index"
+}
 printf '%s\n' "REVISION=$REVISION" "DEYPAY_API_IMAGE=$api" "DEYPAY_FRONTEND_IMAGE=$frontend" \
  "API_ID=$(docker image inspect -f '{{.Id}}' "$api")" "FRONTEND_ID=$(docker image inspect -f '{{.Id}}' "$frontend")" \
+ "API_MANIFEST_ID=$(manifest_digest "$api")" "FRONTEND_MANIFEST_ID=$(manifest_digest "$frontend")" \
  "NGINX_IMAGE=$(pin nginx:stable-alpine)" "POSTGRES_IMAGE=$(pin postgres:16-bookworm)" > "$out/images.env"
 localstack pull "$out/images.env"
 dc() { docker compose -f compose.yaml -p "$DEYPAY_DOCKER_PROJECT" --env-file "$out/images.env" "$@"; }
@@ -62,4 +70,3 @@ dc restart api && dc up -d --wait --wait-timeout 120
 localstack stats | tee "$out/resources.txt"
 localstack backup "$RUNNER_TEMP/db.dump"
 localstack restore "$RUNNER_TEMP/db.dump" deypay_restore_ci
-docker image save "$api" "$frontend" | gzip -1 > "$out/images.tar.gz"
