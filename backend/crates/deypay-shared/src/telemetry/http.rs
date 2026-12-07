@@ -65,6 +65,7 @@ pub async fn serve<L>(
 ) -> io::Result<()>
 where
     L: axum::serve::Listener,
+    L::Addr: std::fmt::Debug,
 {
     let (stop, stopped) = oneshot::channel::<()>();
     let server = axum::serve(listener, routes)
