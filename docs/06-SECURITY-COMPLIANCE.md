@@ -711,6 +711,9 @@ Support agents must not bypass recovery controls.
 
 # 15. FINANCIAL TRANSACTION AUTHORIZATION
 
+The Auth process validates the customer session and origin before it confirms a challenge. PostgreSQL grants the two confirmation routines only to the Auth runtime role. Core can open a challenge or submit financial terms with the proof, but its login and reachable roles must have no confirmation privilege. Auth has no execution grant. The transaction consumes a proof bound to the customer, session and reviewed terms under the existing expiry and single-use rules. The ledger and settlement controls apply independently. [Runtime and credential boundaries](engineering/RUNTIME.md)
+
+
 ## SEC-TXN-001 — Explicit Authorization
 
 Every customer-initiated financial operation must have an attributable authorization event.

@@ -1,5 +1,16 @@
 # DEYPAY agent workflow
 
+## Backend architecture and release contract
+
+Build and promote one Linux `deypay-api` image from the Rust workspace in `backend/`. Each environment runs one backend service with one public listener. Core, Auth and FinOps are separate operating-system processes within that deployment. Only the public router accepts external HTTP. Give each child a fixed OS identity, a restricted environment, its own database credential and bounded pool where needed. Keep protected key material readable only by its designated process. The router receives no database, provider or signing credentials. Custody stays in its private crate and signer process.
+
+Core owns customer-facing product logic. Put an assigned new product under `deypay-core/src/products/<product>/` when it has real behavior. Auth owns identity, sessions and transaction confirmation. FinOps owns ledger-backed execution, settlement and reconciliation. Providers owns external contracts and adapters. Shared holds reusable types and technical foundations. Runtime assembles the processes. Use the current [crate and test map](docs/engineering/CODEBASE-MAP.md).
+
+All products use the same environment database and double-entry ledger. Core can submit a transaction with an Auth-issued proof. Only Auth can issue the proof. Keep custody, provider, chain-evidence, execution and operator permissions separate. Extend adapters for documented capabilities and preserve every activation gate.
+
+Use the [local Docker workflow](docs/engineering/LOCAL-DEVELOPMENT.md) for the complete stack and the [runtime contract](docs/engineering/RUNTIME.md) for process configuration. Use Actions for image builds and broad verification. Promote the same verified image digest to the intended environment. Keep database administration outside routine backend startup.
+
+
 ## Session startup
 
 1. Read this file and [the handoff](docs/engineering/HANDOFF.md).

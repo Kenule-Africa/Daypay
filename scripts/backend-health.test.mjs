@@ -37,7 +37,7 @@ async function unusedPort() {
 async function checkApi(t, databaseUrl, expectedStatus) {
   const port = await unusedPort();
   const origin = `http://127.0.0.1:${port}`;
-  const proc = spawn(serviceBinary("api"), [], {
+  const proc = spawn(serviceBinary("core"), [], {
     env: { ...runtimeEnvironment(databaseUrl), API_BIND_ADDR: `127.0.0.1:${port}` },
     stdio: ["ignore", "pipe", "pipe"],
   });

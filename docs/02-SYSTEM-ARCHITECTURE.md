@@ -457,16 +457,9 @@ PostgreSQL will store:
 - Audit records.
 - Reconciliation data.
 
-## 7.3 Cache and Ephemeral Data
+## 7.3 Admission and ephemeral data
 
-Redis may be used for:
-
-- Rate limiting.
-- Temporary non-financial caching.
-- Short-lived authentication challenges.
-- Selected distributed coordination functions.
-
-Redis must not be the authoritative financial ledger.
+Use PostgreSQL-backed admission windows, transaction-bound challenges, durable jobs and leases across replicas. The approved deployment has no external cache or broker.
 
 ## 7.4 Background Processing
 
@@ -500,7 +493,7 @@ The frontend framework choice remains subject to a short engineering validation.
 - Automated backups.
 - CI/CD.
 
-The exact cloud provider is not yet selected.
+The intended hosted topology uses Render for the backend and Vercel for the frontend. Application code uses portable Linux and PostgreSQL interfaces.
 
 ---
 
@@ -508,16 +501,7 @@ The exact cloud provider is not yet selected.
 
 ## 8.1 Design Approach
 
-DEYPAY should be implemented as a Rust workspace containing logically separated crates or modules.
-
-The backend will initially produce:
-
-1. One API application.
-2. One background worker application.
-
-Both applications may share domain and infrastructure libraries.
-
-The worker is a separate process, not an independently owned financial microservice.
+One Rust workspace builds one backend image. One environment has one backend deployment, one public listener, one authoritative PostgreSQL database and one double-entry ledger. Core runs customer product flows. Auth verifies identity and issues transaction-bound confirmations. FinOps executes, settles and reconciles approved operations. The supervisor starts these as separate restricted processes. Custody and incompatible financial workloads have distinct child identities, credentials and pools inside FinOps. [Runtime contract](engineering/RUNTIME.md)
 
 ## 8.2 Architectural Layers
 
@@ -2067,16 +2051,7 @@ Examples:
 
 ## 33.1 Initial Deployment
 
-Recommended components:
-
-- API application.
-- Background worker.
-- Managed PostgreSQL.
-- Redis where required.
-- Object storage.
-- Secrets management.
-- Monitoring.
-- Backup service.
+Render runs one backend service per environment from the verified Linux image digest. Vercel serves the Next.js frontend. The local Compose stack runs that backend, PostgreSQL, the frontend and HTTPS ingress. The public backend router forwards approved paths to private sockets. Each service replica uses the same environment database and durable work queues. Budget per-process pool caps across all replicas. Keep migration and operator logins outside the runtime. [Deployment procedure](deployment/RENDER-VERCEL-SETUP.md)
 
 ## 33.2 Network Security
 
@@ -2118,7 +2093,7 @@ Configuration must be environment-specific.
 Examples:
 
 - Database connection.
-- Redis connection.
+- The configured PostgreSQL pools and active worker processes.
 - API port.
 - Provider endpoints.
 - Enabled assets.
@@ -2279,13 +2254,7 @@ Controlled live testing must only occur after the relevant provider and legal ap
 
 ## 38.1 Local Development
 
-Local development should use:
-
-- Rust toolchain.
-- PostgreSQL.
-- Redis where required.
-- Mock provider adapters.
-- Docker Compose.
+Use Docker Compose with immutable CI-built images and a persistent local PostgreSQL volume. Use provider fixtures only in automated tests. The owner workstation's existing native database and accounts have a separate data directory. [Local development](engineering/LOCAL-DEVELOPMENT.md)
 
 ## 38.2 Staging
 
@@ -2308,82 +2277,19 @@ Production must use:
 
 # 39. REPOSITORY STRUCTURE
 
-Recommended repository structure:
+`backend/Cargo.toml` and `Cargo.lock` define one workspace. `backend/Dockerfile` and its allowlisted build context package the release. Domain-specific routes, services and storage implementations are grouped in their owning crates.
 
-```text
-deypay/
-|
-+-- docs/
-|   +-- 01-FRS.md
-|   +-- 02-SYSTEM-ARCHITECTURE.md
-|   +-- 03-DATABASE-DESIGN.md
-|   +-- 04-API-SPECIFICATION.md
-|   +-- 05-LEDGER-ACCOUNTING.md
-|   +-- 06-SECURITY-COMPLIANCE.md
-|   +-- 07-TEST-STRATEGY.md
-|   +-- 08-IMPLEMENTATION-PLAN.md
-|   +-- adr/
-|
-+-- backend/
-|   +-- Cargo.toml
-|   +-- Cargo.lock
-|   +-- crates/
-|   |   +-- deypay-domain/
-|   |   +-- deypay-application/
-|   |   +-- deypay-infrastructure/
-|   |   +-- deypay-api/
-|   |   +-- deypay-worker/
-|   |   +-- deypay-common/
-|   |
-|   +-- migrations/
-|   +-- tests/
-|   +-- Dockerfile
-|
-+-- frontend/
-|   +-- src/
-|   +-- public/
-|   +-- package.json
-|
-+-- infrastructure/
-|   +-- docker/
-|   +-- monitoring/
-|   +-- deployment/
-|
-+-- scripts/
-|
-+-- .github/
-|   +-- workflows/
-|
-+-- .env.example
-+-- .gitignore
-+-- README.md
-```
+| Crate in `backend/crates/` | Ownership |
+|---|---|
+| `deypay-core` | Customers, wallets, payments, transfers and compliance. Assigned products extend `src/products/<product>/`. |
+| `deypay-auth` | Identity, credential verification, sessions, authorization, contact verification and recovery. |
+| `deypay-finops` | Ledger, deposits, withdrawals, provider jobs, settlement evidence and webhooks. |
+| `deypay-providers` | External contracts, OnSwitch and Resend. New adapters implement the same domain contracts. |
+| `deypay-shared` | Exact monetary types, config, database setup, errors and telemetry. |
+| `deypay-runtime` | Process isolation, supervision, private listeners, public routing and bounded workers. |
+| `deypay-custody` | FinOps' private signer and key-protection code. Only the signer executable links the production vault. |
 
-## 39.1 Domain Crate
-
-Contains domain entities, value objects and business invariants.
-
-## 39.2 Application Crate
-
-Contains use cases and application orchestration.
-
-## 39.3 Infrastructure Crate
-
-Contains database repositories, provider adapters and external service implementations.
-
-## 39.4 API Crate
-
-Contains Axum routes, middleware, request validation and response serialization.
-
-## 39.5 Worker Crate
-
-Contains asynchronous job processing, reconciliation and scheduled operations.
-
-## 39.6 Common Crate
-
-Contains carefully selected shared primitives.
-
-The common crate must not become a dumping ground for unrelated business logic.
+Schema history stays under `backend/migrations/`. Cross-crate tests live in `backend/tests/` and register in crate manifests. PostgreSQL roles and versioned grants are in `infrastructure/postgres/`. [Source map](engineering/CODEBASE-MAP.md)
 
 ---
 

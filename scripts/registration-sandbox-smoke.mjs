@@ -72,7 +72,7 @@ async function check(environment, verifier=false) {
         closed.then(() => reject(Error("API exited during startup")), reject);
         lines.on("line", line => {
           output.push(line);
-          try { const {fields}=JSON.parse(line); if(fields?.message===(verifier?"Verifier listening":"API listening"))resolve(fields.address); }
+          try { const {fields}=JSON.parse(line); if(fields?.message==="API listening")resolve(fields.address); }
           catch { reject(Error("Invalid API log")); }
         });
       });

@@ -7,9 +7,8 @@
 -- allow exactly these functions for deypay_payments_owner. The verification at
 -- the end aborts the whole transaction if any rule below does not hold.
 --
--- deypay_app executes only the seven customer payments functions, always for
--- the authenticated customer; it gains no table write, no ledger access and no
--- access to authorization challenges, proofs or other customers' records.
+-- Core requests a challenge and submits an authorized transfer. Auth alone
+-- confirms the challenge. Neither runtime writes proof or ledger tables.
 BEGIN;
 GRANT USAGE ON SCHEMA payments, identity, customers, wallets, compliance, audit, integrations, ledger
     TO deypay_payments_owner;
@@ -53,14 +52,32 @@ BEGIN
 END $$;
 REVOKE CREATE ON SCHEMA payments FROM deypay_payments_owner;
 
+-- Upgrade existing installations as well as granting fresh databases. Only the
+-- verifier and the function owner may issue this type of transaction proof.
+REVOKE EXECUTE ON FUNCTION payments.confirm_transfer_authorization(uuid,text,uuid,text) FROM PUBLIC, deypay_app;
+DO $proof$
+DECLARE
+    proof CONSTANT regprocedure := 'payments.confirm_transfer_authorization(uuid,text,uuid,text)'::regprocedure;
+    grantee name;
+BEGIN
+    FOR grantee IN
+        SELECT DISTINCT r.rolname
+        FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
+        JOIN pg_roles r ON r.oid = a.grantee
+        WHERE p.oid = proof AND a.grantee <> p.proowner AND r.rolname <> 'deypay_auth'
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM %I CASCADE', proof, grantee);
+    END LOOP;
+END $proof$;
+GRANT EXECUTE ON FUNCTION payments.confirm_transfer_authorization(uuid,text,uuid,text) TO deypay_auth;
+
 -- Customer API: always called with the authenticated customer's identifier
 -- and, where a session binding applies, the digest of its session cookie.
-GRANT USAGE ON SCHEMA payments TO deypay_app;
+GRANT USAGE ON SCHEMA payments TO deypay_auth, deypay_app;
 GRANT EXECUTE ON FUNCTION
     payments.resolve_recipient(uuid,text),
     payments.transfer_assets(),
     payments.authorize_internal_transfer(uuid,text,uuid,text,text,text),
-    payments.confirm_transfer_authorization(uuid,text,uuid,text),
     payments.execute_internal_transfer(uuid,text,text,text,uuid,text,text,text),
     payments.customer_transactions(uuid,uuid,integer),
     payments.customer_transaction(uuid,uuid)
@@ -146,12 +163,23 @@ BEGIN
         RAISE EXCEPTION 'Runtime logins must not act as deypay_payments_owner: %', offending;
     END IF;
 
+    -- Direct grants, inherited grants and privileges reachable by SET ROLE must
+    -- all keep proof issuance separate from movement. Cluster memberships are
+    -- DBA-owned; an unsafe membership stops installation.
+    IF EXISTS (SELECT FROM pg_roles r
+        WHERE (pg_has_role('deypay_app', r.oid, 'SET')
+               AND has_function_privilege(r.oid, 'payments.confirm_transfer_authorization(uuid,text,uuid,text)', 'EXECUTE'))
+           OR (pg_has_role('deypay_auth', r.oid, 'SET')
+               AND has_function_privilege(r.oid, 'payments.execute_internal_transfer(uuid,text,text,text,uuid,text,text,text)', 'EXECUTE'))) THEN
+        RAISE EXCEPTION 'Core and Auth must use separate payments proof and execution privileges';
+    END IF;
+
     -- Every runtime role executes exactly its payments interface.
     WITH allowed(role_name, routine) AS (VALUES
         ('deypay_app', 'payments.resolve_recipient(uuid,text)'::regprocedure),
         ('deypay_app', 'payments.transfer_assets()'),
         ('deypay_app', 'payments.authorize_internal_transfer(uuid,text,uuid,text,text,text)'),
-        ('deypay_app', 'payments.confirm_transfer_authorization(uuid,text,uuid,text)'),
+        ('deypay_auth', 'payments.confirm_transfer_authorization(uuid,text,uuid,text)'),
         ('deypay_app', 'payments.execute_internal_transfer(uuid,text,text,text,uuid,text,text,text)'),
         ('deypay_app', 'payments.customer_transactions(uuid,uuid,integer)'),
         ('deypay_app', 'payments.customer_transaction(uuid,uuid)'),

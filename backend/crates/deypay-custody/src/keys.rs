@@ -5,9 +5,9 @@
 //! accepted only once it is verified against that provider's documentation
 //! and sandbox; OnSwitch's is not (see docs/engineering/CUSTODY.md).
 
+use crate::policy::KeyAlgorithm;
 use crate::secret::SecretKey;
-use deypay_domain::custody::KeyAlgorithm;
-use deypay_domain::wallet::ChainFamily;
+use deypay_shared::types::wallet::ChainFamily;
 use k256::elliptic_curve::sec1::ToEncodedPoint;
 use sha3::{Digest, Keccak256};
 use std::fmt;

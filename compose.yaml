@@ -1,24 +1,114 @@
-name: deypay-dev
+name: deypay-docker
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777"]
+  pids_limit: 128
+  stop_grace_period: 90s
 services:
   postgres:
-    image: postgres:16-bookworm
+    image: ${POSTGRES_IMAGE:?Load the verified release manifest}
+    restart: unless-stopped
+    mem_limit: 448m
+    shm_size: 64m
+    stop_grace_period: 90s
     environment:
       POSTGRES_DB: deypay
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a local bootstrap password}
-      DEYPAY_DB_PASSWORD: ${DEYPAY_DB_PASSWORD:?Set a separate local application password}
-      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
-    ports:
-      - "127.0.0.1:5432:5432"
+      POSTGRES_PASSWORD_FILE: /bootstrap/password
+      POSTGRES_INITDB_ARGS: "--auth-local=peer --auth-host=scram-sha-256"
+    entrypoint: ["/bin/sh", "/opt/deypay/postgres.sh"]
+    command: ["postgres", "-c", "ssl=on", "-c", "ssl_cert_file=/run/postgres-tls/tls.crt", "-c", "ssl_key_file=/run/postgres-tls/tls.key", "-c", "hba_file=/opt/deypay/pg_hba.conf", "-c", "max_connections=${PG_CONNECTIONS:-60}"]
+    tmpfs: ["/run/postgres-tls:rw,noexec,nosuid,nodev,size=1m,mode=0700"]
+    networks: [database]
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./infrastructure/postgres/bootstrap.psql:/docker-entrypoint-initdb.d/10-app-role.sql:ro
-      - ./infrastructure/postgres/auth-roles.psql:/docker-entrypoint-initdb.d/11-auth-roles.sql:ro
-      - ./infrastructure/postgres/verify.psql:/opt/deypay/verify.psql:ro
+      - ./infrastructure/runtime/postgres.sh:/opt/deypay/postgres.sh:ro
+      - ./infrastructure/runtime/pg_hba.conf:/opt/deypay/pg_hba.conf:ro
+      - type: bind
+        source: ${DEYPAY_DOCKER_CONFIG:?}/postgres
+        target: /bootstrap
+        read_only: true
+        bind: { create_host_path: false }
     healthcheck:
-      test: ["CMD-SHELL", "PGPASSWORD=\"$$DEYPAY_DB_PASSWORD\" psql -X -h 127.0.0.1 -U deypay_app -d deypay -v ON_ERROR_STOP=1 -Atqc 'SELECT 1'"]
+      test: ["CMD", "pg_isready", "-q", "-d", "deypay", "-U", "postgres"]
       interval: 5s
       timeout: 3s
-      retries: 12
+      retries: 16
+  api:
+    <<: *hardened
+    image: ${DEYPAY_API_IMAGE:?Load the verified release manifest}
+    pull_policy: never
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID, SETPCAP]
+    mem_limit: 640m
+    cpus: 1.5
+    pids_limit: 192
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777", "/run/deypay:rw,noexec,nosuid,nodev,size=16m,mode=0755"]
+    env_file:
+      - path: ${DEYPAY_DOCKER_CONFIG:?}/runtime.env
+        format: raw
+    environment:
+      PORT: "8000"
+    volumes:
+      - type: bind
+        source: ${DEYPAY_DOCKER_CONFIG:?}/ca.crt
+        target: /opt/deypay/ca.crt
+        read_only: true
+        bind: { create_host_path: false }
+    networks: [database, application, egress]
+    depends_on:
+      postgres: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/probe.sh"]
+      interval: 10s
+      timeout: 6s
+      retries: 5
+      start_period: 15s
+  frontend:
+    <<: *hardened
+    image: ${DEYPAY_FRONTEND_IMAGE:?Load the verified release manifest}
+    pull_policy: never
+    user: "10106:10106"
+    mem_limit: 352m
+    cpus: 1.0
+    environment:
+      API_BASE_URL: http://api:8000
+      HOSTNAME: 0.0.0.0
+    networks: [application]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login',{redirect:'manual'}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+  ingress:
+    <<: *hardened
+    image: ${NGINX_IMAGE:?Load the verified release manifest}
+    user: "10108:10108"
+    mem_limit: 64m
+    cpus: 0.5
+    entrypoint: ["nginx", "-c", "/opt/deypay/nginx.conf", "-g", "daemon off;"]
+    ports: ["127.0.0.1:${HTTPS_PORT:-8443}:8443"]
+    networks: [application, ingress]
+    volumes:
+      - ./infrastructure/runtime/nginx.conf:/opt/deypay/nginx.conf:ro
+      - type: bind
+        source: ${DEYPAY_DOCKER_CONFIG:?}/ingress
+        target: /run/tls
+        read_only: true
+        bind: { create_host_path: false }
+    depends_on:
+      api: { condition: service_healthy }
+      frontend: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health/live"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
 volumes:
   pgdata:
+networks:
+  database: { internal: true }
+  application: { internal: true }
+  ingress: {}
+  egress: {}

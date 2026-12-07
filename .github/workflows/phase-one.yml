@@ -58,6 +58,9 @@ jobs:
           python3 -m scripts.test_render_staging --disposable
 
   backend:
+    env:
+      COMPOSE_FILE: infrastructure/postgres/compose.test.yaml
+      COMPOSE_ENV_FILES: .env
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -100,10 +103,9 @@ jobs:
           unset POSTGRES_PASSWORD DEYPAY_DB_PASSWORD
           # Run every check, then fail if any failed, so one run reports all failures.
           status=0
-          cargo clippy --locked -p deypay-infrastructure --all-targets --features postgres-tests -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
-          cargo test --locked --no-fail-fast -p deypay-infrastructure --features postgres-tests --test persistence --test registration --test ledger --test wallets --test transfers --test providers --test deposits --test withdrawals 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
-          cargo clippy --locked -p deypay-api --all-targets --features postgres-tests -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
-          cargo test --locked --no-fail-fast -p deypay-api --features postgres-tests --test registration_http --test email_verification 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
+          cargo clippy --locked -p deypay-runtime --all-targets --features postgres-tests -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
+          cargo test --locked --no-fail-fast -p deypay-runtime --features postgres-tests --test persistence --test registration --test ledger --test wallets --test transfers --test providers --test deposits --test withdrawals 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
+          cargo test --locked --no-fail-fast -p deypay-runtime --features postgres-tests --test registration_http --test email_verification 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
           # Secure custody: the vault, signing gate, dual control and freezes
           # against the production migrations and grants. The test-only key
           # protector is compiled only here, never into a release build.
@@ -119,7 +121,7 @@ jobs:
           if ! grep -q '^deypay-custody ' <<<"$self"; then
             echo "::error::the dependency check cannot see deypay-custody"; exit 1
           fi
-          for package in deypay-api deypay-worker deypay-infrastructure deypay-application; do
+          for package in deypay-runtime deypay-core deypay-auth deypay-finops deypay-providers deypay-shared; do
             tree="$(cargo tree --locked -p "$package" -e normal --prefix none)"
             if grep -q '^deypay-custody ' <<<"$tree"; then
               echo "::error::$package depends on deypay-custody"; exit 1
@@ -147,17 +149,6 @@ jobs:
         if: always()
         run: if test -f .env; then docker compose down --volumes; fi
 
-  custody-image:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Build the custody signer image and check its boundaries
-        run: bash scripts/custody-image-ci.sh
-
   release:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
@@ -173,6 +164,13 @@ jobs:
         run: node --test scripts/runtime-release.test.mjs
       - name: Build exact-revision images and test the isolated HTTPS stack
         run: bash scripts/runtime-release-ci.sh
+      - name: Save exact tested image bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: deypay-images
+          path: ${{ runner.temp }}/release/
+          retention-days: 7
+          if-no-files-found: error
 
   frontend:
     runs-on: ubuntu-24.04

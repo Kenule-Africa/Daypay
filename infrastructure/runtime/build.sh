@@ -11,8 +11,8 @@ trap 'rm -rf "$src"' EXIT
 git archive --output="$src/source.tar" "$REVISION" backend frontend
 tar -xf "$src/source.tar" -C "$src"
 prefix=${IMAGE_PREFIX:-deypay}
-docker build --build-arg REVISION="$REVISION" --build-arg RUST_IMAGE="$RUST_IMAGE" --build-arg RUNTIME_IMAGE="$RUNTIME_IMAGE" -t "$prefix/backend:$REVISION" "$src/backend"
-docker build --build-arg REVISION="$REVISION" --build-arg NODE_IMAGE="$NODE_IMAGE" -t "$prefix/frontend:$REVISION" "$src/frontend"
-for component in backend frontend; do
+docker build --build-arg REVISION="$REVISION" --build-arg RUST_IMAGE="$RUST_IMAGE" --build-arg RUNTIME_IMAGE="$RUNTIME_IMAGE" -t "$prefix/deypay-api:$REVISION" "$src/backend"
+docker build --build-arg REVISION="$REVISION" --build-arg NODE_IMAGE="$NODE_IMAGE" -t "$prefix/deypay-frontend:$REVISION" "$src/frontend"
+for component in deypay-api deypay-frontend; do
     test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$prefix/$component:$REVISION")" = "$REVISION"
 done

@@ -11,9 +11,9 @@ Code:
 - Roles and grants: `withdrawal-roles.psql` and `withdrawal-grants.psql`, plus the custody, ledger, wallet, provider, payments and deposit grant scripts.
 - Rust:
   - custody: `deypay-custody` (`envelope.rs`, `protector.rs`, `onswitch.rs`, `provisioning.rs`, the signer binary);
-  - withdrawals: `deypay-application/src/withdrawals.rs` and `deypay-infrastructure/src/{withdrawals.rs, chain_rpc.rs}`;
+  - withdrawals: `deypay-finops/src/withdrawals/service.rs` and `deypay-finops/src/{withdrawals/postgres.rs,settlement/chain_rpc.rs}`;
   - worker modes `withdrawals` and `chain` in `deypay-worker`;
-  - customer routes in `deypay-api/src/withdrawals.rs`.
+  - customer routes in `deypay-core/src/payments/withdrawals.rs`.
 - Frontend:
   - pages `/app/withdraw`, `/app/withdrawals/[id]` and `/app/activity`;
   - components `components/account/{withdraw,activity}.tsx` and `components/ui/token-icon.tsx`;
@@ -293,7 +293,7 @@ Compliance reasons are never shown to customers. Limits are configuration, set b
 5. The `chain` profile with its dedicated login and approved RPC URLs; leave `CHAIN_OBSERVER_ENABLED=false` until the source is approved.
 6. The `withdrawals` profile with its dedicated login and provider key; leave `WITHDRAWAL_EXECUTION_ENABLED=false` until every activation gate is approved.
 
-Each process gets its own OS account, database login and secret mount ([RUNTIME.md](RUNTIME.md)). Both profiles are present in `compose.release.yaml` and the release verifier checks the webhook listener has no outbound network. Start each optional worker with its enable flag false, check its readiness and login probe, then enable it only after the external approvals and configuration are recorded.
+The single backend supervisor gives each active lane a restricted operating-system identity, database login and allowlisted environment. Provision the dedicated login, record its approvals and configure the lane before including it in DEYPAY_LANES. The webhook process reaches PostgreSQL through its restricted Unix socket. [Runtime](RUNTIME.md)
 
 **Runtime activation** is data, applied by the DBA with approval references, per token and network (§6). Do it in this order:
 

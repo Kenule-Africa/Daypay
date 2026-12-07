@@ -1,5 +1,12 @@
 # Engineering decisions
 
+## Single backend deployment · 2026-12-06
+
+The owner selected one Rust workspace, one backend image and one backend service per environment. Core, Auth and FinOps have distinct OS and PostgreSQL identities. FinOps keeps separate custody, execution and evidence processes. PostgreSQL owns durable scheduling and the double-entry ledger. New products and provider adapters extend the workspace. This decision supersedes earlier multi-service release packaging.
+
+The owner assigned `payments.confirm_transfer_authorization` and `withdrawals.confirm_withdrawal` to Auth alone among runtime logins. Core submits accepted terms and the matching proof through the existing customer functions. Preserve session binding, expiry, single consumption, replay handling and the applied migration history. [Runtime contract](RUNTIME.md)
+
+
 [Roadmap §51](../08-IMPLEMENTATION-PLAN.md) owns DEC-001 through DEC-015. Use its IDs when recording evidence here. The live route, fees, custody and refund terms remain open. No external approvals are recorded in this repository.
 
 | Topic | Current basis | Engineering consequence |

@@ -1,0 +1,353 @@
+use std::{
+    collections::BTreeMap,
+    env, fs, io,
+    os::unix::fs::{PermissionsExt, chown},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+use url::Url;
+pub mod relay;
+
+pub const ROOT: &str = "/run/deypay";
+pub const GATEWAY: u32 = 10108;
+pub struct Lane {
+    pub name: &'static str,
+    pub uid: u32,
+    pub binary: &'static str,
+    pub keys: &'static [&'static str],
+    pub pool: u32,
+}
+const CORE_KEYS: &[&str] = &[
+    "DEYPAY_LOGIN_MODE",
+    "DEYPAY_LOGIN_ORIGIN",
+    "DEYPAY_AUTH_RELEASE",
+    "DEYPAY_REGISTRATION_MODE",
+    "DEYPAY_REGISTRATION_ATTEMPTS_PER_MINUTE",
+    "DEYPAY_SCREENING_FILE",
+    "DEYPAY_SCREENING_SHA256",
+    "DEYPAY_SCREENING_VALID_UNTIL_UNIX",
+    "DEYPAY_ARGON2_MEMORY_KIB",
+    "DEYPAY_ARGON2_ITERATIONS",
+    "DEYPAY_ARGON2_LANES",
+    "DEYPAY_HASH_CONCURRENCY",
+    "EMAIL_VERIFICATION_ENABLED",
+    "EMAIL_VERIFY_MAX_GUESSES",
+    "EMAIL_VERIFY_REQUESTS_PER_MINUTE",
+    "EMAIL_RESEND_COOLDOWN_SECONDS",
+    "EMAIL_RESEND_LIMIT_PER_HOUR",
+];
+const AUTH_KEYS: &[&str] = &[
+    "DEYPAY_LOGIN_MODE",
+    "DEYPAY_AUTH_RELEASE",
+    "DEYPAY_AUTH_SIGNING_KEY_FILE",
+    "DEYPAY_SCREENING_FILE",
+    "DEYPAY_SCREENING_SHA256",
+    "DEYPAY_SCREENING_VALID_UNTIL_UNIX",
+    "PASSWORD_RECOVERY_ENABLED",
+    "PASSWORD_RESET_COOLDOWN_SECONDS",
+    "PASSWORD_RESET_LIMIT_PER_HOUR",
+    "PASSWORD_RESET_MAX_GUESSES",
+];
+const MAIL_KEYS: &[&str] = &[
+    "EMAIL_PROVIDER",
+    "EMAIL_FROM",
+    "EMAIL_VERIFY_TOKEN_KEY",
+    "EMAIL_VERIFY_BASE_URL",
+    "EMAIL_VERIFY_TTL_SECONDS",
+    "EMAIL_RETRY_BASE_SECONDS",
+    "EMAIL_VERIFICATION_ENABLED",
+    "EMAIL_TIMEOUT_SECONDS",
+    "EMAIL_MAX_ATTEMPTS",
+    "EMAIL_LEASE_SECONDS",
+    "PASSWORD_RECOVERY_ENABLED",
+    "PASSWORD_RESET_BASE_URL",
+    "PASSWORD_RESET_TOKEN_KEY",
+    "PASSWORD_RESET_TTL_SECONDS",
+    "RESEND_API_KEY",
+    "WORKER_POLL_MS",
+];
+pub const LANES: &[Lane] = &[
+    Lane {
+        name: "core",
+        uid: 10101,
+        binary: "deypay-core",
+        keys: CORE_KEYS,
+        pool: 5,
+    },
+    Lane {
+        name: "auth",
+        uid: 10102,
+        binary: "deypay-auth",
+        keys: AUTH_KEYS,
+        pool: 4,
+    },
+    Lane {
+        name: "webhooks",
+        uid: 10103,
+        binary: "deypay-finops",
+        keys: &[
+            "ONSWITCH_ENABLED",
+            "ONSWITCH_ENVIRONMENT",
+            "ONSWITCH_SERVICE_KEY",
+            "ONSWITCH_TIMEOUT_SECONDS",
+        ],
+        pool: 2,
+    },
+    Lane {
+        name: "email",
+        uid: 10104,
+        binary: "deypay-worker",
+        keys: MAIL_KEYS,
+        pool: 3,
+    },
+    Lane {
+        name: "provider",
+        uid: 10105,
+        binary: "deypay-worker",
+        keys: &[
+            "ONSWITCH_ENABLED",
+            "ONSWITCH_ENVIRONMENT",
+            "ONSWITCH_SERVICE_KEY",
+            "ONSWITCH_TIMEOUT_SECONDS",
+            "PROVIDER_WORKER_CONCURRENCY",
+            "PROVIDER_JOB_LEASE_SECONDS",
+            "WORKER_POLL_MS",
+        ],
+        pool: 3,
+    },
+    Lane {
+        name: "deposits",
+        uid: 10107,
+        binary: "deypay-worker",
+        keys: &[
+            "DEPOSIT_CREDITING_ENABLED",
+            "DEPOSIT_CREDITING_BATCH",
+            "WORKER_POLL_MS",
+        ],
+        pool: 2,
+    },
+    Lane {
+        name: "withdrawals",
+        uid: 10109,
+        binary: "deypay-worker",
+        keys: &[
+            "WITHDRAWAL_EXECUTION_ENABLED",
+            "WITHDRAWAL_EXECUTION_BATCH",
+            "ONSWITCH_ENABLED",
+            "ONSWITCH_ENVIRONMENT",
+            "ONSWITCH_SERVICE_KEY",
+            "ONSWITCH_TIMEOUT_SECONDS",
+            "WORKER_POLL_MS",
+        ],
+        pool: 2,
+    },
+    Lane {
+        name: "chain",
+        uid: 10110,
+        binary: "deypay-worker",
+        keys: &[
+            "CHAIN_OBSERVER_ENABLED",
+            "CHAIN_OBSERVER_BATCH",
+            "CHAIN_RPC_TIMEOUT_SECONDS",
+            "POLYGON_RPC_URL",
+            "SOLANA_RPC_URL",
+            "WORKER_POLL_MS",
+        ],
+        pool: 2,
+    },
+    Lane {
+        name: "custody",
+        uid: 10111,
+        binary: "deypay-custody-signer",
+        keys: &[
+            "CUSTODY_KEK_FILE",
+            "CUSTODY_KEY_PROTECTOR",
+            "CUSTODY_POLL_SECONDS",
+            "CUSTODY_PROVISIONING_ENABLED",
+            "ONSWITCH_ENABLED",
+            "ONSWITCH_ENVIRONMENT",
+            "ONSWITCH_SERVICE_KEY",
+            "ONSWITCH_WALLET_CALLBACK_URL",
+            "ONSWITCH_TIMEOUT_SECONDS",
+        ],
+        pool: 2,
+    },
+];
+
+pub type Settings = BTreeMap<String, BTreeMap<String, String>>;
+
+pub fn settings() -> Result<Settings, &'static str> {
+    let mut selected = std::collections::BTreeSet::from(["core".to_string()]);
+    let requested = env::var("DEYPAY_LANES").unwrap_or_default();
+    if !requested.is_empty() {
+        for name in requested.split(',') {
+            if !LANES.iter().any(|l| l.name == name) || !selected.insert(name.to_owned()) {
+                return Err("Unknown or duplicate runtime lane");
+            }
+        }
+    }
+    let mut settings = Settings::new();
+    for lane in LANES.iter().filter(|l| selected.contains(l.name)) {
+        let prefix = format!("{}_", lane.name.to_ascii_uppercase());
+        let mut values = BTreeMap::new();
+        for key in lane
+            .keys
+            .iter()
+            .copied()
+            .chain(["DATABASE_URL", "DB_MAX_CONNECTIONS"])
+        {
+            if let Ok(value) = env::var(format!("{prefix}{key}")) {
+                values.insert(key.to_owned(), value);
+            }
+        }
+        settings.insert(lane.name.to_owned(), values);
+    }
+    Ok(settings)
+}
+
+pub fn connections(lane: &Lane, values: &BTreeMap<String, String>) -> Result<u32, &'static str> {
+    values
+        .get("DB_MAX_CONNECTIONS")
+        .map(|s| {
+            s.parse::<u32>()
+                .ok()
+                .filter(|n| (1..=100).contains(n))
+                .ok_or("Invalid lane connection limit")
+        })
+        .unwrap_or(Ok(lane.pool))
+}
+
+pub fn db_target(dsn: &str) -> Result<(String, String), &'static str> {
+    let u = Url::parse(dsn).map_err(|_| "Invalid workload database URL")?;
+    if !matches!(u.scheme(), "postgres" | "postgresql")
+        || u.username().is_empty()
+        || u.path().len() < 2
+        || u.path()[1..].contains('/')
+        || u.fragment().is_some()
+        || u.host_str().is_none()
+        || u.query_pairs().any(|(k, v)| {
+            !matches!(&*k, "sslmode" | "sslrootcert") || (k == "sslmode" && v != "verify-full")
+        })
+    {
+        return Err("Database target must be an explicit PostgreSQL host, login and database");
+    }
+    Ok((
+        format!(
+            "{}:{}{}",
+            u.host_str().unwrap(),
+            u.port().unwrap_or(5432),
+            u.path()
+        ),
+        u.username().to_owned(),
+    ))
+}
+pub fn directory(path: &Path, uid: u32, gid: u32, mode: u32) -> io::Result<()> {
+    if !path.exists() {
+        fs::create_dir(path)?;
+    }
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return Err(io::Error::other("Invalid runtime directory"));
+    }
+    chown(path, Some(uid), Some(gid))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+}
+pub fn restricted(uid: u32, binary: &str) -> Command {
+    let mut c = Command::new("/usr/bin/setpriv");
+    c.env_clear().stdin(Stdio::null());
+    if matches!(uid, 10101 | 10102 | 10103 | 10107) {
+        c.arg(format!("--groups={}", relay::GROUP));
+    } else {
+        c.arg("--clear-groups");
+    }
+    c.args([
+        "--no-new-privs",
+        "--inh-caps=-all",
+        "--ambient-caps=-all",
+        "--bounding-set=-all",
+    ])
+    .arg(format!("--reuid={uid}"))
+    .arg(format!("--regid={uid}"))
+    .args(["/usr/bin/prlimit", "--core=0:0", "--nofile=512:512", "--"]);
+    if matches!(uid, 10101 | 10102 | 10103 | 10107) {
+        c.arg("/usr/local/bin/deypay-unix-only");
+    }
+    c.arg(binary);
+    c
+}
+pub fn command(
+    lane: &Lane,
+    values: &BTreeMap<String, String>,
+    environment: &str,
+    disabled: bool,
+) -> Result<Command, &'static str> {
+    let dir = PathBuf::from(ROOT).join(lane.name);
+    directory(&dir, lane.uid, GATEWAY, 0o2750)
+        .map_err(|_| "Cannot create private socket directory")?;
+    let _ = fs::remove_file(dir.join("http.sock"));
+    if lane.name == "custody" {
+        let _ = fs::remove_file(dir.join("ready"));
+    }
+    let mut c = restricted(lane.uid, &format!("/usr/local/bin/{}", lane.binary));
+    c.env("APP_ENV", environment)
+        .env("DB_MAX_CONNECTIONS", connections(lane, values)?.to_string())
+        .env("TOKIO_WORKER_THREADS", "1")
+        .env("SHUTDOWN_GRACE_SECONDS", "70")
+        .env("DEYPAY_INTERNAL_SOCKET", dir.join("http.sock"));
+    if matches!(lane.uid, 10101 | 10102 | 10103 | 10107) {
+        c.env("DEYPAY_DB_SOCKET", relay::DIRECTORY);
+    }
+    if lane.name == "custody" {
+        c.env("DEYPAY_CUSTODY_HEALTH_FILE", dir.join("ready"));
+    }
+    if lane.name == "core" {
+        c.env("DEYPAY_REQUIRE_RESTRICTED_ROLE", "1");
+    }
+    if disabled {
+        c.env("DEYPAY_BOUNDARY_DISABLED", "1");
+    }
+    if lane.binary == "deypay-worker" {
+        c.env("WORKER_MODE", lane.name);
+    }
+    for (k, v) in values {
+        if k.ends_with("_FILE") && k != "DEYPAY_SCREENING_FILE" {
+            return Err("Use the supervisor protected secret inputs");
+        }
+        c.env(k, v);
+    }
+    if !disabled {
+        let file = match lane.name {
+            "auth" => Some(("AUTH_SIGNING_KEY", "DEYPAY_AUTH_SIGNING_KEY_FILE")),
+            "custody" => Some(("CUSTODY_KEK", "CUSTODY_KEK_FILE")),
+            _ => None,
+        };
+        if let Some((source, key)) = file {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let value = env::var(source).map_err(|_| "Missing protected workload secret")?;
+            let dest = Path::new(ROOT).join(format!("{}-{key}", lane.name));
+            if dest.exists() {
+                fs::remove_file(&dest).map_err(|_| "Cannot replace protected file")?;
+            }
+            let mut file = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o400)
+                .open(&dest)
+                .map_err(|_| "Cannot create protected file")?;
+            file.write_all(value.as_bytes())
+                .map_err(|_| "Cannot install protected secret")?;
+            chown(&dest, Some(lane.uid), Some(lane.uid))
+                .map_err(|_| "Cannot protect workload file")?;
+            c.env(key, dest);
+        }
+    }
+    Ok(c)
+}
+pub fn port() -> Result<u16, &'static str> {
+    env::var("PORT")
+        .unwrap_or_else(|_| "8000".into())
+        .parse::<u16>()
+        .ok()
+        .filter(|p| *p >= 1024)
+        .ok_or("Invalid public port")
+}

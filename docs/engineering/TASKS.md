@@ -26,7 +26,7 @@ The product owner authorized eligible Phase 2 foundation work in parallel on 202
 
 ## Active work record
 
-The owner-assigned cross-phase runtime consolidation on `refactor/deypay-runtime-consolidation` is based on the accepted Phase 9 merge. Its scope and review criteria cover process isolation, bounded worker scheduling, release packaging and exact-revision CI. See the [runtime handoff](RUNTIME.md). Existing roadmap task IDs and activation gates continue to apply.
+Codex owns the cross-phase single-deployment refactor on `refactor/deypay-single-deployment`, based on accepted main at `28b6a65` including PR #39. The owner assigned the backend workspace, tests, packaging, deployment configuration, affected specifications and engineering records. Grant ownership covers moving both transaction-proof confirmation routines to Auth. Acceptance requires one backend image and public listener, process and credential isolation, preserved ledger/API/worker behavior, PostgreSQL 16/18 regression coverage and passing exact-revision CI. Existing roadmap IDs, statuses and activation gates continue to apply. [Runtime contract](RUNTIME.md)
 
 For each phase, apply its exit criteria in Document 08, except for the repository owner's explicit scheduling exception recorded in §30. Record dated evidence for runtime behavior, unit and integration tests, applicable security controls and failure recovery. For financial work also verify ledger invariants, idempotency, concurrency and recovery. Identify the tested revision and environment, along with any gaps. Compilation alone cannot close a phase.
 

@@ -326,7 +326,7 @@ Third-party custodial infrastructure, subject to legal and technical validation.
 
 ## 4.13 Deployment
 
-Containerized applications using Docker and managed infrastructure.
+One backend deployment per environment with isolated Core, Auth and FinOps processes in one Docker image.
 
 ## 4.14 Future Architecture
 
@@ -627,12 +627,13 @@ deypay/
 │   ├── Cargo.toml
 │   ├── Cargo.lock
 │   ├── crates/
-│   │   ├── deypay-domain/
-│   │   ├── deypay-application/
-│   │   ├── deypay-infrastructure/
-│   │   ├── deypay-api/
-│   │   ├── deypay-worker/
-│   │   └── deypay-common/
+│   │   ├── deypay-core/
+│   │   ├── deypay-auth/
+│   │   ├── deypay-finops/
+│   │   ├── deypay-providers/
+│   │   ├── deypay-shared/
+│   │   ├── deypay-runtime/
+│   │   └── deypay-custody/
 │   ├── migrations/
 │   └── tests/
 ├── frontend/
@@ -1350,7 +1351,7 @@ IMP-P10-001–012 are implemented on `feat/deypay-complete-wallet-onswitch`; the
 - **Authorization.** A quote's session-bound confirmation yields a single-use proof that submission consumes. Execution re-checks restrictions, custody freezes and activation under the customer guard.
 - **No duplicate execution.** Submission is idempotent per `Idempotency-Key`. The executor claims each transfer and marks it SUBMITTING before any provider request, and an uncertain outcome is never resent.
 
-The tests are `deypay-infrastructure/tests/withdrawals.rs` (concurrency, replay, uncertainty and exact ledger postings), `deypay-api/tests/cases/withdrawal_http.rs` and the frontend browser suite. Live and sandbox execution are not yet evidenced. See [TASKS.md](engineering/TASKS.md), [PROGRESS.md](engineering/PROGRESS.md) and [WALLET-OPERATIONS.md](engineering/WALLET-OPERATIONS.md).
+The tests are `backend/tests/financial/withdrawals.rs` (concurrency, replay, uncertainty and exact ledger postings), `backend/tests/integration/cases/withdrawal_http.rs` and the frontend browser suite. Live and sandbox execution are not yet evidenced. See [TASKS.md](engineering/TASKS.md), [PROGRESS.md](engineering/PROGRESS.md) and [WALLET-OPERATIONS.md](engineering/WALLET-OPERATIONS.md).
 
 ---
 
@@ -2677,14 +2678,7 @@ Add the eight approved documents under `/docs`.
 
 ## Step 3 — Initialize Rust Workspace
 
-Create:
-
-- `deypay-domain`
-- `deypay-application`
-- `deypay-infrastructure`
-- `deypay-api`
-- `deypay-worker`
-- `deypay-common`
+Use the approved Core, Auth, FinOps, Providers, Shared and Runtime crates plus the private custody crate. [Workspace map](engineering/CODEBASE-MAP.md)
 
 **Expected Output:** Compiling Rust workspace.
 

@@ -11,7 +11,7 @@ if (service === "api") {
   delete env.EMAIL_VERIFY_TOKEN_KEY;
 }
 
-const proc = spawn("cargo", ["run", "--locked", "--bin", `deypay-${service}`], {
+const proc = spawn("cargo", ["run", "--locked", "--bin", `deypay-${service === "api" ? "core" : service}`], {
   cwd: fileURLToPath(new URL("../backend/", import.meta.url)),
   env,
   stdio: "inherit",

@@ -15,48 +15,25 @@ const tokenPageHeaders = [
   { key: "Cache-Control", value: "no-store" },
 ];
 
-/**
- * In production the HTTPS ingress serves this app and the APIs from one origin:
- * credential and session-control paths go to `deypay-auth`, other `/api/` paths to
- * `deypay-api` (docs/engineering/AUTHENTICATION-RELEASE.md). Where no such
- * ingress fronts the app (for example on Vercel, docs/deployment/
- * RENDER-VERCEL-SETUP.md), DEYPAY_EDGE_PROXY=1 makes this server apply the same
- * routing to API_BASE_URL and DEYPAY_AUTH_BASE_URL, so the browser still talks
- * to one origin: the session cookie stays `__Host-` and first-party, and the CSP
- * keeps `connect-src 'self'`. Both must be HTTPS. Provider webhooks are never
- * proxied here; providers call the webhook service directly. The development
- * server does the same with DEYPAY_DEV_AUTH_URL.
- */
-function proxyRewrites(api, auth) {
-  const verifier = [
-    "login",
-    "refresh",
-    "logout",
-    "forgot-password",
-    "reset-password",
-    "sessions",
-    "sessions/:id",
-  ].map(path => ({ source: `/api/v1/auth/${path}`, destination: `${auth}/api/v1/auth/${path}` }));
-  return [...verifier, { source: "/api/:path*", destination: `${api}/api/:path*` }];
+// Vercel keeps the browser on its first-party origin. The backend gateway
+// selects the private handler, including session and transaction-proof routes.
+export function edgeRewrites(env = process.env) {
+  if (env.DEYPAY_EDGE_PROXY !== "1") return [];
+  const url = new URL(env.API_BASE_URL);
+  if (url.protocol !== "https:" || url.href !== url.origin + "/") {
+    throw new Error("API_BASE_URL must be an HTTPS origin");
+  }
+  return [{ source: "/api/:path*", destination: url.origin + "/api/:path*" }];
 }
 
 function developmentRewrites() {
   const api = process.env.API_BASE_URL;
+  if (!api) return [];
   const auth = process.env.DEYPAY_DEV_AUTH_URL;
-  if (!api || !auth) return [];
-  return proxyRewrites(api, auth);
-}
-
-export function edgeRewrites(env = process.env) {
-  if (env.DEYPAY_EDGE_PROXY !== "1") return [];
-  const origin = value => {
-    const url = value ? new URL(value) : null;
-    if (!url || url.protocol !== "https:" || url.pathname !== "/" || url.search || url.username) {
-      throw new Error("DEYPAY_EDGE_PROXY needs HTTPS origins in API_BASE_URL and DEYPAY_AUTH_BASE_URL");
-    }
-    return url.origin;
-  };
-  return proxyRewrites(origin(env.API_BASE_URL), origin(env.DEYPAY_AUTH_BASE_URL));
+  const verifier = ["auth/login", "auth/refresh", "auth/logout", "auth/forgot-password", "auth/reset-password",
+    "auth/sessions", "auth/sessions/:id", "transaction-authorizations/:id/confirm", "withdrawals/authorizations/:id/confirm"];
+  return [...(auth ? verifier.map(path => ({ source: "/api/v1/" + path, destination: auth + "/api/v1/" + path })) : []),
+    { source: "/api/:path*", destination: api + "/api/:path*" }];
 }
 
 export default function config(phase) {

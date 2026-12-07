@@ -29,7 +29,7 @@ pgpass.conf
 *.sql.zst
 *.sql.zip
 !**/migrations/**/*.sql
-!backend/crates/deypay-infrastructure/tests/cases/*.sql
+!backend/tests/integration/cases/*.sql
 dumps/
 backups/
 pgdata/
@@ -51,3 +51,5 @@ next-env.d.ts
 .DS_Store
 Thumbs.db
 .vscode/
+!backend/crates/deypay-auth/src/credentials/
+!backend/crates/deypay-auth/src/credentials/*.rs
