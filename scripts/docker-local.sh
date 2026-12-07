@@ -210,7 +210,10 @@ env_set() {
 # Mount sources for installations created before the screening mount existed,
 # and a fail-closed check before a stale screening release is started.
 prepare() {
-    [[ -d $config/screening ]] || mkdir -m 0755 "$config/screening"
+    if [[ ! -d $config/screening ]]; then
+        # On Windows the directory inherits the private NTFS ACL, as in init.
+        if command -v cygpath >/dev/null; then mkdir "$config/screening"; else mkdir -m 0755 "$config/screening"; fi
+    fi
     local until; until=$(env_get CORE_DEYPAY_SCREENING_VALID_UNTIL_UNIX)
     if [[ $until && $(env_get CORE_DEYPAY_REGISTRATION_MODE) = sandbox ]] && (( until <= $(date +%s) )); then
         fail "The local password-screening dataset has expired. Run local-auth to re-verify and renew it."

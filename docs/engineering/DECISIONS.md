@@ -1,5 +1,18 @@
 # Engineering decisions
 
+## Local Docker authentication and email outbox · 2026-12-08
+
+On 2026-12-07 the owner directed completion of the local Docker deployment with fresh customer accounts, and the retirement of the native Windows environment without migrating its data. Engineering reuses the loopback workstation policy that the owner approved on 2026-11-26: `CONTACT_VERIFIED` sign-in, 900 s idle and 28,800 s absolute sessions, 30 s assertions, 30 logins per minute and 5 per identifier, the sandbox Argon2id profile (19,456 KiB, 2 passes, 1 lane, 2 slots), admission limits of 30 per operation and 5 per subject, 30 registrations per minute, and the pinned Django common-password digests valid for 30 days. The approval references continue to state that no hosted approval exists.
+
+New engineering choices, pending owner review in the PR:
+
+- The browser origin changes from `https://127.0.0.2:8443` to the Docker ingress `https://localhost:<HTTPS_PORT>`.
+- Each installation gets a fresh release UUID, signing key and email token keys. The native environment's key is not reused.
+- Local delivery uses an in-image `outbox` adapter. It writes into a dedicated Docker volume owned by the Email UID with mode 0700, and is restricted to `local` and `test` in both the supervisor and the worker. This replaces the Cargo example and adds no container or provider.
+- Screening renewal re-verifies the same pinned source and digest. It does not approve a new dataset.
+
+None of these choices is a staging or production approval. [Local Deployment Guide §6](LOCAL-DEVELOPMENT.md#6-enable-local-authentication-registration-and-email)
+
 ## Single backend deployment · 2026-12-06
 
 The owner selected one Rust workspace, one backend image and one backend service per environment. Core, Auth and FinOps have distinct OS and PostgreSQL identities. FinOps keeps separate custody, execution and evidence processes. PostgreSQL owns durable scheduling and the double-entry ledger. New products and provider adapters extend the workspace. This decision supersedes earlier multi-service release packaging.

@@ -1,5 +1,18 @@
 # Engineering handoff
 
+## Local deployment completion · 2026-12-08
+
+Branch `fix/local-deployment-completion` (from `main` at `c9f2fb8`) restores the complete local customer journey on the unified Docker deployment. It adds no container, service, broker or provider.
+
+- **Provisioning.** `dp local-auth` is idempotent and local-only. It creates the restricted Auth and Email logins and generates a fresh release UUID, signing key and token keys once, saving them in the private `runtime.env` before the database refers to them. It installs the owner-approved workstation policy and admission limits with bound parameters, selects the sandbox legal release, and verifies the pinned screening dataset, mounted read-only. It refuses a different active release, a different origin or a mismatched key. [Guide §6](LOCAL-DEVELOPMENT.md#6-enable-local-authentication-registration-and-email) · [Decision](DECISIONS.md)
+- **Email outbox.** The `LocalOutbox` adapter is used by the existing Email workload in `local`/`test` only. It stages each message privately and publishes it by hard link into the `outbox` volume, which the supervisor restricts to UID 10104 with mode 0700. `dp mail` reads it as that identity. The Cargo example is removed. [Outbox](LOCAL-EMAIL-VERIFICATION.md)
+- **Favicon.** The brand mark is served as `app/icon.svg`.
+- **CI.** The release job now runs `local-auth`, the full HTTPS journey (`scripts/local-journey.mjs`), a provisioning rerun and re-login, outbox and key isolation per UID, refusal of a mismatched key and an expired dataset, and re-login after a PostgreSQL stop, two replicas and an API restart.
+
+**Windows acceptance, 2026-12-08.** This used an isolated project (`deypay-accept`, port 9443, its own volumes and config). The existing `deypay-docker` installation was not touched. The project was first deployed from an archive of `main` `c9f2fb8` with run 47870020346's images and reproduced the reported Auth 503. It was then updated in place with `dp pull` and `dp local-auth` to the CI-built images of `fb32331` (run 47942152730). The update exposed a Windows `mkdir -m` failure for existing configurations, which is fixed. After the update, the journey passed every step through `https://localhost:9443`. A rerun kept the release and keys (unchanged digest, one policy). After `down`/`up`, the customer, two wallet profiles, the keys and three outbox messages were intact and re-login succeeded. Only UID 10104 could open the outbox, Core could not read the Auth key or supervisor environment, the screening mount was read-only, and API logs contained no address, link or 64-hex value. Idle memory with Core, Auth and Email active was 126.4 MiB in total (API 9.9, frontend 58.5, PostgreSQL 55.3, ingress 2.7). The earlier baseline with these workloads disabled was 189.2 MiB.
+
+**Open.** The legacy cleanup script ran in dry-run mode only. It needs the owner's elevated `-Execute` run ([guide §11](LOCAL-DEVELOPMENT.md#11-decommission-the-legacy-native-environment)). The local screening dataset cannot reject a policy-compliant password ([BLOCKERS](BLOCKERS.md)). External email delivery (IMP-P3-002) and all financial activation remain separate gates. No browser walkthrough was performed by the agent; page rendering was verified over HTTPS with an authenticated session.
+
 ## Customer wallet balance presentation
 
 PR #41 implements FR-WAL-008 on the accepted single-deployment base. Wallets show only the available ledger amount. Pending transactions, final outcomes and returns are reported through activity and receipts. The frontend reads the ledger result after submission or cancellation. Review the PR checks for the browser, wallet and withdrawal regressions.
