@@ -1067,7 +1067,7 @@ Frontend display restrictions alone are insufficient.
 
 ## 18.5 Balance Source
 
-Balances must originate from the DEYPAY financial ledger.
+Balances must originate from the DEYPAY financial ledger. Customer interfaces display only `available`. The existing `reserved` and `total` response fields serve accounting and compatibility purposes.
 
 Show pending deposits separately. The recognized total in §18.4 equals available plus reserved; pending amounts cannot be spent.
 

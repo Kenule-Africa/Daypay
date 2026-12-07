@@ -53,6 +53,11 @@ test("every withdrawal stage has customer wording, and only moving stages refres
   assert.deepEqual(withdrawalProgress, ["pending", "processing", "completed"]);
   assert.ok(isWithdrawalInProgress("processing") && isWithdrawalInProgress("under_review"));
   assert.ok(!isWithdrawalInProgress("completed") && !isWithdrawalInProgress("failed") && !isWithdrawalInProgress("cancelled"));
+  assert.equal(withdrawalStage.completed.label, "Successful");
+  for (const status of ["failed", "cancelled"]) {
+    assert.match(withdrawalStage[status].detail, /including fees.*back in your available balance/);
+  }
+  assert.match(withdrawalStage.under_review.detail, /remains unavailable/);
   // Completion is never claimed before the network has finalised the transfer.
   assert.match(withdrawalStage.processing.detail, /finalised/);
 });
@@ -84,7 +89,8 @@ test("activity entries are titled, linked and labelled from the API's own fields
     assert.notEqual(activityStatusText(status).label, "Unknown", status);
   }
   assert.equal(activityStatusText("rejected").label, "Unknown", "internal statuses are never given meaning");
-  assert.ok(activityInProgress({ status: "processing" }) && !activityInProgress({ status: "under_review" }));
+  for (const status of ["processing", "under_review", "pending_reconciliation"]) assert.ok(activityInProgress({ status }));
+  assert.equal(activityInProgress({ status: "refunded" }), false);
 });
 
 test("activity cursors are passed on only when well formed", () => {

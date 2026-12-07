@@ -1,5 +1,9 @@
 # Engineering handoff
 
+## Customer wallet balance presentation
+
+PR #41 implements FR-WAL-008 on the accepted single-deployment base. Wallets show only the available ledger amount. Pending transactions, final outcomes and returns are reported through activity and receipts. The frontend reads the ledger result after submission or cancellation. Review the PR checks for the browser, wallet and withdrawal regressions.
+
 ## Single backend deployment · 2026-12-06
 
 The active branch is `refactor/deypay-single-deployment`, based on accepted main at `28b6a65`. The owner approved one backend image with isolated Core, Auth and FinOps processes, including a separate custody signer. Auth owns both financial proof-confirmation grants. Verify the refactor against the final PR head before acceptance. [Runtime contract](RUNTIME.md) · [Worktree scope](TASKS.md) · [Source map](CODEBASE-MAP.md)
