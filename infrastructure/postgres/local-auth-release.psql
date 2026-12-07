@@ -1,0 +1,57 @@
+-- Workstation-only authentication release (APP_ENV=local). Used by
+-- `scripts/docker-local.sh local-auth`, which supplies :release, :origin and :key.
+-- Never apply to a staging or production database: hosted releases need
+-- Product, Security and audit approval references under change control.
+--
+-- The values are the owner-approved loopback workstation policy recorded on
+-- 2026-11-26 (DECISIONS.md, local authentication release). The approval
+-- references state that no hosted approval exists.
+--
+-- Idempotent: an active release with the same ID, environment, origin and key
+-- is kept. Any other active release, a retired ID or a different key is refused,
+-- so a rerun can never replace signing authority or invalidate sessions.
+BEGIN;
+-- The key is a bound parameter. Never echo a failed statement into server logs.
+SET LOCAL log_min_error_statement = panic;
+SET LOCAL log_statement = none;
+
+CREATE FUNCTION pg_temp.install_local_release(rid uuid, browser text, secret bytea) RETURNS text
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    active identity.auth_policy;
+BEGIN
+    IF octet_length(secret) <> 32 OR browser !~ '^https://localhost:[0-9]{1,5}$' THEN
+        RAISE EXCEPTION 'Invalid local release input';
+    END IF;
+    SELECT * INTO active FROM identity.auth_policy WHERE enabled FOR UPDATE;
+    IF FOUND THEN
+        IF active.id <> rid THEN
+            RAISE EXCEPTION 'A different authentication release is active. Follow the rotation procedure instead of provisioning over it.';
+        ELSIF active.environment <> 'local' OR active.origin <> browser THEN
+            RAISE EXCEPTION 'The active local release has a different environment or browser origin. Rotate it to change HTTPS_PORT.';
+        ELSIF active.signing_key <> secret THEN
+            RAISE EXCEPTION 'AUTH_SIGNING_KEY in runtime.env does not match the active release.';
+        END IF;
+        RETURN 'Kept the active local authentication release.';
+    END IF;
+    IF EXISTS (SELECT FROM identity.auth_policy WHERE id = rid) THEN
+        RAISE EXCEPTION 'The configured release was retired. Remove both release IDs and AUTH_SIGNING_KEY from runtime.env to provision a new one.';
+    END IF;
+    INSERT INTO identity.auth_policy(id, enabled, environment, origin, security_ref, product_ref, audit_ref,
+        signing_key, allowed_states, idle_seconds, absolute_seconds, total_limit, identifier_limit,
+        memory_kib, passes, lanes, slots, assertion_seconds)
+    VALUES (rid, true, 'local', browser, 'workstation-only/no-hosted-security-approval',
+        'workstation-only/no-hosted-product-approval', 'workstation-only/no-hosted-audit-approval',
+        secret, ARRAY['CONTACT_VERIFIED'], 900, 28800, 30, 5, 19456, 2, 1, 2, 30);
+    RETURN 'Installed a new local authentication release.';
+END $$;
+
+SELECT pg_temp.install_local_release($1::uuid, $2, decode($3, 'hex')) \bind :release :origin :key \g
+
+-- Approved workstation limits per minute: 30 per operation, 5 per subject.
+INSERT INTO identity.admission_policy(operation, total_limit, subject_limit)
+SELECT operation, 30, CASE WHEN operation IN ('forgot_password', 'reset_password', 'username_availability') THEN 5 END
+FROM unnest(ARRAY['forgot_password', 'reset_password', 'username_availability',
+                  'refresh', 'logout', 'session_list', 'session_revoke']) AS operation
+ON CONFLICT (operation) DO NOTHING;
+COMMIT;

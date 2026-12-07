@@ -3,17 +3,16 @@
 //! SHA-256 digest, and a retry resends byte-identical content. The verifier
 //! redeems links; this worker never sees a password.
 use crate::identity::registration::valid_email;
+use crate::verification::delivery::email_delivery;
 use crate::verification::proof::EmailProof;
-use deypay_providers::resend::{
-    Delivery, EmailDelivery, MockDelivery, Resend, SENDER, password_reset_message,
-};
+use deypay_providers::resend::{Delivery, EmailDelivery, password_reset_message};
 use deypay_shared::config::Environment;
 use deypay_shared::config::email::{number, scope};
 use hmac::{Hmac, Mac};
 use reqwest::Url;
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgPool};
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -47,20 +46,7 @@ impl RecoveryWorker {
         }
         let local = scope(env) == "sandbox";
         let timeout = number("EMAIL_TIMEOUT_SECONDS", 10, 1, 60)?;
-        let delivery: Arc<dyn EmailDelivery> =
-            match (local, std::env::var("EMAIL_PROVIDER").as_deref()) {
-                (true, Ok("mock")) => Arc::new(MockDelivery::default()),
-                (false, Ok("resend")) => {
-                    if std::env::var("EMAIL_FROM").as_deref() != Ok(SENDER) {
-                        return Err("Invalid EMAIL_FROM");
-                    }
-                    let key = Zeroizing::new(
-                        std::env::var("RESEND_API_KEY").map_err(|_| "Missing RESEND_API_KEY")?,
-                    );
-                    Arc::new(Resend::new(&key, Duration::from_secs(timeout as u64))?)
-                }
-                _ => return Err("EMAIL_PROVIDER must match the deployment environment"),
-            };
+        let delivery = email_delivery(local, timeout)?;
         let encoded = Zeroizing::new(
             std::env::var("PASSWORD_RESET_TOKEN_KEY")
                 .map_err(|_| "Missing PASSWORD_RESET_TOKEN_KEY")?,

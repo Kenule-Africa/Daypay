@@ -47,11 +47,11 @@ init() {
         [[ $sid =~ ^S-[0-9-]+$ ]] || fail "Cannot resolve the current Windows account SID"
         mkdir "$config"
         icacls.exe "$(hostpath "$config")" /inheritance:r /grant:r "*$sid:(OI)(CI)F" >/dev/null
-        mkdir "$config/postgres" "$config/logins" "$config/ingress"
+        mkdir "$config/postgres" "$config/logins" "$config/ingress" "$config/screening"
     else
         mkdir -m 0700 "$config"
         mkdir -m 0700 "$config/postgres" "$config/logins"
-        mkdir -m 0755 "$config/ingress"
+        mkdir -m 0755 "$config/ingress" "$config/screening"
     fi
     openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 730 -subj "/CN=DeyPay local CA" \
         -addext "basicConstraints=critical,CA:TRUE" -keyout "$config/ca.key" -out "$config/ca.crt" 2>/dev/null
@@ -194,10 +194,103 @@ SQL
     fi
     echo "Provisioned local $lane credential; select the lane and its approved configuration in runtime.env."
 }
+# Literal NAME=value settings in the private runtime.env.
+env_get() { local line; line=$(grep -m1 "^$1=" "$config/runtime.env" || true); line=${line#*=}; printf '%s' "${line%$'\r'}"; }
+# Replaces or appends each NAME=value in one atomic rewrite; other lines are kept.
+env_set() {
+    local tmp pair
+    for pair in "$@"; do [[ $pair =~ ^[A-Z][A-Z0-9_]*=[^[:space:]\\]*$ ]] || fail "Invalid managed setting"; done
+    tmp=$(mktemp "$config/.runtime.XXXXXX")
+    printf '%s\n' "$@" | awk 'NR == FNR { k = substr($0, 1, index($0, "=") - 1); want[k] = $0; order[++n] = k; next }
+        { sub(/\r$/, ""); k = substr($0, 1, index($0, "=") - 1)
+          if (k != "" && k in want) { if (!(k in done)) print want[k]; done[k] = 1; next } print }
+        END { for (i = 1; i <= n; i++) if (!(order[i] in done)) print want[order[i]] }' - "$config/runtime.env" > "$tmp"
+    mv -f "$tmp" "$config/runtime.env"
+}
+# Mount sources for installations created before the screening mount existed,
+# and a fail-closed check before a stale screening release is started.
+prepare() {
+    [[ -d $config/screening ]] || mkdir -m 0755 "$config/screening"
+    local until; until=$(env_get CORE_DEYPAY_SCREENING_VALID_UNTIL_UNIX)
+    if [[ $until && $(env_get CORE_DEYPAY_REGISTRATION_MODE) = sandbox ]] && (( until <= $(date +%s) )); then
+        fail "The local password-screening dataset has expired. Run local-auth to re-verify and renew it."
+    fi
+}
+start() {
+    node infrastructure/runtime/verify-release.mjs "$project"
+    compose up -d --wait --wait-timeout 180
+}
+# Local workstation authentication, registration and email outbox (APP_ENV=local only).
+# Idempotent: existing logins, keys, the release and customer data are kept.
+local_auth() {
+    [[ $(env_get APP_ENV) = local ]] || fail "Local authentication provisioning requires APP_ENV=local"
+    local port=${HTTPS_PORT:-8443} origin release core key verify reset screening digest until lanes lane value
+    local file=/opt/deypay/screening/passwords.sha256
+    [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || fail "Invalid HTTPS_PORT"
+    origin="https://localhost:$port"
+    prepare
+    migrate
+    screening=$(node infrastructure/runtime/local-screening.mjs "$(hostpath "$config/screening")") \
+        || fail "Cannot verify the pinned local password-screening dataset"
+    [[ $screening =~ ^([0-9a-f]{64})\ ([0-9]{10})$ ]] || fail "Unexpected screening release"
+    digest=${BASH_REMATCH[1]}; until=${BASH_REMATCH[2]}
+    lane_db auth >/dev/null
+    lane_db email >/dev/null
+    # Generated once and saved before the database refers to them.
+    release=$(env_get AUTH_DEYPAY_AUTH_RELEASE); core=$(env_get CORE_DEYPAY_AUTH_RELEASE)
+    [[ -z $core || $core = "$release" ]] || fail "Core and Auth name different authentication releases"
+    [[ $release ]] || release=$(node -e 'console.log(crypto.randomUUID())')
+    [[ $release =~ ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ ]] || fail "Invalid authentication release"
+    key=$(env_get AUTH_SIGNING_KEY); [[ $key ]] || key=$(new_password)
+    verify=$(env_get EMAIL_EMAIL_VERIFY_TOKEN_KEY); [[ $verify ]] || verify=$(new_password)
+    reset=$(env_get EMAIL_PASSWORD_RESET_TOKEN_KEY); [[ $reset ]] || reset=$(new_password)
+    for value in "$key" "$verify" "$reset"; do [[ $value =~ ^[0-9a-f]{64}$ ]] || fail "Invalid protected local key in runtime.env"; done
+    [[ $key != "$verify" && $key != "$reset" && $verify != "$reset" ]] || fail "Local keys must be distinct"
+    env_set "AUTH_DEYPAY_AUTH_RELEASE=$release" "CORE_DEYPAY_AUTH_RELEASE=$release" "AUTH_SIGNING_KEY=$key" \
+        "EMAIL_EMAIL_VERIFY_TOKEN_KEY=$verify" "EMAIL_PASSWORD_RESET_TOKEN_KEY=$reset"
+    {
+        printf '\\set release %s\n\\set origin %s\n\\set key %s\n' "$release" "$origin" "$key"
+        cat infrastructure/postgres/local-auth-release.psql
+    } | admin -At
+    admin < infrastructure/postgres/registration-sandbox.psql
+    lanes=$(env_get DEYPAY_LANES)
+    for lane in auth email; do [[ ,$lanes, = *,$lane,* ]] || lanes=${lanes:+$lanes,}$lane; done
+    env_set "DEYPAY_LANES=$lanes" CORE_DEYPAY_LOGIN_MODE=enabled AUTH_DEYPAY_LOGIN_MODE=enabled \
+        "CORE_DEYPAY_LOGIN_ORIGIN=$origin" CORE_DEYPAY_REGISTRATION_MODE=sandbox \
+        CORE_DEYPAY_REGISTRATION_ATTEMPTS_PER_MINUTE=30 CORE_EMAIL_VERIFICATION_ENABLED=true \
+        "CORE_DEYPAY_SCREENING_FILE=$file" "CORE_DEYPAY_SCREENING_SHA256=$digest" "CORE_DEYPAY_SCREENING_VALID_UNTIL_UNIX=$until" \
+        AUTH_PASSWORD_RECOVERY_ENABLED=true \
+        "AUTH_DEYPAY_SCREENING_FILE=$file" "AUTH_DEYPAY_SCREENING_SHA256=$digest" "AUTH_DEYPAY_SCREENING_VALID_UNTIL_UNIX=$until" \
+        EMAIL_EMAIL_PROVIDER=outbox EMAIL_EMAIL_VERIFICATION_ENABLED=true "EMAIL_EMAIL_VERIFY_BASE_URL=$origin/verify-email" \
+        EMAIL_PASSWORD_RECOVERY_ENABLED=true "EMAIL_PASSWORD_RESET_BASE_URL=$origin/reset-password"
+    start
+    echo "Local authentication is ready at $origin. Screening release valid until $(date -u -d "@$until" +%F)."
+}
+# Reads the email workload's private outbox as that workload's own identity.
+mail() {
+    local action=${1:-list} id=${2:-}
+    outbox() { compose exec -T --user 10104:10104 --workdir /var/lib/deypay/outbox api "$@"; }
+    case "$action" in
+        list) outbox sh -ec 'set -- $(ls -t -- *.txt 2>/dev/null || true)
+                [ $# -gt 0 ] || { echo "The local outbox is empty."; exit 0; }
+                for f; do printf "%s  %s  %s  %s\n" "${f%.txt}" "$(date -u -r "$f" +%Y-%m-%dT%H:%M:%SZ)" \
+                    "$(sed -n "s/^To: //p" "$f")" "$(sed -n "s/^Subject: //p" "$f")"; done';;
+        show)
+            [[ $id = latest || $id =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+                || fail "Expected mail show ID or mail show latest"
+            outbox sh -ec 'f=$1; [ "$f" != latest ] || f=$(ls -t -- *.txt 2>/dev/null | head -n 1 | sed "s/[.]txt$//")
+                [ -n "$f" ] && [ -f "$f.txt" ] || { echo "No such message." >&2; exit 1; }
+                cat -- "$f.txt"' show "$id";;
+        delete)
+            [[ $id =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "Expected mail delete ID"
+            outbox rm -- "$id.txt";;
+        *) fail "Expected mail list, mail show ID|latest or mail delete ID";;
+    esac
+}
 cmd=${1:-}; shift || true
 case "$cmd" in
     init) init; exit;;
-    '') fail "Expected init, pull, up, down, health, logs, stats, migrate, lane-db, backup or restore";;
+    '') fail "Expected init, pull, up, local-auth, mail, down, health, logs, stats, migrate, lane-db, backup or restore";;
 esac
 require_local_engine
 [[ -f $config/runtime.env ]] || fail "Run init first"
@@ -206,9 +299,12 @@ if [[ $cmd = pull ]]; then select_release "${1:?Expected an Actions images.env p
 manifest "$config/images.env"
 case "$cmd" in
     up) verify_image "$DEYPAY_API_IMAGE" "$API_ID" "$API_MANIFEST_ID"; verify_image "$DEYPAY_FRONTEND_IMAGE" "$FRONTEND_ID" "$FRONTEND_MANIFEST_ID"
+        prepare
         migrate
-        node infrastructure/runtime/verify-release.mjs "$project"
-        compose up -d --wait --wait-timeout 180;;
+        start;;
+    local-auth) verify_image "$DEYPAY_API_IMAGE" "$API_ID" "$API_MANIFEST_ID"; verify_image "$DEYPAY_FRONTEND_IMAGE" "$FRONTEND_ID" "$FRONTEND_MANIFEST_ID"
+        local_auth;;
+    mail) mail "$@";;
     down) compose down;;
     health) compose ps; compose exec -T api /usr/local/bin/probe.sh;;
     logs) compose logs --tail 100 "$@";;

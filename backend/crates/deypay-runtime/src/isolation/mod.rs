@@ -10,6 +10,8 @@ pub mod relay;
 
 pub const ROOT: &str = "/run/deypay";
 pub const GATEWAY: u32 = 10108;
+/// Mount point of the local email outbox volume (local and test only).
+pub const OUTBOX: &str = "/var/lib/deypay/outbox";
 pub struct Lane {
     pub name: &'static str,
     pub uid: u32,
@@ -308,6 +310,12 @@ pub fn command(
     if lane.binary == "deypay-worker" {
         c.env("WORKER_MODE", lane.name);
     }
+    if local_outbox(lane, values, environment)? {
+        // Only the email identity may open token-bearing messages.
+        directory(Path::new(OUTBOX), lane.uid, lane.uid, 0o700)
+            .map_err(|_| "Local email outbox volume unavailable")?;
+        c.env("EMAIL_OUTBOX_DIR", OUTBOX);
+    }
     for (k, v) in values {
         if k.ends_with("_FILE") && k != "DEYPAY_SCREENING_FILE" {
             return Err("Use the supervisor protected secret inputs");
@@ -343,6 +351,20 @@ pub fn command(
     }
     Ok(c)
 }
+/// The private outbox serves only the email workload on a workstation or in tests.
+pub fn local_outbox(
+    lane: &Lane,
+    values: &BTreeMap<String, String>,
+    environment: &str,
+) -> Result<bool, &'static str> {
+    if values.get("EMAIL_PROVIDER").map(String::as_str) != Some("outbox") {
+        return Ok(false);
+    }
+    if lane.name != "email" || !matches!(environment, "local" | "test") {
+        return Err("The local email outbox is restricted to the local or test email workload");
+    }
+    Ok(true)
+}
 pub fn port() -> Result<u16, &'static str> {
     env::var("PORT")
         .unwrap_or_else(|_| "8000".into())
@@ -350,4 +372,32 @@ pub fn port() -> Result<u16, &'static str> {
         .ok()
         .filter(|p| *p >= 1024)
         .ok_or("Invalid public port")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lane(name: &str) -> &'static Lane {
+        LANES.iter().find(|l| l.name == name).unwrap()
+    }
+
+    #[test]
+    fn local_outbox_is_refused_outside_the_local_email_workload() {
+        let outbox = BTreeMap::from([("EMAIL_PROVIDER".to_owned(), "outbox".to_owned())]);
+        let resend = BTreeMap::from([("EMAIL_PROVIDER".to_owned(), "resend".to_owned())]);
+        assert_eq!(local_outbox(lane("email"), &outbox, "local"), Ok(true));
+        assert_eq!(local_outbox(lane("email"), &outbox, "test"), Ok(true));
+        for hosted in ["staging", "production"] {
+            assert!(local_outbox(lane("email"), &outbox, hosted).is_err());
+            assert_eq!(local_outbox(lane("email"), &resend, hosted), Ok(false));
+        }
+        assert!(local_outbox(lane("core"), &outbox, "local").is_err());
+        assert_eq!(
+            local_outbox(lane("email"), &BTreeMap::new(), "local"),
+            Ok(false)
+        );
+        // The directory is supervisor-owned input, never an operator setting.
+        assert!(!lane("email").keys.contains(&"EMAIL_OUTBOX_DIR"));
+    }
 }

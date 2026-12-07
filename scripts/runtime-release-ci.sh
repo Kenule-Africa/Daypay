@@ -40,16 +40,51 @@ test "$(request https://localhost:8443/api/v1/webhooks/other)" = 404
 # Confirmations enter the disabled verifier. Core has no confirmation route.
 test "$(request -X POST https://localhost:8443/api/v1/transaction-authorizations/test/confirm)" = 503
 dc exec -T --user 10101:10101 api sh -ec 'test ! -r /proc/1/environ && test ! -x /run/deypay/auth && test ! -x /usr/local/bin/deypay-custody-signer'
+# Local authentication, registration and the email outbox (APP_ENV=local).
+env="$DEYPAY_DOCKER_CONFIG/runtime.env"
+managed() { grep -E '^(AUTH_SIGNING_KEY|(CORE|AUTH)_DEYPAY_AUTH_RELEASE|EMAIL_(EMAIL_VERIFY|PASSWORD_RESET)_TOKEN_KEY)=' "$env" | sort | sha256sum; }
+localstack local-auth
+first=$(managed)
+journey() { NODE_EXTRA_CA_CERTS="$DEYPAY_DOCKER_CONFIG/ca.crt" JOURNEY_STATE="$RUNNER_TEMP/journey.json" node scripts/local-journey.mjs "$@"; }
+journey
+# Re-running provisioning keeps the release, keys, policy and customer.
+localstack local-auth
+test "$(managed)" = "$first"
+test "$(dc exec -T --user postgres postgres psql -At -d deypay -c 'SELECT count(*) FROM identity.auth_policy')" = 1
+journey --relogin
+# Only the email identity can open the outbox; other workloads cannot see token material.
+dc exec -T --user 10104:10104 api sh -ec 'test "$(stat -c %u:%a /var/lib/deypay/outbox)" = 10104:700; ls /var/lib/deypay/outbox/*.txt >/dev/null'
+for uid in 10101 10102 10103 10108; do
+    dc exec -T --user "$uid:$uid" api sh -ec 'test ! -r /var/lib/deypay/outbox && ! ls /var/lib/deypay/outbox >/dev/null 2>&1'
+done
+dc exec -T --user 10101:10101 api sh -ec 'test ! -r /run/deypay/auth-DEYPAY_AUTH_SIGNING_KEY_FILE && test -r /opt/deypay/screening/passwords.sha256 && test ! -w /opt/deypay/screening/passwords.sha256'
+# A signing key that disagrees with the database release is refused by provisioning and issues no session.
+cp "$env" "$RUNNER_TEMP/runtime.env.saved"
+sed -i "s/^AUTH_SIGNING_KEY=.*/AUTH_SIGNING_KEY=$(openssl rand -hex 32)/" "$env"
+if localstack local-auth; then exit 1; fi
+dc up -d --wait --wait-timeout 120 || true
+status=$(curl -sS --cacert "$DEYPAY_DOCKER_CONFIG/ca.crt" -o /dev/null -w '%{http_code}' -H 'content-type: application/json' \
+    -H 'origin: https://localhost:8443' --data @<(jq -c '{identifier:.email,password:.password}' "$RUNNER_TEMP/journey.json") \
+    https://localhost:8443/api/v1/auth/login || true)
+test "$status" != 200
+cp "$RUNNER_TEMP/runtime.env.saved" "$env"
+dc up -d --wait --wait-timeout 120
+journey --relogin
+# An expired screening release is refused before startup.
+sed -i 's/^CORE_DEYPAY_SCREENING_VALID_UNTIL_UNIX=.*/CORE_DEYPAY_SCREENING_VALID_UNTIL_UNIX=1000000000/' "$env"
+if localstack up; then exit 1; fi
+cp "$RUNNER_TEMP/runtime.env.saved" "$env"
 localstack lane-db webhooks
 dc exec -T --user postgres postgres psql -v ON_ERROR_STOP=1 -d deypay -c "INSERT INTO integrations.provider_environment(environment) VALUES ('sandbox')"
-sed -i 's/^DEYPAY_LANES=$/DEYPAY_LANES=webhooks/' "$DEYPAY_DOCKER_CONFIG/runtime.env"
+sed -i 's/^DEYPAY_LANES=\(.*\)$/DEYPAY_LANES=\1,webhooks/' "$env"
 printf '%s\n' WEBHOOKS_ONSWITCH_ENABLED=true WEBHOOKS_ONSWITCH_ENVIRONMENT=sandbox WEBHOOKS_ONSWITCH_SERVICE_KEY=ci-fixture-only >> "$DEYPAY_DOCKER_CONFIG/runtime.env"
 dc up -d --wait --wait-timeout 120
 test "$(request --data '{}' https://localhost:8443/api/v1/webhooks/onswitch)" = 401
 # Duplicate delivery through the real gateway and database must create one durable event.
 body='{ "event": "ci-unknown-event" }'
 signature=$(printf '%s' "$body" | openssl dgst -sha256 -hmac ci-fixture-only -hex | awk '{print $NF}')
-printf '%s\n' DEYPAY_POOL_BUDGET=8 >> "$DEYPAY_DOCKER_CONFIG/runtime.env"
+# Core 3 + Auth 4 + email 3 + webhooks 2 per replica; two replicas stay within PostgreSQL's 60.
+printf '%s\n' DEYPAY_POOL_BUDGET=16 >> "$DEYPAY_DOCKER_CONFIG/runtime.env"
 dc up -d --scale api=2 --wait --wait-timeout 120
 # Exercise both replicas directly; ingress DNS alone cannot guarantee distribution.
 for replica in 1 2; do
@@ -67,6 +102,7 @@ if dc exec -T api /usr/local/bin/probe.sh; then exit 1; fi
 dc up -d --wait --wait-timeout 120
 localstack health
 dc restart api && dc up -d --wait --wait-timeout 120
+journey --relogin
 localstack stats | tee "$out/resources.txt"
 localstack backup "$RUNNER_TEMP/db.dump"
 localstack restore "$RUNNER_TEMP/db.dump" deypay_restore_ci

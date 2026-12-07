@@ -47,10 +47,6 @@ path = "src/routing/finops.rs"
 name = "deypay-worker"
 path = "src/workers/main.rs"
 
-[[example]]
-name = "local_verification_outbox"
-test = true
-
 [[test]]
 name = "deposits"
 path = "../../tests/financial/deposits.rs"

@@ -56,6 +56,17 @@ services:
         target: /opt/deypay/ca.crt
         read_only: true
         bind: { create_host_path: false }
+      # Public-dataset digests for password screening; integrity is checked against runtime.env.
+      - type: bind
+        source: ${DEYPAY_DOCKER_CONFIG:?}/screening
+        target: /opt/deypay/screening
+        read_only: true
+        bind: { create_host_path: false }
+      # Local email outbox. The supervisor restricts it to the email workload (0700).
+      - type: volume
+        source: outbox
+        target: /var/lib/deypay/outbox
+        volume: { nocopy: true }
     networks: [database, application, egress]
     depends_on:
       postgres: { condition: service_healthy }
@@ -107,6 +118,7 @@ services:
       retries: 5
 volumes:
   pgdata:
+  outbox:
 networks:
   database: { internal: true }
   application: { internal: true }

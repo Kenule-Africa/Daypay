@@ -3,6 +3,9 @@ use serde::Serialize;
 use std::{future::Future, pin::Pin, time::Duration};
 use uuid::Uuid;
 
+pub mod outbox;
+pub use outbox::LocalOutbox;
+
 pub const SENDER: &str = "DEYPAY <deypay@kenuleafrica.xyz>";
 
 #[derive(Serialize)]
