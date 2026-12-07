@@ -40,7 +40,7 @@ services:
     <<: *hardened
     image: ${DEYPAY_API_IMAGE:?Load the verified release manifest}
     pull_policy: never
-    cap_add: [CHOWN, DAC_OVERRIDE, FSETID, KILL, SETGID, SETUID, SETPCAP]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID, SETPCAP]
     mem_limit: 640m
     cpus: 1.5
     pids_limit: 192

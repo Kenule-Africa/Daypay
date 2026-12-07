@@ -16,7 +16,12 @@ printf '%s\n' "REVISION=$REVISION" "DEYPAY_API_IMAGE=$api" "DEYPAY_FRONTEND_IMAG
  "NGINX_IMAGE=$(pin nginx:stable-alpine)" "POSTGRES_IMAGE=$(pin postgres:16-bookworm)" > "$out/images.env"
 localstack pull "$out/images.env"
 dc() { docker compose -f compose.yaml -p "$DEYPAY_DOCKER_PROJECT" --env-file "$out/images.env" "$@"; }
-trap 'dc down --volumes' EXIT
+cleanup() {
+    local result=$?
+    if (( result != 0 )); then dc logs --tail=60 api ingress >&2 || true; fi
+    dc down --volumes
+}
+trap cleanup EXIT
 localstack up
 localstack health
 localstack migrate
