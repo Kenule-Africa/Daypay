@@ -304,7 +304,7 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
           </Button>
         </div>
         <p className="mt-4 text-xs leading-relaxed text-ink-500">
-          Confirming reserves the total from your balance at once. You can cancel until DEYPAY sends it.
+          Once accepted, the total comes out of your available balance. You can cancel until DEYPAY sends it.
         </p>
       </section>
     );
