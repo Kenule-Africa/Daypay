@@ -209,12 +209,13 @@ assert.equal((await call("/api/v1/auth/verify-email", { method: "POST", json: { 
 assert.equal((await call("/api/v1/auth/verify-email", { method: "POST", json: { token: second } })).status, 422);
 ok("email verification succeeds once and the link cannot be reused");
 
-assert.equal((await call("/api/v1/auth/login", { method: "POST", json: { identifier: email, password: "Wrong-Password1!" } })).status, 401);
+// The trimmed form is the incorrect credential: the password is never trimmed.
+// (One wrong attempt keeps the journey within 5 sign-ins per identifier per minute.)
+assert.equal((await call("/api/v1/auth/login", { method: "POST", json: { identifier: email, password: password.trim() } })).status, 401);
 const foreign = await call("/api/v1/auth/login", {
   method: "POST", json: { identifier: email, password }, headers: { origin: "https://attacker.example.test" } });
 assert.ok([401, 403].includes(foreign.status) && !foreign.issued, "cross-origin login is refused");
-assert.equal((await call("/api/v1/auth/login", { method: "POST", json: { identifier: email, password: password.trim() } })).status, 401);
-ok("incorrect credentials, a trimmed password and foreign origins are rejected");
+ok("an incorrect (trimmed) password and foreign origins are rejected");
 
 const login =await call("/api/v1/auth/login", { method: "POST", json: { identifier: email, password } });
 assert.equal(login.status, 200);

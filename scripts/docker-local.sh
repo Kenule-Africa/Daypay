@@ -274,7 +274,8 @@ SQL
         fi
     done
     verdict=$({
-        printf '\\set release %s\n\\set origin %s\n\\set key %s\n' "$release" "$origin" "$key"
+        # A one-letter prefix keeps an empty value from vanishing from \bind's arguments.
+        printf '\\set release r%s\n\\set origin %s\n\\set key k%s\n' "$release" "$origin" "$key"
         cat <<'SQL'
 BEGIN READ ONLY;
 -- The key is a bound parameter. Never echo a failed statement into server logs.
@@ -283,14 +284,15 @@ SET LOCAL log_statement = none;
 SELECT to_regclass('identity.auth_policy') IS NOT NULL AS installed \gset
 \if :installed
 SELECT CASE
-    WHEN a.id IS NULL THEN CASE WHEN $1 <> '' AND EXISTS (SELECT FROM identity.auth_policy p WHERE p.id::text = $1)
+    WHEN a.id IS NULL THEN CASE WHEN v.release <> '' AND EXISTS (SELECT FROM identity.auth_policy r WHERE r.id::text = v.release)
         THEN 'retired' ELSE 'ok' END
-    WHEN $1 = '' THEN 'unrecorded'
-    WHEN a.id::text <> $1 THEN 'other'
-    WHEN a.environment <> 'local' OR a.origin <> $2 THEN 'origin'
-    WHEN $3 = '' OR a.signing_key <> decode($3, 'hex') THEN 'key'
+    WHEN v.release = '' THEN 'unrecorded'
+    WHEN a.id::text <> v.release THEN 'other'
+    WHEN a.environment <> 'local' OR a.origin <> v.origin THEN 'origin'
+    WHEN v.key = '' OR a.signing_key <> decode(v.key, 'hex') THEN 'key'
     ELSE 'ok' END
-FROM (SELECT 1) AS one LEFT JOIN identity.auth_policy a ON a.enabled \bind :release :origin :key \g
+FROM (SELECT substr($1, 2) AS release, $2::text AS origin, substr($3, 2) AS key) AS v
+LEFT JOIN identity.auth_policy a ON a.enabled \bind :release :origin :key \g
 \else
 SELECT 'ok';
 \endif
