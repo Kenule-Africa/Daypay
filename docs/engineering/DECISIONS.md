@@ -1,5 +1,53 @@
 # Engineering decisions
 
+## Enrollment password policy and screening availability · 2026-12-08
+
+**Owner-approved product decision.** This is not a claim of strict NIST SP 800-63B alignment. It supersedes the *Provisional password policy* row below.
+
+The policy applies to registration, password reset and any future password change. It never applies to sign-in, so existing passwords keep working.
+
+- **Length.** 8–128 characters, counted as Unicode scalar values on both the frontend and the backend.
+- **Composition.** At least one uppercase letter (ASCII A–Z), one lowercase letter (ASCII a–z), one number (ASCII 0–9) and one special character (Unicode punctuation or symbol).
+- **Screening and hashing.** Compromised-password screening is mandatory. Passwords are hashed with Argon2id.
+- **Expiry.** There is no periodic expiry.
+- **Exact value.** The password is never trimmed, transformed or truncated. The 64 KiB request byte limit is unchanged.
+- **Interface.** A visibility toggle, real-time requirement checks, and support for pasting and password managers.
+
+Engineering choices made to implement it, for review in PR #42:
+
+- **Lowercase screening comparison.** Screening compares the SHA-256 of the exact password and of its lowercase form. The lowercase form is used for that comparison only.
+- **Degraded screening.** A missing, corrupted or expired dataset no longer stops Core or Auth from starting. Registration and reset completion return 503; a refused reset does not consume its link. Sign-in, sessions and every other workload continue. The verifier retries loading the dataset at most every 5 seconds, logs `screening="degraded"` and logs recovery. `dp health` reports the state.
+- **Local dataset.** The local and test dataset no longer expires. It is the pinned Django list, plus deterministic policy-shaped variants of its 1,000 most common alphabetic entries, plus a committed supplement. Each part and the derived file are pinned by SHA-256 (59,009 entries). It is workstation test coverage, not production coverage.
+- **Hosted freshness.** Hosted environments must still configure `DEYPAY_SCREENING_VALID_UNTIL_UNIX`.
+
+Still subject to approval as separate decisions:
+
+- **Production screening.** The source and corpus (HIBP is only a candidate), normalization, release integrity and freshness deadline.
+- **Production MFA** (SEC-AUTH-005).
+
+[Security SEC-AUTH-003](../06-SECURITY-COMPLIANCE.md#sec-auth-003--password-policy) · [Local Deployment Guide §6.1](LOCAL-DEVELOPMENT.md#61-password-policy-and-local-screening)
+
+## Local Docker authentication and email outbox · 2026-12-08
+
+On 2026-12-07 the owner directed completion of the local Docker deployment with fresh customer accounts, and the retirement of the native Windows environment without migrating its data. Engineering reuses the loopback workstation policy that the owner approved on 2026-11-26. The approval references continue to state that no hosted approval exists. The policy values are:
+
+- `CONTACT_VERIFIED` sign-in;
+- 900 s idle and 28,800 s absolute sessions, and 30 s assertions;
+- 30 logins per minute and 5 per identifier;
+- the sandbox Argon2id profile (19,456 KiB, 2 passes, 1 lane, 2 slots);
+- admission limits of 30 per operation and 5 per subject;
+- 30 registrations per minute;
+- the pinned Django common-password digests. Their earlier 30-day validity was removed for local use the same day; see the entry above.
+
+New engineering choices, pending owner review in the PR:
+
+- The browser origin changes from `https://127.0.0.2:8443` to the Docker ingress `https://localhost:<HTTPS_PORT>`.
+- Each installation gets a fresh release UUID, signing key and email token keys. The native environment's key is not reused.
+- Local delivery uses an in-image `outbox` adapter. It writes into a dedicated Docker volume owned by the Email UID with mode 0700, and is restricted to `local` and `test` in both the supervisor and the worker. This replaces the Cargo example and adds no container or provider.
+- `local-auth` detects every conflict (release, Core/Auth mismatch, signing key, environment, origin or port, protected credentials) with read-only checks before its first change. A refused run changes nothing.
+
+None of these choices is a staging or production approval. [Local Deployment Guide §6](LOCAL-DEVELOPMENT.md#6-enable-local-authentication-registration-and-email)
+
 ## Single backend deployment · 2026-12-06
 
 The owner selected one Rust workspace, one backend image and one backend service per environment. Core, Auth and FinOps have distinct OS and PostgreSQL identities. FinOps keeps separate custody, execution and evidence processes. PostgreSQL owns durable scheduling and the double-entry ledger. New products and provider adapters extend the workspace. This decision supersedes earlier multi-service release packaging.
@@ -42,7 +90,7 @@ The owner assigned `payments.confirm_transfer_authorization` and `withdrawals.co
 | API review | API §§11, 20, 38 and security SEC-TXN-001–007 | Bind authorization to immutable terms, accept a financial request once and map financial states to public statuses. |
 | Phase 3 registration contract | Product approved API §13's eleven fields, including first and last names, country, two exact versions and two independent acknowledgements. This supersedes the temporary four-field contract. | DEYPAY owns registration, authentication, identity, KYC decisions and its customer relationship. Kenule Africa is the parent. Approved partners supply banking, custody, liquidity and settlement infrastructure. The verified operating entity remains open. Preserve the uniform 202. |
 | Registration legal evidence | DEP-LEG-001 through 004 are v1.0 drafts. Only 001–003 are customer-facing. 004 specifies the internal evidence. | Keep an immutable UTF-8/LF snapshot and SHA-256 per version. An immutable release binds Terms, Privacy and checkbox wording. A sandbox database and API require explicit opt-in. Published releases need final revisions, an approval reference and a publication timestamp. Record the actual API channel. Collect no network/device metadata pending a lawful retention decision. Marketing is outside mandatory acceptance. |
-| Provisional password policy | Product selected at least six Unicode characters, ASCII uppercase, ASCII digit and a special character. Lowercase is optional. Spaces and Unicode are supported. | The sandbox counts Unicode punctuation and symbols toward the special-character rule and preserves the complete password. No periodic changes absent compromise. Security must review this interpretation and explicitly accept the risk of the six-character minimum. |
+| Provisional password policy (superseded 2026-12-08 by the owner-approved enrollment policy above) | Product selected at least six Unicode characters, ASCII uppercase, ASCII digit and a special character. Lowercase is optional. Spaces and Unicode are supported. | The sandbox counts Unicode punctuation and symbols toward the special-character rule and preserves the complete password. No periodic changes absent compromise. Security must review this interpretation and explicitly accept the risk of the six-character minimum. |
 | Screening, hashing and notices · IMP-P3-001 / 004 | Screening is mandatory and fails closed. Product requires salted Argon2id, exact Terms and Privacy versions, identity and acceptance time. PR #8 engineering-accepted a read-only credential verifier: supported older cost profiles signal `needs_rehash`, but no rehash is performed or persisted. Dummy hashing for missing/unusable credentials reduces timing differences but does not prove uniform timing. | Security owns the approved production Argon2id cost and concurrency profile and a maintained screening source, release, integrity and refresh policy. HIBP is only a candidate. Future rehash behavior requires implementation and review; it is not accepted as complete. Legal owns both notice versions. Historical consent is append-only. |
 | Login and session controls · IMP-P3-005 / 006 | PR #9 merged at `502ac2dca4d99a684fbf158ca07349a81eaf5a27`; its final implementation head was `bf64ca2170738837293a743b0f49b1bf25e53d47`. Engineering acceptance is recorded in [PROGRESS.md](PROGRESS.md#2026-11-25-pr-9-engineering-acceptance-and-next-phase-3-cycle). The merged release record specifies a fail-closed two-process verifier, release-bound sessions, database-backed admission, role separation and operational prerequisites. No active hosted release or production key is installed. | Engineering acceptance is complete; hosted authentication remains disabled until Product/Security approve the state matrix, password/screening policy, measured Argon2id profile, abuse budgets/monitoring, session lifetimes/clock skew, browser origin/cookie/CSRF policy and audit retention/alerts. Platform/DBA/Security must provision isolated runtime roles, private routing, key custody/rotation, TLS and release evidence. These are deployment/policy gates, not unmerged-code gaps. |
 | Owner-authorized Phase 3 Cycle 2 assignments | Following merged PRs #11/#12, the verified accepted `main` baseline is `142dd04b3434327219e9a1c86603987aee3f798a`. Claude is assigned IMP-P3-008, the remaining IMP-P3-009 username-availability endpoint, and IMP-P3-002 acceptance testing on `feat/claude-imp-p3-002-008-009-auth-completion`; Codex owns IMP-P3-012 and its shared rate-limit interface on `feat/codex-imp-p3-012-auth-rate-limiting`. The refs were not present in the verified GitHub branch listing. | Preserve task boundaries in [TASKS.md](TASKS.md). Codex supplies the shared interface before Claude integrates dependent endpoints. Coordinate overlapping API/crate-root/manifest, migration and shared-fixture changes before edits; use isolated worktrees and unique forward-only migrations. Claude's worktree must remain distinct from the held PR #10 checkout. P3-002 and P3-009 remain In testing; P3-013 is Deferred — Owner Decision and no MFA implementation is assigned; P3-003 remains Deferred — Post-MVP. No frontend, KYC-verification or financial implementation is assigned. |

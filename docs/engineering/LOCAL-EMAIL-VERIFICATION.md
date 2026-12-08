@@ -1,41 +1,33 @@
-# Local email outbox: verification and password reset (workstation acceptance)
+# Local email outbox: verification and password reset
 
-Use this only to test accounts on a workstation when email cannot be sent. It covers email verification (IMP-P3-002) and password recovery (IMP-P3-008). It does not replace, and is not evidence of, external email delivery. IMP-P3-002 stays In testing until a real Resend message is delivered in staging and confirmed.
+The Docker deployment delivers local verification (IMP-P3-002) and password-reset (IMP-P3-008) messages to a private outbox instead of an email provider. Use it on a workstation or in CI. It is not evidence of external email delivery: IMP-P3-002 stays In testing until a real Resend message is delivered and confirmed in staging.
 
-## What it is
+## How it works
 
-`backend/crates/deypay-worker/examples/local_verification_outbox.rs` is a Cargo example. It runs the production `VerificationWorker` once and, when `PASSWORD_RESET_BASE_URL` is set, the production `RecoveryWorker` too. Each worker goes through dispatch, claim, HMAC token generation, prepare and finish. Instead of an email provider, the example writes each email to a private directory. You then open the link. The real `/verify-email` page and `POST /api/v1/auth/verify-email` redeem a verification token; the real `/reset-password` page and `POST /api/v1/auth/reset-password` redeem a reset token. Nothing writes verification, reset or session evidence directly.
+`dp local-auth` ([Local Deployment Guide §6](LOCAL-DEVELOPMENT.md#6-enable-local-authentication-registration-and-email)) enables the existing Email workload with `EMAIL_EMAIL_PROVIDER=outbox`. The workload runs the production `VerificationWorker` and `RecoveryWorker`. Each job is dispatched, claimed, signed with the dedicated HMAC key, prepared and finished exactly as in a hosted environment. The only difference is the delivery adapter: `deypay_providers::resend::LocalOutbox` writes the message to a file rather than calling Resend.
 
-## Guards
+- **Storage.** Messages live in the `outbox` Docker volume mounted at `/var/lib/deypay/outbox` in the API container. The volume survives `down`, restarts and image updates. No bind mount, extra container or Windows account is involved.
+- **Isolation.** On every start the supervisor sets the directory to owner UID 10104 (the Email workload) and mode `0700`. The worker refuses a directory that grants group or other access. Core, Auth, webhook intake, the gateway and other workloads run under different UIDs and cannot list or read it. CI checks this for UIDs 10101, 10102, 10103 and 10108.
+- **Writes.** The file name is the durable message UUID (`<id>.txt`), never content. A message is staged as `.<id>.tmp` with mode `0600`, flushed to disk, then published with a hard link that cannot overwrite an existing file. A retried or reclaimed job regenerates byte-identical content because the token keys persist, so the retry is accepted without a duplicate. Different content under an existing ID is refused as a permanent failure.
+- **Tokens.** PostgreSQL stores only token digests. A link works once. Verification links expire after 15 minutes and reset links after 30, as before. A resend supersedes the previous verification link. A reset signs the account out everywhere. The new password must meet the enrollment policy and pass screening ([guide §6.1](LOCAL-DEVELOPMENT.md#61-password-policy-and-local-screening)). A rejected password (422) or unavailable screening (503) does not consume the link, so the same message can be used again.
+- **Logs.** Worker logs contain message IDs and outcomes only. They never contain addresses, links or tokens.
+- **Environment.** Only `APP_ENV=local` or `test` can select the outbox. In staging and production, the supervisor refuses to start the Email workload with it, and the worker accepts only Resend. The directory path is set by the supervisor and cannot be configured through `runtime.env`.
 
-- `APP_ENV` must be `local` or `test`. Staging and production exit with an error.
-- `EMAIL_VERIFY_BASE_URL` must be a loopback `/verify-email` page, for example `https://127.0.0.2:8443/verify-email`. If set, `PASSWORD_RESET_BASE_URL` must be a loopback `/reset-password` page.
-- Both workers run with the `sandbox` scope. The claim functions return only customers whose legal acceptance is sandbox-scoped, so published-scope customers are never processed.
-- Each worker uses a fresh random HMAC key per run that never leaves the process. If a run stops between claim and finish, the reclaimed job is dead-lettered as `MESSAGE_CHANGED`, and the customer must request the email again.
-- Cargo examples are not part of `cargo build` output or any deployable binary.
-- It connects with the dedicated worker database role. That role has only the worker functions in `email-verification-worker-grants.psql` and `password-recovery-worker-grants.psql`.
+## Use
 
-## Run
+Run the following in the deployment checkout after loading the session block in [§2 of the guide](LOCAL-DEVELOPMENT.md#2-prepare-the-deployment-checkout).
 
-1. Start the API with `EMAIL_VERIFICATION_ENABLED=true` so it accepts verification and resend requests. For password recovery, start the verifier (`deypay-auth`) with `PASSWORD_RECOVERY_ENABLED=true`. Without it, `forgot-password` and `reset-password` return 503 ("temporarily unavailable").
-2. Register the account, or request a reset, through the real API or frontend.
-3. Create an outbox directory that only the operator can read. On Windows, files inherit the directory ACL. On Unix, files are created with mode `0600`. Keep it outside the repository.
-4. Build and run the example:
+```bash
+dp mail                 # list: message ID, UTC time, recipient, subject (newest first)
+dp mail show latest     # print the newest message
+dp mail show <id>       # print one message
+dp mail delete <id>     # remove a message you have used
+```
 
-   ```sh
-   cargo build -p deypay-worker --example local_verification_outbox
-   APP_ENV=local DATABASE_URL=<worker-role URL> \
-   EMAIL_VERIFY_BASE_URL=https://127.0.0.2:8443/verify-email \
-   PASSWORD_RESET_BASE_URL=https://127.0.0.2:8443/reset-password \
-   DEYPAY_LOCAL_OUTBOX_DIR=<absolute private directory> \
-   target/debug/examples/local_verification_outbox
-   ```
+The helper reads the outbox **as the Email workload's own identity** (`docker compose exec --user 10104:10104`). It never copies messages to the Windows filesystem. Open the link from the message in the browser. Use `/verify-email` and select **Verify email**, or use `/reset-password` and choose a new password. The workers usually publish a message within a few seconds.
 
-   It processes all claimable sandbox jobs, up to 100 rounds per run, then exits. Each message is written to `<message-id>.txt`. Output and logs contain message IDs and outcomes only, never links or tokens.
-5. Open the link from the message file in the browser:
-   - For verification, select **Verify email**. The link expires after 15 minutes by default.
-   - For a reset, choose a new password. The link expires after 30 minutes by default, and resetting signs the account out everywhere.
+Treat links as passwords. Do not paste them into chats, tickets or logs, and delete each message after use. Never point the outbox at a hosted database.
 
-   Each link works once. Delete the file after use.
+## Replaced workflow
 
-Do not paste links into chats, tickets or logs. Never use this against a hosted database.
+Earlier workstation runs used a Cargo example (`local_verification_outbox`) and a native Windows environment with separate service accounts. Both are retired. The example was removed and its delivery logic now lives in `LocalOutbox`. To remove the native environment, see [legacy decommissioning](LOCAL-DEVELOPMENT.md#11-decommission-the-legacy-native-environment).

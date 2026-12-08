@@ -21,7 +21,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         transfers::confirmation(transfers::TransferApi::new(pool.clone())),
         withdrawals::confirmation(withdrawals::WithdrawalApi::new(pool)),
     );
-    let recovery = deypay_auth::authorization::browser::recovery::RecoverySettings::from_env()?;
+    let recovery = deypay_auth::authorization::browser::recovery::RecoverySettings::from_env(
+        settings.environment,
+    )?;
     let addr = api_bind(std::env::var("API_BIND_ADDR").ok().as_deref())?;
     let routes = auth
         .routes()

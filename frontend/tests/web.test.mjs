@@ -1074,3 +1074,135 @@ test("the setup screen follows confirmed backend progress, then opens the wallet
     await browser.close();
   }
 });
+
+// Real-browser checks of the shared new-password fields. Only the HTTP answers
+// are fixtures; the checklist, gating and request body are the production page.
+async function passwordRuleStates(page) {
+  return Object.fromEntries(
+    await page.locator("[data-rule]").evaluateAll(items => items.map(item => [item.dataset.rule, item.dataset.met === "true"])),
+  );
+}
+const noneMet = { length: false, upper: false, lower: false, digit: false, special: false };
+
+test("the reset page validates a new password live and submits it exactly as typed", async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const [width, height] of [[360, 780], [1440, 900]]) {
+      const context = await browser.newContext({ viewport: { width, height } });
+      await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+      const page = await context.newPage();
+      const sent = [];
+      await page.route("**/api/v1/auth/reset-password", async route => {
+        sent.push(JSON.parse(route.request().postData()));
+        await route.fulfill({ json: { data: {} } });
+      });
+      await page.goto(origin + "/reset-password#link-token");
+      const password = page.getByLabel("New password", { exact: true });
+      const confirmation = page.getByLabel("Confirm new password", { exact: true });
+      const submit = page.getByRole("button", { name: "Reset password" });
+      await password.waitFor();
+      assert.deepEqual(await passwordRuleStates(page), noneMet);
+      assert.ok(await submit.isDisabled(), "submit starts disabled");
+      // The checklist is part of the password's accessible description.
+      const described = (await password.getAttribute("aria-describedby")).split(" ");
+      assert.ok(await page.evaluate(ids => ids.some(id => document.getElementById(id)?.querySelector("[data-rule]")), described));
+
+      // Typing turns each requirement green as it is met.
+      await password.pressSequentially("aB3");
+      assert.deepEqual(await passwordRuleStates(page), { length: false, upper: true, lower: true, digit: true, special: false });
+      await password.pressSequentially("!xyz9");
+      assert.ok(Object.values(await passwordRuleStates(page)).every(Boolean), "all requirements met at 8 characters");
+      // Deleting returns a requirement to neutral.
+      await password.press("Backspace");
+      assert.equal((await passwordRuleStates(page)).length, false);
+      for (let i = 0; i < 4; i++) await password.press("Backspace");
+      assert.equal((await passwordRuleStates(page)).special, false);
+
+      // Pasting from the clipboard is accepted and never truncated.
+      const tooLong = `Aa1!${"x".repeat(125)}`;
+      await password.fill("");
+      await page.evaluate(text => navigator.clipboard.writeText(text), tooLong);
+      await password.focus();
+      await page.keyboard.press("ControlOrMeta+V");
+      assert.equal(await password.inputValue(), tooLong);
+      assert.equal((await passwordRuleStates(page)).length, false);
+      assert.match(await page.getByTestId("password-too-long").innerText(), /129 characters.*no more than 128/);
+      assert.ok(await submit.isDisabled(), "submit stays disabled above the maximum");
+
+      // A password-manager style fill; leading and trailing spaces are kept.
+      const chosen = " Strong#Pass9 ";
+      await password.fill(chosen);
+      assert.ok(Object.values(await passwordRuleStates(page)).every(Boolean));
+      assert.equal(await page.getByTestId("password-too-long").count(), 0);
+      assert.ok(await submit.isDisabled(), "submit waits for the confirmation");
+
+      // A mismatch is reported as soon as it is typed.
+      await confirmation.pressSequentially(" Sx");
+      await page.getByText("The passwords don't match.").waitFor();
+      await confirmation.fill(chosen);
+      assert.equal(await page.getByText("The passwords don't match.").count(), 0);
+      assert.ok(await submit.isEnabled());
+
+      // The visibility toggle shows the password without changing it.
+      await page.getByRole("button", { name: "Show password" }).first().click();
+      assert.equal(await password.getAttribute("type"), "text");
+      assert.equal(await password.inputValue(), chosen);
+
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 0, `no horizontal overflow at ${width}px`);
+      await submit.click();
+      await page.getByText("Password updated").waitFor();
+      assert.deepEqual(sent, [{ token: "link-token", password: chosen }]);
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test("registration gates account creation on the password requirements and reports unavailability", async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    const sent = [];
+    await page.route("**/api/v1/usernames/availability**", route => route.fulfill({ json: { data: { available: true } } }));
+    await page.route("**/api/v1/auth/register", async route => {
+      sent.push(JSON.parse(route.request().postData()));
+      if (sent.length === 1) return route.fulfill({ status: 503, json: { error: { code: "SERVICE_UNAVAILABLE" } } });
+      return route.fulfill({ status: 202, json: { data: {} } });
+    });
+    await page.goto(origin + "/register");
+    await page.getByLabel("First name").fill("Ada");
+    await page.getByLabel("Last name").fill("Okafor");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByLabel("Email address").fill("ada@example.test");
+    await page.getByLabel("Mobile number").fill("+234 801 234 5678");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByLabel("Username").fill("adaokafor");
+    const create = page.getByRole("button", { name: "Create account" });
+    const password = page.getByLabel("Password", { exact: true });
+    await password.waitFor();
+    assert.deepEqual(await passwordRuleStates(page), noneMet);
+    assert.ok(await create.isDisabled());
+    await password.pressSequentially("Naira€9x");
+    assert.ok(Object.values(await passwordRuleStates(page)).every(Boolean));
+    assert.ok(await create.isDisabled(), "disabled until the confirmation matches");
+    const confirmation = page.getByLabel("Confirm password", { exact: true });
+    await confirmation.pressSequentially("Naira€9y");
+    await page.getByText("The passwords don't match.").waitFor();
+    await confirmation.fill("Naira€9x");
+    assert.ok(await create.isEnabled());
+    for (const checkbox of await page.getByRole("checkbox").all()) await checkbox.click();
+    await create.click();
+    await page.getByText("Registration is temporarily unavailable").waitFor();
+    await create.click();
+    await page.getByText("ada@example.test").waitFor();
+    assert.equal(sent.length, 2);
+    assert.equal(sent[1].password, "Naira€9x");
+    assert.ok(!("password_confirmation" in sent[1]), "the confirmation never leaves the browser");
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});

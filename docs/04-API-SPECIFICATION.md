@@ -724,7 +724,7 @@ All eleven fields are required. The example uses the sandbox drafts. Require two
 - Email must be normalized.
 - The required phone must use E.164 format. Registration stores it with `phone_verified_at` NULL and queues only `EMAIL_VERIFICATION_REQUESTED`.
 - Username must be available.
-- Password must satisfy security policy.
+- Password must satisfy security policy (security SEC-AUTH-003): 8–128 Unicode characters with an ASCII uppercase letter, an ASCII lowercase letter, an ASCII digit and a punctuation or symbol character, and must pass compromised-password screening. The value is used exactly as submitted. A policy or screening rejection is part of the generic 422. Unavailable screening returns 503.
 - Duplicate verified identity rules must be enforced.
 - Financial activity requires separate KYC approval and eligibility checks after contact verification.
 
@@ -789,9 +789,9 @@ Submit `{"email":"customer@example.com"}` as JSON with the configured browser `O
 
 `POST /api/v1/auth/reset-password`
 
-Submit `{"token":"<selector>.<secret>","password":"<new password>"}` as JSON with the configured browser `Origin`. The reset page at `/reset-password` removes the token from the address bar and submits it in the body. The new password must satisfy the registration password policy and must not appear in the compromised-password dataset; it is stored only as an Argon2id hash. On success the response is HTTP 200 with `{"data":{}}` and an expired session cookie. Every session of the account is revoked, including the current one, so the customer signs in again with the new password (security SEC-REC-004). The reset is audited.
+Submit `{"token":"<selector>.<secret>","password":"<new password>"}` as JSON with the configured browser `Origin`. The reset page at `/reset-password` removes the token from the address bar and submits it in the body. The new password must satisfy the registration password policy (§13.2) and must not appear, exactly or in lowercase form, in the compromised-password dataset; it is stored only as an Argon2id hash. On success the response is HTTP 200 with `{"data":{}}` and an expired session cookie. Every session of the account is revoked, including the current one, so the customer signs in again with the new password (security SEC-REC-004). The reset is audited.
 
-A malformed, unknown, expired, superseded, already used or exhausted link returns 422 `VALIDATION_ERROR` with `details.reason` `invalid_link`. The fifth wrong secret (by default) revokes the link. A rejected password returns 422 with `details.reason` `password_rejected` and does not spend the link. Unknown fields, missing fields or a non-JSON body return 400. A missing or foreign `Origin` returns 403. Admission limits return 429 and unavailable recovery returns 503. Responses use `Cache-Control: no-store`. The ingress routes this endpoint to the isolated authentication verifier; the general API returns 503.
+A malformed, unknown, expired, superseded, already used or exhausted link returns 422 `VALIDATION_ERROR` with `details.reason` `invalid_link`. The fifth wrong secret (by default) revokes the link. A rejected password returns 422 with `details.reason` `password_rejected` and does not spend the link. Unknown fields, missing fields or a non-JSON body return 400. A missing or foreign `Origin` returns 403. Admission limits return 429 and unavailable recovery returns 503. Unavailable compromised-password screening also returns 503 and does not spend the link. Responses use `Cache-Control: no-store`. The ingress routes this endpoint to the isolated authentication verifier; the general API returns 503.
 
 ## 14.9 List Sessions
 

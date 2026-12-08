@@ -49,7 +49,7 @@ fn settings(attempts: u32, compromised: Result<bool, RegistrationError>) -> Regi
     RegistrationSettings {
         attempts_per_minute: attempts.try_into().unwrap(),
         passwords: Arc::new(ScreenedPasswords {
-            policy: PasswordPolicy::PROVISIONAL,
+            policy: PasswordPolicy::ENROLLMENT,
             screening: FixtureScreen(compromised),
             hasher: Argon2idHasher::new(32, 2, 1, 1).unwrap(),
         }),
@@ -99,7 +99,7 @@ async fn executable_accepts_sandbox_requests_and_refuses_production(
 }
 fn submission(email: &str, username: &str) -> serde_json::Value {
     serde_json::json!({"first_name":"Ada","last_name":"Okafor","email":email,"phone":"+2348012345678",
-        "country_code":"NG","username":username,"password":"A1!xxx","terms_version":"1.0","privacy_version":"1.0",
+        "country_code":"NG","username":username,"password":"Aa1!xxxx","terms_version":"1.0","privacy_version":"1.0",
         "accept_terms":true,"acknowledge_privacy_notice":true})
 }
 fn post(body: serde_json::Value) -> Request<Body> {
@@ -155,7 +155,7 @@ async fn public_signup_is_unverified_and_non_enumerating(pool: PgPool) -> sqlx::
     assert!(hash.starts_with("$argon2id$v=19$m=32,t=2,p=1$"));
     let verifier = Argon2idHasher::new(64, 2, 1, 1).unwrap();
     assert_eq!(
-        verifier.verify("A1!xxx", Some(&hash)).await,
+        verifier.verify("Aa1!xxxx", Some(&hash)).await,
         Ok(VerifiedPassword { needs_rehash: true })
     );
     assert_eq!(
@@ -273,7 +273,7 @@ async fn required_fields_and_acknowledgements_are_enforced(pool: PgPool) -> sqlx
             "{field}"
         );
         let body = bytes(response).await;
-        for secret in ["ada@example.test", "weak", "A1!xxx"] {
+        for secret in ["ada@example.test", "weak", "Aa1!xxxx"] {
             assert!(!std::str::from_utf8(&body).unwrap().contains(secret));
         }
     }
@@ -337,7 +337,7 @@ async fn registration_activation_screening_and_abuse_gates(pool: PgPool) -> sqlx
     }
     let mut config = settings(1, Ok(false));
     config.passwords = Arc::new(ScreenedPasswords {
-        policy: PasswordPolicy::PROVISIONAL,
+        policy: PasswordPolicy::ENROLLMENT,
         screening: FixtureScreen(Ok(false)),
         hasher: UnavailableHasher,
     });

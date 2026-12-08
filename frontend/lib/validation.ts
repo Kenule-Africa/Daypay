@@ -2,7 +2,7 @@
 // feedback before submitting. The backend remains authoritative: registration
 // answers every invalid value with a single generic 422.
 // Sources: deypay-application registration.rs (valid_email, validate),
-// usernames.rs (handle), passwords.rs (PasswordPolicy::PROVISIONAL),
+// usernames.rs (handle), passwords.rs (PasswordPolicy::ENROLLMENT),
 // profile.rs (profile_name, MAX_NAME_CHARS).
 
 export const USERNAME_MIN = 3;
@@ -62,20 +62,44 @@ export function usernameHandle(input: string): string | null {
   return valid ? handle : null;
 }
 
-export type PasswordRule = { id: string; label: string; met: boolean };
+export const PASSWORD_MIN = 8;
+export const PASSWORD_MAX = 128;
 
-/** The provisional password policy currently enforced by registration and reset. */
+export type PasswordRule = { id: "length" | "upper" | "lower" | "digit" | "special"; label: string; met: boolean };
+
+/**
+ * Characters as the backend counts them: Unicode scalar values, so an emoji or
+ * an accented letter is one character. The password is never trimmed.
+ */
+export function passwordLength(password: string): number {
+  return [...password].length;
+}
+
+/**
+ * The owner-approved enrollment policy enforced by registration and password
+ * reset (passwords.rs, PasswordPolicy::ENROLLMENT). Letters and digits are
+ * ASCII, as on the backend; a special character is any Unicode punctuation or
+ * symbol. Meeting these rules is a format check only: the backend also refuses
+ * passwords found in its compromised-password screening.
+ */
 export function passwordRules(password: string): PasswordRule[] {
+  const length = passwordLength(password);
   return [
-    { id: "length", label: "At least 6 characters", met: [...password].length >= 6 },
-    { id: "upper", label: "An uppercase letter", met: /[A-Z]/.test(password) },
-    { id: "digit", label: "A number", met: /[0-9]/.test(password) },
-    { id: "symbol", label: "A symbol", met: /[\p{P}\p{S}]/u.test(password) },
+    { id: "length", label: `${PASSWORD_MIN}–${PASSWORD_MAX} characters`, met: length >= PASSWORD_MIN && length <= PASSWORD_MAX },
+    { id: "upper", label: "An uppercase letter (A–Z)", met: /[A-Z]/.test(password) },
+    { id: "lower", label: "A lowercase letter (a–z)", met: /[a-z]/.test(password) },
+    { id: "digit", label: "A number (0–9)", met: /[0-9]/.test(password) },
+    { id: "special", label: "A special character, such as ! ? @ #", met: /[\p{P}\p{S}]/u.test(password) },
   ];
 }
 
 export function passwordAccepted(password: string): boolean {
   return passwordRules(password).every(rule => rule.met);
+}
+
+/** A new password that meets the policy and matches its confirmation exactly. */
+export function newPasswordReady(password: string, confirmation: string): boolean {
+  return passwordAccepted(password) && password === confirmation;
 }
 
 /** Trimmed, 1–100 characters, ordinary spaces only, no control or invisible characters. */

@@ -1,6 +1,6 @@
 use crate::identity::registration::valid_email;
 use deypay_providers::resend::{
-    Delivery, EmailDelivery, MockDelivery, Resend, SENDER, verification_message,
+    Delivery, EmailDelivery, LocalOutbox, MockDelivery, Resend, SENDER, verification_message,
 };
 use deypay_shared::config::Environment;
 use deypay_shared::config::email::{enabled, number, scope};
@@ -30,20 +30,7 @@ impl VerificationWorker {
         }
         let local = scope(env) == "sandbox";
         let timeout = number("EMAIL_TIMEOUT_SECONDS", 10, 1, 60)?;
-        let delivery: Arc<dyn EmailDelivery> =
-            match (local, std::env::var("EMAIL_PROVIDER").as_deref()) {
-                (true, Ok("mock")) => Arc::new(MockDelivery::default()),
-                (false, Ok("resend")) => {
-                    if std::env::var("EMAIL_FROM").as_deref() != Ok(SENDER) {
-                        return Err("Invalid EMAIL_FROM");
-                    }
-                    let key = Zeroizing::new(
-                        std::env::var("RESEND_API_KEY").map_err(|_| "Missing RESEND_API_KEY")?,
-                    );
-                    Arc::new(Resend::new(&key, Duration::from_secs(timeout as u64))?)
-                }
-                _ => return Err("EMAIL_PROVIDER must match the deployment environment"),
-            };
+        let delivery = email_delivery(local, timeout)?;
         let secret = Zeroizing::new(
             std::env::var("EMAIL_VERIFY_TOKEN_KEY")
                 .map_err(|_| "Missing EMAIL_VERIFY_TOKEN_KEY")?,
@@ -177,6 +164,32 @@ struct Claim {
     address: String,
     display_expiry: String,
     attempt: i32,
+}
+
+/// The delivery adapter shared by the verification and recovery workers.
+/// The sandbox scope (local and test) accepts only the in-memory mock or the
+/// private outbox that the runtime supervisor prepares; hosted scopes accept
+/// only Resend with the verified sender.
+pub(crate) fn email_delivery(
+    local: bool,
+    timeout: i32,
+) -> Result<Arc<dyn EmailDelivery>, &'static str> {
+    Ok(match (local, std::env::var("EMAIL_PROVIDER").as_deref()) {
+        (true, Ok("mock")) => Arc::new(MockDelivery::default()),
+        (true, Ok("outbox")) => Arc::new(LocalOutbox::open(
+            std::env::var_os("EMAIL_OUTBOX_DIR").ok_or("Missing EMAIL_OUTBOX_DIR")?,
+        )?),
+        (false, Ok("resend")) => {
+            if std::env::var("EMAIL_FROM").as_deref() != Ok(SENDER) {
+                return Err("Invalid EMAIL_FROM");
+            }
+            let key = Zeroizing::new(
+                std::env::var("RESEND_API_KEY").map_err(|_| "Missing RESEND_API_KEY")?,
+            );
+            Arc::new(Resend::new(&key, Duration::from_secs(timeout as u64))?)
+        }
+        _ => return Err("EMAIL_PROVIDER must match the deployment environment"),
+    })
 }
 
 fn confirmation_url(value: &str, local: bool) -> Result<Url, &'static str> {

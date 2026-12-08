@@ -579,6 +579,18 @@ Plaintext passwords must never be stored.
 
 Passwords must satisfy an approved policy emphasizing resistance to guessing and known compromised credentials.
 
+The owner approved the enrollment policy on 2026-12-08 as a product decision. It is not a claim of strict NIST SP 800-63B alignment.
+
+- **Scope.** Registration, password reset and any password change. Sign-in verifies only the stored hash, so existing credentials keep working.
+- **Composition.** 8–128 Unicode characters, with at least one ASCII uppercase letter, ASCII lowercase letter, ASCII digit and Unicode punctuation or symbol.
+- **Exact bytes.** The submitted password is used exactly as given. It is never trimmed, normalized or truncated. The existing 64 KiB request limit still applies.
+- **Hashing and expiry.** Argon2id with the release's approved profile. No periodic expiry.
+- **Screening.** Screening happens on the backend at submission, never per keystroke and never through an external service. The backend compares the SHA-256 of the exact password and of its lowercase form with the configured dataset. The lowercase form is used only for that comparison.
+- **Unavailable screening.** If the dataset is missing, corrupted or (where a deadline applies) expired, the process still starts. Registration, password change and reset completion fail closed with 503; a refused reset does not consume its link. Sign-in, sessions and every other workload continue. The degraded state is logged for operators, and enrollment resumes when a verified dataset is restored.
+- **Errors.** Customer-facing errors never reveal the screening source, dataset or internal reasons.
+
+Local and test environments use a pinned public dataset that does not expire. It is workstation test coverage, not production coverage. Production screening (source, normalization, release, integrity and freshness deadline) and production MFA are separate decisions that still need approval. Hosted environments must configure a screening validity deadline.
+
 ## SEC-AUTH-004 — Login Protection
 
 Login endpoints must implement:

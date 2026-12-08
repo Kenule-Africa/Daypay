@@ -1,10 +1,10 @@
 use crate::credentials::hashing::Argon2idHasher;
 use crate::credentials::passwords::{PasswordPolicy, ScreenedPasswords};
-use crate::credentials::screening::LocalCompromisedPasswords;
+use crate::credentials::screening::ScreeningDataset;
 use crate::identity::routes::RegistrationSettings;
 use deypay_shared::config::Environment;
 use std::{
-    env, fs,
+    env,
     num::NonZeroU32,
     sync::{Arc, OnceLock},
     time::{Duration, UNIX_EPOCH},
@@ -20,7 +20,7 @@ impl RegistrationSettings {
             Ok("sandbox") => {}
             _ => return Err("Invalid registration mode"),
         }
-        let screening = screening_from_env()?;
+        let screening = screening_from_env(environment)?;
         // Local sandbox defaults only. Production has its own outstanding security gates.
         let hasher = sandbox_hasher()?;
         let attempts_per_minute =
@@ -28,7 +28,7 @@ impl RegistrationSettings {
                 .ok_or("Invalid sandbox registration limit")?;
         Ok(Some(Self {
             passwords: Arc::new(ScreenedPasswords {
-                policy: PasswordPolicy::PROVISIONAL,
+                policy: PasswordPolicy::ENROLLMENT,
                 screening,
                 hasher,
             }),
@@ -39,19 +39,30 @@ impl RegistrationSettings {
 
 /// The configured compromised-password dataset. Registration and the recovery
 /// verifier (IMP-P3-008) screen new passwords against the same dataset.
-pub(crate) fn screening_from_env() -> Result<LocalCompromisedPasswords, &'static str> {
-    let path = env::var_os("DEYPAY_SCREENING_FILE").ok_or("Missing sandbox screening file")?;
-    let data = fs::read(path).map_err(|_| "Cannot read sandbox screening file")?;
-    let checksum =
-        env::var("DEYPAY_SCREENING_SHA256").map_err(|_| "Missing sandbox screening checksum")?;
-    let digest = parse_digest(&checksum).ok_or("Invalid sandbox screening checksum")?;
-    let expiry = env::var("DEYPAY_SCREENING_VALID_UNTIL_UNIX")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .and_then(|seconds| UNIX_EPOCH.checked_add(Duration::from_secs(seconds)))
-        .ok_or("Invalid sandbox screening expiry")?;
-    LocalCompromisedPasswords::load(&data, digest, expiry)
-        .map_err(|_| "Invalid or expired sandbox screening dataset")
+///
+/// Only malformed configuration is a startup error. A missing, corrupted or
+/// expired dataset leaves the process running with enrollment refused (see
+/// [`ScreeningDataset`]). Local and test datasets have no validity deadline;
+/// every hosted environment must configure one, so production keeps its
+/// freshness requirement.
+pub(crate) fn screening_from_env(
+    environment: Environment,
+) -> Result<ScreeningDataset, &'static str> {
+    let path = env::var_os("DEYPAY_SCREENING_FILE").ok_or("Missing screening file setting")?;
+    let checksum = env::var("DEYPAY_SCREENING_SHA256").map_err(|_| "Missing screening checksum")?;
+    let digest = parse_digest(&checksum).ok_or("Invalid screening checksum")?;
+    let expiry = if matches!(environment, Environment::Local | Environment::Test) {
+        None
+    } else {
+        Some(
+            env::var("DEYPAY_SCREENING_VALID_UNTIL_UNIX")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .and_then(|seconds| UNIX_EPOCH.checked_add(Duration::from_secs(seconds)))
+                .ok_or("Invalid screening validity deadline")?,
+        )
+    };
+    Ok(ScreeningDataset::open(path, digest, expiry))
 }
 
 pub(crate) fn sandbox_hasher() -> Result<Argon2idHasher, &'static str> {

@@ -5,7 +5,9 @@ use axum::{
 };
 use deypay_auth::verification::delivery::VerificationWorker;
 use deypay_auth::verification::routes::{Policy, routes};
-use deypay_providers::resend::{Delivery, EmailDelivery, Message, MockDelivery, SendResult};
+use deypay_providers::resend::{
+    Delivery, EmailDelivery, LocalOutbox, Message, MockDelivery, SendResult,
+};
 use deypay_shared::database::MIGRATOR;
 use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions};
@@ -342,5 +344,47 @@ async fn reclaim_after_worker_crash_and_reject_a_changed_retry(pool: PgPool) -> 
         .await?
     );
     assert_eq!(adapter.0.lock().unwrap().len(), 1);
+    Ok(())
+}
+
+/// The workstation outbox used by the Docker email workload: the production
+/// worker publishes one private file per message, a retry of the same job writes
+/// nothing new, and the link redeems exactly once through the real route.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn local_outbox_delivers_a_single_redeemable_message(pool: PgPool) -> sqlx::Result<()> {
+    let (app, db) = setup(&pool).await?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("deypay-outbox-it-{nanos}"));
+    std::fs::create_dir(&dir).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let outbox = Arc::new(LocalOutbox::open(&dir).unwrap());
+    let worker = VerificationWorker::sandbox(outbox.clone(), [31; 32], BASE).unwrap();
+    register(&pool, "outbox@example.test", "outbox").await?;
+    assert!(worker.tick(&db).await?);
+    assert!(!worker.tick(&db).await?);
+    let files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 1, "one published message and no staging file");
+    let id = files[0].file_stem().unwrap().to_str().unwrap().to_owned();
+    let text = std::fs::read_to_string(&files[0]).unwrap();
+    assert!(text.contains("To: outbox@example.test\n"));
+    let bearer = token(&text);
+    assert!(bearer.starts_with(&id));
+    // The durable job is finished: the same message is never written twice.
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM integrations.jobs WHERE id=$1::uuid")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(status, "SUCCEEDED");
+    assert_eq!(verify(&app, bearer).await, StatusCode::OK);
+    assert_eq!(verify(&app, bearer).await, StatusCode::UNPROCESSABLE_ENTITY);
+    std::fs::remove_dir_all(dir).unwrap();
     Ok(())
 }

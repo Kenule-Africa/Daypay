@@ -1,5 +1,26 @@
 # Engineering progress
 
+## PR #42 corrections · 2026-12-08
+
+| Area | Status | Evidence |
+|---|---|---|
+| Enrollment password policy (8–128; upper, lower, digit, special) | Implemented in backend and frontend | `passwords.rs` unit tests; `validation.test.mjs`; Chromium tests in `web.test.mjs`; journey policy rejections; recovery and legacy-login integration tests |
+| Screening of compliant compromised passwords | Implemented (local coverage only) | Journey rejects `Password1!`, `P@ssw0rd123`, `Welcome@123` at registration and `Password1!` at reset; `runtime-release.test.mjs` pins and coverage |
+| Degraded screening (no startup failure, 503, reload) | Implemented | `screening.rs` unit test; CI `--degraded` / `--restored` journey with corrupted then restored dataset |
+| Conflict-safe `local-auth` | Implemented | CI: eight refused scenarios with unchanged snapshots; interrupted-run recovery |
+| Legacy cleanup hardening | Dry run and non-elevated refusal verified on Windows | Owner's elevated `-Execute` outstanding |
+
+## Local deployment completion · 2026-12-08
+
+| Area | Status | Evidence |
+|---|---|---|
+| Local auth provisioning (`dp local-auth`) | Implemented and verified locally and in CI | Release job of the PR's final run; Windows acceptance in [HANDOFF](HANDOFF.md#local-deployment-completion--2026-12-08) |
+| Local email outbox (verification, resend, recovery) | Implemented and verified (local/test only) | Rust unit tests (`outbox.rs`), PostgreSQL test `local_outbox_delivers_a_single_redeemable_message`, CI journey, Windows journey |
+| Customer journey: register → verify → sign in → dashboard/wallets → refresh/logout → reset | Verified via HTTPS API and authenticated page loads | `scripts/local-journey.mjs` on CI and Windows; no agent browser walkthrough |
+| Persistence and idempotency | Verified | Rerun keeps release and keys, single policy; data survives `down`/`up`, PostgreSQL stop, API restart |
+| Legacy native environment removal | Script reviewed, dry run only | Requires the owner's elevated `-Execute` run |
+| External email delivery (IMP-P3-002), financial operations | Not affected; remain gated | [BLOCKERS](BLOCKERS.md) |
+
 ## Single deployment and staging evidence · 2026-12-06
 
 The refactor starts from accepted main including PR #39 and the supplied OnSwitch reference at `28b6a65`. Hosted staging initialization succeeded on `63c7d0536f73e3d68876be8b0fa545f5501bef50`. All 28 migrations through `202612050001`, the grant sequence, registry and inactive financial gates verified. This is evidence for the pre-refactor staging database. The new confirmation-grant split needs its own PostgreSQL and HTTP regression evidence. [Successful staging initialization](https://github.com/Kenule-Africa/Daypay/actions/runs/47511081721) · [Current handoff](HANDOFF.md)

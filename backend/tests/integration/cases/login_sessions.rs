@@ -973,3 +973,23 @@ async fn hosted_configuration_requires_independent_database_authority_and_unique
     );
     Ok(())
 }
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn login_accepts_passwords_created_before_the_enrollment_policy(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    // Login verifies only the stored hash: the enrollment policy applies to
+    // registration and reset, so an earlier credential keeps working.
+    let legacy = "Old1!x";
+    assert!(!deypay_auth::credentials::passwords::PasswordPolicy::ENROLLMENT.accepts(legacy));
+    let app = router(runtime(&pool).await?, hasher());
+    let id = seed(&pool, "ada").await?;
+    sqlx::query("UPDATE identity.password_credentials SET password_hash=$1 WHERE user_id=$2")
+        .bind(hasher().hash(legacy).await.unwrap())
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    pair(&login(&app, "ada@example.test", legacy, None).await);
+    rejected(login(&app, "ada@example.test", PW, None).await).await;
+    Ok(())
+}

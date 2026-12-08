@@ -4,13 +4,13 @@ import { ArrowLeft, ArrowRight, AtSign, Check, CircleAlert, MailCheck } from "lu
 import Link from "next/link";
 import * as React from "react";
 import { AuthHeading } from "@/components/auth/auth-shell";
-import { PasswordRules } from "@/components/auth/password-rules";
+import { NewPasswordFields } from "@/components/auth/new-password-fields";
 import { ResendVerification } from "@/components/auth/resend-verification";
 import { useUsernameAvailability, type Availability } from "@/components/auth/use-username-availability";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Field, Input, PasswordInput, inputClass } from "@/components/ui/field";
+import { Field, Input, inputClass } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { describeFailure, request } from "@/lib/api";
@@ -18,6 +18,7 @@ import type { LegalDocument } from "@/lib/contracts";
 import type { Country } from "@/lib/countries";
 import { cn } from "@/lib/utils";
 import {
+  newPasswordReady,
   normalizePhone,
   passwordAccepted,
   usernameHandle,
@@ -36,6 +37,8 @@ type Form = {
   phone: string;
   username: string;
   password: string;
+  /** Checked in the browser only; never sent. */
+  password_confirmation: string;
   accept_terms: boolean;
   acknowledge_privacy_notice: boolean;
 };
@@ -47,7 +50,7 @@ const steps = ["About you", "Contact", "Security"] as const;
 const stepFields: (keyof Form)[][] = [
   ["first_name", "last_name", "country_code"],
   ["email", "phone"],
-  ["username", "password", "accept_terms", "acknowledge_privacy_notice"],
+  ["username", "password", "password_confirmation", "accept_terms", "acknowledge_privacy_notice"],
 ];
 
 function validate(form: Form, fields: (keyof Form)[]): Errors {
@@ -76,6 +79,9 @@ function validate(form: Form, fields: (keyof Form)[]): Errors {
       case "password":
         if (!passwordAccepted(form.password)) errors.password = "Your password doesn't meet every requirement yet.";
         break;
+      case "password_confirmation":
+        if (form.password_confirmation !== form.password) errors.password_confirmation = "The passwords don't match.";
+        break;
       case "accept_terms":
         if (!form.accept_terms) errors.accept_terms = "You need to agree to the Terms of Service to continue.";
         break;
@@ -98,6 +104,7 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
     phone: "",
     username: "",
     password: "",
+    password_confirmation: "",
     accept_terms: false,
     acknowledge_privacy_notice: false,
   });
@@ -173,13 +180,13 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
     });
     setPending(false);
     if (result.ok) {
-      setForm(current => ({ ...current, password: "" }));
+      setForm(current => ({ ...current, password: "", password_confirmation: "" }));
       setSentTo(email);
       return;
     }
     if (result.status === 422 || result.status === 400) {
       setFailure(
-        "We couldn't accept these details. Check each step, and choose a different password if this one has appeared in a known data breach. If the legal documents were just updated, refresh the page.",
+        "We couldn't accept these details. Check each step, and choose a different password if this one is commonly used or appears in a known data breach. If the legal documents were just updated, refresh the page.",
       );
     } else {
       setFailure(describeFailure(result, "Registration"));
@@ -335,18 +342,14 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
                   </div>
                 )}
               </Field>
-              <Field label="Password" error={errors.password} hint={<PasswordRules password={form.password} />}>
-                {({ id, describedBy, invalid }) => (
-                  <PasswordInput
-                    id={id}
-                    autoComplete="new-password"
-                    value={form.password}
-                    onChange={event => set("password", event.target.value)}
-                    aria-describedby={describedBy}
-                    invalid={invalid}
-                  />
-                )}
-              </Field>
+              <NewPasswordFields
+                password={form.password}
+                confirmation={form.password_confirmation}
+                onPasswordChange={value => set("password", value)}
+                onConfirmationChange={value => set("password_confirmation", value)}
+                error={errors.password}
+                disabled={pending}
+              />
               <div className="grid gap-4 rounded-panel bg-surface p-5 shadow-soft">
                 {(legal.terms.status === "sandbox_draft" || legal.privacy.status === "sandbox_draft") && (
                   <Badge tone="caution" className="w-fit">
@@ -391,7 +394,13 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
               <ArrowLeft aria-hidden /> Back
             </Button>
           )}
-          <Button type="submit" size="lg" loading={pending} className="flex-1">
+          <Button
+            type="submit"
+            size="lg"
+            loading={pending}
+            disabled={step === steps.length - 1 && !newPasswordReady(form.password, form.password_confirmation)}
+            className="flex-1"
+          >
             {step < steps.length - 1 ? (
               <>
                 Continue <ArrowRight aria-hidden />
