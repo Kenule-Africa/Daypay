@@ -38,13 +38,17 @@ async function call(path, { method = "GET", json, session, headers = {} } = {}) 
 }
 
 const seen = new Set();
+const messageIds = address => helper("mail", "list").split("\n")
+  .filter(line => line.split(/\s{2}/)[2] === address)
+  .map(line => line.split(/\s+/)[0]);
+/** Marks every message already in the outbox for an address, so only a new one is read next. */
+function skipExisting(address) {
+  for (const id of messageIds(address)) seen.add(id);
+}
 /** Waits for the Email workload to publish the next message for an address. */
 async function nextMessage(address) {
   for (let i = 0; i < 90; i++) {
-    const id = helper("mail", "list").split("\n")
-      .filter(line => line.split(/\s{2}/)[2] === address)
-      .map(line => line.split(/\s+/)[0])
-      .find(candidate => !seen.has(candidate));
+    const id = messageIds(address).find(candidate => !seen.has(candidate));
     if (id) {
       seen.add(id);
       return helper("mail", "show", id);
@@ -111,6 +115,8 @@ if (process.argv.includes("--degraded")) {
   ok("login, profile, wallets, sessions and pages keep working while screening is degraded");
   // The recovery cooldown is 60 seconds per account.
   await sleep(Math.max(0, state.forgot_at + 61000 - Date.now()));
+  // Earlier messages for this customer (including the used reset link) stay unread.
+  skipExisting(state.email);
   assert.equal((await call("/api/v1/auth/forgot-password", { method: "POST", json: { email: state.email } })).status, 202);
   const link = token(await nextMessage(state.email), "reset-password");
   const next = `Restored-${randomBytes(4).toString("hex")}3#`;
