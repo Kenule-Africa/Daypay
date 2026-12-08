@@ -424,6 +424,18 @@ FR-REG-004: The system shall validate phone number uniqueness where required.
 
 FR-REG-005: The system shall securely hash passwords using an approved password hashing algorithm.
 
+Password policy (owner-approved product decision, 2026-12-08). It applies to registration, password reset and any future password change, and never to sign-in:
+
+- 8–128 characters, counted as Unicode characters.
+- At least one uppercase letter (A–Z), one lowercase letter (a–z), one number (0–9) and one special character (punctuation or symbol).
+- Compromised-password screening at submission is mandatory. Passwords are hashed with Argon2id.
+- There is no periodic expiry.
+- The password is never trimmed, transformed or truncated. Pasting and password managers are supported.
+- The interface lists each requirement under the field, updates it as the customer types, deletes or pastes, and keeps submission disabled until every requirement is met and the confirmation matches.
+- Credentials created under an earlier policy remain valid for sign-in.
+
+Meeting the format rules does not make a password secure, and the interface must not say so.
+
 FR-REG-006: The system shall queue an email verification message at registration. Successful email confirmation satisfies the MVP contact-verification requirement.
 
 FR-REG-007 (post-MVP): The system shall support an OTP or equivalent phone verification challenge. MVP registration queues only the email verification intent.

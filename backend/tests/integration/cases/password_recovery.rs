@@ -50,10 +50,13 @@ async fn role(pool: &PgPool, statement: &'static str) -> sqlx::Result<PgPool> {
         .await
 }
 
-/// A screening dataset containing only `BLOCKED`, digested by PostgreSQL.
+/// A screening dataset containing `BLOCKED` and the lowercase entry
+/// `password1!`, digested by PostgreSQL.
 async fn screening(pool: &PgPool) -> sqlx::Result<LocalCompromisedPasswords> {
-    let data: String = sqlx::query_scalar("SELECT encode(sha256(convert_to($1,'UTF8')),'hex')")
-        .bind(BLOCKED)
+    let data: String = sqlx::query_scalar(
+        "SELECT encode(sha256(convert_to($1,'UTF8')),'hex') || E'\n' || encode(sha256(convert_to('password1!','UTF8')),'hex')",
+    )
+    .bind(BLOCKED)
         .fetch_one(pool)
         .await?;
     let checksum: Vec<u8> = sqlx::query_scalar("SELECT sha256(convert_to($1,'UTF8'))")
@@ -61,10 +64,12 @@ async fn screening(pool: &PgPool) -> sqlx::Result<LocalCompromisedPasswords> {
         .fetch_one(pool)
         .await?;
     let valid_until = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
-    Ok(
-        LocalCompromisedPasswords::load(data.as_bytes(), checksum.try_into().unwrap(), valid_until)
-            .unwrap(),
+    Ok(LocalCompromisedPasswords::load(
+        data.as_bytes(),
+        checksum.try_into().unwrap(),
+        Some(valid_until),
     )
+    .unwrap())
 }
 
 struct Fixture {
@@ -506,8 +511,19 @@ async fn rejected_passwords_and_malformed_requests_do_not_spend_the_link(
     seed(&pool, "ada").await?;
     forgot(&f.app, "ada@example.test").await;
     let token = deliver(&f).await?;
-    // The registration policy and compromised-password screening apply.
-    for password in ["short", "nouppercase1!", BLOCKED, ""] {
+    // The enrollment policy and compromised-password screening apply, including
+    // the lowercase comparison that refuses a capitalized listed password.
+    let too_long = format!("Aa1!{}", "x".repeat(125));
+    for password in [
+        "short",
+        "Aa1!xyz",
+        "nouppercase1!",
+        "NOLOWERCASE1!",
+        &too_long,
+        BLOCKED,
+        "Password1!",
+        "",
+    ] {
         assert_eq!(
             rejected(reset(&f.app, &token, password).await).await,
             "password_rejected",

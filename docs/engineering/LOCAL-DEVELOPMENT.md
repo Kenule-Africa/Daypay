@@ -132,20 +132,57 @@ dp local-auth && dp health
 
 `local-auth` works only when `runtime.env` has `APP_ENV=local`. It is safe to repeat: it never resets the database, replaces an existing key or release, or removes customers. In order, it:
 
-1. Applies migrations and grants, the same as `up`.
-2. Downloads Django's common-password list at a pinned commit. It accepts the file only if it matches the reviewed Git blob and the reviewed SHA-256 of the derived digests. It writes `screening/passwords.sha256` and a release record marked *local-workstation-only*, valid for 30 days. This is public test data, not an approved production screening release. Core and Auth read it through a read-only mount and verify its checksum and expiry on start.
-3. Creates the restricted `deypay_auth` login for Auth and a separate email-worker login, each with its own generated password in `logins/`.
-4. If `runtime.env` lacks them, generates a fresh release UUID, a 32-byte Auth signing key and two distinct email token keys, and saves them to `runtime.env` before the database refers to them.
-5. In one transaction, with the key as a bound parameter and statement logging suppressed, installs the active `identity.auth_policy` for environment `local` and origin `https://localhost:$HTTPS_PORT`. It uses the owner-approved workstation values: sign-in allowed only in `CONTACT_VERIFIED`, 15-minute idle and 8-hour absolute sessions, 30-second assertions, Argon2id 19,456 KiB / 2 passes / 1 lane / 2 slots, and 30 logins per minute with 5 per identifier. It also installs the admission limits (30 per minute per operation, 5 per subject for recovery and username checks) and selects the v1.0 sandbox legal documents. An existing matching release is kept. A different active release, a retired ID, a different origin or a mismatched key stops the command without changes.
-6. Enables `auth` and `email` in `DEYPAY_LANES` with matching release IDs, the HTTPS origin, sandbox registration, email verification, password recovery, the screening files and the private outbox. It then restarts the stack.
+1. **Checks for conflicts before changing anything.** It reads `runtime.env`, the private `logins/` files and the database (read-only) and refuses, with `local-auth refused: … Nothing was changed.`, when:
+   - the Core and Auth release IDs differ;
+   - the configured release differs from the active one;
+   - the active release has no record in `runtime.env`;
+   - the signing key does not match the active release;
+   - the environment is not `local`;
+   - `HTTPS_PORT` or the origin differs from the provisioned one;
+   - a protected key is malformed;
+   - a lane DSN disagrees with its private login file;
+   - an existing database login's private credential is missing or rejected.
+
+   A refused run leaves database credentials, policies, keys, token keys, accounts, wallets and `runtime.env` exactly as they were.
+2. Downloads Django's common-password list at a pinned commit and verifies it against the reviewed Git blob and digest. It then adds the policy-shaped variants and the committed supplement (§6.1), and accepts the result only if it matches the pinned dataset digest. It writes `screening/passwords.sha256` and a record marked *local-workstation-only*. The local dataset does not expire.
+3. Applies migrations and grants, the same as `up`.
+4. Creates the restricted `deypay_auth` login for Auth and a separate email-worker login, each with its own generated password in `logins/`.
+5. If `runtime.env` lacks them, generates a fresh release UUID, a 32-byte Auth signing key and two distinct email token keys, and saves them to `runtime.env` before the database refers to them.
+6. In one transaction, with the key as a bound parameter and statement logging suppressed, installs the active `identity.auth_policy` for environment `local` and origin `https://localhost:$HTTPS_PORT`. It uses the owner-approved workstation values: sign-in allowed only in `CONTACT_VERIFIED`, 15-minute idle and 8-hour absolute sessions, 30-second assertions, Argon2id 19,456 KiB / 2 passes / 1 lane / 2 slots, and 30 logins per minute with 5 per identifier. It also installs the admission limits (30 per minute per operation, 5 per subject for recovery and username checks) and selects the v1.0 sandbox legal documents. An existing matching release is kept. A different active release, a retired ID, a different origin or a mismatched key stops the command without changes.
+7. Enables `auth` and `email` in `DEYPAY_LANES` with matching release IDs, the HTTPS origin, sandbox registration, email verification, password recovery, the screening file and digest, and the private outbox. It removes the `*_DEYPAY_SCREENING_VALID_UNTIL_UNIX` settings left by earlier versions. It then restarts the stack.
+
+Every step after the conflict check is safe to repeat. If a run is interrupted (closed terminal, network loss, Docker restart), run `dp local-auth` again to complete it with the same release and keys.
 
 The approval references in the policy state that no hosted approval exists. [Authentication release](AUTHENTICATION-RELEASE.md#local-workstation-release) · [Email outbox](LOCAL-EMAIL-VERIFICATION.md)
 
-Renew the screening release before it expires by running `local-auth` again; it re-verifies the file against the pin. If it expires, `up` refuses to start rather than run registration without screening. To change `HTTPS_PORT` after provisioning, follow the release rotation procedure. Customers must then sign in again.
+To change `HTTPS_PORT` after provisioning, follow the release rotation procedure. Customers must then sign in again.
+
+### 6.1 Password policy and local screening
+
+Registration and password reset apply the owner-approved enrollment policy:
+- 8–128 characters, counted as Unicode characters;
+- at least one uppercase letter (A–Z);
+- at least one lowercase letter (a–z);
+- at least one number (0–9);
+- at least one special character (any punctuation or symbol).
+
+Passwords are never trimmed, transformed or truncated, and they do not expire. Sign-in does not apply the policy, so existing passwords keep working.
+
+The backend then screens the password at submission (never per keystroke, never through an external service). It compares the SHA-256 of the exact password, and of its lowercase form, against the local dataset. The lowercase form is used only for this comparison. The local dataset has 59,009 entries, pinned by digest in `infrastructure/runtime/local-screening.mjs`:
+
+| Part | Content |
+|---|---|
+| Source | Django's common-password list (19,640 lowercase entries). |
+| Generated variants | The 1,000 most common alphabetic entries with typical digit and symbol suffixes (`1!`, `@123`, `2025!` …) and leetspeak forms (`p@ssw0rd` …). |
+| Supplement | Commonly reused compliant passwords in `local-screening-supplement.txt`, pinned by digest. |
+
+As a result, compliant passwords such as `Password1!`, `P@ssw0rd123` and `Welcome@123` are refused. This is workstation test coverage only. It is not a production breached-password corpus, and meeting the format rules does not make a password secure. Production screening is a separate decision that still needs approval (DECISIONS.md).
+
+If the dataset is missing or corrupted, the stack still starts. Sign-in, existing sessions, the dashboard, profile, wallets and every other workload keep working. Registration and password-reset completion return a controlled 503. A reset link refused this way is not consumed. `dp health` reports `Password screening: DEGRADED`, and the API log records `screening="degraded"`. Restoring a valid file, for example by running `dp local-auth`, restores enrollment within seconds without a restart.
 
 ## 7. Customer journey
 
-1. Open `$BASE_URL/register`. Enter synthetic details, accept the sandbox Terms and acknowledge the Privacy Notice. The password needs at least six characters with an uppercase letter, a digit and a symbol.
+1. Open `$BASE_URL/register`. Enter synthetic details, accept the sandbox Terms and acknowledge the Privacy Notice. The password needs 8–128 characters with an uppercase letter, a lowercase letter, a number and a special character (§6.1). The checklist under the field turns green as each requirement is met. **Create account** stays disabled until every requirement is met and the confirmation matches.
 2. Within a few seconds the Email workload publishes the verification message. Read it, open the link and select **Verify email**:
 
    ```bash
@@ -315,16 +352,26 @@ Container limits stay at API 640 MiB, frontend 352 MiB, PostgreSQL 448 MiB and i
 The Docker deployment does not use the earlier native environment (`%LOCALAPPDATA%\DeyPayAuthDev`, its PostgreSQL 18 data directory on port 55432 and the `DeyPayDevAPI` and `DeyPayDevAuth` Windows accounts). Its customer data is **not** migrated. Remove it with the reviewed script. The default mode is a dry run that prints the inventory:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\windows\Remove-LegacyNativeDeployment.ps1
+cd $env:USERPROFILE\Desktop\Projects\DeyPay
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\Remove-LegacyNativeDeployment.ps1
 ```
 
-Review the output, then run it from an **elevated** PowerShell started by the same Windows user:
+Review the output. Then open PowerShell with **Run as administrator**, signed in as the same Windows user, and run the destructive cleanup. The script never requests elevation itself, and refuses `-Execute` before any change when not elevated:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\windows\Remove-LegacyNativeDeployment.ps1 -Execute
+cd $env:USERPROFILE\Desktop\Projects\DeyPay
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\Remove-LegacyNativeDeployment.ps1 -Execute
 ```
 
-The script removes only what it can prove belongs to the legacy environment. It deletes the two accounts after checking their SIDs against the records the legacy installer saved. It also removes their profiles and any scheduled tasks, services or processes tied to them or to the legacy directory. It stops the dedicated PostgreSQL instance and removes the legacy certificate from the Root stores, matched by the thumbprint of the legacy `browser.crt`. Last, it deletes the legacy directory. Windows asks you to confirm the certificate removal. The script refuses administrator accounts and SIDs that don't match. It leaves the shared PostgreSQL service and its databases, Docker, the "DeyPay local CA" of this deployment and all Git worktrees in place, and checks afterwards that they are unchanged.
+The script removes only what it can prove belongs to the legacy environment, in this order. It stops at the first failure and lists what was already done.
+
+1. **Identify.** Accounts are matched by exact SID against the installer's records. They must be non-administrator local accounts of this machine. Scheduled tasks and services match only when their principal resolves to one of those SIDs, or when their program or PostgreSQL `-D` directory lies inside `%LOCALAPPDATA%\DeyPayAuthDev` (an exact path-prefix check; no name or suffix matching).
+2. **Refuse links.** Any junction, symbolic link or other reparse point in the directory or its ancestors aborts the run before anything changes.
+3. **Stop and verify.** Tasks and services are removed. The legacy PostgreSQL server is stopped with `pg_ctl` and verified stopped before any data is touched. Remaining legacy processes are stopped. The script never stops itself, its parent chain or unrelated processes, and every native command's exit code is checked.
+4. **Remove.** The directory is renamed to `DeyPayAuthDev.removing` with a record of the verified identities. The profiles (only directly under the profiles folder) and the accounts are removed. The legacy certificate is removed from the Root stores (matched by the thumbprint of the legacy `browser.crt`; Windows asks you to confirm). Last, the directory is deleted.
+5. **Verify.** Afterwards the script checks that everything legacy is gone and that the shared PostgreSQL service, Docker, this deployment's "DeyPay local CA" and all Git worktrees are unchanged.
+
+If a run stops part-way, fix the reported cause and run the same command again. Completed steps are skipped, and an interrupted directory removal resumes from `DeyPayAuthDev.removing`.
 
 Old `.env` or `frontend/.env.local` files in a checkout may still contain the native environment's addresses and database passwords. The Docker deployment does not read them. Delete them yourself after reviewing them.
 
@@ -337,9 +384,10 @@ Old `.env` or `frontend/.env.local` files in a checkout may still contain the na
 | GitHub returns 403, no artifact, or release selection stops | Check `gh auth status`, the run ID, the SHA, all five jobs and the artifact's expiry. |
 | Incomplete config or image identity mismatch | Keep the existing secrets. Check that `BUNDLE` points to one run containing both files and that its revision equals the checkout. Download a fresh copy and repeat `pull`. Use a new config **and** project name only for a genuinely new installation. |
 | Browser warns about the certificate | Use the `localhost` hostname and the configured port. Check certificate dates and that your own `ca.crt` is in the current user's Root store. |
-| `local-auth` reports a different active release, origin or key | It changed nothing. A different `HTTPS_PORT` or a lost `runtime.env` needs the rotation procedure in [AUTHENTICATION-RELEASE.md](AUTHENTICATION-RELEASE.md). Never edit the policy row by hand. |
-| `local-auth` cannot verify the screening dataset | Check internet access to `raw.githubusercontent.com`. A checksum mismatch means the download was altered, so do not override it. |
-| `up` reports an expired screening dataset | Run `dp local-auth` to re-verify and renew it. |
+| `local-auth refused: … Nothing was changed.` | The message names the conflict. Restore `runtime.env` or `logins/` from your backup, or use the original `HTTPS_PORT`. A different port or a lost `runtime.env` needs the rotation procedure in [AUTHENTICATION-RELEASE.md](AUTHENTICATION-RELEASE.md). Never edit the policy row or a database login by hand. |
+| `local-auth` cannot verify the screening dataset | Check internet access to `raw.githubusercontent.com`. A checksum mismatch means the download was altered, so do not override it. No credential, key or release was changed. |
+| Registration or password reset returns 503; `dp health` shows `Password screening: DEGRADED` | The screening file is missing or corrupted. Everything else keeps working. Run `dp local-auth` to restore the verified dataset; enrollment resumes within seconds. |
+| A password that meets every requirement is refused | It is in the screening dataset (§6.1). Choose a less common password. |
 | API unhealthy after editing settings | Run `dp logs api` and `dp health`. Look for a duplicate or unknown lane, a missing prefixed DSN, the pool budget, or a release or key mismatch. Revert the last edit and run `up`. |
 | Sign-in returns 503 | Authentication has not been provisioned. Run `dp local-auth`. |
 | Sign-in returns 401 after registration | Verify the email first: `dp mail show latest`. Only verified customers can sign in. |

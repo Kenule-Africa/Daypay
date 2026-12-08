@@ -58,22 +58,89 @@ for uid in 10101 10102 10103 10108; do
     dc exec -T --user "$uid:$uid" api sh -ec 'test ! -r /var/lib/deypay/outbox && ! ls /var/lib/deypay/outbox >/dev/null 2>&1'
 done
 dc exec -T --user 10101:10101 api sh -ec 'test ! -r /run/deypay/auth-DEYPAY_AUTH_SIGNING_KEY_FILE && test -r /opt/deypay/screening/passwords.sha256 && test ! -w /opt/deypay/screening/passwords.sha256'
-# A signing key that disagrees with the database release is refused by provisioning and issues no session.
-cp "$env" "$RUNNER_TEMP/runtime.env.saved"
+# Provisioning conflicts are refused before any persistent change: runtime.env,
+# the private logins, database credentials, policies, accounts and wallets.
+logins="$DEYPAY_DOCKER_CONFIG/logins"
+snapshot() {
+    {
+        sha256sum "$env" "$logins"/*
+        dc exec -T --user postgres postgres psql -X -At -d deypay \
+            -c "SELECT id, enabled, environment, origin, encode(sha256(signing_key), 'hex') FROM identity.auth_policy ORDER BY id" \
+            -c "SELECT rolname, rolcanlogin, md5(coalesce(rolpassword, '')) FROM pg_authid WHERE rolname IN ('deypay_app', 'deypay_auth', 'docker_email') ORDER BY 1" \
+            -c "SELECT operation, total_limit, subject_limit FROM identity.admission_policy ORDER BY 1" \
+            -c "SELECT md5(coalesce(string_agg(t::text, ',' ORDER BY t::text), '')) FROM identity.users t" \
+            -c "SELECT md5(coalesce(string_agg(t::text, ',' ORDER BY t::text), '')) FROM identity.password_credentials t" \
+            -c "SELECT md5(coalesce(string_agg(t::text, ',' ORDER BY t::text), '')) FROM wallets.wallet_profiles t"
+    } | sha256sum
+}
+saved="$RUNNER_TEMP/runtime.env.saved"
+cp "$env" "$saved"
+refused() { # name, then an optional environment override for the run
+    local name=$1 before; shift
+    before=$(snapshot)
+    if env "$@" bash scripts/docker-local.sh local-auth 2> "$RUNNER_TEMP/refusal.txt"; then echo "accepted: $name" >&2; exit 1; fi
+    grep -q 'Nothing was changed' "$RUNNER_TEMP/refusal.txt" || { cat "$RUNNER_TEMP/refusal.txt" >&2; exit 1; }
+    test "$(snapshot)" = "$before" || { echo "changed state: $name" >&2; exit 1; }
+    echo "ok - refused without change: $name"
+}
 sed -i "s/^AUTH_SIGNING_KEY=.*/AUTH_SIGNING_KEY=$(openssl rand -hex 32)/" "$env"
-if localstack local-auth; then exit 1; fi
+refused "signing key differs from the active release"
+cp "$saved" "$env"
+other=$(node -e 'console.log(crypto.randomUUID())')
+sed -i "s/^AUTH_DEYPAY_AUTH_RELEASE=.*/AUTH_DEYPAY_AUTH_RELEASE=$other/; s/^CORE_DEYPAY_AUTH_RELEASE=.*/CORE_DEYPAY_AUTH_RELEASE=$other/" "$env"
+refused "a different release ID"
+cp "$saved" "$env"
+sed -i "s/^CORE_DEYPAY_AUTH_RELEASE=.*/CORE_DEYPAY_AUTH_RELEASE=$other/" "$env"
+refused "Core and Auth releases differ"
+cp "$saved" "$env"
+sed -i '/^\(AUTH_DEYPAY_AUTH_RELEASE\|CORE_DEYPAY_AUTH_RELEASE\|AUTH_SIGNING_KEY\)=/d' "$env"
+refused "runtime.env lost the active release"
+cp "$saved" "$env"
+sed -i 's/^APP_ENV=.*/APP_ENV=staging/' "$env"
+refused "not a local environment"
+cp "$saved" "$env"
+refused "another HTTPS port" HTTPS_PORT=9443
+mv "$logins/email" "$RUNNER_TEMP/email.login"
+refused "the private email login is missing"
+mv "$RUNNER_TEMP/email.login" "$logins/email"
+cp "$logins/auth" "$RUNNER_TEMP/auth.login"
+wrong=$(openssl rand -hex 32)
+printf '%s' "$wrong" > "$logins/auth"
+sed -i "s#^AUTH_DATABASE_URL=postgresql://deypay_auth:[0-9a-f]*@#AUTH_DATABASE_URL=postgresql://deypay_auth:$wrong@#" "$env"
+refused "the auth login does not accept its private credential"
+cp "$RUNNER_TEMP/auth.login" "$logins/auth"
+cp "$saved" "$env"
+# A signing key that disagrees with the database never issues a session.
+sed -i "s/^AUTH_SIGNING_KEY=.*/AUTH_SIGNING_KEY=$(openssl rand -hex 32)/" "$env"
 dc up -d --wait --wait-timeout 120 || true
 status=$(curl -sS --cacert "$DEYPAY_DOCKER_CONFIG/ca.crt" -o /dev/null -w '%{http_code}' -H 'content-type: application/json' \
     -H 'origin: https://localhost:8443' --data @<(jq -c '{identifier:.email,password:.password}' "$RUNNER_TEMP/journey.json") \
     https://localhost:8443/api/v1/auth/login || true)
 test "$status" != 200 && test "$status" != 429
-cp "$RUNNER_TEMP/runtime.env.saved" "$env"
-dc up -d --wait --wait-timeout 120
+cp "$saved" "$env"
+# An interrupted run (release installed, enablement not yet written) and a
+# runtime.env from the earlier expiring screening design are completed by a rerun.
+sed -i -E '/^(CORE_DEYPAY_LOGIN_ORIGIN|CORE_DEYPAY_REGISTRATION_MODE|(CORE|AUTH)_DEYPAY_SCREENING_(FILE|SHA256)|AUTH_PASSWORD_RECOVERY_ENABLED|EMAIL_EMAIL_PROVIDER|EMAIL_EMAIL_VERIFY_BASE_URL|EMAIL_PASSWORD_RESET_BASE_URL)=/d' "$env"
+printf '%s\n' CORE_DEYPAY_SCREENING_VALID_UNTIL_UNIX=1000000000 AUTH_DEYPAY_SCREENING_VALID_UNTIL_UNIX=1000000000 >> "$env"
+localstack local-auth
+test "$(managed)" = "$first"
+test "$(dc exec -T --user postgres postgres psql -At -d deypay -c 'SELECT count(*) FROM identity.auth_policy')" = 1
+if grep -q VALID_UNTIL "$env"; then exit 1; fi
+cp "$env" "$saved"
 journey --relogin
-# An expired screening release is refused before startup.
-sed -i 's/^CORE_DEYPAY_SCREENING_VALID_UNTIL_UNIX=.*/CORE_DEYPAY_SCREENING_VALID_UNTIL_UNIX=1000000000/' "$env"
-if localstack up; then exit 1; fi
-cp "$RUNNER_TEMP/runtime.env.saved" "$env"
+# A missing or corrupted screening dataset never stops startup. Only registration
+# and password-reset completion are refused (503) until a valid dataset returns.
+dataset="$DEYPAY_DOCKER_CONFIG/screening/passwords.sha256"
+cp "$dataset" "$RUNNER_TEMP/passwords.saved"
+printf 'corrupted\n' > "$dataset"
+dc restart api && dc up -d --wait --wait-timeout 120
+localstack health 2> "$RUNNER_TEMP/health.txt" && exit 1
+grep -q 'DEGRADED' "$RUNNER_TEMP/health.txt"
+journey --degraded
+dc logs api | grep -Eq 'screening.{1,4}degraded'
+cp "$RUNNER_TEMP/passwords.saved" "$dataset"
+journey --restored
+localstack health
 localstack lane-db webhooks
 dc exec -T --user postgres postgres psql -v ON_ERROR_STOP=1 -d deypay -c "INSERT INTO integrations.provider_environment(environment) VALUES ('sandbox')"
 sed -i 's/^DEYPAY_LANES=\(.*\)$/DEYPAY_LANES=\1,webhooks/' "$env"

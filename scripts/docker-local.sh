@@ -207,48 +207,131 @@ env_set() {
         END { for (i = 1; i <= n; i++) if (!(order[i] in done)) print want[order[i]] }' - "$config/runtime.env" > "$tmp"
     mv -f "$tmp" "$config/runtime.env"
 }
-# Mount sources for installations created before the screening mount existed,
-# and a fail-closed check before a stale screening release is started.
+# Removes each NAME line in one atomic rewrite; other lines are kept.
+env_unset() {
+    local tmp name
+    for name in "$@"; do [[ $name =~ ^[A-Z][A-Z0-9_]*$ ]] || fail "Invalid managed setting"; done
+    tmp=$(mktemp "$config/.runtime.XXXXXX")
+    printf '%s\n' "$@" | awk 'NR == FNR { drop[$0] = 1; next }
+        { sub(/\r$/, ""); k = substr($0, 1, index($0, "=") - 1); if (!(k != "" && k in drop)) print }' - "$config/runtime.env" > "$tmp"
+    mv -f "$tmp" "$config/runtime.env"
+}
+# Mount source for installations created before the screening mount existed.
 prepare() {
     if [[ ! -d $config/screening ]]; then
         # On Windows the directory inherits the private NTFS ACL, as in init.
         if command -v cygpath >/dev/null; then mkdir "$config/screening"; else mkdir -m 0755 "$config/screening"; fi
-    fi
-    local until; until=$(env_get CORE_DEYPAY_SCREENING_VALID_UNTIL_UNIX)
-    if [[ $until && $(env_get CORE_DEYPAY_REGISTRATION_MODE) = sandbox ]] && (( until <= $(date +%s) )); then
-        fail "The local password-screening dataset has expired. Run local-auth to re-verify and renew it."
     fi
 }
 start() {
     node infrastructure/runtime/verify-release.mjs "$project"
     compose up -d --wait --wait-timeout 180
 }
+conflict() { fail "local-auth refused: $*. Nothing was changed."; }
+# Read-only checks that run before local-auth changes anything. A conflict
+# leaves runtime.env, the private logins and keys, database credentials,
+# policies, accounts and wallets exactly as they were.
+local_auth_preflight() {
+    local origin=$1 release core key verify reset value lane login secret url canlogin verdict
+    release=$(env_get AUTH_DEYPAY_AUTH_RELEASE); core=$(env_get CORE_DEYPAY_AUTH_RELEASE)
+    [[ $core = "$release" ]] || conflict "Core and Auth name different authentication releases in runtime.env"
+    [[ -z $release || $release =~ ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ ]] \
+        || conflict "the authentication release ID in runtime.env is invalid"
+    key=$(env_get AUTH_SIGNING_KEY); verify=$(env_get EMAIL_EMAIL_VERIFY_TOKEN_KEY); reset=$(env_get EMAIL_PASSWORD_RESET_TOKEN_KEY)
+    for value in "$key" "$verify" "$reset"; do
+        [[ -z $value || $value =~ ^[0-9a-f]{64}$ ]] || conflict "a protected local key in runtime.env is invalid"
+    done
+    [[ -z $key || ( $key != "$verify" && $key != "$reset" ) ]] && [[ -z $verify || $verify != "$reset" ]] \
+        || conflict "the protected local keys in runtime.env are not distinct"
+    for value in "CORE_DEYPAY_LOGIN_ORIGIN=$origin" "EMAIL_EMAIL_VERIFY_BASE_URL=$origin/verify-email" \
+        "EMAIL_PASSWORD_RESET_BASE_URL=$origin/reset-password"; do
+        url=$(env_get "${value%%=*}")
+        [[ -z $url || $url = "${value#*=}" ]] \
+            || conflict "runtime.env is provisioned for another origin or HTTPS_PORT ($url). Use the original HTTPS_PORT, or rotate the release to change it"
+    done
+    compose up -d --wait --wait-timeout 90 postgres >/dev/null
+    for lane in auth email; do
+        case "$lane" in auth) login=deypay_auth;; email) login=docker_email;; esac
+        secret=
+        if [[ -e $config/logins/$lane ]]; then
+            secret=$(cat "$config/logins/$lane"); [[ $secret =~ ^[0-9a-f]{64}$ ]] || conflict "the private $lane login file is invalid"
+        fi
+        url=$(env_get "${lane^^}_DATABASE_URL")
+        if [[ $url ]]; then
+            [[ $secret && $url = "postgresql://$login:$secret@postgres/"* ]] \
+                || conflict "${lane^^}_DATABASE_URL in runtime.env does not match the private $lane login"
+        fi
+        canlogin=$(admin -At -v role="$login" <<'SQL'
+SELECT coalesce((SELECT rolcanlogin::text FROM pg_roles WHERE rolname = :'role'), 'absent');
+SQL
+) || conflict "the database logins could not be checked"
+        if [[ $canlogin = true ]]; then
+            [[ $secret ]] || conflict "the database already has a $lane login, but its private credential is missing"
+            printf '%s' "$secret" | compose exec -T postgres sh -ec '
+                PGPASSWORD=$(cat); export PGPASSWORD PGSSLMODE=verify-full PGSSLROOTCERT=/bootstrap/ca.crt
+                psql -X -q -At -h postgres -d deypay -U "$1" -c "SELECT 1" >/dev/null 2>&1' check "$login" \
+                || conflict "the existing $lane database login does not accept its private credential"
+        fi
+    done
+    verdict=$({
+        printf '\\set release %s\n\\set origin %s\n\\set key %s\n' "$release" "$origin" "$key"
+        cat <<'SQL'
+BEGIN READ ONLY;
+-- The key is a bound parameter. Never echo a failed statement into server logs.
+SET LOCAL log_min_error_statement = panic;
+SET LOCAL log_statement = none;
+SELECT to_regclass('identity.auth_policy') IS NOT NULL AS installed \gset
+\if :installed
+SELECT CASE
+    WHEN a.id IS NULL THEN CASE WHEN $1 <> '' AND EXISTS (SELECT FROM identity.auth_policy p WHERE p.id::text = $1)
+        THEN 'retired' ELSE 'ok' END
+    WHEN $1 = '' THEN 'unrecorded'
+    WHEN a.id::text <> $1 THEN 'other'
+    WHEN a.environment <> 'local' OR a.origin <> $2 THEN 'origin'
+    WHEN $3 = '' OR a.signing_key <> decode($3, 'hex') THEN 'key'
+    ELSE 'ok' END
+FROM (SELECT 1) AS one LEFT JOIN identity.auth_policy a ON a.enabled \bind :release :origin :key \g
+\else
+SELECT 'ok';
+\endif
+ROLLBACK;
+SQL
+    } | admin -At) || verdict=error
+    case "$verdict" in
+        ok) ;;
+        retired) conflict "the release ID in runtime.env was retired. Remove both release IDs and AUTH_SIGNING_KEY from runtime.env to provision a new one";;
+        unrecorded) conflict "the database has an active authentication release that runtime.env does not record. Restore runtime.env from a backup";;
+        other) conflict "a different authentication release is active. Follow the rotation procedure instead of provisioning over it";;
+        origin) conflict "the active release has a different environment or browser origin. Use the original HTTPS_PORT, or rotate the release to change it";;
+        key) conflict "AUTH_SIGNING_KEY in runtime.env does not match the active release";;
+        *) conflict "the active authentication release could not be checked";;
+    esac
+}
 # Local workstation authentication, registration and email outbox (APP_ENV=local only).
 # Idempotent: existing logins, keys, the release and customer data are kept.
+# Every conflict is detected by local_auth_preflight before the first change,
+# and each later step is safe to repeat, so an interrupted run is completed by
+# running local-auth again.
 local_auth() {
-    [[ $(env_get APP_ENV) = local ]] || fail "Local authentication provisioning requires APP_ENV=local"
-    local port=${HTTPS_PORT:-8443} origin release core key verify reset screening digest until lanes lane value
+    [[ $(env_get APP_ENV) = local ]] || conflict "local authentication provisioning requires APP_ENV=local"
+    local port=${HTTPS_PORT:-8443} origin release key verify reset digest lanes lane
     local file=/opt/deypay/screening/passwords.sha256
-    [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || fail "Invalid HTTPS_PORT"
+    [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || conflict "HTTPS_PORT is invalid"
     origin="https://localhost:$port"
+    local_auth_preflight "$origin"
     prepare
+    digest=$(node infrastructure/runtime/local-screening.mjs "$(hostpath "$config/screening")") \
+        || fail "Cannot verify the pinned local password-screening dataset. No credential, key or release was changed."
+    [[ $digest =~ ^[0-9a-f]{64}$ ]] || fail "Unexpected screening dataset digest"
     migrate
-    screening=$(node infrastructure/runtime/local-screening.mjs "$(hostpath "$config/screening")") \
-        || fail "Cannot verify the pinned local password-screening dataset"
-    [[ $screening =~ ^([0-9a-f]{64})\ ([0-9]{10})$ ]] || fail "Unexpected screening release"
-    digest=${BASH_REMATCH[1]}; until=${BASH_REMATCH[2]}
     lane_db auth >/dev/null
     lane_db email >/dev/null
     # Generated once and saved before the database refers to them.
-    release=$(env_get AUTH_DEYPAY_AUTH_RELEASE); core=$(env_get CORE_DEYPAY_AUTH_RELEASE)
-    [[ -z $core || $core = "$release" ]] || fail "Core and Auth name different authentication releases"
+    release=$(env_get AUTH_DEYPAY_AUTH_RELEASE)
     [[ $release ]] || release=$(node -e 'console.log(crypto.randomUUID())')
-    [[ $release =~ ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ ]] || fail "Invalid authentication release"
     key=$(env_get AUTH_SIGNING_KEY); [[ $key ]] || key=$(new_password)
     verify=$(env_get EMAIL_EMAIL_VERIFY_TOKEN_KEY); [[ $verify ]] || verify=$(new_password)
     reset=$(env_get EMAIL_PASSWORD_RESET_TOKEN_KEY); [[ $reset ]] || reset=$(new_password)
-    for value in "$key" "$verify" "$reset"; do [[ $value =~ ^[0-9a-f]{64}$ ]] || fail "Invalid protected local key in runtime.env"; done
-    [[ $key != "$verify" && $key != "$reset" && $verify != "$reset" ]] || fail "Local keys must be distinct"
     env_set "AUTH_DEYPAY_AUTH_RELEASE=$release" "CORE_DEYPAY_AUTH_RELEASE=$release" "AUTH_SIGNING_KEY=$key" \
         "EMAIL_EMAIL_VERIFY_TOKEN_KEY=$verify" "EMAIL_PASSWORD_RESET_TOKEN_KEY=$reset"
     {
@@ -258,16 +341,32 @@ local_auth() {
     admin < infrastructure/postgres/registration-sandbox.psql
     lanes=$(env_get DEYPAY_LANES)
     for lane in auth email; do [[ ,$lanes, = *,$lane,* ]] || lanes=${lanes:+$lanes,}$lane; done
+    # Local screening does not expire; remove settings left by earlier versions.
+    env_unset CORE_DEYPAY_SCREENING_VALID_UNTIL_UNIX AUTH_DEYPAY_SCREENING_VALID_UNTIL_UNIX
     env_set "DEYPAY_LANES=$lanes" CORE_DEYPAY_LOGIN_MODE=enabled AUTH_DEYPAY_LOGIN_MODE=enabled \
         "CORE_DEYPAY_LOGIN_ORIGIN=$origin" CORE_DEYPAY_REGISTRATION_MODE=sandbox \
         CORE_DEYPAY_REGISTRATION_ATTEMPTS_PER_MINUTE=30 CORE_EMAIL_VERIFICATION_ENABLED=true \
-        "CORE_DEYPAY_SCREENING_FILE=$file" "CORE_DEYPAY_SCREENING_SHA256=$digest" "CORE_DEYPAY_SCREENING_VALID_UNTIL_UNIX=$until" \
+        "CORE_DEYPAY_SCREENING_FILE=$file" "CORE_DEYPAY_SCREENING_SHA256=$digest" \
         AUTH_PASSWORD_RECOVERY_ENABLED=true \
-        "AUTH_DEYPAY_SCREENING_FILE=$file" "AUTH_DEYPAY_SCREENING_SHA256=$digest" "AUTH_DEYPAY_SCREENING_VALID_UNTIL_UNIX=$until" \
+        "AUTH_DEYPAY_SCREENING_FILE=$file" "AUTH_DEYPAY_SCREENING_SHA256=$digest" \
         EMAIL_EMAIL_PROVIDER=outbox EMAIL_EMAIL_VERIFICATION_ENABLED=true "EMAIL_EMAIL_VERIFY_BASE_URL=$origin/verify-email" \
         EMAIL_PASSWORD_RECOVERY_ENABLED=true "EMAIL_PASSWORD_RESET_BASE_URL=$origin/reset-password"
     start
-    echo "Local authentication is ready at $origin. Screening release valid until $(date -u -d "@$until" +%F)."
+    echo "Local authentication is ready at $origin (local workstation screening dataset; not production coverage)."
+}
+# Operator diagnostic: whether password enrollment can screen. A missing or
+# corrupted dataset leaves the stack serving and refuses only registration and
+# password-reset completion, so report it instead of a healthy status.
+screening_status() {
+    local want file=$config/screening/passwords.sha256
+    want=$(env_get CORE_DEYPAY_SCREENING_SHA256)
+    [[ $want ]] || return 0
+    if [[ -f $file && $(sha256sum < "$file" | cut -c1-64) = "$want" ]]; then
+        echo "Password screening: verified local workstation dataset (not production coverage)."
+    else
+        echo "Password screening: DEGRADED. Registration and password reset are refused; run local-auth to restore the verified dataset." >&2
+        return 1
+    fi
 }
 # Reads the email workload's private outbox as that workload's own identity.
 mail() {
@@ -309,7 +408,7 @@ case "$cmd" in
         local_auth;;
     mail) mail "$@";;
     down) compose down;;
-    health) compose ps; compose exec -T api /usr/local/bin/probe.sh;;
+    health) compose ps; compose exec -T api /usr/local/bin/probe.sh; screening_status;;
     logs) compose logs --tail 100 "$@";;
     stats) ids=$(compose ps -q); [[ -n $ids ]] || fail "Stack is stopped"; docker stats --no-stream $ids;;
     migrate) verify_image "$DEYPAY_API_IMAGE" "$API_ID" "$API_MANIFEST_ID"; migrate;;

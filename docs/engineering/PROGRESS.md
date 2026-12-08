@@ -1,5 +1,15 @@
 # Engineering progress
 
+## PR #42 corrections · 2026-12-08
+
+| Area | Status | Evidence |
+|---|---|---|
+| Enrollment password policy (8–128; upper, lower, digit, special) | Implemented in backend and frontend | `passwords.rs` unit tests; `validation.test.mjs`; Chromium tests in `web.test.mjs`; journey policy rejections; recovery and legacy-login integration tests |
+| Screening of compliant compromised passwords | Implemented (local coverage only) | Journey rejects `Password1!`, `P@ssw0rd123`, `Welcome@123` at registration and `Password1!` at reset; `runtime-release.test.mjs` pins and coverage |
+| Degraded screening (no startup failure, 503, reload) | Implemented | `screening.rs` unit test; CI `--degraded` / `--restored` journey with corrupted then restored dataset |
+| Conflict-safe `local-auth` | Implemented | CI: eight refused scenarios with unchanged snapshots; interrupted-run recovery |
+| Legacy cleanup hardening | Dry run and non-elevated refusal verified on Windows | Owner's elevated `-Execute` outstanding |
+
 ## Local deployment completion · 2026-12-08
 
 | Area | Status | Evidence |

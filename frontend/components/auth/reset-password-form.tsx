@@ -4,15 +4,14 @@ import { CircleCheckBig, KeyRound, ShieldAlert } from "lucide-react";
 import Link from "next/link";
 import * as React from "react";
 import { AuthHeading } from "@/components/auth/auth-shell";
-import { PasswordRules } from "@/components/auth/password-rules";
+import { NewPasswordFields } from "@/components/auth/new-password-fields";
 import { useFragmentToken } from "@/components/auth/use-fragment-token";
 import { StateIcon } from "@/components/auth/verify-email";
 import { Button } from "@/components/ui/button";
-import { Field, PasswordInput } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { describeFailure, request } from "@/lib/api";
-import { passwordAccepted } from "@/lib/validation";
+import { newPasswordReady } from "@/lib/validation";
 
 /**
  * POST /api/v1/auth/reset-password with the link token and new password. The
@@ -23,7 +22,7 @@ export function ResetPasswordForm() {
   const token = useFragmentToken();
   const [password, setPassword] = React.useState("");
   const [confirmation, setConfirmation] = React.useState("");
-  const [errors, setErrors] = React.useState<{ password?: string; confirmation?: string }>({});
+  const [rejected, setRejected] = React.useState<string | null>(null);
   const [failure, setFailure] = React.useState<string | null>(null);
   const [pending, setPending] = React.useState(false);
   const [outcome, setOutcome] = React.useState<"form" | "done" | "invalid">("form");
@@ -31,12 +30,9 @@ export function ResetPasswordForm() {
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (!token) return;
-    const found: typeof errors = {};
-    if (!passwordAccepted(password)) found.password = "Your new password doesn't meet every requirement yet.";
-    if (password !== confirmation) found.confirmation = "The passwords don't match.";
-    setErrors(found);
+    if (!newPasswordReady(password, confirmation)) return;
+    setRejected(null);
     setFailure(null);
-    if (found.password || found.confirmation) return;
     setPending(true);
     const result = await request("/api/v1/auth/reset-password", {
       method: "POST",
@@ -48,12 +44,11 @@ export function ResetPasswordForm() {
     setConfirmation("");
     if (result.ok) setOutcome("done");
     else if (result.status === 422 && result.reason === "password_rejected")
-      setErrors({
-        password:
-          "That password doesn't meet the requirements or has appeared in a known data breach. Choose a different one.",
-      });
+      setRejected("We can't accept this password. It may be commonly used or appear in a known data breach. Choose a different one.");
     else if (result.status === 422) setOutcome("invalid");
     else if (result.status === 429) setFailure("Too many attempts. Wait a minute, then try again.");
+    else if (result.status === 503)
+      setFailure("Password reset is temporarily unavailable. Your link still works, so try again in a few minutes.");
     else setFailure(describeFailure(result, "Password reset"));
   }
 
@@ -104,34 +99,21 @@ export function ResetPasswordForm() {
         description="Resetting your password signs you out on every device, including this one."
       />
       <form noValidate onSubmit={submit} className="mt-8 grid animate-rise gap-5 [animation-delay:80ms]">
-        <Field label="New password" error={errors.password} hint={<PasswordRules password={password} />}>
-          {({ id, describedBy, invalid }) => (
-            <PasswordInput
-              id={id}
-              autoComplete="new-password"
-              value={password}
-              onChange={event => setPassword(event.target.value)}
-              aria-describedby={describedBy}
-              invalid={invalid}
-              disabled={pending}
-            />
-          )}
-        </Field>
-        <Field label="Confirm new password" error={errors.confirmation}>
-          {({ id, describedBy, invalid }) => (
-            <PasswordInput
-              id={id}
-              autoComplete="new-password"
-              value={confirmation}
-              onChange={event => setConfirmation(event.target.value)}
-              aria-describedby={describedBy}
-              invalid={invalid}
-              disabled={pending}
-            />
-          )}
-        </Field>
+        <NewPasswordFields
+          password={password}
+          confirmation={confirmation}
+          onPasswordChange={value => {
+            setPassword(value);
+            setRejected(null);
+          }}
+          onConfirmationChange={setConfirmation}
+          error={rejected}
+          disabled={pending}
+          label="New password"
+          confirmLabel="Confirm new password"
+        />
         {failure && <Notice tone="error">{failure}</Notice>}
-        <Button type="submit" size="lg" loading={pending}>
+        <Button type="submit" size="lg" loading={pending} disabled={!newPasswordReady(password, confirmation)}>
           Reset password
         </Button>
       </form>

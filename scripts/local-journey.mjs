@@ -6,6 +6,8 @@
 //   NODE_EXTRA_CA_CERTS="$DEYPAY_DOCKER_CONFIG/ca.crt" node scripts/local-journey.mjs [https://localhost:8443]
 // Optional: RESEND_WAIT_SECONDS (default 61) for the resend cooldown; JOURNEY_STATE
 // names a private file that keeps the synthetic login for `--relogin` after a restart.
+// With JOURNEY_STATE, `--degraded` checks the stack while the screening dataset is
+// unavailable and `--restored` checks that enrollment recovers once it is restored.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomInt } from "node:crypto";
@@ -57,10 +59,19 @@ function token(message, page) {
   return match[1];
 }
 
-// After a restart: the synthetic customer from JOURNEY_STATE still signs in and sees its wallets.
-if (process.argv.includes("--relogin")) {
-  const state = JSON.parse(readFileSync(process.env.JOURNEY_STATE, "utf8"));
-  const login = () => call("/api/v1/auth/login", { method: "POST", json: { identifier: state.email, password: state.password } });
+const saveState = state => writeFileSync(process.env.JOURNEY_STATE, JSON.stringify(state), { mode: 0o600 });
+function newCustomer() {
+  const suffix = randomBytes(4).toString("hex");
+  return {
+    first_name: "Ada", last_name: "Okafor", country_code: "NG", username: `j${suffix}`,
+    email: `journey-${suffix}@example.test`, phone: `+234803${String(randomInt(0, 1e7)).padStart(7, "0")}`,
+    // Leading and trailing spaces are part of the password: it is never trimmed.
+    password: ` Journey ${suffix}1! `,
+    terms_version: "1.0", privacy_version: "1.0", accept_terms: true, acknowledge_privacy_notice: true,
+  };
+}
+async function signIn(identifier, password) {
+  const login = () => call("/api/v1/auth/login", { method: "POST", json: { identifier, password } });
   let again = await login();
   if (again.status === 429) {
     // The approved policy admits 5 logins per identifier per minute; wait for the next window.
@@ -68,21 +79,71 @@ if (process.argv.includes("--relogin")) {
     await sleep(61000);
     again = await login();
   }
+  return again;
+}
+
+// After a restart: the synthetic customer from JOURNEY_STATE still signs in and sees its wallets.
+if (process.argv.includes("--relogin")) {
+  const state = JSON.parse(readFileSync(process.env.JOURNEY_STATE, "utf8"));
+  const again = await signIn(state.email, state.password);
   assert.equal(again.status, 200);
   assert.equal((await call("/api/v1/wallets", { session: again.issued })).status, 200);
+  saveState({ ...state, session: again.issued });
   ok("the customer, credentials and wallets persist across restarts");
   process.exit(0);
 }
 
-const suffix = randomBytes(4).toString("hex");
-const email = `journey-${suffix}@example.test`;
-const password = `Journey-${suffix}1!`;
-const changed = `Changed-${suffix}2?`;
-const customer = {
-  first_name: "Ada", last_name: "Okafor", country_code: "NG", username: `j${suffix}`, email,
-  phone: `+234803${String(randomInt(0, 1e7)).padStart(7, "0")}`, password,
-  terms_version: "1.0", privacy_version: "1.0", accept_terms: true, acknowledge_privacy_notice: true,
-};
+// Screening dataset missing or corrupted: only password enrollment is refused.
+if (process.argv.includes("--degraded")) {
+  const state = JSON.parse(readFileSync(process.env.JOURNEY_STATE, "utf8"));
+  assert.equal((await call("/api/v1/me", { session: state.session })).status, 200);
+  ok("an existing session keeps working while screening is degraded");
+  const refused = await call("/api/v1/auth/register", { method: "POST", json: newCustomer() });
+  assert.equal(refused.status, 503);
+  assert.ok(!/screening|dataset|sha256/i.test(refused.text), "no internal detail is disclosed");
+  ok("registration is refused with 503 while screening is degraded");
+  const signedIn = await signIn(state.email, state.password);
+  assert.equal(signedIn.status, 200);
+  for (const path of ["/api/v1/me", "/api/v1/wallets", "/api/v1/auth/sessions", "/app", "/app/wallets", "/app/profile"]) {
+    assert.equal((await call(path, { session: signedIn.issued })).status, 200, path);
+  }
+  for (const page of ["/login", "/register"]) assert.equal((await call(page)).status, 200, page);
+  ok("login, profile, wallets, sessions and pages keep working while screening is degraded");
+  // The recovery cooldown is 60 seconds per account.
+  await sleep(Math.max(0, state.forgot_at + 61000 - Date.now()));
+  assert.equal((await call("/api/v1/auth/forgot-password", { method: "POST", json: { email: state.email } })).status, 202);
+  const link = token(await nextMessage(state.email), "reset-password");
+  const next = `Restored-${randomBytes(4).toString("hex")}3#`;
+  const blocked = await call("/api/v1/auth/reset-password", { method: "POST", json: { token: link, password: next } });
+  assert.equal(blocked.status, 503);
+  assert.ok(!/screening|dataset|sha256/i.test(blocked.text), "no internal detail is disclosed");
+  ok("password reset completion is refused with 503 while screening is degraded");
+  saveState({ ...state, session: signedIn.issued, link, next });
+  process.exit(0);
+}
+
+// Screening dataset restored: enrollment recovers without a restart.
+if (process.argv.includes("--restored")) {
+  const state = JSON.parse(readFileSync(process.env.JOURNEY_STATE, "utf8"));
+  let status = 503;
+  for (let attempt = 0; attempt < 15 && status === 503; attempt++) {
+    if (attempt) await sleep(2000);
+    status = (await call("/api/v1/auth/register", { method: "POST", json: newCustomer() })).status;
+  }
+  assert.equal(status, 202);
+  ok("registration recovers once a valid dataset is restored");
+  assert.equal((await call("/api/v1/auth/reset-password", { method: "POST", json: { token: state.link, password: state.next } })).status, 200);
+  assert.equal((await call("/api/v1/me", { session: state.session })).status, 401);
+  const signedIn = await signIn(state.email, state.next);
+  assert.equal(signedIn.status, 200);
+  ok("the reset link refused during degradation was not consumed and completes after restoration");
+  saveState({ email: state.email, password: state.next, session: signedIn.issued, forgot_at: Date.now() });
+  process.exit(0);
+}
+
+const customer = newCustomer();
+const { email, password } = customer;
+const changed = `Changed-${randomBytes(4).toString("hex")}2?`;
 
 const pages = await Promise.all(["/login", "/register", "/forgot-password", "/icon.svg"].map(p => call(p)));
 pages.forEach((page, i) => assert.equal(page.status, 200, `page ${i}`));
@@ -96,12 +157,29 @@ ok("sandbox legal documents are published");
 for (const [name, invalid] of [
   ["missing legal acceptance", { ...customer, accept_terms: false }],
   ["missing privacy acknowledgement", { ...customer, acknowledge_privacy_notice: false }],
-  ["weak password", { ...customer, password: "short" }],
   ["invalid email", { ...customer, email: "not-an-email" }],
 ]) {
   assert.equal((await call("/api/v1/auth/register", { method: "POST", json: invalid })).status, 422, name);
 }
 ok("invalid registrations are rejected");
+
+// The owner-approved enrollment policy: 8-128 characters with upper, lower, digit and special.
+for (const [name, weak] of [
+  ["7 characters", "Aa1!xyz"],
+  ["129 characters", `Aa1!${"x".repeat(125)}`],
+  ["no uppercase letter", "lowercase1!"],
+  ["no lowercase letter", "UPPERCASE1!"],
+  ["no number", "Uppercase!!"],
+  ["no special character", "Uppercase11"],
+  ["compliant but compromised", "Password1!"],
+  ["compliant but compromised (leetspeak)", "P@ssw0rd123"],
+  ["compliant but compromised (supplement)", "Welcome@123"],
+]) {
+  const refused = await call("/api/v1/auth/register", { method: "POST", json: { ...customer, password: weak } });
+  assert.equal(refused.status, 422, name);
+  assert.ok(!/screening|breach|dataset|hash/i.test(refused.text), `${name}: no internal detail is disclosed`);
+}
+ok("passwords outside the policy, and compliant compromised passwords, are rejected");
 
 const registered = await call("/api/v1/auth/register", { method: "POST", json: customer });
 assert.equal(registered.status, 202);
@@ -135,9 +213,10 @@ assert.equal((await call("/api/v1/auth/login", { method: "POST", json: { identif
 const foreign = await call("/api/v1/auth/login", {
   method: "POST", json: { identifier: email, password }, headers: { origin: "https://attacker.example.test" } });
 assert.ok([401, 403].includes(foreign.status) && !foreign.issued, "cross-origin login is refused");
-ok("incorrect credentials and foreign origins are rejected");
+assert.equal((await call("/api/v1/auth/login", { method: "POST", json: { identifier: email, password: password.trim() } })).status, 401);
+ok("incorrect credentials, a trimmed password and foreign origins are rejected");
 
-const login = await call("/api/v1/auth/login", { method: "POST", json: { identifier: email, password } });
+const login =await call("/api/v1/auth/login", { method: "POST", json: { identifier: email, password } });
 assert.equal(login.status, 200);
 assert.ok(login.issued);
 assert.match(login.cookies.join(";"), /Secure/);
@@ -174,17 +253,19 @@ ok("logout revokes the session");
 
 const before = (await call("/api/v1/auth/login", { method: "POST", json: { identifier: email, password } })).issued;
 assert.ok(before);
+const forgotAt = Date.now();
 assert.equal((await call("/api/v1/auth/forgot-password", { method: "POST", json: { email } })).status, 202);
-const reset = token(await nextMessage(email), "reset-password");
+const reset =token(await nextMessage(email), "reset-password");
 ok("password recovery message is published to the local outbox");
 
 assert.equal((await call("/api/v1/auth/reset-password", { method: "POST", json: { token: reset, password: "weak" } })).status, 422);
+assert.equal((await call("/api/v1/auth/reset-password", { method: "POST", json: { token: reset, password: "Password1!" } })).status, 422);
 assert.equal((await call("/api/v1/auth/reset-password", { method: "POST", json: { token: reset, password: changed } })).status, 200);
 assert.equal((await call("/api/v1/auth/reset-password", { method: "POST", json: { token: reset, password: changed } })).status, 422);
 assert.equal((await call("/api/v1/me", { session: before })).status, 401);
 assert.equal((await call("/api/v1/auth/login", { method: "POST", json: { identifier: email, password } })).status, 401);
 const after = await call("/api/v1/auth/login", { method: "POST", json: { identifier: email, password: changed } });
 assert.equal(after.status, 200);
-ok("password reset works once, signs out existing sessions and replaces the old password");
+ok("password reset applies the policy and screening, works once, signs out existing sessions and replaces the old password");
 
-if (process.env.JOURNEY_STATE) writeFileSync(process.env.JOURNEY_STATE, JSON.stringify({ email, password: changed }), { mode: 0o600 });
+if (process.env.JOURNEY_STATE) saveState({ email, password: changed, session: after.issued, forgot_at: forgotAt });

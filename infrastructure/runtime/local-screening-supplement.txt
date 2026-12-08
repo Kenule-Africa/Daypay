@@ -1,0 +1,76 @@
+# Local workstation screening supplement (lowercase; one candidate per line).
+# Commonly reused passwords that already contain a letter, a digit and a
+# special character, so a capitalized form satisfies the DeyPay enrollment
+# policy. Screening also compares the lowercase form of a submitted password,
+# so "P@ssw0rd1" matches "p@ssw0rd1". Lines starting with "# " are comments.
+# The normalized content is pinned in local-screening.mjs; editing this file
+# requires a reviewed pin update.
+!qaz1qaz
+!qaz2wsx
+#edc4rfv
+1q2w3e4r!
+1q2w3e4r5t!
+1qaz!qaz
+1qaz2wsx!
+1qaz@wsx
+@wsx3edc
+abc@1234
+abc@12345
+abcd@1234
+abcd1234!
+admin#123
+admin@123
+admin@1234
+admin@12345
+changeme1!
+changeme123!
+deypay1!
+deypay123!
+deypay@123
+football1!
+iloveyou1!
+letmein1!
+login@123
+monkey123!
+p@55w0rd
+p@ss1234
+p@ssw0rd
+p@ssw0rd!
+p@ssw0rd1
+p@ssw0rd123
+p@ssword1
+p@ssword123
+pass@123
+pass@1234
+pass@word1
+passw0rd!
+passw0rd1!
+password#1
+password#123
+password1!
+password123!
+password@1
+password@123
+password@1234
+q1w2e3r4!
+q1w2e3r4t5!
+qwer1234!
+qwerty1!
+qwerty123!
+qwerty@123
+summer2024!
+summer2025!
+summer2026!
+test@123
+test@1234
+trustno1!
+welcome#1
+welcome1!
+welcome123!
+welcome@123
+winter2024!
+winter2025!
+winter2026!
+zaq!2wsx
+zaq1@wsx
+zaq12wsx!

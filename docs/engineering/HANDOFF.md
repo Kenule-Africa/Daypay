@@ -1,5 +1,28 @@
 # Engineering handoff
 
+## PR #42 corrections · 2026-12-08
+
+Same branch and PR as the entry below. These changes respond to the owner's review.
+
+- **Password policy (owner-approved).**
+  - *Rule.* Registration and reset require 8–128 characters with an uppercase letter, a lowercase letter, a number and a special character (`PasswordPolicy::ENROLLMENT`, `frontend/lib/validation.ts`). Sign-in is unchanged; `login_accepts_passwords_created_before_the_enrollment_policy` proves this.
+  - *Exact value.* Passwords are never trimmed or truncated; the journey registers one with leading and trailing spaces.
+  - *Interface.* The shared `NewPasswordFields` component has the live checklist, a visibility toggle, immediate mismatch feedback and maximum-length feedback, and keeps submission disabled. It is used by registration and reset. There is no change-password feature yet. Chromium tests in `frontend/tests/web.test.mjs` cover typing, deleting, paste, fill and widths.
+- **Screening.**
+  - *Lowercase comparison.* Screening also compares the lowercase form.
+  - *Local dataset.* The dataset (`infrastructure/runtime/local-screening.mjs` with the supplement) is pinned, has 59,009 entries and does not expire.
+  - *Degraded state.* `ScreeningDataset` degrades instead of blocking startup: enrollment returns 503, and the reset link is not consumed. It reloads within 5 seconds of a restore. `dp health` reports DEGRADED.
+  - *Hosted.* Hosted environments still require a validity deadline.
+- **Provisioning.**
+  - *Conflict check.* `local_auth_preflight` detects every conflict with read-only checks before the first change.
+  - *Tests.* CI proves that eight conflict scenarios leave `runtime.env`, logins, roles, policies, users, credentials and wallets byte-identical. It also proves that an interrupted run (and a pre-change `runtime.env` with an expired deadline) is completed by a rerun.
+- **Legacy cleanup.** The script is hardened (DECISIONS, guide §11). The dry run and a refused non-elevated `-Execute` ran on this workstation.
+
+**Open.**
+- The owner's elevated `-Execute` cleanup.
+- Production screening source and MFA approvals ([DECISIONS](DECISIONS.md)).
+- External email delivery.
+
 ## Local deployment completion · 2026-12-08
 
 Branch `fix/local-deployment-completion` (from `main` at `c9f2fb8`) restores the complete local customer journey on the unified Docker deployment. It adds no container, service, broker or provider.

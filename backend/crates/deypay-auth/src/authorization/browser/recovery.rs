@@ -12,8 +12,8 @@
 use super::{VerifierAuth, reply};
 use crate::authorization::rate_limit::{AdmissionError, AuthOperation};
 use crate::credentials::hashing::Argon2idHasher;
+use crate::credentials::passwords::CompromisedPasswords;
 use crate::credentials::passwords::{MAX_PASSWORD_BYTES, PasswordPolicy, ScreenedPasswords};
-use crate::credentials::screening::LocalCompromisedPasswords;
 use crate::identity::registration::valid_email;
 use crate::recovery::delivery::recovery_enabled;
 use crate::recovery::service::{RecoveryError, request_reset, reset_password};
@@ -27,7 +27,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use deypay_shared::config::email::number;
+use deypay_shared::config::{Environment, email::number};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
@@ -35,20 +35,29 @@ use std::sync::Arc;
 const FORGOT: &str = "/api/v1/auth/forgot-password";
 const RESET: &str = "/api/v1/auth/reset-password";
 
-/// Recovery configuration for the verifier. Screening is mandatory: without a
-/// valid dataset the verifier does not start with recovery enabled.
+type Screening = Arc<dyn CompromisedPasswords + Send>;
+
+/// Recovery configuration for the verifier. Screening is mandatory: while the
+/// dataset is unavailable, reset completion returns 503 without consuming the
+/// link, and the rest of the verifier keeps serving.
 pub struct RecoverySettings {
     limits: RecoveryLimits,
-    screening: LocalCompromisedPasswords,
+    screening: Screening,
 }
 
 impl RecoverySettings {
-    pub fn new(limits: RecoveryLimits, screening: LocalCompromisedPasswords) -> Self {
-        Self { limits, screening }
+    pub fn new(
+        limits: RecoveryLimits,
+        screening: impl CompromisedPasswords + Send + 'static,
+    ) -> Self {
+        Self {
+            limits,
+            screening: Arc::new(screening),
+        }
     }
 
     /// `None` unless `PASSWORD_RECOVERY_ENABLED=true`.
-    pub fn from_env() -> Result<Option<Self>, &'static str> {
+    pub fn from_env(environment: Environment) -> Result<Option<Self>, &'static str> {
         if !recovery_enabled()? {
             return Ok(None);
         }
@@ -58,7 +67,7 @@ impl RecoverySettings {
                 requests_per_hour: number("PASSWORD_RESET_LIMIT_PER_HOUR", 5, 1, 100)?,
                 guesses: number("PASSWORD_RESET_MAX_GUESSES", 5, 1, 50)?,
             },
-            crate::identity::config::screening_from_env()?,
+            crate::identity::config::screening_from_env(environment)?,
         )))
     }
 }
@@ -66,7 +75,7 @@ impl RecoverySettings {
 struct Recovery {
     auth: Arc<VerifierAuth>,
     store: PgRecovery,
-    passwords: ScreenedPasswords<LocalCompromisedPasswords, Argon2idHasher>,
+    passwords: ScreenedPasswords<Screening, Argon2idHasher>,
 }
 
 #[derive(Deserialize)]
@@ -103,7 +112,7 @@ impl VerifierAuth {
         let recovery = Arc::new(Recovery {
             store: PgRecovery::new(self.guard.store.clone(), settings.limits),
             passwords: ScreenedPasswords {
-                policy: PasswordPolicy::PROVISIONAL,
+                policy: PasswordPolicy::ENROLLMENT,
                 screening: settings.screening,
                 // Shares the login verifier's Argon2id slots and cost profile.
                 hasher: self.verifier.clone(),

@@ -10,25 +10,39 @@ pub const MAX_PASSWORD_BYTES: usize = 64 * 1024;
 #[derive(Clone, Copy)]
 pub struct PasswordPolicy {
     pub minimum_characters: usize,
+    pub maximum_characters: usize,
     pub require_uppercase: bool,
+    pub require_lowercase: bool,
     pub require_digit: bool,
     pub require_special: bool,
 }
 
 impl PasswordPolicy {
-    /// Product-selected sandbox policy. Production security acceptance is pending.
-    pub const PROVISIONAL: Self = Self {
-        minimum_characters: 6,
+    /// Owner-approved enrollment policy (2026-12-08) for registration and
+    /// password reset. Ordinary login never applies it, so credentials created
+    /// under an earlier policy stay usable.
+    ///
+    /// Characters are Unicode scalar values, the same unit the frontend counts
+    /// with `[...password].length`. Uppercase, lowercase and digits are ASCII;
+    /// a special character is any Unicode punctuation or symbol. The password
+    /// is never trimmed, normalized or truncated.
+    pub const ENROLLMENT: Self = Self {
+        minimum_characters: 8,
+        maximum_characters: 128,
         require_uppercase: true,
+        require_lowercase: true,
         require_digit: true,
         require_special: true,
     };
 
     pub fn accepts(&self, secret: &str) -> bool {
+        let count = secret.chars().count();
         secret.len() <= MAX_PASSWORD_BYTES
             && self.minimum_characters > 0
-            && secret.chars().count() >= self.minimum_characters
+            && count >= self.minimum_characters
+            && count <= self.maximum_characters
             && (!self.require_uppercase || secret.bytes().any(|b| b.is_ascii_uppercase()))
+            && (!self.require_lowercase || secret.bytes().any(|b| b.is_ascii_lowercase()))
             && (!self.require_digit || secret.bytes().any(|b| b.is_ascii_digit()))
             && (!self.require_special
                 || secret.chars().any(|c| {
@@ -43,6 +57,24 @@ impl PasswordPolicy {
 /// Local dataset adapters receive only a digest. Remote screening requires a separately reviewed adapter.
 pub trait CompromisedPasswords: Sync {
     fn contains(&self, digest: &[u8; 32]) -> Result<bool, RegistrationError>;
+}
+
+impl<T: CompromisedPasswords + Send + ?Sized> CompromisedPasswords for std::sync::Arc<T> {
+    fn contains(&self, digest: &[u8; 32]) -> Result<bool, RegistrationError> {
+        (**self).contains(digest)
+    }
+}
+
+/// Screening digests: the exact password and, when different, its lowercase
+/// form, so a capitalized variant of a listed password is still refused. The
+/// normalization is used only for this comparison, never for hashing.
+pub fn screening_digests(password: &str) -> Vec<[u8; 32]> {
+    let mut digests = vec![Sha256::digest(password.as_bytes()).into()];
+    let folded = password.to_lowercase();
+    if folded != password {
+        digests.push(Sha256::digest(folded.as_bytes()).into());
+    }
+    digests
 }
 
 pub trait PasswordHasher: Sync {
@@ -88,9 +120,10 @@ impl<S: CompromisedPasswords, H: PasswordHasher> PasswordEnrollment for Screened
             if !self.policy.accepts(password) {
                 return Err(RegistrationError::InvalidInput);
             }
-            let digest = Sha256::digest(password.as_bytes()).into();
-            if self.screening.contains(&digest)? {
-                return Err(RegistrationError::InvalidInput);
+            for digest in screening_digests(password) {
+                if self.screening.contains(&digest)? {
+                    return Err(RegistrationError::InvalidInput);
+                }
             }
             self.hasher.hash(password).await
         })
@@ -101,29 +134,40 @@ impl<S: CompromisedPasswords, H: PasswordHasher> PasswordEnrollment for Screened
 mod tests {
     use super::*;
     #[test]
-    fn provisional_boundaries_preserve_unicode_spaces_and_long_passwords() {
-        let p = PasswordPolicy::PROVISIONAL;
+    fn enrollment_boundaries_preserve_unicode_spaces_and_never_truncate() {
+        let p = PasswordPolicy::ENROLLMENT;
         for password in [
-            "A1!xx",
-            "lowercase1!",
-            "Uppercase!",
-            "Uppercase1",
-            "Α1!xxx",
-            "A１!xxx",
-            "A1xxxx\u{200b}",
+            "Aa1!xxx",          // 7 characters
+            "lowercase1!",      // no uppercase
+            "UPPERCASE1!",      // no lowercase
+            "Uppercase!",       // no digit
+            "Uppercase1",       // no special character
+            "\u{391}a1!xxxxx",  // Greek capital is not an ASCII uppercase letter
+            "Aa\u{ff11}!xxxxx", // fullwidth digit is not an ASCII digit
+            "Aa1xxxxx\u{200b}", // a format character is not a symbol
         ] {
-            assert!(!p.accepts(password));
+            assert!(!p.accepts(password), "{password:?}");
         }
-        for password in ["A1!XXX", "A1! 雪雪", "A1★XXX"] {
-            assert!(p.accepts(password));
+        for password in [
+            "Aa1!xxxx",
+            "Aa1! \u{96ea}\u{96ea}\u{96ea}",
+            "Aa1\u{2605}xxxx",
+            " Aa1!xxx ",
+        ] {
+            assert!(p.accepts(password), "{password:?}");
         }
-        assert!(p.accepts(&format!("A1!{}", "雪".repeat(256))));
-        assert!(
-            !PasswordPolicy {
-                minimum_characters: 7,
-                ..p
-            }
-            .accepts("A1!XXX")
-        );
+        // 128 characters is the ceiling, counted as Unicode scalar values (not bytes).
+        let longest = format!("Aa1!{}", "\u{96ea}".repeat(124));
+        assert_eq!(longest.chars().count(), 128);
+        assert!(p.accepts(&longest));
+        assert!(!p.accepts(&format!("{longest}x")));
+    }
+
+    #[test]
+    fn screening_also_compares_the_lowercase_form_only() {
+        let digests = screening_digests("Password1!");
+        assert_eq!(digests.len(), 2);
+        assert_eq!(digests[1], <[u8; 32]>::from(Sha256::digest(b"password1!")));
+        assert_eq!(screening_digests("password1!").len(), 1);
     }
 }
