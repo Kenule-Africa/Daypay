@@ -138,7 +138,14 @@ if (process.argv.includes("--restored")) {
   }
   assert.equal(status, 202);
   ok("registration recovers once a valid dataset is restored");
-  assert.equal((await call("/api/v1/auth/reset-password", { method: "POST", json: { token: state.link, password: state.next } })).status, 200);
+  // Auth reloads its own copy at most every 5 seconds after its last degraded
+  // attempt. Two spaced tries stay within 5 reset attempts per link per minute.
+  let reset = 503;
+  for (let attempt = 0; attempt < 2 && reset === 503; attempt++) {
+    await sleep(6000);
+    reset = (await call("/api/v1/auth/reset-password", { method: "POST", json: { token: state.link, password: state.next } })).status;
+  }
+  assert.equal(reset, 200);
   assert.equal((await call("/api/v1/me", { session: state.session })).status, 401);
   const signedIn = await signIn(state.email, state.next);
   assert.equal(signedIn.status, 200);
