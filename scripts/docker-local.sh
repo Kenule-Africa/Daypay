@@ -22,12 +22,15 @@ compose() {
 # Native Windows OpenSSL writes CRLF. Store a single hexadecimal password
 # without a platform-specific line ending for PostgreSQL and DSN consumers.
 new_password() { openssl rand -hex 32 | tr -d '\r\n'; }
+# OpenSSL receives host paths: Git Bash may run a native Windows build, which
+# cannot open /c/... paths while MSYS path conversion is disabled above.
 cert() {
-    local dir=$1 name=$2 san=$3
-    openssl req -new -newkey rsa:3072 -nodes -subj "/CN=$name" -keyout "$dir/tls.key" -out "$dir/server.csr" 2>/dev/null
+    local dir=$1 name=$2 san=$3 d c
+    d=$(hostpath "$dir"); c=$(hostpath "$config")
+    openssl req -new -newkey rsa:3072 -nodes -subj "/CN=$name" -keyout "$d/tls.key" -out "$d/server.csr" 2>/dev/null
     printf 'basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n' "$san" > "$dir/server.ext"
-    openssl x509 -req -days 365 -sha256 -in "$dir/server.csr" -CA "$config/ca.crt" \
-        -CAkey "$config/ca.key" -CAcreateserial -extfile "$dir/server.ext" -out "$dir/tls.crt" 2>/dev/null
+    openssl x509 -req -days 365 -sha256 -in "$d/server.csr" -CA "$c/ca.crt" \
+        -CAkey "$c/ca.key" -CAcreateserial -extfile "$d/server.ext" -out "$d/tls.crt" 2>/dev/null
     rm -f "$dir/server.csr" "$dir/server.ext"
 }
 init() {
@@ -54,7 +57,7 @@ init() {
         mkdir -m 0755 "$config/ingress" "$config/screening"
     fi
     openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 730 -subj "/CN=DeyPay local CA" \
-        -addext "basicConstraints=critical,CA:TRUE" -keyout "$config/ca.key" -out "$config/ca.crt" 2>/dev/null
+        -addext "basicConstraints=critical,CA:TRUE" -keyout "$(hostpath "$config")/ca.key" -out "$(hostpath "$config")/ca.crt" 2>/dev/null
     cert "$config/postgres" postgres DNS:postgres
     cert "$config/ingress" localhost DNS:localhost,IP:127.0.0.1
     cp "$config/ca.crt" "$config/postgres/ca.crt"
