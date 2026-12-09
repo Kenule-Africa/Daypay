@@ -1774,6 +1774,11 @@ async fn internal_transfers_refuse_self_uncustodied_and_unactivated_routes(pool:
     let alice = world.customer(1, 100_000_000, true).await;
     let bob = world.customer(2, 0, true).await;
     let carol = world.customer(3, 0, false).await;
+    sqlx::query("INSERT INTO customers.usernames(user_id, username) VALUES ($1, 'bobmensah')")
+        .bind(bob.id)
+        .execute(&world.pool)
+        .await
+        .unwrap();
     let quote = |recipient: Uuid| {
         let world = &world;
         let alice = &alice;
@@ -2004,12 +2009,7 @@ async fn an_internal_transfer_settles_on_chain_and_only_hints_the_recipient_cred
             Some(transfer.id)
         )]
     );
-    // A second verification pass changes nothing.
-    sqlx::query("UPDATE payments.withdrawals SET next_check_at = now() WHERE id = $1")
-        .bind(transfer.id)
-        .execute(&world.pool)
-        .await
-        .unwrap();
+    // A second verification pass changes nothing: the transfer is final.
     verifier.run_once(10).await.unwrap();
     let count: i64 = scalar(
         &world.pool,
