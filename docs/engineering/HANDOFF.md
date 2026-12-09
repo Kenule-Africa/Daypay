@@ -31,6 +31,12 @@ Branch `feat/deypay-production-wallet-completion`; the PR to `main` is pending o
 4. Approve the internal transfer fees, activations and ceilings.
 5. For production, make the DBA declaration and supply the live secrets privately.
 
+**Final corrections (DEC-029).**
+
+- **Polygon USDT.** It is VERIFIED in `stablecoin-registry.psql`; rerunning the script promotes an existing UNVERIFIED row.
+- **History recovery.** It paginates through `payments.deposit_history_cursors`, using `deposits.record_history_page` and `deposits.record_history_failure`.
+- **Fee accounting.** Fees are booked as earned revenue held uncollected in customer custody (chart `1170`), through `ledger.settle_custodial_transfer` and `ledger.record_custodial_network_cost`. Before activating a route, also open `1170` (instance `onswitch.<network>`) and `4100`.
+
 Open gates are in [BLOCKERS.md](BLOCKERS.md) (*Production wallet completion*).
 
 ## PR #42 corrections · 2026-12-08
@@ -121,7 +127,7 @@ Every customer path is fail-closed until the data-driven approvals below exist.
 5. Finance and Compliance decide:
    - the fees and limits (as data);
    - the activation ceilings;
-   - bridged Polygon USDT;
+   - bridged Polygon USDT (accepted 2026-12-09, DEC-029);
    - the custodial-liquidity design before internal transfers and withdrawals run together.
 6. Only with explicit authorization, make one sandbox withdrawal through the flow. The sandbox cannot settle, because its transfers are simulated.
 

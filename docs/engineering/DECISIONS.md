@@ -1,5 +1,51 @@
 # Engineering decisions
 
+## Batch 1 final corrections · 2026-12-09 (DEC-029)
+
+**Owner decision — Polygon USDT in V1.** DEYPAY V1 supports four stablecoin routes: `solana:usdc`, `solana:usdt`, `polygon:usdc` and `polygon:usdt`. This supersedes the earlier hold on the PoS-bridged Polygon token (DEC-028 and the 2026-12-03 registry note).
+
+- **Owner's live catalog, 2026-12-08.** `polygon:usdt` on network `POLYGON`, contract `0xc2132d05d31c914a87c6611c10748aeb04b58e8f`, 6 decimals, with wallet, swap, on-ramp and off-ramp support. The contract matches the DEYPAY registry.
+- **On-chain check, 2026-12-09.** Read-only `eth_call` on `https://polygon.drpc.org` (chain 137, finalized block 98730611):
+  - `decimals()` returns 6;
+  - `symbol()` and `name()` both return `USDT0`, Tether's USDT0 upgrade of the same contract;
+  - the address holds contract bytecode.
+- **Registry.** `stablecoin-registry.psql` now registers the mapping VERIFIED with this evidence, and promotes an existing UNVERIFIED row in place (verification is final once made).
+- **Activation.** Unchanged: nothing is enabled until the DBA enables the network and route and records the catalog check, capability, accounts, fees, limits and activations. Provisioning, balances, deposits, internal transfers, withdrawals, finality and reconciliation are asset-generic. USDT uses custody chart `1110`.
+
+**Missed-webhook recovery reads all pages.** OnSwitch pages wallet history (`page`, `limit=100`) but documents no ordering, so recovery never skips on an assumed order.
+
+- **Checkpoint.** Each custodial wallet has a durable cursor (`payments.deposit_history_cursors`). `deposits.record_history_page` records a page's receipts as hints and advances the cursor in one transaction, only from the page it expects. A page that is not the expected one is STALE and changes nothing.
+- **Head pass.** Page 1 is read every 15 minutes.
+- **Full pass.** Every page is read to the end, at most 5 pages per wallet and 10 per run, resuming from the checkpoint after any interruption. It runs:
+  - on the first scan;
+  - daily;
+  - after a scan gap of an hour (downtime);
+  - when a head page holds only never-seen receipts and more pages exist.
+- **Failures.** A provider failure, including rate limiting, backs off 1 to 60 minutes without moving the cursor.
+- **Duplicates.** Repeated or shifted entries are idempotent hints. An existing hint reports KNOWN.
+- **Page cap.** A pass is capped at 2,000 pages and audited as truncated if it reaches the cap.
+- **Crediting.** Hints never credit: the chain lane verifies each one and the deposit pipeline credits.
+
+**Fee accounting for custodial transfers.** A withdrawal or internal transfer leaves the customer's own custodial wallet. The fees charged never move on chain, so DEYPAY earns them but has not collected them.
+
+- **Revenue earned.** At settlement the fees become revenue: `4110` for withdrawals, `4100` for internal transfers.
+- **Uncollected fees.** The fee tokens move from customer backing (`1100`/`1110`) to the new asset chart `1170` *Uncollected Fees in Customer Custody*, per custody instance. Customer backing therefore equals customer liabilities exactly.
+- **Network cost.** The provider's actual network cost is expense `5100`. It is paid out of that transfer's fees (credit `1170`); any excess over the fees charged comes out of customer backing (credit `1100`/`1110`), so the custody shortfall check reports it.
+- **Margin.** The realized margin of a transfer is its fees charged less its actual cost: the `1170` residue it leaves.
+- **Collected funds.** Nothing is posted to treasury `1150`. No collection is recorded, because no collection route exists.
+- **Reconciliation.** `operations.reconcile_custody_balances` compares the chain with backing plus uncollected fees. The per-customer shortfall check expects the wallet's own uncollected residue as well.
+- **Fee settings.** Wallet-operation fee schedules stay data-gated as before (no rows, no quotes). Moving `1170` residue to a DEYPAY wallet is not implemented, and it must not be done by pooling or a treasury sweep (DEC-028 custody model).
+
+**Revenue collection for Batch 2.** The retained OnSwitch documentation describes:
+
+- `developer_fee` (percentage) and `developer_recipient` on on-ramp, off-ramp and swap quote and initiate requests, with automatic payout to `developer_recipient` (changelog, 2026-03-10);
+- `GET /developer/fees` and `POST /developer/withdraw` in the OpenAPI.
+
+Wallet transfers document no developer fee. The owner's authenticated live calls: `GET /asset` returned 200, and `GET /developer/fees` returned 404 `{"status":404,"message":"Resource does not exist","data":null}`. The account is verified, its legal documentation submitted and live access granted, so this is recorded as endpoint behaviour, not an onboarding or authorization blocker. Batch 2 must confirm two points with OnSwitch:
+
+- whether `developer_fee` without `developer_recipient` accumulates anywhere;
+- whether `/developer/fees` and `/developer/withdraw` remain in service now that automatic payout exists.
+
 ## Two environments, provider-backed wallet operations and token artwork · 2026-12-09 (DEC-028)
 
 **Owner direction — two environments only.** DEYPAY has two operational environments: local development, which uses OnSwitch sandbox credentials, and production, which uses live credentials. There is no live-acceptance mode, acceptance allowlist, acceptance ceiling or acceptance-only configuration, profile, script or test. There is one provider implementation. The owner deploys to production and tests there personally. Ephemeral GitHub Actions databases remain the automated test environment. This supersedes every earlier instruction about isolated local live acceptance or an OnSwitch acceptance mode.
@@ -33,7 +79,7 @@ Each provider-facing worker lane reads `integrations.environment_status()` every
 
 **Owner evidence (2026-12-08):**
 
-- **Asset catalog.** `GET https://api.onswitch.xyz/asset` returned 200. It listed Solana and Polygon USDC and USDT, each supporting wallet, swap, on-ramp and off-ramp, with 6 decimals. Polygon USDT stays disabled as an unverified bridged asset.
+- **Asset catalog.** `GET https://api.onswitch.xyz/asset` returned 200. It listed Solana and Polygon USDC and USDT, each supporting wallet, swap, on-ramp and off-ramp, with 6 decimals. (Polygon USDT was then held as an unverified bridged asset; superseded by DEC-029.)
 - **Polygon RPC.** `https://polygon.drpc.org` reported chain 137, finalized block 98701389, hash `0x4fe00552f3c92532e6fd10d1b80e43abbcd7fab2d58649f06c150d84e3089f35`.
 - **Solana RPC.** `https://api.mainnet.solana.com` reported genesis `5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`, finalized slot 479107414.
 

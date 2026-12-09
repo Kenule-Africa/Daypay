@@ -371,6 +371,10 @@ Phase 10 status by task (Claude, `feat/deypay-complete-wallet-onswitch`, owner a
 - **IMP-P9-002 / 004 missed webhooks:** OnSwitch wallet history produces recovery hints, which the chain lane verifies. A hint never credits.
 - **Custody:** `dp custody-kek init|rotate|backup|restore` for the AES-256-GCM software KEK set, plus `dp financial-status`.
 - **Frontend:** the Send flow uses quote, confirmation and an idempotent submit, with route and fee disclosure and retry with the same key. It shows custody notices and the new activity kinds. Token logos ship in the image without the attribution line.
+- **Final corrections (DEC-029, 2026-12-09):**
+  - Polygon USDT is VERIFIED in the registry by owner decision.
+  - Missed-webhook recovery paginates through durable checkpoints.
+  - Custodial-transfer fees are booked as earned revenue held uncollected in customer custody (`1170`). Network cost is paid from those fees, and custody reconciliation covers backing plus uncollected fees.
 - **Verification:** focused PostgreSQL, unit, API and browser tests. GitHub Actions evidence is in [PROGRESS.md](PROGRESS.md).
 
 ## Phase 11 · STABLECOIN CONVERSION (§24)

@@ -395,6 +395,10 @@ impl World {
     }
 }
 
+/// One scripted history page: its entries and whether more follow, or
+/// `None` when the provider fails that page.
+type HistoryPage = Option<(Vec<ProviderTransfer>, bool)>;
+
 /// The provider: OnSwitch's documented answers, scripted per test.
 #[derive(Default)]
 struct Provider {
@@ -404,7 +408,7 @@ struct Provider {
     history: Mutex<Vec<ProviderTransfer>>,
     /// Paged history by page number (`None`: the provider fails that page).
     /// When empty, page 1 is `history` and there are no more pages.
-    pages: Mutex<std::collections::HashMap<u32, Option<(Vec<ProviderTransfer>, bool)>>>,
+    pages: Mutex<std::collections::HashMap<u32, HistoryPage>>,
     /// Every history page asked for, in order.
     asked: std::sync::Arc<Mutex<Vec<u32>>>,
     sent: Mutex<u32>,
@@ -2111,7 +2115,7 @@ async fn history_recovery_pages_through_checkpoints_without_skipping_or_creditin
         row
     };
     let page = |n: u32, entries: Vec<ProviderTransfer>, more: bool| (n, Some((entries, more)));
-    let run = |pages: Vec<(u32, Option<(Vec<ProviderTransfer>, bool)>)>| {
+    let run = |pages: Vec<(u32, HistoryPage)>| {
         let world = &world;
         async move {
             let provider = Provider::default();

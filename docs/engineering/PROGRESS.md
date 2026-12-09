@@ -11,6 +11,10 @@
 | Provider balance sync and missed-webhook recovery | Implemented, not activated | FinOps unit tests (balance digest, history receipts, recovery) |
 | Software KEK commands, `provider-env`, `financial-status` | Implemented | `bash -n`; supervisor KEK-lines unit test |
 | Token logos in the deployed frontend, no credit line | Fixed | Browser logo test (decoded PNG, `/tokens/*.png`, no "CoinGecko" text); release CI serves each logo as `image/png` through the ingress |
+| Polygon USDT (DEC-029) | Registered VERIFIED; activates like the other routes (not activated) | `polygon_usdt_is_verified_and_activates_like_the_other_routes`; owner live catalog 2026-12-08; on-chain `eth_call` 2026-12-09 |
+| Paginated missed-webhook recovery with checkpoints | Implemented | `history_recovery_pages_through_checkpoints_without_skipping_or_crediting` (multiple pages, interruption and resume, duplicates, shifted pages, provider failure and back-off, stale page, downtime and escalation) |
+| Fee accounting: earned vs uncollected vs collected | Implemented | Settlement tests assert `1100` = customer balance, `1170` uncollected residue, `4110`/`4100` revenue, `5100` actual cost; custody reconciliation matches the chain |
+| Developer fee collection | Not implemented (Batch 2) | `GET /developer/fees` 404 on the owner's live call; recorded in PROVIDER-CAPABILITIES |
 | Sandbox or live fund movement | Not run | Needs owner authorization; sandbox transfers never reach the chain |
 
 GitHub Actions results for the final commit are recorded in the PR.
@@ -125,7 +129,7 @@ Owner assignment of 2026-12-03. Based on accepted `main` `58e33ad` (PR #31 docum
 
 - **Spending-restriction race (BLOCKERS).** Migration `202612040001` makes reservations and internal transfers take the P9-REV-001 customer guard shared (the transfer for both customers, in id order) in READ COMMITTED.
 - **Registry and provider mapping.**
-  - `stablecoin-registry.psql` seeds Polygon and Solana, three VERIFIED contracts and Polygon USDT as UNVERIFIED (bridged).
+  - `stablecoin-registry.psql` seeds Polygon and Solana, three VERIFIED contracts and Polygon USDT as UNVERIFIED (bridged); superseded on 2026-12-09 by DEC-029 (all four VERIFIED).
   - `integrations.provider_assets` holds the per-environment OnSwitch mappings, with catalog reconciliation in the provider worker. Duplicate IDs: identical entries verify, conflicting ones go AMBIGUOUS.
 - **Custody.**
   - AES-256-GCM envelope v2, with XChaCha20 records still readable.
