@@ -191,14 +191,12 @@ pub fn render(template_id: &str, data: &Value, origin: &AppOrigin) -> Result<Ema
         _ => None,
     };
     let mut rows: Vec<(String, String)> = Vec::new();
-    if details {
-        if let Some(list) = data.get("rows").and_then(Value::as_array) {
-            for row in list.iter().take(12) {
-                if let Some([label, value]) = row.as_array().map(Vec::as_slice) {
-                    if let (Some(label), Some(value)) = (label.as_str(), value.as_str()) {
-                        rows.push((plain(label), plain(value)));
-                    }
-                }
+    if details && let Some(list) = data.get("rows").and_then(Value::as_array) {
+        for row in list.iter().take(12) {
+            if let Some([label, value]) = row.as_array().map(Vec::as_slice)
+                && let (Some(label), Some(value)) = (label.as_str(), value.as_str())
+            {
+                rows.push((plain(label), plain(value)));
             }
         }
     }

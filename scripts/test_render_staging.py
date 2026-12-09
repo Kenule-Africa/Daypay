@@ -84,7 +84,7 @@ def check_ledger_installation(env):
         ('ledger','operations','payments','wallets','integrations','custody','deposits','withdrawals','identity','audit')
         ORDER BY n.nspname,c.relname"""
     history, objects = query(history_query), query(ownership_query)
-    if len(history.splitlines()) != 30 or not objects:
+    if len(history.splitlines()) != 31 or not objects:
         raise AssertionError("Expected the migrated staging objects")
     initialize(env)
     if query(history_query) != history or query(ownership_query) != objects or query(memberships) != edges:

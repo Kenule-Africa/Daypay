@@ -15,6 +15,12 @@ const tokenPageHeaders = [
   { key: "Cache-Control", value: "no-store" },
 ];
 
+// The QR scanner is the only page that may ask for the camera, and only for
+// this origin. Next.js applies the later matching header over the default.
+const scannerHeaders = [
+  { key: "Permissions-Policy", value: "camera=(self), microphone=(), geolocation=(), payment=()" },
+];
+
 // Vercel keeps the browser on its first-party origin. The backend gateway
 // selects the private handler, including session and transaction-proof routes.
 export function edgeRewrites(env = process.env) {
@@ -46,6 +52,9 @@ export default function config(phase) {
         { source: "/:path*", headers: securityHeaders },
         { source: "/verify-email", headers: tokenPageHeaders },
         { source: "/reset-password", headers: tokenPageHeaders },
+        // Payment link tokens are in the path: never sent on as a referrer or stored.
+        { source: "/pay/:token", headers: tokenPageHeaders },
+        { source: "/app/scan", headers: scannerHeaders },
       ];
     },
     async rewrites() {

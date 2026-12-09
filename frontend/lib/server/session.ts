@@ -8,6 +8,11 @@ import { cache } from "react";
 import type {
   ActivityCursor,
   ActivityItem,
+  AppNotification,
+  NotificationPreferences,
+  PaymentRequest,
+  PublicPaymentRequest,
+  SupportCase,
   Beneficiary,
   CustodyStatus,
   Deposit,
@@ -22,6 +27,7 @@ import type {
   Withdrawal,
 } from "../contracts";
 import { isDepositId } from "../deposits";
+import { isPaymentToken } from "../experience";
 import { orderApiPath } from "../payments";
 import { isTransactionId } from "../transfers";
 import { isWalletId } from "../wallets";
@@ -282,9 +288,17 @@ export type ActivityState =
  * One page of the customer's deposits, withdrawals and internal transfers,
  * newest first. A malformed cursor starts again from the newest entry.
  */
-export async function loadActivity(before?: string, beforeId?: string, limit = 20): Promise<ActivityState> {
+export async function loadActivity(
+  before?: string,
+  beforeId?: string,
+  limit = 20,
+  /** The API filter query from activityFilterQuery. */
+  filters = "",
+): Promise<ActivityState> {
   const cursor = activityCursorQuery(before, beforeId);
-  const result = await customerRead(`/api/v1/activity?limit=${limit}${cursor ? `&${cursor}` : ""}`);
+  const result = await customerRead(
+    `/api/v1/activity?limit=${limit}${cursor ? `&${cursor}` : ""}${filters ? `&${filters}` : ""}`,
+  );
   if (result === "expired") leaveExpired("/app/activity");
   if (result?.status !== 200) return { state: "unavailable" };
   const body = result.body as { data?: unknown; meta?: { next?: { before?: unknown; before_id?: unknown } | null } };
@@ -312,4 +326,111 @@ export async function loadWalletSetup(next = "/app/setup"): Promise<WalletSetupS
   if (result?.status !== 200) return { state: "unavailable" };
   const data = (result.body as { data?: WalletSetup }).data;
   return data && typeof data.stage === "string" ? { state: "ok", setup: data } : { state: "unavailable" };
+}
+
+// ---------------------------------------------------------------------------
+// Batch 4: notifications, payment requests and support
+// ---------------------------------------------------------------------------
+
+export type ListState<T> =
+  | { state: "ok"; items: T[]; next: ActivityCursor | null; unread?: number }
+  | { state: "unavailable" };
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function loadList<T>(path: string, next: string): Promise<ListState<T>> {
+  const result = await customerRead(path);
+  if (result === "expired") leaveExpired(next);
+  if (result?.status !== 200) return { state: "unavailable" };
+  const body = result.body as {
+    data?: unknown;
+    meta?: { next?: { before?: unknown; before_id?: unknown } | null; unread?: unknown };
+  };
+  if (!Array.isArray(body.data)) return { state: "unavailable" };
+  const cursor = body.meta?.next;
+  return {
+    state: "ok",
+    items: body.data as T[],
+    next:
+      cursor && typeof cursor.before === "string" && typeof cursor.before_id === "string"
+        ? { before: cursor.before, before_id: cursor.before_id }
+        : null,
+    unread: typeof body.meta?.unread === "number" ? body.meta.unread : undefined,
+  };
+}
+
+function pageQuery(before?: string, beforeId?: string): string {
+  const cursor = activityCursorQuery(before, beforeId);
+  return cursor ? `&${cursor}` : "";
+}
+
+export function loadNotifications(before?: string, beforeId?: string, unreadOnly = false) {
+  return loadList<AppNotification>(
+    `/api/v1/notifications?limit=20${pageQuery(before, beforeId)}${unreadOnly ? "&unread=true" : ""}`,
+    "/app/notifications",
+  );
+}
+
+export function loadPaymentRequests(before?: string, beforeId?: string) {
+  return loadList<PaymentRequest>(`/api/v1/payment-links?limit=20${pageQuery(before, beforeId)}`, "/app/requests");
+}
+
+export function loadSupportCases(before?: string, beforeId?: string) {
+  return loadList<SupportCase>(`/api/v1/support/tickets?limit=20${pageQuery(before, beforeId)}`, "/app/support");
+}
+
+export type ItemState<T> = { state: "ok"; item: T } | { state: "not_found" } | { state: "unavailable" };
+
+async function loadItem<T>(path: string, next: string): Promise<ItemState<T>> {
+  const result = await customerRead(path);
+  if (result === "expired") leaveExpired(next);
+  if (result?.status === 404) return { state: "not_found" };
+  if (result?.status !== 200) return { state: "unavailable" };
+  const data = (result.body as { data?: T }).data;
+  return data ? { state: "ok", item: data } : { state: "unavailable" };
+}
+
+export async function loadPaymentRequest(id: string): Promise<ItemState<PaymentRequest>> {
+  if (!UUID.test(id)) return { state: "not_found" };
+  return loadItem<PaymentRequest>(`/api/v1/payment-links/${id}`, `/app/requests/${id}`);
+}
+
+export async function loadSupportCase(id: string): Promise<ItemState<SupportCase>> {
+  if (!UUID.test(id)) return { state: "not_found" };
+  return loadItem<SupportCase>(`/api/v1/support/tickets/${id}`, `/app/support/${id}`);
+}
+
+export async function loadNotificationPreferences(): Promise<NotificationPreferences | null> {
+  const result = await customerRead("/api/v1/me/notification-preferences");
+  if (result === "expired") leaveExpired("/app/preferences");
+  if (result?.status !== 200) return null;
+  return (result.body as { data?: NotificationPreferences }).data ?? null;
+}
+
+/**
+ * The public view of a payment link. Sent without the session cookie: the
+ * page is the same for everyone holding the link.
+ */
+export async function loadPublicPaymentRequest(token: string): Promise<ItemState<PublicPaymentRequest>> {
+  if (!isPaymentToken(token)) return { state: "not_found" };
+  try {
+    const response = await fetch(new URL(`/api/v1/public/payment-links/${token}`, apiBase()), {
+      headers: { accept: "application/json" },
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (response.status === 404) return { state: "not_found" };
+    if (!response.ok) return { state: "unavailable" };
+    const data = ((await response.json()) as { data?: PublicPaymentRequest }).data;
+    return data ? { state: "ok", item: data } : { state: "unavailable" };
+  } catch {
+    return { state: "unavailable" };
+  }
+}
+
+/** Whether a session cookie is present (the public pay page offers sign-in otherwise). */
+export async function hasSession(): Promise<boolean> {
+  const token = await sessionCookie();
+  return typeof token === "string" && token !== "invalid";
 }

@@ -803,6 +803,20 @@ async fn quote_link(State(api): Api, customer: AuthenticatedCustomer, req: Reque
     }
 }
 
+/// The minimal public view of a request.
+fn public_view(row: &PgRow) -> Result<Value, Response> {
+    let precision: i16 = row.try_get("accounting_precision").map_err(corrupt)?;
+    let amount = optional(row, "amount_minor")?.and_then(|minor| decimal(&minor, precision));
+    Ok(json!({
+        "requester": {"username": optional(row, "requester_username")?},
+        "asset": text(row, "asset")?,
+        "amount": amount,
+        "description": optional(row, "description")?,
+        "status": text(row, "status")?.to_ascii_lowercase(),
+        "expires_at": text(row, "expires_at")?,
+    }))
+}
+
 /// Public: the requester's username, asset, amount, description, status and
 /// expiry. Unknown and malformed tokens are the same 404.
 async fn resolve_link(State(api): Api, Path(token): Path<String>) -> Response {
@@ -825,18 +839,7 @@ async fn resolve_link(State(api): Api, Path(token): Path<String>) -> Response {
     let Some(row) = found.first() else {
         return respond(Problem::NotFound);
     };
-    let view = (|| -> Result<Value, Response> {
-        let precision: i16 = row.try_get("accounting_precision").map_err(corrupt)?;
-        let amount = optional(row, "amount_minor")?.and_then(|minor| decimal(&minor, precision));
-        Ok(json!({
-            "requester": {"username": optional(row, "requester_username")?},
-            "asset": text(row, "asset")?,
-            "amount": amount,
-            "description": optional(row, "description")?,
-            "status": text(row, "status")?.to_ascii_lowercase(),
-            "expires_at": text(row, "expires_at")?,
-        }))
-    })();
+    let view = public_view(row);
     match view {
         Ok(data) => json_response(StatusCode::OK, json!({"data": data})),
         Err(response) => response,
