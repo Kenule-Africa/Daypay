@@ -18,13 +18,30 @@ export type BankLogoAsset = {
   terms: string;
 };
 
+/** Terms for an institution's own site icon, used only to identify that institution. */
+const OFFICIAL = (owner: string) =>
+  `Official ${owner} website icon, unmodified; trademark of ${owner}, displayed only to identify the institution the customer chose. No endorsement implied.`;
+
 /**
  * Approved logo assets by lower-case ISO country and provider institution code.
  * Codes are strings: leading zeros matter ("058") and digital or microfinance
  * institutions use longer codes ("090267").
  */
 export const BANK_LOGOS: Readonly<Record<string, Readonly<Record<string, BankLogoAsset>>>> = {
-  ng: {},
+  // Codes are OnSwitch NG institution codes (GET /institution?country=NG, sandbox directory 2026-12-09).
+  ng: {
+    "000001": { ext: "png", source: "https://sterling.ng/wp-content/uploads/2019/02/cropped-cropped-cropped-Sterling_favicon-192x192.png", terms: OFFICIAL("Sterling Bank") },
+    "000002": { ext: "png", source: "https://www.keystonebankng.com/wp-content/uploads/2020/11/cropped-favicon-192x192.png", terms: OFFICIAL("Keystone Bank") },
+    "000007": { ext: "svg", source: "https://www.fidelitybank.ng/wp-content/uploads/2020/08/Fidelity-Bank-Icon-FAV-1-1.svg", terms: OFFICIAL("Fidelity Bank") },
+    "000016": { ext: "png", source: "https://firstbankgroup.com/ng/wp-content/uploads/2021/04/First-Bank-Nigeria-favicon.png", terms: OFFICIAL("First Bank of Nigeria") },
+    "000017": { ext: "svg", source: "https://www.wemabank.com/wema.svg", terms: OFFICIAL("Wema Bank") },
+    "000022": { ext: "png", source: "https://suntrustng.com/wp-content/uploads/2021/06/cropped-cropped-logo-192x192.png", terms: OFFICIAL("SunTrust Bank Nigeria") },
+    "000023": { ext: "png", source: "https://www.providusbank.com/apple-touch-icon.png", terms: OFFICIAL("Providus Bank") },
+    "000030": { ext: "png", source: "https://www.parallexbank.com/favicon_io/apple-touch-icon.png", terms: OFFICIAL("Parallex Bank") },
+    "000034": { ext: "png", source: "https://www.signaturebankng.com/apple-touch-icon.png", terms: OFFICIAL("Signature Bank") },
+    "090267": { ext: "png", source: "https://www.kuda.com/wp-content/uploads/2026/07/cropped-Favicon-1-192x192.png", terms: OFFICIAL("Kuda Microfinance Bank") },
+    "090405": { ext: "svg", source: "https://moniepoint.com/icon.svg", terms: OFFICIAL("Moniepoint Microfinance Bank") },
+  },
 };
 
 export const DEFAULT_BANK_LOGO = "/banks/default.svg";
