@@ -1,6 +1,6 @@
 # Engineering decisions
 
-## Batch 2 — NGN payments, conversion and revenue · 2026-12-09 (DEC-030 – DEC-034)
+## Batch 2 — NGN payments, conversion and revenue · 2026-12-09 (DEC-030 – DEC-035)
 
 Migration `202612090002_payments_and_conversion.sql`; code in `deypay-finops::payments`, `deypay-core::payments::orders` and the web app's payment flows.
 
@@ -134,6 +134,61 @@ Product activations remain separate approvals. **Actual corporate revenue collec
 - **Source of truth.** The snapshot is a test fixture only; the runtime directory always comes from the provider.
 
 **Open with OnSwitch.** Which institution each of `090567` and `100010` routes to, and whether duplicate codes will be corrected. Recorded in [BLOCKERS.md](BLOCKERS.md).
+
+### DEC-035 — Payment lifecycle: settlement, refunds, uncertain initiation and receipt ambiguity
+
+**Evidence.**
+- OnSwitch documents `refund_address` ("refunds for failed/expired deposits") and the statuses `AWAITING_DEPOSIT`, `PROCESSING`, `COMPLETED`, `FAILED`, `REVERSED`, `SCHEDULED` and `BLOCKED`.
+- It documents no refund reference, refund hash, refund amount or refund timing.
+- `meta.hash` is described only as the "hash of the deposit transaction".
+- It documents no guarantee that a lookup's `NOT_FOUND` means a transaction was never created.
+
+**Decision.**
+1. **Provider completion is not settlement.**
+   - A provider `COMPLETED` on-ramp or conversion becomes `SETTLING`. The API and activity show it as `finalizing`, and the unified transaction status is `CONFIRMING`.
+   - The provider's status is kept apart, as `provider_status`.
+   - The developer fee is earned once, at provider completion, exactly as before.
+   - The order becomes `COMPLETED` only when the deposit pipeline has credited a deposit that matches:
+     - the same customer;
+     - the provider's hash, in the deposit pipeline's canonical form (lower-case hex on Polygon, the exact base58 signature on Solana);
+     - the destination asset and network;
+     - the delivered amount.
+   - The credit is linked once, in `settlement_deposit_id`, which is unique. Nothing is credited from the provider's answer.
+   - An order still not credited after the stale interval is reported as `PAYMENT_DELIVERY_NOT_CREDITED`.
+2. **Funded failures expect a refund.** When an off-ramp, Pay Anyone payment or conversion fails or is reversed after DEYPAY funded it:
+   - A `payments.payment_refunds` case opens for the funded amount, sent to the `refund_address` DEYPAY gave at initiation.
+   - The spent reservation is never released.
+   - The case moves from `EXPECTED` to `DETECTED`, `VERIFYING`, `CREDITED` or `PARTIAL`, or to `MISMATCHED`.
+   - After 72 hours it becomes `OVERDUE`.
+   - `RESOLVED` is reached only by operator resolution.
+3. **Refunds are correlated by evidence only.** Amount, address or timing alone never links a returning deposit to a refund.
+   - A deposit is linked only by a dual-controlled operator resolution (`LINK_REFUND_DEPOSIT`) that cites an evidence reference and SHA-256.
+   - Each deposit can serve at most one refund or settlement.
+   - Linking never credits anything: the deposit pipeline alone credits, and the refund follows the deposit's status.
+   - A short return stays `PARTIAL` until it is topped up or resolved with evidence.
+   - Open, partial, overdue and mismatched cases are reported in every reconciliation run, whatever its period.
+4. **Uncertain initiation is never resent and never cancelled on `NOT_FOUND` alone.**
+   - The 15-minute `NOT_FOUND` cancellation is removed.
+   - The order is looked up with bounded back-off. After 12 checks and at least 2 hours it moves to `UNDER_REVIEW` (`INITIATION_UNRESOLVED`), keeping its reservation, and is still looked up hourly.
+   - A record found later goes through the normal initiation path, so the order is funded only once.
+   - Operators may resolve it, under dual control with evidence:
+     - `NOT_CREATED` cancels the order, releases the unspent reservation and watches for a late record for 7 days;
+     - `RESUME_LOOKUP` returns it to `INITIATION_UNKNOWN`.
+5. **Late records are recorded, never funded.**
+   - A provider record that appears for a cancelled or expired order is kept in `payments.payment_late_records`, once per order and provider status. The order is never funded.
+   - A late on-ramp `COMPLETED` (the customer paid after expiry) also asks the deposit pipeline to recover the delivery, which the pipeline alone credits.
+   - Operators close a late record with `CLOSE_LATE_RECORD`.
+6. **Ambiguous revenue receipts are held.**
+   - A chain receipt that matches more than one payment is marked `AMBIGUOUS` and binds to none.
+   - It is reported as `REVENUE_RECEIPT_AMBIGUOUS` until reconciled.
+   - Failed and refunded payments never earn a fee.
+7. **Operator resolutions.** `withdrawals.payment_review_queue`, `withdrawals.request_payment_resolution` and `withdrawals.decide_payment_resolution` are database functions for `deypay_ledger_controller`.
+   - The proposer needs `WITHDRAWAL_REVIEW_REQUEST`, and a different operator needs `WITHDRAWAL_REVIEW_APPROVE`.
+   - Every resolution carries an evidence reference and SHA-256.
+   - There is no HTTP or admin endpoint; the back-office UI is Batch 5.
+8. **Events for notifications (Batch 4).**
+   - Orders publish `PAYMENT_SETTLING`, `PAYMENT_UNDER_REVIEW` and `PAYMENT_LATE_PROVIDER_RECORD`.
+   - Refunds publish `PAYMENT_REFUND_*` on the aggregate `payments.payment_refund`.
 
 ## Batch 1 final corrections · 2026-12-09 (DEC-029)
 

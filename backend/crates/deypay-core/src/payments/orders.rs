@@ -372,6 +372,13 @@ fn order_json(order: &PaymentOrder) -> Value {
         "transaction_hash": order.transaction_hash,
         "explorer_url": order.explorer_url,
         "credited": order.credited,
+        "provider_status": order.provider_status,
+        "settlement_status": order.settlement_status,
+        "refund": order.refund.as_ref().map(|refund| json!({
+            "status": refund.status,
+            "expected_amount": refund.expected,
+            "credited_amount": refund.credited,
+        })),
         "failure_code": order.failure_code,
         "created_at": order.created_at,
         "completed_at": order.completed_at,

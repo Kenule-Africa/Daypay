@@ -178,12 +178,25 @@ fn quote(row: &PgRow) -> Result<PaymentQuote, PaymentError> {
     })
 }
 
+/// The refund of a funded payment that failed, in the source asset.
+fn refund(row: &PgRow, precision: Option<i16>) -> Result<Option<Refund>, PaymentError> {
+    let Some(status) = get::<Option<String>>(row, "refund_status")? else {
+        return Ok(None);
+    };
+    Ok(Some(Refund {
+        status,
+        expected: amount(row, "refund_expected_minor", precision)?,
+        credited: amount(row, "refund_credited_minor", precision)?,
+    }))
+}
+
 const ORDER_COLUMNS: &str = "order_id, reference, operation_type, status, stage, source_currency, source_network, \
     source_precision, source_amount_minor, destination_currency, destination_network, destination_precision, \
     destination_amount_minor, delivered_amount_minor, rate, developer_fee_bps, developer_fee_minor, \
     developer_fee_currency, execution_cost_minor, actual_execution_cost_minor, total_debit_minor, bank_name, \
     account_number_masked, account_name, payment_instructions, instructions_expire_at, transaction_hash, \
-    explorer_url, credited, failure_code, created_at, completed_at, updated_at, bank_code";
+    explorer_url, credited, failure_code, created_at, completed_at, updated_at, bank_code, provider_status, \
+    settlement_status, refund_status, refund_expected_minor, refund_credited_minor";
 
 fn order(row: &PgRow, replayed: bool) -> Result<PaymentOrder, PaymentError> {
     let kind: String = get(row, "operation_type")?;
@@ -216,6 +229,9 @@ fn order(row: &PgRow, replayed: bool) -> Result<PaymentOrder, PaymentError> {
         explorer_url: get(row, "explorer_url")?,
         credited: get(row, "credited")?,
         failure_code: get(row, "failure_code")?,
+        provider_status: get(row, "provider_status")?,
+        settlement_status: get(row, "settlement_status")?,
+        refund: refund(row, source_precision)?,
         created_at: get(row, "created_at")?,
         completed_at: get(row, "completed_at")?,
         updated_at: get(row, "updated_at")?,

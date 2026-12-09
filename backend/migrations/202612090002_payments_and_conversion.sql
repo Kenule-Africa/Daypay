@@ -436,8 +436,12 @@ CREATE TABLE payments.payment_orders (
     -- DEYPAY's reference, sent as the provider's `reference`; the only key
     -- by which a lost initiation is ever looked up.
     provider_reference uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+    -- SETTLING: the provider reports an on-ramp or conversion complete; the
+    -- order completes only when the deposit pipeline has credited the
+    -- delivered stablecoins (settlement_deposit_id).
     status text NOT NULL DEFAULT 'ACCEPTED' CHECK (status IN ('ACCEPTED','INITIATING','INITIATION_UNKNOWN',
-        'AWAITING_PAYMENT','FUNDING','PROCESSING','COMPLETED','FAILED','CANCELLED','EXPIRED','UNDER_REVIEW')),
+        'AWAITING_PAYMENT','FUNDING','PROCESSING','SETTLING','COMPLETED','FAILED','CANCELLED','EXPIRED',
+        'UNDER_REVIEW')),
     status_reason text CHECK (status_reason IS NULL OR status_reason ~ '^[A-Z][A-Z0-9_]{1,63}$'),
     lease_token uuid,
     locked_until timestamptz,
@@ -457,10 +461,28 @@ CREATE TABLE payments.payment_orders (
     delivered_amount_minor numeric CHECK (delivered_amount_minor IS NULL OR delivered_amount_minor >= 0),
     last_evidence_sha256 bytea CHECK (last_evidence_sha256 IS NULL OR length(last_evidence_sha256) = 32),
     release_journal_id uuid REFERENCES ledger.journals,
+    -- The customer's own custodial address sent as the provider's
+    -- refund_address (spending products), recorded at initiation.
+    refund_address text CHECK (refund_address IS NULL OR refund_address ~ '^[!-~]{1,128}$'),
+    -- When the provider first reported the payment COMPLETED (its own
+    -- status stays in provider_status), and the credited deposit that
+    -- settled an on-ramp or conversion.
+    provider_completed_at timestamptz,
+    settlement_deposit_id uuid UNIQUE REFERENCES payments.deposits,
+    settled_at timestamptz,
+    -- A finished order that may still exist at the provider (expired
+    -- on-ramp, cancelled unresolved initiation) is looked up until then, so
+    -- a late provider record is recorded, never acted on.
+    watch_until timestamptz,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     completed_at timestamptz,
     FOREIGN KEY (user_id, transaction_id) REFERENCES payments.transactions(user_id, id),
+    CHECK (status <> 'SETTLING' OR (operation_type IN ('ONRAMP','CONVERSION') AND provider_completed_at IS NOT NULL)),
+    CHECK (status <> 'COMPLETED' OR provider_completed_at IS NOT NULL),
+    CHECK (status <> 'COMPLETED' OR operation_type NOT IN ('ONRAMP','CONVERSION') OR settlement_deposit_id IS NOT NULL),
+    CHECK ((settlement_deposit_id IS NULL) = (settled_at IS NULL)),
+    CHECK (watch_until IS NULL OR status IN ('CANCELLED','EXPIRED')),
     CHECK ((status = 'INITIATING') = (lease_token IS NOT NULL) AND (lease_token IS NULL) = (locked_until IS NULL)),
     CHECK ((operation_type = 'ONRAMP') = (reservation_id IS NULL)),
     CHECK ((operation_type = 'ONRAMP') = (authorization_proof_id IS NULL)),
@@ -471,7 +493,9 @@ CREATE TABLE payments.payment_orders (
 );
 CREATE INDEX payment_orders_customer ON payments.payment_orders(user_id, created_at DESC, id DESC);
 CREATE INDEX payment_orders_work ON payments.payment_orders(next_check_at)
-    WHERE status IN ('ACCEPTED','INITIATING','INITIATION_UNKNOWN','AWAITING_PAYMENT','PROCESSING');
+    WHERE status IN ('ACCEPTED','INITIATING','INITIATION_UNKNOWN','AWAITING_PAYMENT','PROCESSING','UNDER_REVIEW')
+       OR watch_until IS NOT NULL;
+CREATE INDEX payment_orders_settling ON payments.payment_orders(provider_completed_at) WHERE status = 'SETTLING';
 CREATE INDEX payment_orders_hash ON payments.payment_orders(provider_hash) WHERE provider_hash IS NOT NULL;
 CREATE TRIGGER no_payment_order_delete BEFORE DELETE OR TRUNCATE ON payments.payment_orders
     FOR EACH STATEMENT EXECUTE FUNCTION audit.reject_mutation();
@@ -487,9 +511,13 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
         ('AWAITING_PAYMENT','PROCESSING'), ('AWAITING_PAYMENT','COMPLETED'), ('AWAITING_PAYMENT','EXPIRED'),
         ('AWAITING_PAYMENT','FAILED'), ('AWAITING_PAYMENT','UNDER_REVIEW'),
         ('FUNDING','PROCESSING'), ('FUNDING','FAILED'), ('FUNDING','UNDER_REVIEW'),
-        ('PROCESSING','COMPLETED'), ('PROCESSING','FAILED'), ('PROCESSING','UNDER_REVIEW'),
+        ('AWAITING_PAYMENT','SETTLING'),
+        ('PROCESSING','COMPLETED'), ('PROCESSING','SETTLING'), ('PROCESSING','FAILED'),
+        ('PROCESSING','UNDER_REVIEW'),
+        ('SETTLING','COMPLETED'),
         ('UNDER_REVIEW','FUNDING'), ('UNDER_REVIEW','PROCESSING'), ('UNDER_REVIEW','COMPLETED'),
-        ('UNDER_REVIEW','FAILED'), ('UNDER_REVIEW','CANCELLED'), ('UNDER_REVIEW','AWAITING_PAYMENT'));
+        ('UNDER_REVIEW','SETTLING'), ('UNDER_REVIEW','FAILED'), ('UNDER_REVIEW','CANCELLED'),
+        ('UNDER_REVIEW','AWAITING_PAYMENT'), ('UNDER_REVIEW','INITIATION_UNKNOWN'));
 $$;
 
 CREATE FUNCTION withdrawals.guard_payment_order() RETURNS trigger
@@ -518,6 +546,11 @@ BEGIN
        OR (OLD.deposit_address IS NOT NULL AND NEW.deposit_address IS DISTINCT FROM OLD.deposit_address)
        OR (OLD.deposit_amount_minor IS NOT NULL AND NEW.deposit_amount_minor IS DISTINCT FROM OLD.deposit_amount_minor)
        OR (OLD.provider_hash IS NOT NULL AND NEW.provider_hash IS DISTINCT FROM OLD.provider_hash)
+       OR (OLD.refund_address IS NOT NULL AND NEW.refund_address IS DISTINCT FROM OLD.refund_address)
+       OR (OLD.provider_completed_at IS NOT NULL
+           AND NEW.provider_completed_at IS DISTINCT FROM OLD.provider_completed_at)
+       OR (OLD.settlement_deposit_id IS NOT NULL
+           AND NEW.settlement_deposit_id IS DISTINCT FROM OLD.settlement_deposit_id)
        OR (OLD.payment_instructions IS NOT NULL
            AND NEW.payment_instructions IS DISTINCT FROM OLD.payment_instructions) THEN
         RAISE EXCEPTION 'provider references of an order are recorded once' USING ERRCODE = '55000';
@@ -539,6 +572,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
         WHEN 'AWAITING_PAYMENT' THEN 'AWAITING_FUNDS' WHEN 'FUNDING' THEN 'PROCESSING'
         WHEN 'PROCESSING' THEN CASE p_kind WHEN 'CONVERSION' THEN 'CONVERTING' WHEN 'ONRAMP' THEN 'PROCESSING'
                                            ELSE 'PAYOUT_PROCESSING' END
+        WHEN 'SETTLING' THEN 'CONFIRMING'
         WHEN 'UNDER_REVIEW' THEN 'UNDER_REVIEW' ELSE p_status END;
 $$;
 
@@ -621,7 +655,9 @@ CREATE TRIGGER no_developer_fee_delete BEFORE DELETE OR TRUNCATE ON payments.dev
 -- Incoming transfers to the revenue wallet, from its provider history. A
 -- receipt is bound to a developer fee only by the payment's own transaction
 -- hash or provider reference, never by amount alone; anything else stays
--- UNMATCHED for reconciliation. Every receipt is verified on chain.
+-- UNMATCHED for reconciliation, and a receipt that more than one payment
+-- could claim (or a payment more than one receipt could) is held AMBIGUOUS
+-- for reconciliation, never bound by order. Every receipt is verified on chain.
 CREATE TABLE payments.revenue_receipts (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     revenue_wallet_id uuid NOT NULL REFERENCES payments.revenue_wallets,
@@ -632,7 +668,7 @@ CREATE TABLE payments.revenue_receipts (
     provider_reference text CHECK (provider_reference IS NULL OR provider_reference ~ '^[!-~]{1,128}$'),
     amount_minor numeric NOT NULL CHECK (amount_minor > 0 AND amount_minor = trunc(amount_minor)),
     developer_fee_id uuid UNIQUE REFERENCES payments.developer_fees,
-    match_status text NOT NULL DEFAULT 'UNMATCHED' CHECK (match_status IN ('UNMATCHED','MATCHED')),
+    match_status text NOT NULL DEFAULT 'UNMATCHED' CHECK (match_status IN ('UNMATCHED','MATCHED','AMBIGUOUS')),
     chain_status text NOT NULL DEFAULT 'PENDING' CHECK (chain_status IN ('PENDING','CONFIRMED','MISMATCH','FAILED')),
     transfer_index text,
     block_reference text,
@@ -649,6 +685,132 @@ CREATE TABLE payments.revenue_receipts (
 );
 CREATE INDEX revenue_receipts_chain_work ON payments.revenue_receipts(next_check_at) WHERE chain_status = 'PENDING';
 CREATE TRIGGER no_revenue_receipt_delete BEFORE DELETE OR TRUNCATE ON payments.revenue_receipts
+    FOR EACH STATEMENT EXECUTE FUNCTION audit.reject_mutation();
+
+---------------------------------------------------------------------------
+-- Refunds of funded payments the provider failed (DEC-035)
+---------------------------------------------------------------------------
+-- A funded off-ramp, Pay Anyone or conversion that the provider reports
+-- FAILED (or REVERSED) has already spent the customer's stablecoins on the
+-- funding transfer; the provider documents only that it returns the deposit
+-- to the refund_address sent with the initiation (the customer's own
+-- custodial address). It documents no refund reference, hash, amount or
+-- timing, so a returned transfer is never matched to a payment by amount,
+-- address or time: the deposit pipeline credits it as an ordinary deposit,
+-- and the case stays open until verified evidence links the deposit to the
+-- refund (a dual-controlled operator resolution). The case then follows the
+-- linked deposit through the deposit pipeline:
+--   EXPECTED    funded failure recorded, nothing linked yet
+--   DETECTED    a linked deposit is observed, not yet final
+--   VERIFYING   a linked deposit is being finalised or screened
+--   CREDITED    linked credited deposits equal the funded amount (final)
+--   PARTIAL     linked credited deposits are less than the funded amount
+--   MISMATCHED  more than the funded amount, or a linked deposit failed
+--   OVERDUE     nothing linked within the expected window (investigation)
+--   RESOLVED    closed by a dual-controlled resolution with evidence (final)
+CREATE TABLE payments.payment_refunds (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    order_id uuid NOT NULL UNIQUE REFERENCES payments.payment_orders,
+    user_id uuid NOT NULL REFERENCES identity.users,
+    asset_network_id uuid NOT NULL REFERENCES wallets.asset_networks,
+    refund_address text NOT NULL CHECK (refund_address ~ '^[!-~]{1,128}$'),
+    expected_minor numeric NOT NULL CHECK (expected_minor > 0 AND expected_minor = trunc(expected_minor)),
+    credited_minor numeric NOT NULL DEFAULT 0 CHECK (credited_minor >= 0 AND credited_minor = trunc(credited_minor)),
+    status text NOT NULL DEFAULT 'EXPECTED' CHECK (status IN ('EXPECTED','DETECTED','VERIFYING','CREDITED',
+        'PARTIAL','MISMATCHED','OVERDUE','RESOLVED')),
+    status_reason text CHECK (status_reason IS NULL OR status_reason ~ '^[A-Z][A-Z0-9_]{1,63}$'),
+    provider_status text CHECK (provider_status IS NULL OR provider_status ~ '^[A-Z_]{1,32}$'),
+    failure_evidence_sha256 bytea NOT NULL CHECK (length(failure_evidence_sha256) = 32),
+    due_at timestamptz NOT NULL,
+    resolution_outcome text CHECK (resolution_outcome IS NULL
+        OR resolution_outcome IN ('SHORTFALL_ACCEPTED','DISCREPANCY_EXPLAINED')),
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    credited_at timestamptz,
+    resolved_at timestamptz,
+    CHECK ((status = 'CREDITED') = (credited_at IS NOT NULL AND resolved_at IS NULL)),
+    CHECK (status <> 'CREDITED' OR credited_minor = expected_minor),
+    CHECK ((status = 'RESOLVED') = (resolved_at IS NOT NULL)),
+    CHECK ((status = 'RESOLVED') = (resolution_outcome IS NOT NULL))
+);
+CREATE INDEX payment_refunds_open ON payments.payment_refunds(due_at)
+    WHERE status NOT IN ('CREDITED','RESOLVED');
+CREATE TRIGGER no_payment_refund_delete BEFORE DELETE OR TRUNCATE ON payments.payment_refunds
+    FOR EACH STATEMENT EXECUTE FUNCTION audit.reject_mutation();
+
+-- The deposits verified evidence links to a refund; one deposit serves at
+-- most one refund, and never also settles an order.
+CREATE TABLE payments.payment_refund_deposits (
+    refund_id uuid NOT NULL REFERENCES payments.payment_refunds,
+    deposit_id uuid NOT NULL UNIQUE REFERENCES payments.deposits,
+    resolution_id uuid NOT NULL,
+    linked_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (refund_id, deposit_id)
+);
+CREATE TRIGGER no_payment_refund_deposit_change BEFORE UPDATE OR DELETE OR TRUNCATE
+    ON payments.payment_refund_deposits FOR EACH STATEMENT EXECUTE FUNCTION audit.reject_mutation();
+
+-- A provider record found for an order DEYPAY had already finished
+-- (cancelled or expired): recorded with its evidence, never acted on. An
+-- order that finished is never funded or completed again; a late on-ramp
+-- delivery to the customer's own address is credited by the deposit pipeline.
+CREATE TABLE payments.payment_late_records (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    order_id uuid NOT NULL REFERENCES payments.payment_orders,
+    order_status text NOT NULL CHECK (order_status IN ('CANCELLED','EXPIRED')),
+    provider_status text NOT NULL CHECK (provider_status ~ '^[A-Z_]{1,32}$'),
+    provider_hash text CHECK (provider_hash IS NULL OR provider_hash ~ '^[!-~]{1,128}$'),
+    evidence_sha256 bytea NOT NULL CHECK (length(evidence_sha256) = 32),
+    status text NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN','RESOLVED')),
+    observed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    resolved_at timestamptz,
+    CHECK ((status = 'RESOLVED') = (resolved_at IS NOT NULL)),
+    UNIQUE (order_id, provider_status)
+);
+CREATE TRIGGER no_payment_late_record_delete BEFORE DELETE OR TRUNCATE ON payments.payment_late_records
+    FOR EACH STATEMENT EXECUTE FUNCTION audit.reject_mutation();
+
+-- Dual-controlled operator resolutions of payment cases. Every one names
+-- recorded evidence; a second operator approves within an hour, and only
+-- while the case is still in the state it was proposed for.
+--   NOT_CREATED              an unresolved initiation is established, by the
+--                            provider's written confirmation, as never
+--                            created: cancelled and released, then watched
+--   RESUME_LOOKUP            an unresolved initiation returns to lookups
+--   LINK_SETTLEMENT_DEPOSIT  the credited deposit that delivered a settling
+--                            on-ramp or conversion (when its hash differs)
+--   LINK_REFUND_DEPOSIT      a deposit the evidence shows is the refund
+--   CLOSE_REFUND             a partial, mismatched or overdue refund closed
+--   CLOSE_LATE_RECORD        a late provider record explained and closed
+CREATE TABLE payments.payment_resolutions (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    order_id uuid NOT NULL REFERENCES payments.payment_orders,
+    resolution text NOT NULL CHECK (resolution IN ('NOT_CREATED','RESUME_LOOKUP','LINK_SETTLEMENT_DEPOSIT',
+        'LINK_REFUND_DEPOSIT','CLOSE_REFUND','CLOSE_LATE_RECORD')),
+    refund_id uuid REFERENCES payments.payment_refunds,
+    late_record_id uuid REFERENCES payments.payment_late_records,
+    deposit_id uuid REFERENCES payments.deposits,
+    outcome text CHECK (outcome IS NULL OR outcome IN ('SHORTFALL_ACCEPTED','DISCREPANCY_EXPLAINED')),
+    evidence_reference text NOT NULL CHECK (length(evidence_reference) BETWEEN 1 AND 512
+        AND evidence_reference !~ '[[:cntrl:]]'),
+    evidence_sha256 bytea NOT NULL CHECK (length(evidence_sha256) = 32),
+    reason text NOT NULL CHECK (btrim(reason) <> '' AND length(reason) <= 1000 AND reason !~ '[[:cntrl:]]'),
+    subject_state text NOT NULL,
+    requested_by uuid NOT NULL REFERENCES identity.users,
+    requested_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    expires_at timestamptz NOT NULL,
+    status text NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN','EXECUTED','REJECTED','EXPIRED')),
+    decided_by uuid REFERENCES identity.users,
+    decided_at timestamptz,
+    CHECK ((resolution IN ('LINK_SETTLEMENT_DEPOSIT','LINK_REFUND_DEPOSIT')) = (deposit_id IS NOT NULL)),
+    CHECK ((resolution IN ('LINK_REFUND_DEPOSIT','CLOSE_REFUND')) = (refund_id IS NOT NULL)),
+    CHECK ((resolution = 'CLOSE_LATE_RECORD') = (late_record_id IS NOT NULL)),
+    CHECK ((resolution = 'CLOSE_REFUND') = (outcome IS NOT NULL)),
+    CHECK ((status = 'OPEN') = (decided_at IS NULL)),
+    CHECK (decided_by IS NULL OR decided_by <> requested_by)
+);
+CREATE UNIQUE INDEX one_open_payment_resolution ON payments.payment_resolutions(order_id) WHERE status = 'OPEN';
+CREATE TRIGGER no_payment_resolution_delete BEFORE DELETE OR TRUNCATE ON payments.payment_resolutions
     FOR EACH STATEMENT EXECUTE FUNCTION audit.reject_mutation();
 
 -- Paged recovery of OnSwitch's payment history (GET /payment/history,
@@ -890,6 +1052,173 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
         'transaction_id', o.transaction_id, 'customer_id', o.user_id, 'kind', o.operation_type, 'status', o.status)
     FROM payments.payment_orders o WHERE o.id = p_order;
 $$;
+
+-- Durable refund events (Batch 4 notifications read the outbox).
+CREATE FUNCTION withdrawals.refund_publish(p_refund uuid, p_event text) RETURNS void
+LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
+    INSERT INTO integrations.outbox_events(aggregate_type, aggregate_id, event_type, payload)
+    SELECT 'payments.payment_refund', r.id, p_event, jsonb_build_object('refund_id', r.id, 'order_id', r.order_id,
+        'transaction_id', o.transaction_id, 'customer_id', r.user_id, 'kind', o.operation_type, 'status', r.status,
+        'expected_minor', r.expected_minor::text, 'credited_minor', r.credited_minor::text)
+    FROM payments.payment_refunds r JOIN payments.payment_orders o ON o.id = r.order_id WHERE r.id = p_refund;
+$$;
+
+-- Opens the refund case of a funded payment the provider failed: the
+-- funded amount on the funding network, to the order's refund address.
+CREATE FUNCTION withdrawals.open_refund(p_order uuid, p_provider_status text, p_sha256 bytea) RETURNS uuid
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_id uuid;
+BEGIN
+    INSERT INTO payments.payment_refunds(order_id, user_id, asset_network_id, refund_address, expected_minor,
+        provider_status, failure_evidence_sha256, due_at)
+    SELECT o.id, o.user_id, q.source_asset_network_id, coalesce(o.refund_address, w.recipient_address),
+           o.deposit_amount_minor, left(p_provider_status, 32), p_sha256, clock_timestamp() + interval '72 hours'
+    FROM payments.payment_orders o
+    JOIN payments.payment_quotes q ON q.id = o.quote_id
+    LEFT JOIN LATERAL (SELECT a.address AS recipient_address FROM wallets.wallet_addresses a
+                       JOIN wallets.wallet_profiles p ON p.id = a.wallet_profile_id
+                       WHERE p.user_id = o.user_id AND a.asset_network_id = q.source_asset_network_id
+                         AND a.provider_id = o.provider_id AND a.status = 'ACTIVE'
+                       ORDER BY a.created_at LIMIT 1) w ON true
+    WHERE o.id = p_order AND o.funding_withdrawal_id IS NOT NULL
+    ON CONFLICT (order_id) DO NOTHING
+    RETURNING id INTO v_id;
+    IF v_id IS NOT NULL THEN
+        PERFORM withdrawals.refund_publish(v_id, 'PAYMENT_REFUND_EXPECTED');
+    END IF;
+    RETURN v_id;
+END;
+$$;
+
+-- Recomputes a refund from its linked deposits, as the deposit pipeline
+-- moves them. Only credited deposits count; a resolved case never changes.
+CREATE FUNCTION withdrawals.refresh_refund(p_refund uuid) RETURNS text
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_refund payments.payment_refunds%ROWTYPE;
+    v_credited numeric;
+    v_detected boolean;
+    v_pending boolean;
+    v_linked boolean;
+    v_status text;
+    v_reason text;
+BEGIN
+    SELECT * INTO v_refund FROM payments.payment_refunds r WHERE r.id = p_refund FOR UPDATE;
+    IF NOT FOUND OR v_refund.status = 'RESOLVED' THEN
+        RETURN v_refund.status;
+    END IF;
+    SELECT coalesce(sum(d.amount_minor) FILTER (WHERE d.status = 'CREDITED'), 0),
+           coalesce(bool_or(d.status = 'DETECTED'), false),
+           coalesce(bool_or(d.status IN ('DETECTED','CONFIRMING','SCREENING','UNDER_REVIEW')), false),
+           count(*) > 0
+    INTO v_credited, v_detected, v_pending, v_linked
+    FROM payments.payment_refund_deposits l JOIN payments.deposits d ON d.id = l.deposit_id
+    WHERE l.refund_id = p_refund;
+    IF NOT v_linked THEN
+        RETURN v_refund.status;
+    ELSIF v_credited = v_refund.expected_minor THEN
+        v_status := 'CREDITED';
+    ELSIF v_credited > v_refund.expected_minor THEN
+        v_status := 'MISMATCHED';
+        v_reason := 'CREDITED_ABOVE_FUNDED';
+    ELSIF v_pending THEN
+        v_status := CASE WHEN v_detected THEN 'DETECTED' ELSE 'VERIFYING' END;
+    ELSIF v_credited > 0 THEN
+        v_status := 'PARTIAL';
+        v_reason := 'CREDITED_BELOW_FUNDED';
+    ELSE
+        v_status := 'MISMATCHED';
+        v_reason := 'LINKED_DEPOSIT_NOT_CREDITED';
+    END IF;
+    IF v_status IS DISTINCT FROM v_refund.status OR v_credited <> v_refund.credited_minor THEN
+        UPDATE payments.payment_refunds r SET status = v_status, status_reason = v_reason,
+            credited_minor = v_credited,
+            credited_at = CASE WHEN v_status = 'CREDITED' THEN coalesce(r.credited_at, clock_timestamp()) END,
+            updated_at = clock_timestamp()
+        WHERE r.id = p_refund;
+        IF v_status IS DISTINCT FROM v_refund.status THEN
+            PERFORM withdrawals.refund_publish(p_refund, 'PAYMENT_REFUND_' || v_status);
+            PERFORM withdrawals.order_audit('SYSTEM', NULL, 'PAYMENT_REFUND_' || v_status, v_refund.order_id,
+                v_reason, jsonb_build_object('refund_id', p_refund, 'credited_minor', v_credited::text));
+        END IF;
+    END IF;
+    RETURN v_status;
+END;
+$$;
+
+-- Completes a settling on-ramp or conversion with the credited deposit
+-- that delivered it. Nothing is credited here: the deposit pipeline already
+-- credited the customer; this records that the delivery is in the ledger.
+CREATE FUNCTION withdrawals.settle_order(p_order uuid, p_deposit uuid, p_reason text) RETURNS text
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_order payments.payment_orders%ROWTYPE;
+BEGIN
+    SELECT * INTO v_order FROM payments.payment_orders o WHERE o.id = p_order FOR UPDATE;
+    IF NOT FOUND OR v_order.status <> 'SETTLING' THEN
+        RETURN v_order.status;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM payments.deposits d WHERE d.id = p_deposit AND d.status = 'CREDITED')
+       OR EXISTS (SELECT 1 FROM payments.payment_refund_deposits l WHERE l.deposit_id = p_deposit) THEN
+        RAISE EXCEPTION 'only an uncommitted credited deposit settles an order' USING ERRCODE = 'PY001';
+    END IF;
+    UPDATE payments.payment_orders o SET status = 'COMPLETED', status_reason = p_reason,
+        settlement_deposit_id = p_deposit, settled_at = clock_timestamp(), completed_at = clock_timestamp(),
+        next_check_at = clock_timestamp()
+    WHERE o.id = p_order;
+    PERFORM withdrawals.order_publish(p_order, 'PAYMENT_COMPLETED');
+    PERFORM withdrawals.order_audit('SYSTEM', NULL, 'PAYMENT_SETTLED', p_order, p_reason,
+        jsonb_build_object('deposit_id', p_deposit));
+    RETURN 'COMPLETED';
+END;
+$$;
+
+-- The credited deposit of a settling order: the delivery the provider
+-- reported (its transaction hash), to this customer, on the destination
+-- network, at the reported amount, credited by the deposit pipeline.
+CREATE FUNCTION withdrawals.delivery_deposit(p_order uuid) RETURNS uuid
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT d.id FROM payments.payment_orders o
+    JOIN payments.payment_quotes q ON q.id = o.quote_id
+    JOIN payments.deposits d ON d.user_id = o.user_id AND d.blockchain_tx_hash = o.provider_hash
+         AND d.asset_network_id = q.destination_asset_network_id AND d.status = 'CREDITED'
+         AND (o.delivered_amount_minor IS NULL OR d.amount_minor = o.delivered_amount_minor)
+    WHERE o.id = p_order AND o.status = 'SETTLING' AND o.provider_hash IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM payments.payment_orders x WHERE x.settlement_deposit_id = d.id)
+      AND NOT EXISTS (SELECT 1 FROM payments.payment_refund_deposits l WHERE l.deposit_id = d.id)
+    ORDER BY d.credited_at, d.id LIMIT 1;
+$$;
+
+-- The deposit pipeline's credits drive settlement and linked refunds.
+CREATE FUNCTION withdrawals.follow_deposit() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_order uuid;
+    v_deposit uuid;
+    v_refund uuid;
+BEGIN
+    IF NEW.status = 'CREDITED' THEN
+        FOR v_order IN
+            SELECT o.id FROM payments.payment_orders o JOIN payments.payment_quotes q ON q.id = o.quote_id
+            WHERE o.status = 'SETTLING' AND o.user_id = NEW.user_id AND o.provider_hash = NEW.blockchain_tx_hash
+              AND q.destination_asset_network_id = NEW.asset_network_id
+            ORDER BY o.provider_completed_at, o.id
+        LOOP
+            v_deposit := withdrawals.delivery_deposit(v_order);
+            IF v_deposit IS NOT NULL THEN
+                PERFORM withdrawals.settle_order(v_order, v_deposit, 'DELIVERY_CREDITED');
+            END IF;
+        END LOOP;
+    END IF;
+    FOR v_refund IN SELECT l.refund_id FROM payments.payment_refund_deposits l WHERE l.deposit_id = NEW.id LOOP
+        PERFORM withdrawals.refresh_refund(v_refund);
+    END LOOP;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER follow_deposit AFTER UPDATE OF status ON payments.deposits
+    FOR EACH ROW WHEN (NEW.status IS DISTINCT FROM OLD.status) EXECUTE FUNCTION withdrawals.follow_deposit();
 
 -- The OnSwitch provider of the declared environment (the only payment
 -- provider today; requests and cursors carry the provider explicitly).
@@ -1575,12 +1904,14 @@ RETURNS TABLE(order_id uuid, reference text, operation_type text, status text, s
     actual_execution_cost_minor text, total_debit_minor text, bank_name text, account_number_masked text,
     account_name text, payment_instructions jsonb, instructions_expire_at text, transaction_hash text,
     explorer_url text, credited boolean, failure_code text, created_at text, completed_at text, updated_at text,
-    bank_code text)
+    bank_code text, provider_status text, settlement_status text, refund_status text, refund_expected_minor text,
+    refund_credited_minor text)
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT o.id, t.public_reference, o.operation_type, o.status,
            CASE WHEN o.status IN ('ACCEPTED','INITIATING') THEN 'pending'
                 WHEN o.status = 'AWAITING_PAYMENT' THEN 'awaiting_payment'
                 WHEN o.status IN ('FUNDING','PROCESSING') THEN 'processing'
+                WHEN o.status = 'SETTLING' THEN 'finalizing'
                 WHEN o.status IN ('INITIATION_UNKNOWN','UNDER_REVIEW') THEN 'under_review'
                 ELSE lower(o.status) END,
            q.source_currency, sn.code, q.source_precision, q.source_amount_minor::text,
@@ -1601,12 +1932,26 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
            CASE WHEN o.status = 'AWAITING_PAYMENT' THEN o.payment_instructions END,
            CASE WHEN o.status = 'AWAITING_PAYMENT' THEN withdrawals.utc(o.instructions_expire_at) END,
            o.provider_hash, o.explorer_url,
-           CASE WHEN o.operation_type IN ('ONRAMP','CONVERSION') THEN EXISTS (
-               SELECT 1 FROM payments.deposits d WHERE d.user_id = o.user_id AND d.blockchain_tx_hash = o.provider_hash
-                 AND d.asset_network_id = q.destination_asset_network_id AND d.status = 'CREDITED') END,
+           CASE WHEN o.operation_type IN ('ONRAMP','CONVERSION') THEN o.settlement_deposit_id IS NOT NULL END,
            CASE WHEN o.status IN ('FAILED','CANCELLED','EXPIRED') THEN o.status_reason END,
-           withdrawals.utc(o.created_at), withdrawals.utc(o.completed_at), withdrawals.utc(o.updated_at), b.bank_code
+           withdrawals.utc(o.created_at), withdrawals.utc(o.completed_at), withdrawals.utc(o.updated_at), b.bank_code,
+           -- The provider's own status, apart from DEYPAY's settlement.
+           lower(o.provider_status),
+           CASE WHEN o.operation_type NOT IN ('ONRAMP','CONVERSION') OR o.provider_completed_at IS NULL THEN NULL
+                WHEN o.settlement_deposit_id IS NOT NULL THEN 'credited'
+                WHEN o.provider_completed_at < clock_timestamp() - interval '24 hours' THEN 'delayed'
+                ELSE 'awaiting_credit' END,
+           -- Whether funds spent on a failed payment have come back.
+           CASE WHEN r.id IS NOT NULL THEN
+                    CASE r.status WHEN 'EXPECTED' THEN 'expected' WHEN 'DETECTED' THEN 'detected'
+                                  WHEN 'VERIFYING' THEN 'verifying' WHEN 'CREDITED' THEN 'credited'
+                                  WHEN 'PARTIAL' THEN 'partial' WHEN 'RESOLVED' THEN 'resolved'
+                                  ELSE 'under_investigation' END
+                WHEN o.status IN ('FAILED','CANCELLED','EXPIRED') AND o.operation_type <> 'ONRAMP' THEN 'not_required'
+                END,
+           r.expected_minor::text, r.credited_minor::text
     FROM payments.payment_orders o
+    LEFT JOIN payments.payment_refunds r ON r.order_id = o.id
     JOIN payments.transactions t ON t.id = o.transaction_id
     JOIN payments.payment_quotes q ON q.id = o.quote_id
     LEFT JOIN payments.withdrawals w ON w.id = o.funding_withdrawal_id
@@ -1627,7 +1972,8 @@ RETURNS TABLE(order_id uuid, reference text, operation_type text, status text, s
     actual_execution_cost_minor text, total_debit_minor text, bank_name text, account_number_masked text,
     account_name text, payment_instructions jsonb, instructions_expire_at text, transaction_hash text,
     explorer_url text, credited boolean, failure_code text, created_at text, completed_at text, updated_at text,
-    bank_code text)
+    bank_code text, provider_status text, settlement_status text, refund_status text, refund_expected_minor text,
+    refund_credited_minor text)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 #variable_conflict use_column
 DECLARE
@@ -1664,7 +2010,8 @@ RETURNS TABLE(order_id uuid, reference text, operation_type text, status text, s
     actual_execution_cost_minor text, total_debit_minor text, bank_name text, account_number_masked text,
     account_name text, payment_instructions jsonb, instructions_expire_at text, transaction_hash text,
     explorer_url text, credited boolean, failure_code text, created_at text, completed_at text, updated_at text,
-    bank_code text)
+    bank_code text, provider_status text, settlement_status text, refund_status text, refund_expected_minor text,
+    refund_credited_minor text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT v.* FROM withdrawals.order_view(p_customer) v WHERE p_customer IS NOT NULL AND v.order_id = p_order;
 $$;
@@ -1688,7 +2035,8 @@ RETURNS TABLE(replayed boolean, order_id uuid, reference text, operation_type te
     actual_execution_cost_minor text, total_debit_minor text, bank_name text, account_number_masked text,
     account_name text, payment_instructions jsonb, instructions_expire_at text, transaction_hash text,
     explorer_url text, credited boolean, failure_code text, created_at text, completed_at text, updated_at text,
-    bank_code text)
+    bank_code text, provider_status text, settlement_status text, refund_status text, refund_expected_minor text,
+    refund_credited_minor text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '10s' AS $$
 #variable_conflict use_column
 DECLARE
@@ -2041,10 +2389,13 @@ BEGIN
 END;
 $$;
 
--- The provider reports the payment final and successful: record delivery,
--- queue the delivered stablecoins for the deposit pipeline (on-ramp and
--- conversion credit only through it), and recognize the developer fee as
--- earned from the provider's own report.
+-- The provider reports the payment final and successful: record delivery
+-- and recognize the developer fee as earned from the provider's own report
+-- (revenue is recognized at provider completion, once). A bank payout is
+-- then complete. An on-ramp or conversion is only SETTLING: the delivered
+-- stablecoins are queued for the deposit pipeline, which alone credits the
+-- customer, and the order completes when that credit exists (at once if the
+-- pipeline was first). Nothing is credited from the provider's answer.
 CREATE FUNCTION withdrawals.complete_order(p_order uuid, p_answer jsonb, p_sha256 bytea) RETURNS text
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -2058,23 +2409,31 @@ DECLARE
     v_symbol text;
     v_instance text;
     v_journal uuid;
+    v_settles boolean;
+    v_deposit uuid;
 BEGIN
     SELECT * INTO v_order FROM payments.payment_orders o WHERE o.id = p_order FOR UPDATE;
     SELECT * INTO v_quote FROM payments.payment_quotes q WHERE q.id = v_order.quote_id;
+    v_settles := v_order.operation_type IN ('ONRAMP','CONVERSION');
     SELECT an.network_id, n.chain_family INTO v_destination FROM wallets.asset_networks an
     JOIN wallets.networks n ON n.id = an.network_id
     WHERE an.id = coalesce(v_quote.destination_asset_network_id, v_quote.source_asset_network_id);
-    v_hash := CASE WHEN v_hash ~ '^[0-9A-Za-z]{64,88}$|^0x[0-9a-fA-F]{64}$'
-                   THEN CASE WHEN v_destination.chain_family = 'EVM' THEN lower(v_hash) ELSE v_hash END END;
-    UPDATE payments.payment_orders o SET status = 'COMPLETED', status_reason = 'PROVIDER_COMPLETED',
+    -- The deposit pipeline's own canonical form: lower-case hex on Polygon,
+    -- the exact 64-byte base58 signature on Solana. Anything else is no hash.
+    v_hash := deposits.canonical_tx_hash(v_destination.chain_family, v_hash);
+    UPDATE payments.payment_orders o SET status = CASE WHEN v_settles THEN 'SETTLING' ELSE 'COMPLETED' END,
+        status_reason = CASE WHEN v_settles AND v_hash IS NULL THEN 'DELIVERY_HASH_MISSING'
+                             WHEN v_settles THEN 'AWAITING_DELIVERY_CREDIT' ELSE 'PROVIDER_COMPLETED' END,
         provider_status = 'COMPLETED', provider_hash = coalesce(o.provider_hash, v_hash),
+        provider_completed_at = clock_timestamp(),
         explorer_url = CASE WHEN (p_answer ->> 'explorer_url') ~ '^https://[!-~]{1,500}$'
                             THEN p_answer ->> 'explorer_url' ELSE o.explorer_url END,
         delivered_amount_minor = withdrawals.decimal_minor(p_answer #>> '{destination,amount}',
             v_quote.destination_precision, 'FLOOR'),
-        last_evidence_sha256 = p_sha256, completed_at = clock_timestamp(), lease_token = NULL, locked_until = NULL
+        last_evidence_sha256 = p_sha256, lease_token = NULL, locked_until = NULL,
+        completed_at = CASE WHEN v_settles THEN NULL ELSE clock_timestamp() END
     WHERE o.id = p_order;
-    IF v_order.operation_type IN ('ONRAMP','CONVERSION') AND v_hash IS NOT NULL THEN
+    IF v_settles AND v_hash IS NOT NULL THEN
         PERFORM deposits.request_chain_recovery(v_destination.network_id, v_hash,
             (SELECT a.address FROM wallets.wallet_addresses a
              WHERE a.wallet_profile_id = (SELECT w.id FROM wallets.wallet_profiles w JOIN wallets.asset_networks an
@@ -2114,10 +2473,19 @@ BEGIN
             END;
         END IF;
     END IF;
-    PERFORM withdrawals.order_publish(p_order, 'PAYMENT_COMPLETED');
-    PERFORM withdrawals.order_audit('SYSTEM', NULL, 'PAYMENT_COMPLETED', p_order, NULL,
+    PERFORM withdrawals.order_audit('SYSTEM', NULL, 'PAYMENT_PROVIDER_COMPLETED', p_order, NULL,
         jsonb_build_object('evidence_sha256', encode(p_sha256, 'hex'), 'transaction_hash', v_hash));
-    RETURN 'COMPLETED';
+    IF NOT v_settles THEN
+        PERFORM withdrawals.order_publish(p_order, 'PAYMENT_COMPLETED');
+        RETURN 'COMPLETED';
+    END IF;
+    PERFORM withdrawals.order_publish(p_order, 'PAYMENT_SETTLING');
+    -- The deposit pipeline may already have credited the delivery.
+    v_deposit := withdrawals.delivery_deposit(p_order);
+    IF v_deposit IS NOT NULL THEN
+        RETURN withdrawals.settle_order(p_order, v_deposit, 'DELIVERY_CREDITED');
+    END IF;
+    RETURN 'SETTLING';
 END;
 $$;
 
@@ -2301,8 +2669,10 @@ BEGIN
                            LIMIT 1) src ON true
         WHERE d.user_id = p_customer
           AND NOT EXISTS (SELECT 1 FROM payments.payment_orders o JOIN payments.payment_quotes q ON q.id = o.quote_id
-                          WHERE o.user_id = p_customer AND o.provider_hash = d.blockchain_tx_hash
-                            AND q.destination_asset_network_id = d.asset_network_id)
+                          WHERE o.user_id = p_customer
+                            AND (o.settlement_deposit_id = d.id
+                                 OR (o.provider_hash = d.blockchain_tx_hash
+                                     AND q.destination_asset_network_id = d.asset_network_id)))
         UNION ALL
         SELECT w.id, CASE WHEN w.recipient_user_id IS NULL THEN 'WITHDRAWAL' ELSE 'INTERNAL_TRANSFER' END, 'OUT',
                t.public_reference,
@@ -2340,7 +2710,10 @@ BEGIN
                CASE WHEN o.status IN ('ACCEPTED','INITIATING') THEN 'PENDING'
                     WHEN o.status = 'AWAITING_PAYMENT' THEN 'AWAITING_PAYMENT'
                     WHEN o.status IN ('FUNDING','PROCESSING') THEN 'PROCESSING'
+                    WHEN o.status = 'SETTLING' THEN 'FINALIZING'
                     WHEN o.status IN ('INITIATION_UNKNOWN','UNDER_REVIEW') THEN 'UNDER_REVIEW'
+                    WHEN r.status = 'CREDITED' THEN 'REFUNDED'
+                    WHEN r.status IS NOT NULL AND r.status <> 'RESOLVED' THEN 'REFUND_PENDING'
                     ELSE o.status END,
                a.symbol, a.accounting_precision, n.code,
                CASE WHEN o.operation_type = 'ONRAMP' THEN coalesce(o.delivered_amount_minor, q.destination_amount_minor)
@@ -2357,6 +2730,7 @@ BEGIN
         JOIN wallets.assets a ON a.id = an.asset_id
         JOIN wallets.networks n ON n.id = an.network_id
         LEFT JOIN payments.bank_beneficiaries b ON b.id = q.beneficiary_id
+        LEFT JOIN payments.payment_refunds r ON r.order_id = o.id
         WHERE o.user_id = p_customer
         UNION ALL
         SELECT i.transaction_id, 'LEDGER_TRANSFER',
@@ -2497,6 +2871,7 @@ DECLARE
     v_amount text;
     v_instruction jsonb;
     v_recipient record;
+    v_refund uuid;
 BEGIN
     IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 100 OR p_lease_seconds IS NULL
        OR p_lease_seconds NOT BETWEEN 5 AND 600 THEN
@@ -2506,8 +2881,24 @@ BEGIN
     UPDATE payments.payment_orders o SET status = 'INITIATION_UNKNOWN', status_reason = 'INITIATION_ANSWER_LOST',
         lease_token = NULL, locked_until = NULL, next_check_at = clock_timestamp()
     WHERE o.status = 'INITIATING' AND o.locked_until <= clock_timestamp();
+    -- A finished order's watch for late provider records ends after its window.
+    UPDATE payments.payment_orders o SET watch_until = NULL
+    WHERE o.watch_until IS NOT NULL AND o.watch_until <= clock_timestamp();
+    -- A refund nothing has been linked to within its window is overdue and
+    -- goes to investigation (it stays open across reconciliation periods).
+    FOR v_refund IN
+        UPDATE payments.payment_refunds r SET status = 'OVERDUE', status_reason = 'NO_LINKED_REFUND',
+            updated_at = clock_timestamp()
+        WHERE r.status = 'EXPECTED' AND r.due_at <= clock_timestamp()
+        RETURNING r.id
+    LOOP
+        PERFORM withdrawals.refund_publish(v_refund, 'PAYMENT_REFUND_OVERDUE');
+    END LOOP;
     UPDATE payments.payment_orders o SET next_check_at = clock_timestamp()
-    WHERE o.status IN ('INITIATION_UNKNOWN','AWAITING_PAYMENT','PROCESSING') AND o.next_check_at > clock_timestamp()
+    WHERE (o.status IN ('INITIATION_UNKNOWN','AWAITING_PAYMENT','PROCESSING')
+           OR (o.status = 'UNDER_REVIEW' AND o.status_reason = 'INITIATION_UNRESOLVED')
+           OR o.watch_until IS NOT NULL)
+      AND o.next_check_at > clock_timestamp()
       AND EXISTS (SELECT 1 FROM integrations.webhook_events e
                   WHERE e.operation_reference = o.provider_reference::text AND e.signature_verified
                     AND e.received_at > coalesce(o.last_checked_at, o.created_at));
@@ -2515,13 +2906,19 @@ BEGIN
     FOR v_row IN
         SELECT o.id, o.status FROM payments.payment_orders o
         WHERE o.environment = v_environment AND o.next_check_at <= clock_timestamp()
-          AND o.status IN ('ACCEPTED','INITIATION_UNKNOWN','AWAITING_PAYMENT','PROCESSING')
+          AND (o.status IN ('ACCEPTED','INITIATION_UNKNOWN','AWAITING_PAYMENT','PROCESSING')
+               OR (o.status = 'UNDER_REVIEW' AND o.status_reason = 'INITIATION_UNRESOLVED')
+               OR o.watch_until IS NOT NULL)
         ORDER BY o.next_check_at, o.id LIMIT p_limit FOR UPDATE SKIP LOCKED
     LOOP
         IF v_row.status <> 'ACCEPTED' THEN
+            -- Held and finished orders are looked up hourly; the rest on a
+            -- back-off of at most ten minutes.
             UPDATE payments.payment_orders o SET last_checked_at = clock_timestamp(),
                 check_attempts = o.check_attempts + 1,
-                next_check_at = clock_timestamp() + make_interval(secs => least(20 * (1 << least(o.check_attempts, 5)), 600))
+                next_check_at = clock_timestamp() + CASE
+                    WHEN o.status IN ('UNDER_REVIEW','CANCELLED','EXPIRED') THEN interval '1 hour'
+                    ELSE make_interval(secs => least(20 * (1 << least(o.check_attempts, 5)), 600)) END
             WHERE o.id = v_row.id;
             RETURN QUERY SELECT v_row.id, NULL::uuid, 'STATUS'::text,
                 jsonb_build_object('reference', o.provider_reference) FROM payments.payment_orders o WHERE o.id = v_row.id;
@@ -2583,7 +2980,8 @@ BEGIN
         v_lease := gen_random_uuid();
         UPDATE payments.payment_orders o SET status = 'INITIATING', status_reason = 'INITIATION_SENT',
             lease_token = v_lease, locked_until = clock_timestamp() + make_interval(secs => p_lease_seconds),
-            last_checked_at = clock_timestamp()
+            last_checked_at = clock_timestamp(),
+            refund_address = CASE WHEN v_quote.operation_type <> 'ONRAMP' THEN v_route.address END
         WHERE o.id = v_row.id;
         v_instruction := CASE v_quote.operation_type
             WHEN 'ONRAMP' THEN jsonb_build_object('endpoint', 'onramp/initiate', 'amount', v_amount,
@@ -2661,16 +3059,31 @@ END;
 $$;
 
 -- A status lookup by reference: FOUND (the provider's payment record) or
--- NOT_FOUND (the provider does not know the reference).
+-- NOT_FOUND (the provider does not know the reference, now).
+--
+-- NOT_FOUND is never proof that an uncertain initiation was not accepted:
+-- OnSwitch documents no guarantee that a payment it created is visible by
+-- reference at once. An uncertain initiation is looked up on a bounded
+-- back-off; after at least 12 lookups and 2 hours without a record it is
+-- held UNDER_REVIEW (INITIATION_UNRESOLVED) with its reservation, still
+-- looked up, until a provider record appears (then it proceeds exactly once,
+-- as from the initiation answer) or dual-controlled operators establish from
+-- the provider's written confirmation that it was never created. Funding
+-- needs a confirmed initiation, so nothing is ever funded twice.
 CREATE FUNCTION withdrawals.record_payment_status(p_order uuid, p_result text, p_answer jsonb, p_sha256 bytea)
 RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '10s' AS $$
 DECLARE
     v_order payments.payment_orders%ROWTYPE;
     v_status text := upper(p_answer ->> 'status');
+    v_hash text := p_answer ->> 'hash';
+    v_recipient text;
+    v_network uuid;
+    v_family text;
+    v_late uuid;
 BEGIN
     IF p_result IS NULL OR p_result NOT IN ('FOUND','NOT_FOUND') OR p_sha256 IS NULL OR length(p_sha256) <> 32
-       OR (p_result = 'FOUND' AND (p_answer IS NULL OR v_status IS NULL)) THEN
+       OR (p_result = 'FOUND' AND (p_answer IS NULL OR v_status IS NULL OR v_status !~ '^[A-Z_]{1,32}$')) THEN
         RAISE EXCEPTION 'invalid status result' USING ERRCODE = 'PY001';
     END IF;
     SELECT * INTO v_order FROM payments.payment_orders o WHERE o.id = p_order FOR UPDATE;
@@ -2680,15 +3093,64 @@ BEGIN
     IF p_result = 'FOUND' AND lower(p_answer ->> 'reference') IS DISTINCT FROM v_order.provider_reference::text THEN
         RAISE EXCEPTION 'the status belongs to another payment' USING ERRCODE = 'PY001';
     END IF;
-    IF v_order.status = 'INITIATION_UNKNOWN' THEN
-        IF p_result = 'NOT_FOUND' THEN
-            -- Funding starts only after a confirmed initiation, so a payment
-            -- the provider never created has moved nothing.
-            IF v_order.created_at < clock_timestamp() - interval '15 minutes' THEN
-                PERFORM withdrawals.end_unfunded_order(p_order, 'CANCELLED', 'NOT_CREATED_BY_PROVIDER');
-                RETURN 'CANCELLED';
+
+    -- A finished order is never funded, completed or reopened by a late
+    -- record: the record is kept for review, and a late on-ramp or
+    -- conversion delivery is queued for the deposit pipeline, which credits
+    -- the customer's own address on chain evidence.
+    IF v_order.status IN ('CANCELLED','EXPIRED') THEN
+        IF p_result = 'FOUND' AND (v_order.status = 'CANCELLED' OR v_status <> 'AWAITING_DEPOSIT') THEN
+            INSERT INTO payments.payment_late_records(order_id, order_status, provider_status, provider_hash,
+                evidence_sha256)
+            VALUES (p_order, v_order.status, v_status,
+                    CASE WHEN v_hash ~ '^[!-~]{1,128}$' THEN v_hash END, p_sha256)
+            ON CONFLICT (order_id, provider_status) DO NOTHING
+            RETURNING id INTO v_late;
+            IF v_late IS NOT NULL THEN
+                PERFORM withdrawals.order_publish(p_order, 'PAYMENT_LATE_PROVIDER_RECORD');
+                PERFORM withdrawals.order_audit('SYSTEM', NULL, 'PAYMENT_LATE_PROVIDER_RECORD', p_order, v_status,
+                    jsonb_build_object('late_record_id', v_late, 'evidence_sha256', encode(p_sha256, 'hex')));
+                IF v_status = 'COMPLETED' AND v_order.operation_type IN ('ONRAMP','CONVERSION') THEN
+                    SELECT an.network_id, n.chain_family, a.address INTO v_network, v_family, v_recipient
+                    FROM payments.payment_quotes q
+                    JOIN wallets.asset_networks an ON an.id = q.destination_asset_network_id
+                    JOIN wallets.networks n ON n.id = an.network_id
+                    LEFT JOIN LATERAL (SELECT wa.address FROM wallets.wallet_addresses wa
+                                       JOIN wallets.wallet_profiles wp ON wp.id = wa.wallet_profile_id
+                                       WHERE wp.user_id = v_order.user_id AND wa.asset_network_id = an.id
+                                         AND wa.status = 'ACTIVE'
+                                       ORDER BY wa.created_at LIMIT 1) a ON true
+                    WHERE q.id = v_order.quote_id;
+                    IF v_hash IS NOT NULL AND v_recipient IS NOT NULL THEN
+                        PERFORM deposits.request_chain_recovery(v_network, v_hash, v_recipient, 'PAYMENT_ORDER', NULL);
+                    END IF;
+                END IF;
             END IF;
-            RETURN 'INITIATION_UNKNOWN';
+        END IF;
+        RETURN v_order.status;
+    END IF;
+
+    IF v_order.status = 'INITIATION_UNKNOWN'
+       OR (v_order.status = 'UNDER_REVIEW' AND v_order.status_reason = 'INITIATION_UNRESOLVED') THEN
+        IF p_result = 'NOT_FOUND' THEN
+            IF v_order.status = 'INITIATION_UNKNOWN' AND v_order.check_attempts >= 12
+               AND v_order.created_at <= clock_timestamp() - interval '2 hours' THEN
+                UPDATE payments.payment_orders o SET status = 'UNDER_REVIEW', status_reason = 'INITIATION_UNRESOLVED',
+                    last_evidence_sha256 = p_sha256, next_check_at = clock_timestamp() + interval '1 hour'
+                WHERE o.id = p_order;
+                PERFORM withdrawals.order_publish(p_order, 'PAYMENT_UNDER_REVIEW');
+                PERFORM withdrawals.order_audit('SYSTEM', NULL, 'PAYMENT_INITIATION_UNRESOLVED', p_order,
+                    'INITIATION_UNRESOLVED', jsonb_build_object('lookups', v_order.check_attempts,
+                        'evidence_sha256', encode(p_sha256, 'hex')));
+                RETURN 'UNDER_REVIEW';
+            END IF;
+            RETURN v_order.status;
+        END IF;
+        -- The provider created it (perhaps after an earlier absence): it
+        -- proceeds exactly once, under the quoted terms only.
+        IF v_order.status = 'UNDER_REVIEW' THEN
+            PERFORM withdrawals.order_audit('SYSTEM', NULL, 'PAYMENT_PROVIDER_RECORD_FOUND_LATE', p_order, v_status,
+                jsonb_build_object('evidence_sha256', encode(p_sha256, 'hex')));
         END IF;
         RETURN withdrawals.apply_initiation(p_order, p_answer, p_sha256);
     END IF;
@@ -2698,6 +3160,7 @@ BEGIN
             UPDATE payments.payment_orders o SET status = 'UNDER_REVIEW', status_reason = 'PROVIDER_RECORD_MISSING',
                 last_evidence_sha256 = p_sha256
             WHERE o.id = p_order;
+            PERFORM withdrawals.order_publish(p_order, 'PAYMENT_UNDER_REVIEW');
             RETURN 'UNDER_REVIEW';
         END IF;
         RETURN v_order.status;
@@ -2709,23 +3172,30 @@ BEGIN
     END IF;
     IF v_status = 'COMPLETED' THEN
         RETURN withdrawals.complete_order(p_order, p_answer, p_sha256);
-    ELSIF v_status = 'FAILED' THEN
+    ELSIF v_status IN ('FAILED','REVERSED') THEN
         IF v_order.status = 'AWAITING_PAYMENT' THEN
+            -- Failed before any funds reached the provider.
             PERFORM withdrawals.end_unfunded_order(p_order, 'FAILED', 'PROVIDER_FAILED');
             RETURN 'FAILED';
         END IF;
-        -- The provider returns funded stablecoins to the refund address (the
-        -- customer's own custodial address): the deposit pipeline credits them.
+        -- Failed after funding: the provider returns funded stablecoins to the
+        -- refund address (the customer's own custodial address); the deposit
+        -- pipeline credits them and the refund case tracks them. An on-ramp's
+        -- customer paid NGN to the provider, which alone can return it.
         UPDATE payments.payment_orders o SET status = 'FAILED',
-            status_reason = CASE WHEN o.operation_type = 'ONRAMP' THEN 'PROVIDER_FAILED'
+            status_reason = CASE WHEN o.operation_type = 'ONRAMP' THEN 'PROVIDER_FAILED_AFTER_PAYMENT'
                                  ELSE 'PROVIDER_FAILED_REFUND_EXPECTED' END,
             completed_at = clock_timestamp()
         WHERE o.id = p_order;
         UPDATE payments.developer_fees f SET status = 'NOT_EARNED', status_reason = 'PROVIDER_FAILED',
             updated_at = clock_timestamp()
         WHERE f.order_id = p_order AND f.status = 'AUTHORIZED';
+        IF v_order.operation_type <> 'ONRAMP' THEN
+            PERFORM withdrawals.open_refund(p_order, v_status, p_sha256);
+        END IF;
         PERFORM withdrawals.order_publish(p_order, 'PAYMENT_FAILED');
-        PERFORM withdrawals.order_audit('SYSTEM', NULL, 'PAYMENT_FAILED', p_order, 'PROVIDER_FAILED', NULL);
+        PERFORM withdrawals.order_audit('SYSTEM', NULL, 'PAYMENT_FAILED', p_order, 'PROVIDER_FAILED',
+            jsonb_build_object('provider_status', v_status, 'evidence_sha256', encode(p_sha256, 'hex')));
         RETURN 'FAILED';
     ELSIF v_status = 'PROCESSING' AND v_order.status = 'AWAITING_PAYMENT' THEN
         UPDATE payments.payment_orders o SET status = 'PROCESSING', status_reason = 'PAYMENT_RECEIVED',
@@ -2735,8 +3205,11 @@ BEGIN
         RETURN 'PROCESSING';
     ELSIF v_status = 'AWAITING_DEPOSIT' AND v_order.status = 'AWAITING_PAYMENT'
           AND v_order.instructions_expire_at < clock_timestamp() - interval '30 minutes' THEN
+        -- The customer may still pay late: the provider record is watched
+        -- for a week, and a late payment is recorded, never completed here.
         UPDATE payments.payment_orders o SET status = 'EXPIRED', status_reason = 'PAYMENT_NOT_RECEIVED',
-            completed_at = clock_timestamp()
+            completed_at = clock_timestamp(), watch_until = clock_timestamp() + interval '7 days',
+            next_check_at = clock_timestamp() + interval '1 hour'
         WHERE o.id = p_order;
         UPDATE payments.developer_fees f SET status = 'NOT_EARNED', status_reason = 'PAYMENT_NOT_RECEIVED',
             updated_at = clock_timestamp()
@@ -2746,6 +3219,7 @@ BEGIN
     ELSIF v_status NOT IN ('AWAITING_DEPOSIT','PROCESSING','SCHEDULED') THEN
         UPDATE payments.payment_orders o SET status = 'UNDER_REVIEW', status_reason = 'PROVIDER_STATE_UNEXPECTED'
         WHERE o.id = p_order;
+        PERFORM withdrawals.order_publish(p_order, 'PAYMENT_UNDER_REVIEW');
         RETURN 'UNDER_REVIEW';
     END IF;
     RETURN v_order.status;
@@ -2792,7 +3266,9 @@ BEGIN
     END IF;
     UPDATE payments.payment_orders o SET next_check_at = clock_timestamp()
     WHERE o.provider_reference::text = ANY (SELECT lower(r) FROM unnest(p_references) r)
-      AND o.status IN ('INITIATION_UNKNOWN','AWAITING_PAYMENT','PROCESSING');
+      AND (o.status IN ('INITIATION_UNKNOWN','AWAITING_PAYMENT','PROCESSING')
+           OR (o.status = 'UNDER_REVIEW' AND o.status_reason = 'INITIATION_UNRESOLVED')
+           OR o.watch_until IS NOT NULL);
     IF p_more AND p_page < 2000 THEN
         UPDATE payments.payment_history_cursors c SET next_page = p_page + 1,
             pass_started_at = coalesce(c.pass_started_at, clock_timestamp()), failures = 0,
@@ -2991,54 +3467,67 @@ $$;
 
 -- Binds an unmatched receipt to the earned fee of the payment it belongs to:
 -- the same route and recipient address, and the payment's own transaction
--- hash or DEYPAY reference. An amount alone never binds.
+-- hash or DEYPAY reference. An amount alone never binds, and neither does
+-- an order: a receipt more than one payment could claim is held AMBIGUOUS
+-- for reconciliation. A fee the payment never earned (failed, expired,
+-- refunded) is never a candidate, so it is never collected.
 CREATE FUNCTION withdrawals.bind_receipt(p_receipt uuid) RETURNS text
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_receipt payments.revenue_receipts%ROWTYPE;
+    v_fees uuid[];
     v_fee uuid;
 BEGIN
     SELECT * INTO v_receipt FROM payments.revenue_receipts r WHERE r.id = p_receipt FOR UPDATE;
     IF NOT FOUND THEN
         RETURN 'UNKNOWN';
     END IF;
+    IF v_receipt.match_status = 'AMBIGUOUS' THEN
+        RETURN 'AMBIGUOUS';
+    END IF;
     IF v_receipt.match_status = 'UNMATCHED' THEN
-        SELECT f.id INTO v_fee FROM payments.developer_fees f
+        SELECT array_agg(f.id ORDER BY f.id) INTO v_fees FROM payments.developer_fees f
         JOIN payments.payment_orders o ON o.id = f.order_id
         WHERE f.asset_network_id = v_receipt.asset_network_id AND f.recipient_address = v_receipt.recipient_address
           AND f.status IN ('EARNED','UNDER_REVIEW')
           AND NOT EXISTS (SELECT 1 FROM payments.revenue_receipts x WHERE x.developer_fee_id = f.id)
           AND (o.provider_hash = v_receipt.tx_hash
                OR (v_receipt.provider_reference IS NOT NULL
-                   AND o.provider_reference::text = lower(v_receipt.provider_reference)))
-        ORDER BY f.earned_at LIMIT 1 FOR UPDATE OF f;
-        IF v_fee IS NULL THEN
+                   AND o.provider_reference::text = lower(v_receipt.provider_reference)));
+        IF coalesce(cardinality(v_fees), 0) = 0 THEN
             RETURN 'UNMATCHED';
+        ELSIF cardinality(v_fees) > 1 THEN
+            UPDATE payments.revenue_receipts r SET match_status = 'AMBIGUOUS' WHERE r.id = p_receipt;
+            RETURN 'AMBIGUOUS';
         END IF;
+        SELECT f.id INTO v_fee FROM payments.developer_fees f WHERE f.id = v_fees[1] FOR UPDATE;
         UPDATE payments.revenue_receipts r SET match_status = 'MATCHED', developer_fee_id = v_fee WHERE r.id = p_receipt;
     END IF;
     RETURN withdrawals.settle_revenue(p_receipt);
 END;
 $$;
 
--- A newly earned fee looks for a receipt already observed.
+-- A newly earned fee looks for a receipt already observed. More than one
+-- candidate receipt holds them all for reconciliation.
 CREATE FUNCTION withdrawals.match_revenue(p_fee uuid) RETURNS text
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    v_receipt uuid;
+    v_receipts uuid[];
 BEGIN
-    SELECT r.id INTO v_receipt FROM payments.revenue_receipts r
+    SELECT array_agg(r.id ORDER BY r.id) INTO v_receipts FROM payments.revenue_receipts r
     JOIN payments.developer_fees f ON f.id = p_fee
     JOIN payments.payment_orders o ON o.id = f.order_id
     WHERE r.match_status = 'UNMATCHED' AND r.asset_network_id = f.asset_network_id
       AND r.recipient_address = f.recipient_address
       AND (r.tx_hash = o.provider_hash
-           OR (r.provider_reference IS NOT NULL AND lower(r.provider_reference) = o.provider_reference::text))
-    ORDER BY r.observed_at LIMIT 1;
-    IF v_receipt IS NULL THEN
+           OR (r.provider_reference IS NOT NULL AND lower(r.provider_reference) = o.provider_reference::text));
+    IF coalesce(cardinality(v_receipts), 0) = 0 THEN
         RETURN 'UNMATCHED';
+    ELSIF cardinality(v_receipts) > 1 THEN
+        UPDATE payments.revenue_receipts r SET match_status = 'AMBIGUOUS' WHERE r.id = ANY (v_receipts);
+        RETURN 'AMBIGUOUS';
     END IF;
-    RETURN withdrawals.bind_receipt(v_receipt);
+    RETURN withdrawals.bind_receipt(v_receipts[1]);
 END;
 $$;
 
@@ -3274,12 +3763,235 @@ END;
 $$;
 
 ---------------------------------------------------------------------------
+-- Operators: payment cases (deypay_ledger_controller, as the operator bound
+-- to the login; dual control). The records behind the Batch 5 console; no
+-- endpoint exposes them and nothing here credits a customer.
+---------------------------------------------------------------------------
+-- The state a payment case is in, as a resolution sees it.
+CREATE FUNCTION withdrawals.payment_case_state(p_order uuid, p_refund uuid, p_late_record uuid) RETURNS text
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT concat_ws('|', o.status, coalesce(o.status_reason, '-'), coalesce(r.status, '-'),
+                     coalesce(r.credited_minor::text, '-'), coalesce(l.status, '-'))
+    FROM payments.payment_orders o
+    LEFT JOIN payments.payment_refunds r ON r.id = p_refund AND r.order_id = o.id
+    LEFT JOIN payments.payment_late_records l ON l.id = p_late_record AND l.order_id = o.id
+    WHERE o.id = p_order;
+$$;
+
+-- Held orders, settling orders, open refunds and late provider records, oldest first.
+CREATE FUNCTION withdrawals.payment_review_queue(p_actor uuid)
+RETURNS TABLE(case_type text, order_id uuid, refund_id uuid, late_record_id uuid, reference text, customer_id uuid,
+    operation_type text, order_status text, case_status text, status_reason text, provider_status text,
+    expected_minor text, credited_minor text, transaction_hash text, opened_at timestamptz, open_resolution uuid)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
+BEGIN
+    PERFORM ledger.authenticated_operator(p_actor, 'WITHDRAWAL_REVIEW_REQUEST');
+    RETURN QUERY
+    SELECT x.* FROM (
+        SELECT 'ORDER'::text, o.id, NULL::uuid, NULL::uuid, t.public_reference, o.user_id, o.operation_type,
+               o.status, o.status, o.status_reason, o.provider_status, NULL::text, NULL::text, o.provider_hash,
+               coalesce(o.provider_completed_at, o.created_at),
+               (SELECT z.id FROM payments.payment_resolutions z WHERE z.order_id = o.id AND z.status = 'OPEN')
+        FROM payments.payment_orders o JOIN payments.transactions t ON t.id = o.transaction_id
+        WHERE o.status IN ('UNDER_REVIEW','INITIATION_UNKNOWN','SETTLING')
+        UNION ALL
+        SELECT 'REFUND', r.order_id, r.id, NULL, t.public_reference, r.user_id, o.operation_type, o.status, r.status,
+               r.status_reason, r.provider_status, r.expected_minor::text, r.credited_minor::text, NULL, r.created_at,
+               (SELECT z.id FROM payments.payment_resolutions z WHERE z.order_id = o.id AND z.status = 'OPEN')
+        FROM payments.payment_refunds r JOIN payments.payment_orders o ON o.id = r.order_id
+        JOIN payments.transactions t ON t.id = o.transaction_id
+        WHERE r.status NOT IN ('CREDITED','RESOLVED')
+        UNION ALL
+        SELECT 'LATE_RECORD', l.order_id, NULL, l.id, t.public_reference, o.user_id, o.operation_type, o.status,
+               l.status, l.order_status, l.provider_status, NULL, NULL, l.provider_hash, l.observed_at,
+               (SELECT z.id FROM payments.payment_resolutions z WHERE z.order_id = o.id AND z.status = 'OPEN')
+        FROM payments.payment_late_records l JOIN payments.payment_orders o ON o.id = l.order_id
+        JOIN payments.transactions t ON t.id = o.transaction_id
+        WHERE l.status = 'OPEN'
+    ) AS x(case_type, order_id, refund_id, late_record_id, reference, customer_id, operation_type, order_status,
+           case_status, status_reason, provider_status, expected_minor, credited_minor, transaction_hash, opened_at,
+           open_resolution)
+    ORDER BY x.opened_at, x.order_id;
+END;
+$$;
+
+-- Proposes a resolution of a payment case with its evidence; a second
+-- operator must approve it within an hour (see payments.payment_resolutions).
+CREATE FUNCTION withdrawals.request_payment_resolution(p_order uuid, p_resolution text, p_refund uuid,
+    p_late_record uuid, p_deposit uuid, p_outcome text, p_evidence_reference text, p_evidence_sha256 bytea,
+    p_reason text, p_actor uuid) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '10s' AS $$
+DECLARE
+    v_actor uuid := ledger.authenticated_operator(p_actor, 'WITHDRAWAL_REVIEW_REQUEST');
+    v_order payments.payment_orders%ROWTYPE;
+    v_refund payments.payment_refunds%ROWTYPE;
+    v_late payments.payment_late_records%ROWTYPE;
+    v_destination uuid;
+    v_deposit_user uuid;
+    v_deposit_network uuid;
+    v_deposit_address text;
+    v_deposit_status text;
+    v_deposit_seen timestamptz;
+    v_deposit_free boolean;
+    v_applies boolean;
+    v_id uuid;
+BEGIN
+    IF p_reason IS NULL OR NOT withdrawals.printable(p_reason, 1000)
+       OR p_evidence_reference IS NULL OR NOT withdrawals.printable(p_evidence_reference, 512)
+       OR p_evidence_sha256 IS NULL OR length(p_evidence_sha256) <> 32 OR p_resolution IS NULL
+       OR (p_outcome IS NOT NULL AND p_outcome NOT IN ('SHORTFALL_ACCEPTED','DISCREPANCY_EXPLAINED')) THEN
+        RAISE EXCEPTION 'a resolution, its evidence and a reason are required' USING ERRCODE = 'PY001';
+    END IF;
+    SELECT * INTO v_order FROM payments.payment_orders o WHERE o.id = p_order FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'unknown payment' USING ERRCODE = 'PY013';
+    END IF;
+    SELECT q.destination_asset_network_id INTO v_destination FROM payments.payment_quotes q
+    WHERE q.id = v_order.quote_id;
+    IF p_refund IS NOT NULL THEN
+        SELECT * INTO v_refund FROM payments.payment_refunds r WHERE r.id = p_refund AND r.order_id = p_order
+        FOR UPDATE;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'unknown refund' USING ERRCODE = 'PY013';
+        END IF;
+    END IF;
+    IF p_late_record IS NOT NULL THEN
+        SELECT * INTO v_late FROM payments.payment_late_records l WHERE l.id = p_late_record AND l.order_id = p_order
+        FOR UPDATE;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'unknown late record' USING ERRCODE = 'PY013';
+        END IF;
+    END IF;
+    IF p_deposit IS NOT NULL THEN
+        SELECT d.user_id, d.asset_network_id, d.recipient_address, d.status::text, d.detected_at,
+               NOT EXISTS (SELECT 1 FROM payments.payment_orders x WHERE x.settlement_deposit_id = d.id)
+               AND NOT EXISTS (SELECT 1 FROM payments.payment_refund_deposits l WHERE l.deposit_id = d.id)
+        INTO v_deposit_user, v_deposit_network, v_deposit_address, v_deposit_status, v_deposit_seen, v_deposit_free
+        FROM payments.deposits d WHERE d.id = p_deposit;
+        IF v_deposit_user IS NULL THEN
+            RAISE EXCEPTION 'unknown deposit' USING ERRCODE = 'PY013';
+        END IF;
+    END IF;
+    v_applies := CASE p_resolution
+        WHEN 'NOT_CREATED' THEN v_order.status = 'UNDER_REVIEW' AND v_order.status_reason = 'INITIATION_UNRESOLVED'
+            AND v_order.funding_withdrawal_id IS NULL AND p_refund IS NULL AND p_late_record IS NULL
+            AND p_deposit IS NULL AND p_outcome IS NULL
+        WHEN 'RESUME_LOOKUP' THEN v_order.status = 'UNDER_REVIEW' AND v_order.status_reason = 'INITIATION_UNRESOLVED'
+            AND p_refund IS NULL AND p_late_record IS NULL AND p_deposit IS NULL AND p_outcome IS NULL
+        WHEN 'LINK_SETTLEMENT_DEPOSIT' THEN v_order.status = 'SETTLING' AND p_deposit IS NOT NULL
+            AND p_refund IS NULL AND p_late_record IS NULL AND p_outcome IS NULL
+            AND v_deposit_status = 'CREDITED' AND v_deposit_free AND v_deposit_user = v_order.user_id
+            AND v_deposit_network = v_destination
+        WHEN 'LINK_REFUND_DEPOSIT' THEN p_refund IS NOT NULL AND p_deposit IS NOT NULL AND p_late_record IS NULL
+            AND p_outcome IS NULL AND v_refund.status NOT IN ('CREDITED','RESOLVED') AND v_deposit_free
+            AND v_deposit_status NOT IN ('REJECTED','FAILED','REVERSED') AND v_deposit_user = v_refund.user_id
+            AND v_deposit_network = v_refund.asset_network_id AND v_deposit_address = v_refund.refund_address
+            AND v_deposit_seen >= coalesce(v_order.initiated_at, v_order.created_at)
+        WHEN 'CLOSE_REFUND' THEN p_refund IS NOT NULL AND p_outcome IS NOT NULL AND p_deposit IS NULL
+            AND p_late_record IS NULL AND v_refund.status IN ('PARTIAL','MISMATCHED','OVERDUE')
+        WHEN 'CLOSE_LATE_RECORD' THEN p_late_record IS NOT NULL AND p_refund IS NULL AND p_deposit IS NULL
+            AND p_outcome IS NULL AND v_late.status = 'OPEN'
+        ELSE false END;
+    IF NOT coalesce(v_applies, false) THEN
+        RAISE EXCEPTION 'this resolution does not apply to the payment now' USING ERRCODE = 'PY014';
+    END IF;
+    UPDATE payments.payment_resolutions z SET status = 'EXPIRED', decided_at = clock_timestamp()
+    WHERE z.order_id = p_order AND z.status = 'OPEN' AND z.expires_at <= clock_timestamp();
+    INSERT INTO payments.payment_resolutions(order_id, resolution, refund_id, late_record_id, deposit_id, outcome,
+        evidence_reference, evidence_sha256, reason, subject_state, requested_by, expires_at)
+    VALUES (p_order, p_resolution, p_refund, p_late_record, p_deposit, p_outcome, p_evidence_reference,
+        p_evidence_sha256, p_reason, withdrawals.payment_case_state(p_order, p_refund, p_late_record), v_actor,
+        clock_timestamp() + interval '1 hour')
+    RETURNING id INTO v_id;
+    PERFORM withdrawals.order_audit('ADMIN', v_actor, 'PAYMENT_RESOLUTION_REQUESTED', p_order, p_reason,
+        jsonb_build_object('resolution', p_resolution, 'resolution_id', v_id, 'refund_id', p_refund,
+            'late_record_id', p_late_record, 'deposit_id', p_deposit, 'evidence_reference', p_evidence_reference));
+    RETURN v_id;
+END;
+$$;
+
+-- Approves (and executes) or rejects another operator's proposal, only
+-- while the case is still in the state it was proposed for.
+CREATE FUNCTION withdrawals.decide_payment_resolution(p_resolution uuid, p_approve boolean, p_actor uuid)
+RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '10s' AS $$
+DECLARE
+    v_actor uuid := ledger.authenticated_operator(p_actor, 'WITHDRAWAL_REVIEW_APPROVE');
+    v_proposal payments.payment_resolutions%ROWTYPE;
+BEGIN
+    IF p_approve IS NULL THEN
+        RAISE EXCEPTION 'a decision is required' USING ERRCODE = 'PY001';
+    END IF;
+    SELECT * INTO v_proposal FROM payments.payment_resolutions z WHERE z.id = p_resolution;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'unknown resolution' USING ERRCODE = 'PY013';
+    END IF;
+    -- The order first, then its case records and the proposal.
+    PERFORM 1 FROM payments.payment_orders o WHERE o.id = v_proposal.order_id FOR UPDATE;
+    PERFORM 1 FROM payments.payment_refunds r WHERE r.id = v_proposal.refund_id FOR UPDATE;
+    PERFORM 1 FROM payments.payment_late_records l WHERE l.id = v_proposal.late_record_id FOR UPDATE;
+    SELECT * INTO v_proposal FROM payments.payment_resolutions z WHERE z.id = p_resolution FOR UPDATE;
+    IF v_proposal.status <> 'OPEN' OR v_proposal.expires_at <= clock_timestamp() THEN
+        RAISE EXCEPTION 'this resolution is no longer open' USING ERRCODE = 'PY014';
+    END IF;
+    IF v_proposal.requested_by = v_actor THEN
+        RAISE EXCEPTION 'another operator must decide this resolution' USING ERRCODE = 'LE016';
+    END IF;
+    IF withdrawals.payment_case_state(v_proposal.order_id, v_proposal.refund_id, v_proposal.late_record_id)
+       IS DISTINCT FROM v_proposal.subject_state THEN
+        RAISE EXCEPTION 'the payment changed since the resolution was proposed' USING ERRCODE = 'PY014';
+    END IF;
+    UPDATE payments.payment_resolutions z SET status = CASE WHEN p_approve THEN 'EXECUTED' ELSE 'REJECTED' END,
+        decided_by = v_actor, decided_at = clock_timestamp()
+    WHERE z.id = p_resolution;
+    PERFORM withdrawals.order_audit('ADMIN', v_actor,
+        CASE WHEN p_approve THEN 'PAYMENT_RESOLUTION_APPROVED' ELSE 'PAYMENT_RESOLUTION_REJECTED' END,
+        v_proposal.order_id, v_proposal.reason, jsonb_build_object('resolution', v_proposal.resolution,
+            'resolution_id', p_resolution, 'requested_by', v_proposal.requested_by));
+    IF NOT p_approve THEN
+        RETURN 'REJECTED';
+    END IF;
+    IF v_proposal.resolution = 'NOT_CREATED' THEN
+        -- Never funded, so the reservation is released whole; the reference
+        -- is still watched, and a record that appears later is recorded,
+        -- never funded.
+        PERFORM withdrawals.end_unfunded_order(v_proposal.order_id, 'CANCELLED', 'NOT_CREATED_CONFIRMED');
+        UPDATE payments.payment_orders o SET watch_until = clock_timestamp() + interval '7 days',
+            next_check_at = clock_timestamp() + interval '1 hour'
+        WHERE o.id = v_proposal.order_id;
+    ELSIF v_proposal.resolution = 'RESUME_LOOKUP' THEN
+        UPDATE payments.payment_orders o SET status = 'INITIATION_UNKNOWN', status_reason = 'OPERATOR_RESUMED',
+            check_attempts = 0, next_check_at = clock_timestamp()
+        WHERE o.id = v_proposal.order_id;
+    ELSIF v_proposal.resolution = 'LINK_SETTLEMENT_DEPOSIT' THEN
+        PERFORM withdrawals.settle_order(v_proposal.order_id, v_proposal.deposit_id, 'OPERATOR_LINKED_DELIVERY');
+    ELSIF v_proposal.resolution = 'LINK_REFUND_DEPOSIT' THEN
+        INSERT INTO payments.payment_refund_deposits(refund_id, deposit_id, resolution_id)
+        VALUES (v_proposal.refund_id, v_proposal.deposit_id, p_resolution);
+        PERFORM withdrawals.refresh_refund(v_proposal.refund_id);
+    ELSIF v_proposal.resolution = 'CLOSE_REFUND' THEN
+        UPDATE payments.payment_refunds r SET status = 'RESOLVED', status_reason = 'OPERATOR_RESOLVED',
+            resolution_outcome = v_proposal.outcome, resolved_at = clock_timestamp(), credited_at = NULL,
+            updated_at = clock_timestamp()
+        WHERE r.id = v_proposal.refund_id;
+        PERFORM withdrawals.refund_publish(v_proposal.refund_id, 'PAYMENT_REFUND_RESOLVED');
+    ELSE
+        UPDATE payments.payment_late_records l SET status = 'RESOLVED', resolved_at = clock_timestamp()
+        WHERE l.id = v_proposal.late_record_id;
+    END IF;
+    RETURN v_proposal.resolution;
+END;
+$$;
+
+---------------------------------------------------------------------------
 -- Reconciliation (deypay_ledger_controller, RECONCILIATION_OPERATE)
 ---------------------------------------------------------------------------
--- Payment orders: stale or held orders, completed on-ramps and conversions
--- whose delivery the deposit pipeline has not credited, funded payments the
--- provider failed (a refund to the customer's address is expected), and
--- developer fees earned but not collected, or under review.
+-- Payment orders: stale or held orders; on-ramps and conversions the
+-- provider completed whose delivery the deposit pipeline has not credited;
+-- every open refund case and late provider record (reported in every run
+-- until resolved, whatever period it began in); and developer fees earned
+-- but not collected, or under review.
 CREATE FUNCTION operations.reconcile_payment_orders(p_run uuid, p_stale_after interval) RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -3291,24 +4003,16 @@ BEGIN
         RAISE EXCEPTION 'a non-negative staleness threshold is required' USING ERRCODE = 'LE006';
     END IF;
     FOR item IN
-        SELECT o.id, o.status, o.status_reason, o.operation_type, q.total_debit_minor, an.asset_id,
+        SELECT o.id, o.status, o.status_reason, o.operation_type, an.asset_id,
                CASE WHEN o.status IN ('UNDER_REVIEW','INITIATION_UNKNOWN') THEN 'PAYMENT_ORDER_HELD'
-                    WHEN o.status = 'FAILED' THEN 'PAYMENT_REFUND_EXPECTED'
-                    WHEN o.status = 'COMPLETED' THEN 'PAYMENT_DELIVERY_NOT_CREDITED'
+                    WHEN o.status = 'SETTLING' THEN 'PAYMENT_DELIVERY_NOT_CREDITED'
                     ELSE 'PAYMENT_ORDER_STALE' END AS discrepancy
         FROM payments.payment_orders o
         JOIN payments.payment_quotes q ON q.id = o.quote_id
         JOIN wallets.asset_networks an ON an.id = coalesce(q.source_asset_network_id, q.destination_asset_network_id)
         WHERE o.status IN ('UNDER_REVIEW','INITIATION_UNKNOWN')
            OR (o.status IN ('ACCEPTED','INITIATING','FUNDING','PROCESSING') AND o.updated_at <= now() - p_stale_after)
-           OR (o.status = 'FAILED' AND o.status_reason = 'PROVIDER_FAILED_REFUND_EXPECTED'
-               AND o.completed_at >= run.period_start AND o.completed_at < run.period_end)
-           OR (o.status = 'COMPLETED' AND o.operation_type IN ('ONRAMP','CONVERSION')
-               AND o.completed_at <= now() - p_stale_after
-               AND o.completed_at >= run.period_start AND o.completed_at < run.period_end
-               AND NOT EXISTS (SELECT 1 FROM payments.deposits d WHERE d.user_id = o.user_id
-                               AND d.blockchain_tx_hash = o.provider_hash
-                               AND d.asset_network_id = q.destination_asset_network_id AND d.status = 'CREDITED'))
+           OR (o.status = 'SETTLING' AND o.provider_completed_at <= now() - p_stale_after)
         ORDER BY o.created_at, o.id
     LOOP
         PERFORM operations.record_item(run.id, CASE WHEN item.discrepancy = 'PAYMENT_DELIVERY_NOT_CREDITED'
@@ -3317,6 +4021,39 @@ BEGIN
             NULL, NULL, 'payment-order:' || item.id::text, NULL, now(), item.asset_id, NULL, NULL,
             jsonb_build_object('check', 'PAYMENT_ORDERS', 'order_id', item.id, 'status', item.status,
                 'status_reason', item.status_reason, 'operation_type', item.operation_type));
+        found_count := found_count + 1;
+    END LOOP;
+    FOR item IN
+        SELECT r.id, r.order_id, r.status, r.status_reason, r.expected_minor, r.credited_minor, an.asset_id,
+               r.created_at
+        FROM payments.payment_refunds r JOIN wallets.asset_networks an ON an.id = r.asset_network_id
+        WHERE r.status NOT IN ('CREDITED','RESOLVED')
+        ORDER BY r.created_at, r.id
+    LOOP
+        PERFORM operations.record_item(run.id, CASE WHEN item.status IN ('PARTIAL','MISMATCHED') THEN 'AMOUNT_MISMATCH'
+                                                    ELSE 'MISSING_EXTERNAL' END,
+            CASE item.status WHEN 'OVERDUE' THEN 'PAYMENT_REFUND_OVERDUE' WHEN 'PARTIAL' THEN 'PAYMENT_REFUND_PARTIAL'
+                             WHEN 'MISMATCHED' THEN 'PAYMENT_REFUND_MISMATCHED' ELSE 'PAYMENT_REFUND_OPEN' END,
+            CASE WHEN item.status IN ('EXPECTED','DETECTED','VERIFYING') THEN 'MEDIUM' ELSE 'HIGH' END,
+            NULL, NULL, 'payment-refund:' || item.id::text, NULL, now(), item.asset_id, item.credited_minor,
+            item.expected_minor,
+            jsonb_build_object('check', 'PAYMENT_REFUNDS', 'refund_id', item.id, 'order_id', item.order_id,
+                'status', item.status, 'status_reason', item.status_reason, 'opened_at', item.created_at));
+        found_count := found_count + 1;
+    END LOOP;
+    FOR item IN
+        SELECT l.id, l.order_id, l.order_status, l.provider_status, an.asset_id
+        FROM payments.payment_late_records l
+        JOIN payments.payment_orders o ON o.id = l.order_id
+        JOIN payments.payment_quotes q ON q.id = o.quote_id
+        JOIN wallets.asset_networks an ON an.id = coalesce(q.source_asset_network_id, q.destination_asset_network_id)
+        WHERE l.status = 'OPEN'
+        ORDER BY l.observed_at, l.id
+    LOOP
+        PERFORM operations.record_item(run.id, 'MISSING_INTERNAL', 'PAYMENT_LATE_PROVIDER_RECORD', 'HIGH',
+            NULL, NULL, 'payment-late-record:' || item.id::text, NULL, now(), item.asset_id, NULL, NULL,
+            jsonb_build_object('check', 'PAYMENT_LATE_RECORDS', 'late_record_id', item.id, 'order_id', item.order_id,
+                'order_status', item.order_status, 'provider_status', item.provider_status));
         found_count := found_count + 1;
     END LOOP;
     FOR item IN
@@ -3404,13 +4141,16 @@ BEGIN
         END;
     END LOOP;
     FOR item IN
-        SELECT r.id, r.tx_hash, r.amount_minor, an.asset_id, r.chain_status
+        SELECT r.id, r.tx_hash, r.amount_minor, an.asset_id, r.chain_status, r.match_status
         FROM payments.revenue_receipts r JOIN wallets.asset_networks an ON an.id = r.asset_network_id
-        WHERE (r.match_status = 'UNMATCHED' AND r.chain_status = 'CONFIRMED') OR r.chain_status IN ('MISMATCH','FAILED')
+        WHERE r.match_status = 'AMBIGUOUS'
+           OR (r.match_status = 'UNMATCHED' AND r.chain_status = 'CONFIRMED') OR r.chain_status IN ('MISMATCH','FAILED')
         ORDER BY r.observed_at, r.id
     LOOP
         PERFORM operations.record_item(run.id, 'MISSING_INTERNAL',
-            CASE WHEN item.chain_status = 'CONFIRMED' THEN 'REVENUE_RECEIPT_UNMATCHED' ELSE 'REVENUE_RECEIPT_NOT_VERIFIED' END,
+            CASE WHEN item.match_status = 'AMBIGUOUS' THEN 'REVENUE_RECEIPT_AMBIGUOUS'
+                 WHEN item.chain_status = 'CONFIRMED' THEN 'REVENUE_RECEIPT_UNMATCHED'
+                 ELSE 'REVENUE_RECEIPT_NOT_VERIFIED' END,
             'HIGH', NULL, NULL, 'revenue-receipt:' || item.id::text, NULL, now(), item.asset_id, item.amount_minor, NULL,
             jsonb_build_object('check', 'REVENUE_RECEIPTS', 'tx_hash', item.tx_hash));
         found_count := found_count + 1;
@@ -3495,7 +4235,7 @@ BEGIN
                        AND x.instance_key = 'revenue.' || lower(p.provider_code) || '.' || n.code), 0)::text,
            o.balance_minor::text, o.observed_at,
            (SELECT count(*) FROM payments.revenue_receipts rr WHERE rr.asset_network_id = r.asset_network_id
-              AND rr.match_status = 'UNMATCHED'),
+              AND rr.match_status IN ('UNMATCHED','AMBIGUOUS')),
            coalesce((SELECT b.balance_minor FROM ledger.accounts x JOIN ledger.balances b ON b.account_id = x.id
                      WHERE x.owner_type = 'PLATFORM' AND x.asset_id = a.id AND x.chart_code = '1170'
                        AND x.instance_key = lower(p.provider_code) || '.' || n.code), 0)::text

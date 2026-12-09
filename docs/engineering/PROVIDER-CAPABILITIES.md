@@ -195,6 +195,16 @@ A fund-moving sandbox transfer needs the owner's explicit authorization.
 | `GET /developer/fees`, `POST /developer/withdraw` | In the OpenAPI; `GET /developer/fees` returned 404 `{"status":404,"message":"Resource does not exist","data":null}` on the owner's verified live account | Not an onboarding or authorization blocker. To confirm with OnSwitch: whether these endpoints remain after automatic payout. |
 | `developer_fee` without `developer_recipient` | Confirmed by OnSwitch, 2026-12-09 | There is no accumulated developer-fee balance, so `developer_recipient` is compulsory with every fee. Fees apply to on-ramp (destination asset) and off-ramp (source asset); swaps take no fee parameters. DEYPAY never calls `/developer/fees` or `/developer/withdraw` (DEC-030). |
 
+## Payment lifecycle evidence (Batch 2, DEC-035)
+
+| Item | Status | DEYPAY behaviour |
+|---|---|---|
+| `refund_address` | `DOCUMENTED` ("refunds for failed/expired deposits") | Sent at initiation for off-ramp, Pay Anyone and conversion. It is the customer's own custodial deposit address on the source route. |
+| Refund reference, hash, amount and timing | Not documented | Refunds are linked to deposits only by dual-controlled operator evidence, never by amount, address or timing. A case is `OVERDUE` after 72 h. |
+| `meta.hash` on a completed on-ramp or swap | Documented only as the "hash of the deposit transaction" | Used only to find the deposit pipeline's matching credit. An order stays `SETTLING` until that credit exists. |
+| Lookup `NOT_FOUND` after an uncertain initiation | Not documented as proof that no transaction was created | Never cancels automatically. The order goes to bounded lookups and then operator review, and is never resent. |
+| Wallet history `reference` | In the OpenAPI; its relation to refunds is undocumented | Not used for refund correlation. |
+
 ## Institution directory and account lookup (Batch 2)
 
 | Item | Status | Evidence |

@@ -28,7 +28,7 @@ The product owner authorized eligible Phase 2 foundation work in parallel on 202
 
 **Batch 2 — NGN payments, conversion and revenue (Claude, `feat/deypay-payments-conversion`, PR #44).**
 - **Scope.** The owner's Batch 2 assignment: on-ramp, USDC↔USDT conversion, Cash Out (off-ramp), Pay Anyone, the bank directory, account verification and beneficiaries; pricing, developer-fee revenue and execution-cost recovery; webhooks, recovery and reconciliation; the matching web journeys; branded receipts, DeyPay logos and bank logos.
-- **Decisions.** DEC-030 to DEC-034.
+- **Decisions.** DEC-030 to DEC-035 (DEC-035: final lifecycle corrections, with settlement before completion, refunds, uncertain initiation and ambiguous receipts).
 - **Not activated.** Nothing is activated, and corporate revenue collection is not live-verified.
 - **Evidence.** [PROGRESS.md](PROGRESS.md).
 

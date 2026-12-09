@@ -245,9 +245,25 @@ pub struct PaymentOrder {
     pub explorer_url: Option<String>,
     pub credited: Option<bool>,
     pub failure_code: Option<String>,
+    /// The provider's own status (lower case), kept apart from DEYPAY's.
+    pub provider_status: Option<String>,
+    /// On-ramp and conversion after provider completion: `awaiting_credit`,
+    /// `delayed` or `credited` (by the deposit pipeline).
+    pub settlement_status: Option<String>,
+    pub refund: Option<Refund>,
     pub created_at: String,
     pub completed_at: Option<String>,
     pub updated_at: String,
+}
+
+/// Whether the funds a failed payment spent have come back to the customer:
+/// `not_required` (nothing was spent), `expected`, `detected`, `verifying`,
+/// `credited`, `partial`, `under_investigation` or `resolved`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refund {
+    pub status: String,
+    pub expected: Option<String>,
+    pub credited: Option<String>,
 }
 
 pub struct QuoteInput<'a> {

@@ -381,7 +381,7 @@ The open items are tracked in [BLOCKERS.md](BLOCKERS.md):
 
 ## 14. NGN payments, conversion and revenue (Batch 2)
 
-Decisions: DEC-030 to DEC-034 in [DECISIONS.md](DECISIONS.md). API: [§27.8](../04-API-SPECIFICATION.md#278-implemented-contract-batch-2-dec-030--pending-owner-review). Migration `202612090002_payments_and_conversion.sql`; code in `deypay-finops::payments`, `deypay-core::payments::orders` and the web app's `/app/{add-money,convert,cash-out,pay-anyone,beneficiaries,orders}` pages.
+Decisions: DEC-030 to DEC-035 in [DECISIONS.md](DECISIONS.md). API: [§27.8](../04-API-SPECIFICATION.md#278-implemented-contract-batch-2-dec-030--pending-owner-review). Migration `202612090002_payments_and_conversion.sql`; code in `deypay-finops::payments`, `deypay-core::payments::orders` and the web app's `/app/{add-money,convert,cash-out,pay-anyone,beneficiaries,orders}` pages.
 
 **Lanes.** Core holds no provider credential.
 - Core queues quotes, bank-directory reads and account lookups in `payments.provider_requests`, and waits about 12 s for an answer.
@@ -408,7 +408,25 @@ Decisions: DEC-030 to DEC-034 in [DECISIONS.md](DECISIONS.md). API: [§27.8](../
 - **Earned.** A completed payment records the fee: Dr `1180` / Cr `4120` or `4130`.
 - **Collected.** Only a chain-confirmed receipt in the revenue wallet, bound to the payment, collects it: Dr `1150` / Cr `1180`.
 - **Reports.** `operations.revenue_report`, `operations.revenue_wallet_position` and `operations.reconcile_revenue` under `REVENUE_VIEW`, with `operations.reconcile_payment_orders` for orders.
+- **Ambiguous receipts.** A receipt that matches more than one payment is `AMBIGUOUS`, binds to none and is reported as `REVENUE_RECEIPT_AMBIGUOUS` (DEC-035).
 - **Not live-verified.** Corporate revenue collection is not live-verified until a real production payment has been completed and reconciled.
+
+**Payment lifecycle (DEC-035).**
+- **Finalizing.**
+  - A provider-completed on-ramp or conversion is `SETTLING` until the deposit pipeline credits its delivery. That deposit is linked in `settlement_deposit_id`, and only then does the order complete.
+  - If no credit arrives, `operations.reconcile_payment_orders` reports `PAYMENT_DELIVERY_NOT_CREDITED`. Check the chain lane and the recovery hints for the provider's hash; never credit by hand.
+- **Refunds.** A funded payment the provider fails or reverses opens a `payments.payment_refunds` case. It becomes `OVERDUE` after 72 h, and every reconciliation run reports it as `PAYMENT_REFUND_OPEN`, `_OVERDUE`, `_PARTIAL` or `_MISMATCHED`.
+- **Linking a refund deposit.**
+  1. Confirm from the provider and the chain that the deposit is the refund.
+  2. Record the evidence and its SHA-256.
+  3. Propose `LINK_REFUND_DEPOSIT` with `withdrawals.request_payment_resolution`.
+  4. A second operator decides it with `withdrawals.decide_payment_resolution`.
+  - The deposit pipeline still does the crediting.
+- **Under review.** An initiation still unresolved after 12 lookups and 2 hours is `UNDER_REVIEW` (`INITIATION_UNRESOLVED`), with its reservation held. It is still looked up hourly.
+  - Resolve it with `NOT_CREATED`, only on provider confirmation, or with `RESUME_LOOKUP`.
+  - Never resend it.
+- **Late records.** A provider record for a cancelled or expired order is kept in `payments.payment_late_records` and reported as `PAYMENT_LATE_PROVIDER_RECORD`. The order is never funded. Close the record with `CLOSE_LATE_RECORD` once handled.
+- **Queue.** `SELECT * FROM withdrawals.payment_review_queue(<operator_id>);` lists everything awaiting an operator.
 
 ## 15. Bank logos and branding
 

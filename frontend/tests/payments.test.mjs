@@ -2,17 +2,22 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   beneficiaryLabel,
+  creditedText,
   eligibleBeneficiaries,
   feeRate,
   fromMinor,
   isPaymentInProgress,
+  isRefundInProgress,
   orderApiPath,
   orderHref,
   otherStablecoin,
   paymentEndpoints,
   paymentFailure,
   paymentStage,
+  providerStatusText,
   readInstructions,
+  refundStage,
+  refundState,
   submissionUncertain,
   validAccountNumber,
   validNaira,
@@ -115,8 +120,47 @@ test("every stage has wording, and only moving stages refresh", () => {
   }
   assert.ok(isPaymentInProgress("awaiting_payment"));
   assert.ok(isPaymentInProgress("under_review"));
+  assert.ok(isPaymentInProgress("finalizing"));
   assert.ok(!isPaymentInProgress("completed"));
   assert.ok(!isPaymentInProgress("expired"));
+});
+
+test("a partner's completion is not DEYPAY's: an add-money or conversion finalizes until credited", () => {
+  // The stage never says successful before the wallet is credited.
+  assert.equal(paymentStage.finalizing.label, "Finalizing");
+  assert.doesNotMatch(paymentStage.finalizing.label + paymentStage.finalizing.detail, /successful|complete\b/i);
+  assert.match(paymentStage.finalizing.detail, /credited to your wallet/);
+  assert.equal(creditedText({ credited: false, status: "finalizing", settlement_status: "awaiting_credit" }),
+    "Awaiting network confirmation");
+  assert.match(creditedText({ credited: false, status: "finalizing", settlement_status: "delayed" }), /^Delayed/);
+  assert.equal(creditedText({ credited: true, status: "completed", settlement_status: "credited" }), "Yes");
+  assert.equal(creditedText({ credited: false, status: "processing", settlement_status: null }), "Not yet");
+  // The partner's own status is shown apart, and never as DEYPAY's outcome.
+  assert.equal(providerStatusText("completed"), "Reported complete");
+  assert.equal(providerStatusText(null), null);
+  assert.equal(providerStatusText("something_new"), "Other");
+});
+
+test("a failed payment says whether its funds have come back", () => {
+  // A failure no longer claims funds were returned: the refund says so.
+  assert.doesNotMatch(paymentStage.failed.detail, /returned/);
+  for (const [status, text] of Object.entries(refundStage)) {
+    assert.ok(text.label && text.detail, status);
+  }
+  const refund = (status) => ({ refund: { status, expected_amount: "10.000000", credited_amount: "0.000000" } });
+  assert.equal(refundState(refund("expected")).label, "Refund expected");
+  assert.equal(refundState(refund("credited")).label, "Refunded");
+  assert.equal(refundState(refund("credited")).tone, "positive");
+  assert.equal(refundState(refund("partial")).label, "Partly refunded");
+  assert.equal(refundState(refund("not_required")).label, "Nothing to return");
+  assert.equal(refundState({ refund: null }), null);
+  // Only a refund the deposit pipeline credited is ever shown as refunded.
+  for (const status of ["expected", "detected", "verifying", "partial", "under_investigation", "resolved"]) {
+    assert.notEqual(refundState(refund(status)).label, "Refunded", status);
+  }
+  assert.ok(isRefundInProgress(refund("expected")) && isRefundInProgress(refund("verifying")));
+  assert.ok(!isRefundInProgress(refund("credited")) && !isRefundInProgress(refund("under_investigation")));
+  assert.ok(!isRefundInProgress({ refund: null }));
 });
 
 test("payments appear in activity with their own receipts", () => {
@@ -129,4 +173,9 @@ test("payments appear in activity with their own receipts", () => {
   assert.equal(activityTitle({ type: "onramp", direction: "in", counterparty: "NGN bank transfer" }), "Added from NGN");
   assert.equal(activityStatusText("awaiting_payment").label, "Awaiting your transfer");
   assert.ok(activityInProgress({ status: "awaiting_payment" }));
+  assert.equal(activityStatusText("finalizing").label, "Finalizing");
+  assert.equal(activityStatusText("refund_pending").label, "Refund pending");
+  assert.equal(activityStatusText("refunded").label, "Refunded");
+  assert.ok(activityInProgress({ status: "finalizing" }) && activityInProgress({ status: "refund_pending" }));
+  assert.ok(!activityInProgress({ status: "refunded" }));
 });

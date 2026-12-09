@@ -1870,11 +1870,24 @@ This subsection records the routes §§22–27 describe, as built. Where it diff
     "fee", "execution_cost", "actual_execution_cost", "total_debit",
     "beneficiary": {"bank_code", "bank_name", "account_number_masked", "account_name"} | null,
     "payment_instructions", "instructions_expire_at", "transaction_hash", "explorer_url",
-    "credited", "failure_code", "created_at", "completed_at", "updated_at"
+    "credited", "failure_code", "created_at", "completed_at", "updated_at",
+    "provider_status", "settlement_status",
+    "refund": {"status", "expected_amount", "credited_amount"} | null
   }}
   ```
 
-  - `status` is one of `pending`, `awaiting_payment`, `processing`, `under_review`, `completed`, `failed`, `cancelled` or `expired`.
+  - `status` is one of `pending`, `awaiting_payment`, `processing`, `finalizing`, `under_review`, `completed`, `failed`, `cancelled` or `expired` (DEC-035).
+  - `finalizing`: the provider reports an on-ramp or conversion complete, but the deposit pipeline has not yet credited the delivery. Such an order becomes `completed` only after that credit.
+  - `provider_status` is the provider's own status in lower case (for example `completed`, `failed` or `reversed`), or `null`. It is never DEYPAY's settlement.
+  - `settlement_status` applies to on-ramp and conversion orders the provider has completed:
+    - `awaiting_credit`;
+    - `delayed` (not credited after 24 hours);
+    - `credited`.
+    It is `null` otherwise.
+  - `refund` applies when the order failed or was reversed after DEYPAY funded it.
+    - `status` is one of `expected`, `detected`, `verifying`, `credited`, `partial`, `resolved` or `under_investigation` (overdue or mismatched).
+    - The amounts are exact decimal strings in the source asset. `credited_amount` counts only what the deposit pipeline has credited.
+    - A failed, cancelled or expired spending order that was never funded has `refund: {"status": "not_required", ...}`, with both amounts `null`.
   - `payment_instructions` appears only while an on-ramp is `awaiting_payment`.
   - `credited` applies to on-ramp and conversion output; that output is credited by the deposit pipeline only.
   - `total_debit` becomes the actual amount taken once funding completes.
@@ -1921,6 +1934,7 @@ This subsection records the routes §§22–27 describe, as built. Where it diff
 - `type`: `onramp`, `offramp`, `pay_anyone` or `conversion`.
 - `direction`: `in` for an on-ramp, `swap` for a conversion, `out` otherwise.
 - `counterparty`: `NGN bank transfer`, the target stablecoin, or the masked bank account.
+- `status` for an order may also be `finalizing` (provider complete, credit pending), `refund_pending` (a refund is expected and not yet credited) or `refunded` (the refund was credited by the deposit pipeline). `finalizing` and `refund_pending` count as in progress.
 
 # 28. UNIFIED TRANSACTION APIS
 

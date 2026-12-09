@@ -211,7 +211,22 @@ const bankOrder = {
   execution_cost: "0.200000", actual_execution_cost: null, total_debit: "10.250000",
   beneficiary: { bank_code: "000013", bank_name: "Guaranty Trust Bank", account_number_masked: "******6789", account_name: "CHIDI OBI" },
   payment_instructions: null, instructions_expire_at: null, transaction_hash: null, explorer_url: null, credited: null,
+  provider_status: "processing", settlement_status: null, refund: null,
   failure_code: null, created_at: "2026-12-09T10:00:00.000000Z", completed_at: null, updated_at: "2026-12-09T10:00:00.000000Z",
+};
+// Funded, then failed by the partner: the stablecoin is due back, not yet credited.
+const refundingOrder = {
+  ...bankOrder, id: "9f4c7152-6e80-4fa1-8c23-4e5f60718293", reference: "DP-9F4C71526E804FA1", status: "failed",
+  provider_status: "failed", failure_code: "PROVIDER_FAILED_REFUND_EXPECTED", actual_execution_cost: "0.181067",
+  refund: { status: "expected", expected_amount: "10.000000", credited_amount: "0.000000" },
+  completed_at: "2026-12-09T11:00:00.000000Z",
+};
+// The partner reports a conversion complete; the deposit pipeline has not credited it yet.
+const settlingConversion = {
+  ...bankOrder, id: "a05d8263-7f91-40b2-9d34-5f6071829304", reference: "DP-A05D82637F9140B2", type: "conversion",
+  status: "finalizing", provider_status: "completed", settlement_status: "awaiting_credit", credited: false,
+  destination: { currency: "USDT", network: "base-fixture", amount: "9.990000" }, fee: { rate_bps: 0, amount: null, currency: null },
+  beneficiary: null, transaction_hash: "0x" + "ab".repeat(32),
 };
 const onrampOrder = {
   ...bankOrder, id: "8e3b6041-5d7f-4e90-b12c-3d4e5f607182", reference: "DP-8E3B60415D7F4E90", type: "onramp",
@@ -329,6 +344,8 @@ before(async () => {
       }
       if (req.url === `/api/v1/payments/bank/${bankOrder.id}`) return json(res, 200, { data: bankOrder });
       if (req.url === `/api/v1/onramp/orders/${onrampOrder.id}`) return json(res, 200, { data: onrampOrder });
+      if (req.url === `/api/v1/payments/bank/${refundingOrder.id}`) return json(res, 200, { data: refundingOrder });
+      if (req.url === `/api/v1/fx/conversions/${settlingConversion.id}`) return json(res, 200, { data: settlingConversion });
       return json(res, 404, { error: { code: "TRANSACTION_NOT_FOUND", message: "Payment not found", details: {} } });
     }
     switch (req.url) {
@@ -1537,6 +1554,21 @@ test("payment receipts render for their own kind; other kinds and malformed ids 
     assert.equal((await get(path, signedIn)).status, 404, path);
   }
   assert.equal((await get(`/app/orders/bank_payment/${bankOrder.id}`)).status, 307, "a receipt needs a session");
+});
+
+test("receipts keep the partner's status apart and never show success or a refund before the credit", async () => {
+  let html = await (await get(`/app/orders/conversion/${settlingConversion.id}`, signedIn)).text();
+  for (const shown of ["Finalizing", "Awaiting network confirmation", "Payment partner status", "Reported complete"]) {
+    assert.ok(html.includes(shown), shown);
+  }
+  assert.ok(!html.includes("Successful"), "a settling conversion is not successful");
+  html = await (await get(`/app/orders/bank_payment/${refundingOrder.id}`, signedIn)).text();
+  for (const shown of ["Failed", "Refund expected", "Due back", "Returned to your balance", "Taken from your balance"]) {
+    assert.ok(html.includes(shown), shown);
+  }
+  assert.ok(/data-testid="refund"/.test(html));
+  assert.ok(!html.includes("has been returned"), "a funded failure never claims the funds came back");
+  assert.ok(!html.includes(">Refunded<"), "nothing is refunded before the deposit pipeline credits it");
 });
 
 test("the official DeyPay logo assets are served and used across public and account pages", async () => {

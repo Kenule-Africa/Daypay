@@ -45,6 +45,11 @@ GRANT SELECT, INSERT, UPDATE ON payments.provider_requests, payments.payment_quo
     payments.developer_fees, payments.revenue_receipts, payments.account_lookups, payments.bank_beneficiaries,
     payments.institutions, payments.payment_history_cursors TO deypay_withdrawals_owner;
 GRANT SELECT, INSERT ON payments.revenue_balance_observations TO deypay_withdrawals_owner;
+-- Refund cases, late provider records and dual-controlled payment
+-- resolutions; a refund's linked deposits are append-only.
+GRANT SELECT, INSERT, UPDATE ON payments.payment_refunds, payments.payment_late_records,
+    payments.payment_resolutions TO deypay_withdrawals_owner;
+GRANT SELECT, INSERT ON payments.payment_refund_deposits TO deypay_withdrawals_owner;
 GRANT SELECT ON payments.pricing_policies, payments.payment_activations, payments.account_lookup_policy,
     payments.revenue_recipients, payments.revenue_wallets TO deypay_withdrawals_owner;
 GRANT UPDATE (verification_status, reported_addresses, verification_sha256, verified_at, history_checked_at)
@@ -226,11 +231,16 @@ GRANT EXECUTE ON FUNCTION
     withdrawals.revenue_chain_work(integer),
     withdrawals.record_revenue_chain_result(uuid,text,text,text,text,bytea)
 TO deypay_withdrawal_verifier;
--- Operators, as the operator bound to the session's login.
+-- Operators, as the operator bound to the session's login: held
+-- withdrawals, and held, settling, refunded or late payment orders (each
+-- resolution proposed by one operator with evidence, approved by another).
 GRANT EXECUTE ON FUNCTION
     withdrawals.review_queue(uuid),
     withdrawals.request_resolution(uuid,text,text,text,bytea,text,uuid),
-    withdrawals.decide_resolution(uuid,boolean,uuid)
+    withdrawals.decide_resolution(uuid,boolean,uuid),
+    withdrawals.payment_review_queue(uuid),
+    withdrawals.request_payment_resolution(uuid,text,uuid,uuid,uuid,text,text,bytea,text,uuid),
+    withdrawals.decide_payment_resolution(uuid,boolean,uuid)
 TO deypay_ledger_controller;
 
 DO $$
@@ -251,7 +261,8 @@ DECLARE
         'payments.revenue_balance_observations','payments.institutions','payments.account_lookups',
         'payments.bank_beneficiaries','payments.provider_requests','payments.payment_quotes',
         'payments.payment_orders','payments.developer_fees','payments.revenue_receipts',
-        'payments.payment_history_cursors']::regclass[];
+        'payments.payment_history_cursors','payments.payment_refunds','payments.payment_refund_deposits',
+        'payments.payment_late_records','payments.payment_resolutions']::regclass[];
     runtime text[];
     offending text;
 BEGIN
@@ -307,7 +318,8 @@ BEGIN
     WHERE c.oid IN ('payments.transaction_status_history'::regclass, 'payments.idempotency_records'::regclass,
                     'payments.network_fee_estimates'::regclass, 'payments.custody_balance_observations'::regclass,
                     'payments.provider_balance_observations'::regclass,
-                    'payments.revenue_balance_observations'::regclass)
+                    'payments.revenue_balance_observations'::regclass,
+                    'payments.payment_refund_deposits'::regclass)
       AND has_table_privilege('deypay_withdrawals_owner', c.oid, 'UPDATE,DELETE,TRUNCATE');
     IF offending IS NOT NULL THEN
         RAISE EXCEPTION 'Withdrawal history and evidence must be append-only: %', offending;
@@ -452,7 +464,11 @@ BEGIN
          'withdrawals.record_custody_balance(uuid,uuid,text,text,text,bytea,timestamptz)'),
         ('deypay_ledger_controller', 'withdrawals.review_queue(uuid)'),
         ('deypay_ledger_controller', 'withdrawals.request_resolution(uuid,text,text,text,bytea,text,uuid)'),
-        ('deypay_ledger_controller', 'withdrawals.decide_resolution(uuid,boolean,uuid)'))
+        ('deypay_ledger_controller', 'withdrawals.decide_resolution(uuid,boolean,uuid)'),
+        ('deypay_ledger_controller', 'withdrawals.payment_review_queue(uuid)'),
+        ('deypay_ledger_controller',
+         'withdrawals.request_payment_resolution(uuid,text,uuid,uuid,uuid,text,text,bytea,text,uuid)'),
+        ('deypay_ledger_controller', 'withdrawals.decide_payment_resolution(uuid,boolean,uuid)'))
     SELECT string_agg(r.name || ' → ' || p.oid::regprocedure::text, ', ') INTO offending
     FROM pg_proc p CROSS JOIN unnest(runtime) AS r(name)
     WHERE p.pronamespace = 'withdrawals'::regnamespace

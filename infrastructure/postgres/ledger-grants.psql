@@ -57,7 +57,8 @@ GRANT SELECT (service_fee_minor, network_fee_minor, charged_network_fee_minor, a
 GRANT SELECT (blockchain_tx_hash, asset_network_id) ON payments.deposits TO deypay_ledger_owner;
 GRANT SELECT ON payments.payment_orders, payments.payment_quotes, payments.developer_fees,
     payments.revenue_wallets, payments.revenue_recipients, payments.revenue_receipts,
-    payments.revenue_balance_observations TO deypay_ledger_owner;
+    payments.revenue_balance_observations, payments.payment_refunds, payments.payment_late_records
+    TO deypay_ledger_owner;
 GRANT INSERT (actor_type, actor_id, action, resource_type, resource_id, reason, metadata) ON audit.audit_events
     TO deypay_ledger_owner;
 GRANT INSERT (aggregate_type, aggregate_id, event_type, payload) ON integrations.outbox_events TO deypay_ledger_owner;

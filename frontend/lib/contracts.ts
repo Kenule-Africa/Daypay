@@ -425,6 +425,7 @@ export type PaymentStage =
   | "pending"
   | "awaiting_payment"
   | "processing"
+  | "finalizing"
   | "under_review"
   | "completed"
   | "failed"
@@ -460,10 +461,35 @@ export type PaymentOrder = {
   transaction_hash: string | null;
   explorer_url: string | null;
   credited: boolean | null;
+  /** The payment partner's own status, kept apart from DEYPAY's `status`. */
+  provider_status: string | null;
+  /** On-ramp and conversion once the partner reports completion. */
+  settlement_status: SettlementStatus | null;
+  refund: PaymentRefund | null;
   failure_code: string | null;
   created_at: string;
   completed_at: string | null;
   updated_at: string;
+};
+
+/** Whether delivered stablecoins have been credited by the deposit pipeline. */
+export type SettlementStatus = "awaiting_credit" | "delayed" | "credited";
+
+/** Whether funds a failed payment spent have come back to the customer's wallet. */
+export type RefundStatus =
+  | "not_required"
+  | "expected"
+  | "detected"
+  | "verifying"
+  | "credited"
+  | "partial"
+  | "under_investigation"
+  | "resolved";
+
+export type PaymentRefund = {
+  status: RefundStatus;
+  expected_amount: string | null;
+  credited_amount: string | null;
 };
 
 export type Bank = { code: string; name: string };

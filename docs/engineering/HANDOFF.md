@@ -2,7 +2,7 @@
 
 ## NGN payments, conversion and revenue (Batch 2) · 2026-12-09
 
-Branch `feat/deypay-payments-conversion`, PR #44 (pending owner review). Decisions DEC-030 to DEC-034. Migration `202612090002_payments_and_conversion.sql`, which is not on `main` yet. Nothing is activated, and no real transaction or corporate wallet was used.
+Branch `feat/deypay-payments-conversion`, PR #44 (pending owner review). Decisions DEC-030 to DEC-035. Migration `202612090002_payments_and_conversion.sql`, which is not on `main` yet. Nothing is activated, and no real transaction or corporate wallet was used.
 
 - **Products.**
   - Conversion USDC↔USDT, with no fee.
@@ -19,6 +19,13 @@ Branch `feat/deypay-payments-conversion`, PR #44 (pending owner review). Decisio
   - Earned to `1180`/`4120`/`4130`, collected `1150`/`1180` only on a chain-confirmed receipt.
   - Execution cost is recovered as `least(actual, max)` and never counted as revenue.
   - Reports are gated by `REVENUE_VIEW`. There is no admin endpoint.
+- **Lifecycle (DEC-035).**
+  - On-ramp and conversion are `finalizing` until the deposit pipeline credits the delivery.
+  - Funded failures open refund cases. These are linked to deposits only by dual-controlled operator evidence, and become overdue after 72 h.
+  - Uncertain initiations go to review after bounded lookups and are never resent or cancelled on `NOT_FOUND`.
+  - Late records for cancelled or expired orders are recorded, never funded.
+  - Ambiguous revenue receipts are held.
+  - Outbox events for Batch 4 are emitted. The operator queue and resolution functions are ready for Batch 5's UI.
 - **OnSwitch directory.**
   - Codes are kept exactly as issued (GTBank `000013`).
   - `090567` and `100010` each name several institutions. They are stored `ambiguous` and refused on every money path.
@@ -33,7 +40,7 @@ Branch `feat/deypay-payments-conversion`, PR #44 (pending owner review). Decisio
 
 **Next for the owner.**
 1. Review PR #44.
-2. Ask OnSwitch about the duplicated codes and the leading-zero pairs ([BLOCKERS.md](BLOCKERS.md)).
+2. Ask OnSwitch about the duplicated codes and the leading-zero pairs, and about refund evidence, `meta.hash` and `NOT_FOUND` ([BLOCKERS.md](BLOCKERS.md)).
 3. Supply or approve official logos for the major banks.
 4. Apply `payments-v1-configuration.psql` with an approval reference. Configure the production revenue wallet and recipients under change control.
 5. Approve product activations and limits.

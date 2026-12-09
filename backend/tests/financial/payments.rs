@@ -61,6 +61,9 @@ const PROVIDER_DEPOSIT: &str = "0x5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d";
 const DIRECTORY: &str = include_str!("../fixtures/onswitch/institutions-ng-2026-12-09.json");
 /// GTBank's code as the provider issues it.
 const GTBANK: &str = "000013";
+/// Operator logins (roles in deypay_ledger_controller, created once per cluster).
+const OPERATOR_ONE: &str = "deypay_test_payment_ops_one";
+const OPERATOR_TWO: &str = "deypay_test_payment_ops_two";
 
 fn directory() -> Vec<ProviderInstitution> {
     let answer: Value = serde_json::from_str(DIRECTORY).unwrap();
@@ -87,6 +90,37 @@ fn acting_as(pool: &PgPool, role: &'static str) -> PgPool {
             })
         })
         .connect_lazy_with((*pool.connect_options()).clone())
+}
+
+/// A pool whose sessions act as an operator login.
+fn session_as(pool: &PgPool, login: &'static str) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(2)
+        .after_connect(move |conn, _| {
+            Box::pin(async move {
+                sqlx::query("SELECT set_config('session_authorization', $1, false)")
+                    .bind(login)
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_lazy_with((*pool.connect_options()).clone())
+}
+
+/// The SQLSTATE of a failed call.
+fn code<T>(result: Result<T, sqlx::Error>) -> Option<String> {
+    result.err().and_then(|e| {
+        e.as_database_error()
+            .and_then(|db| db.code())
+            .map(|c| c.into_owned())
+    })
+}
+
+/// Two operators who may review deposits, payment cases and reconciliation.
+struct Operators {
+    one: Uuid,
+    two: Uuid,
 }
 
 async fn scalar<T>(pool: &PgPool, sql: &str) -> T
@@ -550,6 +584,374 @@ impl World {
             .await
             .unwrap()
             .id
+    }
+}
+
+impl World {
+    async fn operators(&self) -> Operators {
+        for login in [OPERATOR_ONE, OPERATOR_TWO] {
+            sqlx::raw_sql(&format!(
+                "DO $$ BEGIN
+                     CREATE ROLE {login} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
+                         IN ROLE deypay_ledger_controller;
+                 EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+                 END $$"
+            ))
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        }
+        let role: Uuid = scalar(
+            &self.pool,
+            "INSERT INTO audit.admin_roles(role_code, description) VALUES ('PAYMENT_OPERATIONS', 'fixture')
+             RETURNING id",
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO audit.role_permissions(role_id, permission_id)
+             SELECT $1, id FROM audit.admin_permissions
+             WHERE permission_code LIKE 'DEPOSIT_%' OR permission_code LIKE 'WITHDRAWAL_REVIEW_%'
+                OR permission_code = 'RECONCILIATION_OPERATE'",
+        )
+        .bind(role)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        let mut ids = Vec::new();
+        for (login, email) in [
+            (OPERATOR_ONE, "one@payments-ops.test"),
+            (OPERATOR_TWO, "two@payments-ops.test"),
+        ] {
+            let user: Uuid = sqlx::query_scalar(
+                "INSERT INTO identity.users(email, status, email_verified_at) VALUES ($1, 'CONTACT_VERIFIED', now())
+                 RETURNING id",
+            )
+            .bind(email)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO audit.admin_assignments(user_id, role_id) VALUES ($1, $2)")
+                .bind(user)
+                .bind(role)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO ledger.operator_logins(login_name, user_id, approval_reference)
+                 VALUES ($1, $2, 'TEST-FIXTURE')",
+            )
+            .bind(login)
+            .bind(user)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+            ids.push(user);
+        }
+        Operators {
+            one: ids[0],
+            two: ids[1],
+        }
+    }
+
+    /// A Polygon USDC transfer to `recipient` the chain shows final: the
+    /// deposit pipeline records it and holds it for screening.
+    async fn chain_deposit(&self, tx: &str, recipient: &str, base_units: &str) -> Uuid {
+        let (deposit, disposition): (Option<Uuid>, String) = sqlx::query_as(
+            "SELECT deposit_id, disposition FROM deposits.record_chain_transfer('polygon', $1, 'log:7', $2, $3,
+                 NULL, $4, '900', 64, true, 'rpc:polygon:receipt:fixture', $5, now())",
+        )
+        .bind(tx)
+        .bind(POLYGON_USDC)
+        .bind(recipient)
+        .bind(base_units)
+        .bind(vec![0x44u8; 32])
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        deposit.unwrap_or_else(|| panic!("no deposit recorded for {tx}: {disposition}"))
+    }
+
+    /// Compliance clears the deposit and the deposit processor credits it.
+    async fn credit(&self, deposit: Uuid, operators: &Operators) {
+        let cleared: String = sqlx::query_scalar(
+            "SELECT deposits.decide_screening($1, 'CLEARED', 'fixture decision', $2)",
+        )
+        .bind(deposit)
+        .bind(operators.one)
+        .fetch_one(&session_as(&self.pool, OPERATOR_ONE))
+        .await
+        .unwrap();
+        let credited: String = sqlx::query_scalar("SELECT deposits.credit_deposit($1)")
+            .bind(deposit)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+        assert_eq!(credited, "CREDITED", "deposit {deposit} after {cleared}");
+    }
+
+    async fn deposit_status(&self, deposit: Uuid) -> String {
+        sqlx::query_scalar("SELECT status::text FROM payments.deposits WHERE id = $1")
+            .bind(deposit)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    /// One operator proposes a resolution with its evidence (and cannot
+    /// approve it); the other approves it.
+    #[allow(clippy::too_many_arguments)]
+    async fn resolve(
+        &self,
+        operators: &Operators,
+        order: Uuid,
+        resolution: &str,
+        refund: Option<Uuid>,
+        late_record: Option<Uuid>,
+        deposit: Option<Uuid>,
+        outcome: Option<&str>,
+    ) -> Result<String, String> {
+        let proposal: Uuid = sqlx::query_scalar(
+            "SELECT withdrawals.request_payment_resolution($1, $2, $3, $4, $5, $6, 'provider-ticket:fixture', $7,
+                 'fixture evidence reviewed', $8)",
+        )
+        .bind(order)
+        .bind(resolution)
+        .bind(refund)
+        .bind(late_record)
+        .bind(deposit)
+        .bind(outcome)
+        .bind(vec![0x55u8; 32])
+        .bind(operators.one)
+        .fetch_one(&session_as(&self.pool, OPERATOR_ONE))
+        .await
+        .map_err(|e| format!("{:?}", code::<()>(Err(e))))?;
+        let own = sqlx::query_scalar::<_, String>(
+            "SELECT withdrawals.decide_payment_resolution($1, true, $2)",
+        )
+        .bind(proposal)
+        .bind(operators.one)
+        .fetch_one(&session_as(&self.pool, OPERATOR_ONE))
+        .await;
+        assert_eq!(
+            code(own).as_deref(),
+            Some("LE016"),
+            "the proposer never approves"
+        );
+        sqlx::query_scalar("SELECT withdrawals.decide_payment_resolution($1, true, $2)")
+            .bind(proposal)
+            .bind(operators.two)
+            .fetch_one(&session_as(&self.pool, OPERATOR_TWO))
+            .await
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    /// The discrepancies an operator's payment reconciliation of a period records.
+    async fn reconcile(&self, operators: &Operators, days_ago: i32) -> Vec<(String, String)> {
+        let ops = session_as(&self.pool, OPERATOR_ONE);
+        let run: Uuid = sqlx::query_scalar(
+            "SELECT operations.start_reconciliation('PROVIDER_BALANCE', NULL,
+                 now() - make_interval(days => $1 + 1), now() - make_interval(days => $1) + interval '1 minute', $2)",
+        )
+        .bind(days_ago)
+        .bind(operators.one)
+        .fetch_one(&ops)
+        .await
+        .unwrap();
+        let _: i32 =
+            sqlx::query_scalar("SELECT operations.reconcile_payment_orders($1, interval '0')")
+                .bind(run)
+                .fetch_one(&ops)
+                .await
+                .unwrap();
+        let _: i32 =
+            sqlx::query_scalar("SELECT operations.reconcile_revenue($1, interval '1 day')")
+                .bind(run)
+                .fetch_one(&ops)
+                .await
+                .unwrap();
+        sqlx::query_as(
+            "SELECT discrepancy_type, external_evidence_reference FROM operations.reconciliation_items
+             WHERE reconciliation_run_id = $1 AND match_status <> 'MATCHED'",
+        )
+        .bind(run)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn events(&self, aggregate: Uuid, event: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM integrations.outbox_events WHERE aggregate_id = $1 AND event_type = $2",
+        )
+        .bind(aggregate)
+        .bind(event)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn activity_status(&self, customer: Uuid, order: Uuid) -> String {
+        sqlx::query_scalar(
+            "SELECT status FROM withdrawals.customer_activity($1, NULL, NULL, 100) WHERE activity_id = $2",
+        )
+        .bind(customer)
+        .bind(order)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// (refund id, status, expected, credited) of an order's refund case.
+    async fn refund(&self, order: Uuid) -> (Uuid, String, String, String) {
+        sqlx::query_as(
+            "SELECT id, status, expected_minor::text, credited_minor::text FROM payments.payment_refunds
+             WHERE order_id = $1",
+        )
+        .bind(order)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// Only `order` is looked up on the next run.
+    async fn only_due(&self, order: Uuid) {
+        sqlx::query(
+            "UPDATE payments.payment_orders SET next_check_at = CASE WHEN id = $1 THEN now()
+                                                                      ELSE now() + interval '1 day' END",
+        )
+        .bind(order)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+
+    /// The provider's record of a payment, as a status lookup reads it.
+    async fn observe(&self, order: Uuid, status: &str) -> String {
+        let reference: Uuid = sqlx::query_scalar(
+            "SELECT provider_reference FROM payments.payment_orders WHERE id = $1",
+        )
+        .bind(order)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        sqlx::query_scalar("SELECT withdrawals.record_payment_status($1, 'FOUND', $2, $3)")
+            .bind(order)
+            .bind(json!({"reference": reference.to_string(), "status": status}))
+            .bind(vec![0x66u8; 32])
+            .fetch_one(&acting_as(&self.pool, "deypay_withdrawal_executor"))
+            .await
+            .unwrap()
+    }
+
+    /// A 10 USDC Pay Anyone payment the provider accepted and DEYPAY funded:
+    /// PROCESSING, with 10 USDC and the 0.181067 cost spent.
+    async fn funded_bank_payment(&self, customer: &Customer, beneficiary: Uuid, key: &str) -> Uuid {
+        let provider = Onswitch {
+            quote: Mutex::new(Some(offramp_quote())),
+            ..Onswitch::default()
+        };
+        let quote = self
+            .quote(customer, pay_anyone(beneficiary), provider)
+            .await
+            .unwrap();
+        let token = self.confirm(customer, quote.challenge.unwrap()).await;
+        let order = self
+            .service
+            .submit(customer.id, &customer.session, key, Some(&token), quote.id)
+            .await
+            .unwrap()
+            .id;
+        let provider = Onswitch {
+            initiation: Mutex::new(Some(Ok(offramp_record("AWAITING_DEPOSIT")))),
+            ..Onswitch::default()
+        };
+        executor(self, provider).run_once(10).await.unwrap();
+        let funding = WithdrawalExecutor::new(self.execution.clone(), Funding, 60);
+        assert_eq!(funding.run_once(10).await.unwrap().submitted, 1);
+        sqlx::query(
+            "UPDATE payments.withdrawals SET next_check_at = now() WHERE payment_order_id = $1",
+        )
+        .bind(order)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        funding.run_once(10).await.unwrap();
+        let verifier = WithdrawalVerifier::new(
+            self.verification.clone(),
+            vec![Chain(
+                final_transfer(PROVIDER_DEPOSIT, "10000000"),
+                "89818933",
+            )],
+        );
+        assert_eq!(verifier.run_once(10).await.unwrap().settled, 1);
+        assert_eq!(
+            self.order_status(order).await,
+            ("PROCESSING".into(), Some("FUNDED".into()))
+        );
+        order
+    }
+
+    /// A 15,000 NGN on-ramp quote for 9.95 USDC with the 0.05 fee.
+    async fn onramp_quote(&self, customer: &Customer) -> PaymentQuote {
+        let provider = Onswitch {
+            quote: Mutex::new(Some(Quote {
+                rate: "1500".into(),
+                expires_at: None,
+                source: amount("15000", "NGN"),
+                destination: amount("9.95", "USDC"),
+                fee: None,
+                developer_fee: Some(fee_line("0.05")),
+            })),
+            ..Onswitch::default()
+        };
+        self.quote(
+            customer,
+            QuoteInput {
+                kind: PaymentKind::Onramp,
+                asset: "USDC",
+                network: "polygon",
+                to_asset: None,
+                amount: "15000",
+                exact_output: false,
+                beneficiary: None,
+            },
+            provider,
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn provider_reference(&self, order: Uuid) -> Uuid {
+        sqlx::query_scalar("SELECT provider_reference FROM payments.payment_orders WHERE id = $1")
+            .bind(order)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+}
+
+/// OnSwitch's on-ramp record: awaiting the NGN transfer (with bank
+/// instructions), or another status with the delivery hash.
+fn onramp_record(status: &str, hash: Option<String>) -> PaymentRecord {
+    PaymentRecord {
+        reference: String::new(),
+        status: status.into(),
+        kind: "ONRAMP".into(),
+        rate: Some("1500".into()),
+        source: Some(amount("15000", "NGN")),
+        destination: Some(amount("9.95", "USDC")),
+        developer_fee: Some(fee_line("0.05")),
+        deposit: (status == "AWAITING_DEPOSIT").then(|| Deposit {
+            amount: "15000".into(),
+            expires_at: Some("2099-01-01T00:00:00Z".into()),
+            account_number: Some("9876543210".into()),
+            account_name: Some("OnSwitch Collections".into()),
+            bank_code: Some("100".into()),
+            bank_name: Some("Collection Bank".into()),
+            ..Deposit::default()
+        }),
+        hash,
+        explorer_url: None,
     }
 }
 
@@ -1301,40 +1703,17 @@ async fn a_bank_payment_funds_the_provider_once_and_earns_then_collects_its_fee(
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
-async fn an_onramp_order_takes_no_debit_and_credits_only_through_deposits(pool: PgPool) {
+async fn an_onramp_completes_only_once_the_deposit_pipeline_credits_its_delivery(pool: PgPool) {
     let world = setup(pool).await;
     world.configure().await;
     world.configure_revenue().await;
     world.verify_revenue().await;
+    let operators = world.operators().await;
     let alice = world.customer(1, 0).await;
-    // 15,000 NGN buys 9.95 USDC after the 0.05 fee, paid in USDC.
-    let provider = Onswitch {
-        quote: Mutex::new(Some(Quote {
-            rate: "1500".into(),
-            expires_at: None,
-            source: amount("15000", "NGN"),
-            destination: amount("9.95", "USDC"),
-            fee: None,
-            developer_fee: Some(fee_line("0.05")),
-        })),
-        ..Onswitch::default()
-    };
-    let quote = world
-        .quote(
-            &alice,
-            QuoteInput {
-                kind: PaymentKind::Onramp,
-                asset: "USDC",
-                network: "polygon",
-                to_asset: None,
-                amount: "15000",
-                exact_output: false,
-                beneficiary: None,
-            },
-            provider,
-        )
-        .await
-        .unwrap();
+    // 15,000 NGN buys 9.95 USDC after the 0.05 fee, paid in USDC. Both
+    // quotes come first: taking a quote runs the provider lane.
+    let quote = world.onramp_quote(&alice).await;
+    let early = world.onramp_quote(&alice).await;
     assert_eq!(quote.challenge, None);
     assert_eq!(quote.source.amount, "15000.00");
     assert_eq!(quote.destination.amount, "9.950000");
@@ -1359,31 +1738,17 @@ async fn an_onramp_order_takes_no_debit_and_credits_only_through_deposits(pool: 
         .submit(alice.id, &alice.session, "onramp-0001", None, quote.id)
         .await
         .unwrap();
+    let early = world
+        .service
+        .submit(alice.id, &alice.session, "onramp-0002", None, early.id)
+        .await
+        .unwrap()
+        .id;
     assert_eq!(world.balance(alice.id).await, ("0".into(), "0".into()));
 
     // The provider's bank instructions become the order's.
-    let expires = "2099-01-01T00:00:00Z";
     let provider = Onswitch {
-        initiation: Mutex::new(Some(Ok(PaymentRecord {
-            reference: String::new(),
-            status: "AWAITING_DEPOSIT".into(),
-            kind: "ONRAMP".into(),
-            rate: Some("1500".into()),
-            source: Some(amount("15000", "NGN")),
-            destination: Some(amount("9.95", "USDC")),
-            developer_fee: Some(fee_line("0.05")),
-            deposit: Some(Deposit {
-                amount: "15000".into(),
-                expires_at: Some(expires.into()),
-                account_number: Some("9876543210".into()),
-                account_name: Some("OnSwitch Collections".into()),
-                bank_code: Some("100".into()),
-                bank_name: Some("Collection Bank".into()),
-                ..Deposit::default()
-            }),
-            hash: None,
-            explorer_url: None,
-        }))),
+        initiation: Mutex::new(Some(Ok(onramp_record("AWAITING_DEPOSIT", None)))),
         ..Onswitch::default()
     };
     executor(&world, provider).run_once(10).await.unwrap();
@@ -1393,29 +1758,42 @@ async fn an_onramp_order_takes_no_debit_and_credits_only_through_deposits(pool: 
     assert_eq!(instructions["account_number"], "9876543210");
     assert_eq!(instructions["amount_minor"], "1500000");
 
-    // Completion records delivery and earns the fee (4120), but the
-    // customer is credited only by the deposit pipeline on chain evidence.
+    // The provider reports completion (its hash in upper case, as an EVM
+    // hash may come). The fee is earned now (4120), but the order is only
+    // finalizing: nothing is credited from the provider's answer.
     let provider = Onswitch {
-        status: Mutex::new(Some(PaymentRecord {
-            reference: String::new(),
-            status: "COMPLETED".into(),
-            kind: "ONRAMP".into(),
-            rate: Some("1500".into()),
-            source: Some(amount("15000", "NGN")),
-            destination: Some(amount("9.95", "USDC")),
-            developer_fee: Some(fee_line("0.05")),
-            deposit: None,
-            hash: Some(hash(0xd1)),
-            explorer_url: None,
-        })),
+        status: Mutex::new(Some(onramp_record(
+            "COMPLETED",
+            Some(format!("0x{}", "D1".repeat(32))),
+        ))),
         ..Onswitch::default()
     };
-    world.due_now(order.id).await;
-    executor(&world, provider).run_once(10).await.unwrap();
-    assert_eq!(world.order_status(order.id).await.0, "COMPLETED");
+    world.only_due(order.id).await;
+    let lane = executor(&world, provider);
+    lane.run_once(10).await.unwrap();
+    assert_eq!(
+        world.order_status(order.id).await,
+        ("SETTLING".into(), Some("AWAITING_DELIVERY_CREDIT".into()))
+    );
+    let finalizing = world.service.order(alice.id, order.id).await.unwrap();
+    assert_eq!(finalizing.stage, "finalizing");
+    assert_eq!(finalizing.provider_status.as_deref(), Some("completed"));
+    assert_eq!(
+        finalizing.settlement_status.as_deref(),
+        Some("awaiting_credit")
+    );
+    assert_eq!(finalizing.credited, Some(false));
+    assert_eq!(finalizing.completed_at, None);
+    assert_eq!(finalizing.refund, None);
+    assert_eq!(
+        world.activity_status(alice.id, order.id).await,
+        "FINALIZING"
+    );
     assert_eq!(world.balance(alice.id).await, ("0".into(), "0".into()));
     assert_eq!(world.platform("4120").await, "50000");
     assert_eq!(world.platform("1180").await, "50000");
+    assert_eq!(world.events(order.id, "PAYMENT_SETTLING").await, 1);
+    assert_eq!(world.events(order.id, "PAYMENT_COMPLETED").await, 0);
     let hints: Vec<(String, String)> = sqlx::query_as(
         "SELECT tx_hash, source FROM payments.deposit_recovery_hints WHERE recipient_address = $1",
     )
@@ -1424,6 +1802,99 @@ async fn an_onramp_order_takes_no_debit_and_credits_only_through_deposits(pool: 
     .await
     .unwrap();
     assert_eq!(hints, [(hash(0xd1), "PAYMENT_ORDER".to_owned())]);
+    // The provider repeats its completion: nothing is recognized twice.
+    assert_eq!(world.observe(order.id, "COMPLETED").await, "SETTLING");
+    assert_eq!(world.order_status(order.id).await.0, "SETTLING");
+    assert_eq!(world.platform("4120").await, "50000");
+
+    // Chain evidence arrives but the deposit is not yet credited: still finalizing.
+    let delivery = world
+        .chain_deposit(&hash(0xd1), &alice.address, "9950000")
+        .await;
+    assert_eq!(world.deposit_status(delivery).await, "SCREENING");
+    assert_eq!(world.order_status(order.id).await.0, "SETTLING");
+    // A provider or reconciliation pass meanwhile reports it as not credited.
+    let found = world.reconcile(&operators, 0).await;
+    assert!(
+        found.contains(&(
+            "PAYMENT_DELIVERY_NOT_CREDITED".into(),
+            format!("payment-order:{}", order.id)
+        )),
+        "{found:?}"
+    );
+
+    // The deposit pipeline credits it: only now is the order complete.
+    world.credit(delivery, &operators).await;
+    assert_eq!(
+        world.order_status(order.id).await,
+        ("COMPLETED".into(), Some("DELIVERY_CREDITED".into()))
+    );
+    let done = world.service.order(alice.id, order.id).await.unwrap();
+    assert_eq!(done.stage, "completed");
+    assert_eq!(done.credited, Some(true));
+    assert_eq!(done.settlement_status.as_deref(), Some("credited"));
+    assert!(done.completed_at.is_some());
+    assert_eq!(world.activity_status(alice.id, order.id).await, "COMPLETED");
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("9950000".into(), "0".into())
+    );
+    assert_eq!(world.events(order.id, "PAYMENT_COMPLETED").await, 1);
+    let transaction: String = sqlx::query_scalar(
+        "SELECT t.status::text FROM payments.transactions t JOIN payments.payment_orders o
+             ON o.transaction_id = t.id WHERE o.id = $1",
+    )
+    .bind(order.id)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(transaction, "COMPLETED");
+    // A late duplicate completion changes nothing.
+    assert_eq!(world.observe(order.id, "COMPLETED").await, "COMPLETED");
+    assert_eq!(world.platform("4120").await, "50000");
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("9950000".into(), "0".into())
+    );
+
+    // The pipeline may credit a delivery before the provider reports it:
+    // the order then completes as soon as the provider does.
+    let ahead = world
+        .chain_deposit(&hash(0xd2), &alice.address, "9950000")
+        .await;
+    world.credit(ahead, &operators).await;
+    assert_eq!(world.order_status(early).await.0, "AWAITING_PAYMENT");
+    let provider = Onswitch {
+        status: Mutex::new(Some(onramp_record("COMPLETED", Some(hash(0xd2))))),
+        ..Onswitch::default()
+    };
+    world.only_due(early).await;
+    executor(&world, provider).run_once(10).await.unwrap();
+    assert_eq!(
+        world.order_status(early).await,
+        ("COMPLETED".into(), Some("DELIVERY_CREDITED".into()))
+    );
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("19900000".into(), "0".into())
+    );
+    assert_eq!(world.platform("4120").await, "100000");
+    // EVM hashes compare in lower case; a Solana signature keeps its case.
+    let canonical: (String, String) = sqlx::query_as(
+        "SELECT deposits.canonical_tx_hash('EVM', $1), deposits.canonical_tx_hash('SOLANA', $2)",
+    )
+    .bind(format!("0x{}", "D1".repeat(32)))
+    .bind(
+        "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW",
+    )
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(canonical.0, hash(0xd1));
+    assert_eq!(
+        canonical.1,
+        "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW"
+    );
     assert_eq!(world.violations().await, 0);
 }
 
@@ -1521,43 +1992,744 @@ async fn a_lost_initiation_is_never_sent_again_and_an_unsent_one_retries(pool: P
     );
     assert_eq!(world.balance(alice.id).await.1, "20400000");
 
-    // The provider never created them: after the safety window they are
-    // cancelled and the whole reservation returns.
+    // Not found is not proof the provider never accepted them: an hour of
+    // absence changes nothing, and the reservation stays.
     // (The fixture ages the orders; the guard keeps created_at immutable.)
-    sqlx::raw_sql(
-        "ALTER TABLE payments.payment_orders DISABLE TRIGGER guard_payment_order;
-         UPDATE payments.payment_orders SET created_at = now() - interval '1 hour', next_check_at = now();
-         ALTER TABLE payments.payment_orders ENABLE TRIGGER guard_payment_order;",
+    let age = |hours: i32, lookups: i32| {
+        let pool = world.pool.clone();
+        async move {
+            sqlx::raw_sql(&format!(
+                "ALTER TABLE payments.payment_orders DISABLE TRIGGER guard_payment_order;
+                 UPDATE payments.payment_orders SET created_at = now() - interval '{hours} hours',
+                     check_attempts = {lookups}, next_check_at = now()
+                 WHERE status IN ('INITIATION_UNKNOWN','UNDER_REVIEW');
+                 ALTER TABLE payments.payment_orders ENABLE TRIGGER guard_payment_order;"
+            ))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    age(1, 3).await;
+    payments.run_once(10).await.unwrap();
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM payments.payment_orders WHERE status = 'INITIATION_UNKNOWN'"
+        )
+        .await,
+        2
+    );
+    assert_eq!(world.balance(alice.id).await.1, "20400000");
+
+    // After the bounded lookups (12, over at least two hours) they are held
+    // for review with their reservations, never cancelled automatically.
+    age(3, 12).await;
+    payments.run_once(10).await.unwrap();
+    for order in &orders {
+        assert_eq!(
+            world.order_status(*order).await,
+            ("UNDER_REVIEW".into(), Some("INITIATION_UNRESOLVED".into()))
+        );
+        assert_eq!(world.events(*order, "PAYMENT_UNDER_REVIEW").await, 1);
+        let shown = world.service.order(alice.id, *order).await.unwrap();
+        assert_eq!(shown.stage, "under_review");
+    }
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("79600000".into(), "20400000".into())
+    );
+    let authorized: i64 = scalar(
+        &world.pool,
+        "SELECT count(*) FROM payments.developer_fees WHERE status = 'AUTHORIZED'",
     )
+    .await;
+    assert_eq!(authorized, 2);
+    // Held orders are still looked up; absence keeps them held.
+    world.only_due(orders[0]).await;
+    payments.run_once(10).await.unwrap();
+    assert_eq!(world.order_status(orders[0]).await.0, "UNDER_REVIEW");
+    assert_eq!(
+        initiated.lock().unwrap().len(),
+        sent_once,
+        "never sent again"
+    );
+
+    // A record that appears after the absence proceeds exactly once, under
+    // the quoted terms: one funding transfer, never a second.
+    let provider = Onswitch {
+        status: Mutex::new(Some(offramp_record("AWAITING_DEPOSIT"))),
+        ..Onswitch::default()
+    };
+    let late = provider.initiated.clone();
+    let found = executor(&world, provider);
+    world.only_due(orders[0]).await;
+    found.run_once(10).await.unwrap();
+    assert_eq!(world.order_status(orders[0]).await.0, "FUNDING");
+    world.only_due(orders[0]).await;
+    found.run_once(10).await.unwrap();
+    let fundings: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM payments.withdrawals WHERE payment_order_id = $1")
+            .bind(orders[0])
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(fundings, 1);
+    assert!(
+        late.lock().unwrap().is_empty(),
+        "a found record is never initiated again"
+    );
+
+    // The second is established as never created by two operators, with
+    // the provider's written confirmation: cancelled and released whole,
+    // then watched for a late record.
+    let operators = world.operators().await;
+    // An order with no unresolved initiation cannot be declared not created.
+    assert_eq!(
+        world
+            .resolve(&operators, orders[0], "NOT_CREATED", None, None, None, None)
+            .await,
+        Err("Some(\"PY014\")".into())
+    );
+    assert_eq!(
+        world
+            .resolve(&operators, orders[1], "NOT_CREATED", None, None, None, None)
+            .await
+            .as_deref(),
+        Ok("NOT_CREATED")
+    );
+    assert_eq!(
+        world.order_status(orders[1]).await,
+        ("CANCELLED".into(), Some("NOT_CREATED_CONFIRMED".into()))
+    );
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("89800000".into(), "10200000".into())
+    );
+    let fee: String =
+        sqlx::query_scalar("SELECT status FROM payments.developer_fees WHERE order_id = $1")
+            .bind(orders[1])
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(fee, "NOT_EARNED");
+    let shown = world.service.order(alice.id, orders[1]).await.unwrap();
+    assert_eq!(
+        shown.refund.map(|r| r.status).as_deref(),
+        Some("not_required")
+    );
+
+    // A record that appears after cancellation is recorded, never funded,
+    // and a duplicate observation adds nothing.
+    for _ in 0..2 {
+        world.only_due(orders[1]).await;
+        found.run_once(10).await.unwrap();
+    }
+    assert_eq!(world.order_status(orders[1]).await.0, "CANCELLED");
+    let records: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT id, order_status, provider_status FROM payments.payment_late_records WHERE order_id = $1",
+    )
+    .bind(orders[1])
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        (records[0].1.as_str(), records[0].2.as_str()),
+        ("CANCELLED", "AWAITING_DEPOSIT")
+    );
+    let funded: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM payments.withdrawals WHERE payment_order_id = $1")
+            .bind(orders[1])
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(funded, 0);
+    assert_eq!(
+        world
+            .events(orders[1], "PAYMENT_LATE_PROVIDER_RECORD")
+            .await,
+        1
+    );
+    assert!(late.lock().unwrap().is_empty());
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("89800000".into(), "10200000".into())
+    );
+    // Reconciliation reports it until operators close it with evidence.
+    let reported = world.reconcile(&operators, 0).await;
+    let key = format!("payment-late-record:{}", records[0].0);
+    assert!(
+        reported.contains(&("PAYMENT_LATE_PROVIDER_RECORD".into(), key.clone())),
+        "{reported:?}"
+    );
+    assert_eq!(
+        world
+            .resolve(
+                &operators,
+                orders[1],
+                "CLOSE_LATE_RECORD",
+                None,
+                Some(records[0].0),
+                None,
+                None
+            )
+            .await
+            .as_deref(),
+        Ok("CLOSE_LATE_RECORD")
+    );
+    let reported = world.reconcile(&operators, 1).await;
+    assert!(!reported.iter().any(|(_, r)| r == &key), "{reported:?}");
+    assert_eq!(world.platform("1180").await, "0");
+    assert_eq!(world.violations().await, 0);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn an_initiation_interrupted_before_its_answer_is_looked_up_never_resent(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let alice = world.customer(1, 100_000_000).await;
+    let beneficiary = world.beneficiary(&alice).await;
+    let provider = Onswitch {
+        quote: Mutex::new(Some(offramp_quote())),
+        ..Onswitch::default()
+    };
+    let quote = world
+        .quote(&alice, pay_anyone(beneficiary), provider)
+        .await
+        .unwrap();
+    let token = world.confirm(&alice, quote.challenge.unwrap()).await;
+    let order = world
+        .service
+        .submit(
+            alice.id,
+            &alice.session,
+            "bank-pay-3001",
+            Some(&token),
+            quote.id,
+        )
+        .await
+        .unwrap()
+        .id;
+    // The lane claims the initiation, then stops before any answer is
+    // recorded (a crash or restart): the lease runs out.
+    let claimed: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT order_id, action FROM withdrawals.payment_order_work(10, 30)")
+            .fetch_all(&acting_as(&world.pool, "deypay_withdrawal_executor"))
+            .await
+            .unwrap();
+    assert_eq!(claimed, [(order, "INITIATE".to_owned())]);
+    sqlx::query("UPDATE payments.payment_orders SET locked_until = now() - interval '1 second' WHERE id = $1")
+        .bind(order)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    // On restart it is uncertain: looked up by reference, never sent again.
+    let provider = Onswitch::default();
+    let initiated = provider.initiated.clone();
+    executor(&world, provider).run_once(10).await.unwrap();
+    assert_eq!(
+        world.order_status(order).await,
+        (
+            "INITIATION_UNKNOWN".into(),
+            Some("INITIATION_ANSWER_LOST".into())
+        )
+    );
+    assert!(initiated.lock().unwrap().is_empty());
+    assert_eq!(world.balance(alice.id).await.1, "10200000");
+    // The provider's record is found: funded exactly once.
+    let provider = Onswitch {
+        status: Mutex::new(Some(offramp_record("AWAITING_DEPOSIT"))),
+        ..Onswitch::default()
+    };
+    let initiated = provider.initiated.clone();
+    let lane = executor(&world, provider);
+    for _ in 0..2 {
+        world.only_due(order).await;
+        lane.run_once(10).await.unwrap();
+    }
+    assert_eq!(world.order_status(order).await.0, "FUNDING");
+    assert!(initiated.lock().unwrap().is_empty());
+    let fundings: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM payments.withdrawals WHERE payment_order_id = $1")
+            .bind(order)
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(fundings, 1);
+    assert_eq!(world.violations().await, 0);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_funded_payment_the_provider_fails_is_refunded_only_on_verified_evidence(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let operators = world.operators().await;
+    let alice = world.customer(1, 100_000_000).await;
+    let beneficiary = world.beneficiary(&alice).await;
+    let order = world
+        .funded_bank_payment(&alice, beneficiary, "bank-pay-2001")
+        .await;
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("89818933".into(), "0".into())
+    );
+
+    // The provider fails it after funding. The stablecoins were spent on
+    // the funding transfer: nothing is released, the fee is never earned,
+    // and a refund case opens for the funded amount.
+    let provider = Onswitch {
+        status: Mutex::new(Some(offramp_record("FAILED"))),
+        ..Onswitch::default()
+    };
+    world.only_due(order).await;
+    executor(&world, provider).run_once(10).await.unwrap();
+    assert_eq!(
+        world.order_status(order).await,
+        (
+            "FAILED".into(),
+            Some("PROVIDER_FAILED_REFUND_EXPECTED".into())
+        )
+    );
+    // A duplicate failure observation opens nothing more.
+    assert_eq!(world.observe(order, "FAILED").await, "FAILED");
+    let (refund, status, expected, credited) = world.refund(order).await;
+    assert_eq!(
+        (status.as_str(), expected.as_str(), credited.as_str()),
+        ("EXPECTED", "10000000", "0")
+    );
+    let address: String =
+        sqlx::query_scalar("SELECT refund_address FROM payments.payment_refunds WHERE id = $1")
+            .bind(refund)
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(address, alice.address);
+    assert_eq!(world.events(refund, "PAYMENT_REFUND_EXPECTED").await, 1);
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("89818933".into(), "0".into())
+    );
+    let fee: String =
+        sqlx::query_scalar("SELECT status FROM payments.developer_fees WHERE order_id = $1")
+            .bind(order)
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(fee, "NOT_EARNED");
+    assert_eq!(world.platform("4130").await, "0");
+    assert_eq!(world.platform("1180").await, "0");
+    let shown = world.service.order(alice.id, order).await.unwrap();
+    assert_eq!(shown.stage, "failed");
+    assert_eq!(shown.provider_status.as_deref(), Some("failed"));
+    assert_eq!(
+        shown.refund,
+        Some(Refund {
+            status: "expected".into(),
+            expected: Some("10.000000".into()),
+            credited: Some("0.000000".into()),
+        })
+    );
+    assert_eq!(
+        world.activity_status(alice.id, order).await,
+        "REFUND_PENDING"
+    );
+
+    // A transfer of exactly that amount reaches the refund address: the
+    // deposit pipeline credits it as a deposit, but amount, address and
+    // timing alone never make it the refund.
+    let returned = world
+        .chain_deposit(&hash(0xe1), &alice.address, "10000000")
+        .await;
+    world.credit(returned, &operators).await;
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("99818933".into(), "0".into())
+    );
+    assert_eq!(world.refund(order).await.1, "EXPECTED");
+
+    // Nothing linked within the window: overdue, reported in every
+    // reconciliation period until resolved.
+    sqlx::query(
+        "UPDATE payments.payment_refunds SET due_at = now() - interval '1 second' WHERE id = $1",
+    )
+    .bind(refund)
     .execute(&world.pool)
     .await
     .unwrap();
-    payments.run_once(10).await.unwrap();
-    let cancelled: i64 = scalar(
-        &world.pool,
-        "SELECT count(*) FROM payments.payment_orders
-         WHERE status = 'CANCELLED' AND status_reason = 'NOT_CREATED_BY_PROVIDER'",
-    )
-    .await;
-    assert_eq!(cancelled, 2);
+    executor(&world, Onswitch::default())
+        .run_once(10)
+        .await
+        .unwrap();
+    assert_eq!(world.refund(order).await.1, "OVERDUE");
+    assert_eq!(world.events(refund, "PAYMENT_REFUND_OVERDUE").await, 1);
+    let shown = world.service.order(alice.id, order).await.unwrap();
+    assert_eq!(
+        shown.refund.map(|r| r.status).as_deref(),
+        Some("under_investigation")
+    );
+    let key = format!("payment-refund:{refund}");
+    for period in [0, 30] {
+        let reported = world.reconcile(&operators, period).await;
+        assert!(
+            reported.contains(&("PAYMENT_REFUND_OVERDUE".into(), key.clone())),
+            "period {period}: {reported:?}"
+        );
+    }
+
+    // The provider's evidence identifies the credited deposit as the refund:
+    // two operators link it. The refund is credited; nothing is credited twice.
+    assert_eq!(
+        world
+            .resolve(
+                &operators,
+                order,
+                "LINK_REFUND_DEPOSIT",
+                Some(refund),
+                None,
+                Some(returned),
+                None
+            )
+            .await
+            .as_deref(),
+        Ok("LINK_REFUND_DEPOSIT")
+    );
+    let (_, status, _, credited) = world.refund(order).await;
+    assert_eq!(
+        (status.as_str(), credited.as_str()),
+        ("CREDITED", "10000000")
+    );
+    assert_eq!(world.events(refund, "PAYMENT_REFUND_CREDITED").await, 1);
     assert_eq!(
         world.balance(alice.id).await,
-        ("100000000".into(), "0".into())
+        ("99818933".into(), "0".into())
     );
-    let not_earned: i64 = scalar(
-        &world.pool,
-        "SELECT count(*) FROM payments.developer_fees WHERE status = 'NOT_EARNED'",
+    let shown = world.service.order(alice.id, order).await.unwrap();
+    assert_eq!(shown.refund.map(|r| r.status).as_deref(), Some("credited"));
+    assert_eq!(world.activity_status(alice.id, order).await, "REFUNDED");
+    // A credited refund takes no further link, and is no longer reported.
+    assert_eq!(
+        world
+            .resolve(
+                &operators,
+                order,
+                "LINK_REFUND_DEPOSIT",
+                Some(refund),
+                None,
+                Some(returned),
+                None
+            )
+            .await,
+        Err("Some(\"PY014\")".into())
+    );
+    let reported = world.reconcile(&operators, 60).await;
+    assert!(!reported.iter().any(|(_, r)| r == &key), "{reported:?}");
+    assert_eq!(world.platform("4130").await, "0");
+    assert_eq!(world.violations().await, 0);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_short_refund_is_partial_until_operators_resolve_it_with_evidence(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let operators = world.operators().await;
+    let alice = world.customer(1, 100_000_000).await;
+    let beneficiary = world.beneficiary(&alice).await;
+    let order = world
+        .funded_bank_payment(&alice, beneficiary, "bank-pay-2101")
+        .await;
+    assert_eq!(world.observe(order, "FAILED").await, "FAILED");
+    let (refund, ..) = world.refund(order).await;
+
+    // The returned transfer is final on chain but not yet credited: linked,
+    // it is verifying, never credited early.
+    let returned = world
+        .chain_deposit(&hash(0xe2), &alice.address, "9800000")
+        .await;
+    // A deposit to another address is never accepted as the refund.
+    let bob = world.customer(2, 0).await;
+    let elsewhere = world
+        .chain_deposit(&hash(0xe3), &bob.address, "10000000")
+        .await;
+    assert_eq!(
+        world
+            .resolve(
+                &operators,
+                order,
+                "LINK_REFUND_DEPOSIT",
+                Some(refund),
+                None,
+                Some(elsewhere),
+                None
+            )
+            .await,
+        Err("Some(\"PY014\")".into())
+    );
+    assert_eq!(
+        world
+            .resolve(
+                &operators,
+                order,
+                "LINK_REFUND_DEPOSIT",
+                Some(refund),
+                None,
+                Some(returned),
+                None
+            )
+            .await
+            .as_deref(),
+        Ok("LINK_REFUND_DEPOSIT")
+    );
+    assert_eq!(world.refund(order).await.1, "VERIFYING");
+    let shown = world.service.order(alice.id, order).await.unwrap();
+    assert_eq!(shown.refund.map(|r| r.status).as_deref(), Some("verifying"));
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("89818933".into(), "0".into())
+    );
+
+    // Credited by the deposit pipeline: 9.80 of the 10 funded is partial.
+    world.credit(returned, &operators).await;
+    let (_, status, _, credited) = world.refund(order).await;
+    assert_eq!((status.as_str(), credited.as_str()), ("PARTIAL", "9800000"));
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("99618933".into(), "0".into())
+    );
+    let shown = world.service.order(alice.id, order).await.unwrap();
+    assert_eq!(
+        shown.refund,
+        Some(Refund {
+            status: "partial".into(),
+            expected: Some("10.000000".into()),
+            credited: Some("9.800000".into()),
+        })
+    );
+    let key = format!("payment-refund:{refund}");
+    let reported = world.reconcile(&operators, 0).await;
+    assert!(
+        reported.contains(&("PAYMENT_REFUND_PARTIAL".into(), key.clone())),
+        "{reported:?}"
+    );
+    // Closed only with an outcome and evidence, by two operators.
+    assert_eq!(
+        world
+            .resolve(
+                &operators,
+                order,
+                "CLOSE_REFUND",
+                Some(refund),
+                None,
+                None,
+                None
+            )
+            .await,
+        Err("Some(\"PY014\")".into())
+    );
+    assert_eq!(
+        world
+            .resolve(
+                &operators,
+                order,
+                "CLOSE_REFUND",
+                Some(refund),
+                None,
+                None,
+                Some("SHORTFALL_ACCEPTED")
+            )
+            .await
+            .as_deref(),
+        Ok("CLOSE_REFUND")
+    );
+    assert_eq!(world.refund(order).await.1, "RESOLVED");
+    assert_eq!(world.events(refund, "PAYMENT_REFUND_RESOLVED").await, 1);
+    let shown = world.service.order(alice.id, order).await.unwrap();
+    assert_eq!(shown.refund.map(|r| r.status).as_deref(), Some("resolved"));
+    let reported = world.reconcile(&operators, 1).await;
+    assert!(!reported.iter().any(|(_, r)| r == &key), "{reported:?}");
+    // Every action left an audit trail.
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit.audit_events WHERE resource_id = $1
+           AND action IN ('PAYMENT_RESOLUTION_REQUESTED','PAYMENT_RESOLUTION_APPROVED')",
     )
-    .await;
-    assert_eq!(not_earned, 2);
-    assert_eq!(world.platform("1180").await, "0");
+    .bind(order)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 4);
+    assert_eq!(world.violations().await, 0);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn revenue_binds_only_unambiguous_receipts_and_late_payments_are_recorded(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let operators = world.operators().await;
+    let alice = world.customer(1, 0).await;
+    let mut orders = Vec::new();
+    let mut quotes = Vec::new();
+    for _ in 0..3 {
+        quotes.push(world.onramp_quote(&alice).await);
+    }
+    for (n, quote) in quotes.iter().enumerate() {
+        orders.push(
+            world
+                .service
+                .submit(
+                    alice.id,
+                    &alice.session,
+                    &format!("onramp-10{n}"),
+                    None,
+                    quote.id,
+                )
+                .await
+                .unwrap()
+                .id,
+        );
+    }
+    let provider = Onswitch {
+        initiation: Mutex::new(Some(Ok(onramp_record("AWAITING_DEPOSIT", None)))),
+        ..Onswitch::default()
+    };
+    executor(&world, provider).run_once(10).await.unwrap();
+    // Two complete at the provider (fees earned); the third expires unpaid.
+    for (order, tx) in [(orders[0], 0xa1), (orders[1], 0xa2)] {
+        let provider = Onswitch {
+            status: Mutex::new(Some(onramp_record("COMPLETED", Some(hash(tx))))),
+            ..Onswitch::default()
+        };
+        world.only_due(order).await;
+        executor(&world, provider).run_once(10).await.unwrap();
+        assert_eq!(world.order_status(order).await.0, "SETTLING");
+    }
+    assert_eq!(world.platform("4120").await, "100000");
+    sqlx::query("UPDATE payments.payment_orders SET instructions_expire_at = now() - interval '1 hour' WHERE id = $1")
+        .bind(orders[2])
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let provider = Onswitch {
+        status: Mutex::new(Some(onramp_record("AWAITING_DEPOSIT", None))),
+        ..Onswitch::default()
+    };
+    world.only_due(orders[2]).await;
+    executor(&world, provider).run_once(10).await.unwrap();
+    assert_eq!(world.order_status(orders[2]).await.0, "EXPIRED");
+
+    // Revenue wallet receipts: one carries the first payment's hash and the
+    // second's reference (two payments could claim it); one belongs to the
+    // expired payment, whose fee was never earned; one to the second alone.
+    let wallet: Uuid = scalar(&world.pool, "SELECT id FROM payments.revenue_wallets").await;
+    let receipt = |tx: u8, order: Uuid| {
+        let world = &world;
+        async move {
+            ProviderTransfer {
+                reference: Some(world.provider_reference(order).await.to_string()),
+                kind: Some("receive".into()),
+                status: Some("successful".into()),
+                asset: Some("polygon:usdc".into()),
+                amount: Some("0.05".into()),
+                receiver: Some(REVENUE_ADDRESS.into()),
+                transaction_hash: Some(hash(tx)),
+                ..ProviderTransfer::default()
+            }
+        }
+    };
+    let lane = PgPaymentExecution::new(acting_as(&world.pool, "deypay_withdrawal_executor"));
+    for (n, item) in [
+        receipt(0xa1, orders[1]).await,
+        receipt(0x5c, orders[2]).await,
+        receipt(0x5b, orders[1]).await,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let added = lane
+            .record_revenue_receipts(wallet, revenue_receipts(&[item]), [0x30 + n as u8; 32])
+            .await
+            .unwrap();
+        assert_eq!(added, 1);
+    }
+    let matches: Vec<(String, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT r.tx_hash, r.match_status, o.id FROM payments.revenue_receipts r
+         LEFT JOIN payments.developer_fees f ON f.id = r.developer_fee_id
+         LEFT JOIN payments.payment_orders o ON o.id = f.order_id
+         ORDER BY r.observed_at, r.id",
+    )
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        matches,
+        [
+            (hash(0xa1), "AMBIGUOUS".to_owned(), None),
+            (hash(0x5c), "UNMATCHED".to_owned(), None),
+            (hash(0x5b), "MATCHED".to_owned(), Some(orders[1])),
+        ]
+    );
+    // Nothing is collected without final chain evidence, and the held
+    // receipt is reported for reconciliation.
+    assert_eq!(world.platform("1150").await, "0");
+    let reported = world.reconcile(&operators, 0).await;
+    assert!(
+        reported
+            .iter()
+            .any(|(d, _)| d == "REVENUE_RECEIPT_AMBIGUOUS"),
+        "{reported:?}"
+    );
+
+    // The customer pays the expired on-ramp late and the provider completes
+    // it: the record is kept for review and the delivery queued for the
+    // deposit pipeline; the order stays expired and earns no fee.
+    for _ in 0..2 {
+        let provider = Onswitch {
+            status: Mutex::new(Some(onramp_record("COMPLETED", Some(hash(0xc3))))),
+            ..Onswitch::default()
+        };
+        world.only_due(orders[2]).await;
+        executor(&world, provider).run_once(10).await.unwrap();
+    }
+    assert_eq!(world.order_status(orders[2]).await.0, "EXPIRED");
+    let late: Vec<(String, String)> = sqlx::query_as(
+        "SELECT order_status, provider_status FROM payments.payment_late_records WHERE order_id = $1",
+    )
+    .bind(orders[2])
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(late, [("EXPIRED".to_owned(), "COMPLETED".to_owned())]);
+    let hints: Vec<String> = sqlx::query_scalar(
+        "SELECT tx_hash FROM payments.deposit_recovery_hints WHERE source = 'PAYMENT_ORDER' AND tx_hash = $1",
+    )
+    .bind(hash(0xc3))
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(hints.len(), 1);
+    let fee: String =
+        sqlx::query_scalar("SELECT status FROM payments.developer_fees WHERE order_id = $1")
+            .bind(orders[2])
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(fee, "NOT_EARNED");
+    assert_eq!(world.platform("4120").await, "100000");
+    assert_eq!(world.balance(alice.id).await, ("0".into(), "0".into()));
     assert_eq!(world.violations().await, 0);
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn runtime_roles_reach_only_their_payment_interface(pool: PgPool) {
     let world = setup(pool).await;
-    let checks: [(&str, &str); 6] = [
+    let checks: [(&str, &str); 10] = [
         (
             "deypay_app",
             "SELECT * FROM withdrawals.provider_request_work(1, 30)",
@@ -1582,6 +2754,24 @@ async fn runtime_roles_reach_only_their_payment_interface(pool: PgPool) {
             "deypay_withdrawal_verifier",
             "SELECT * FROM withdrawals.payment_order_work(1, 30)",
         ),
+        // Payment cases are resolved only by operators, never by the
+        // customer API or the provider lane.
+        (
+            "deypay_app",
+            "SELECT withdrawals.request_payment_resolution(NULL, 'NOT_CREATED', NULL, NULL, NULL, NULL, 'x', '\x00'::bytea, 'x', NULL)",
+        ),
+        (
+            "deypay_withdrawal_executor",
+            "SELECT withdrawals.decide_payment_resolution(NULL, true, NULL)",
+        ),
+        (
+            "deypay_withdrawal_verifier",
+            "SELECT * FROM withdrawals.payment_review_queue(NULL)",
+        ),
+        (
+            "deypay_app",
+            "SELECT * FROM withdrawals.refresh_refund(NULL)",
+        ),
     ];
     for (role, sql) in checks {
         assert_eq!(
@@ -1595,6 +2785,9 @@ async fn runtime_roles_reach_only_their_payment_interface(pool: PgPool) {
         "payments.account_lookups",
         "payments.revenue_wallets",
         "payments.provider_requests",
+        "payments.payment_refunds",
+        "payments.payment_resolutions",
+        "payments.payment_late_records",
     ] {
         assert_eq!(
             sqlstate_as(&world.pool, "deypay_app", &format!("SELECT 1 FROM {table}"))

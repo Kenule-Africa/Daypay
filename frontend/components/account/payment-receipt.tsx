@@ -5,7 +5,17 @@ import { DepositRefresh } from "@/components/account/deposit-refresh";
 import { BankLogo } from "@/components/ui/bank-logo";
 import { NetworkIcon, TokenIcon } from "@/components/ui/token-icon";
 import type { PaymentLeg, PaymentOrder } from "@/lib/contracts";
-import { feeRate, isPaymentInProgress, paymentKindName, paymentStage, readInstructions } from "@/lib/payments";
+import {
+  creditedText,
+  feeRate,
+  isPaymentInProgress,
+  isRefundInProgress,
+  paymentKindName,
+  paymentStage,
+  providerStatusText,
+  readInstructions,
+  refundState,
+} from "@/lib/payments";
 import { cn } from "@/lib/utils";
 import { displayAmount, type Tone } from "@/lib/wallets";
 import { explorerUrl } from "@/lib/withdrawals";
@@ -82,6 +92,38 @@ function Instructions({ order }: { order: PaymentOrder }) {
   );
 }
 
+/** Whether a failed payment's funds have come back to the wallet. */
+function RefundPanel({ order, asset }: { order: PaymentOrder; asset: string }) {
+  const refund = refundState(order);
+  if (!refund || !order.refund) return null;
+  const { expected_amount: expected, credited_amount: credited } = order.refund;
+  return (
+    <section aria-labelledby="refund-title" className="mt-6 rounded-panel border border-ink-100 p-4 sm:p-5" data-testid="refund">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="refund-title" className="font-semibold text-ink-950">
+          Refund
+        </h2>
+        <span className={cn("inline-flex w-fit items-center whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold", toneClass[refund.tone])}>
+          {refund.label}
+        </span>
+      </div>
+      <p className="mt-2 text-sm leading-relaxed text-ink-600">{refund.detail}</p>
+      {expected && (
+        <dl className="mt-3 grid gap-3 text-sm sm:grid-cols-2">
+          <div>
+            <dt className="text-ink-500">Due back</dt>
+            <dd className="mt-0.5 font-medium text-ink-900">{money(expected, asset)}</dd>
+          </div>
+          <div>
+            <dt className="text-ink-500">Returned to your balance</dt>
+            <dd className="mt-0.5 font-medium text-ink-900">{money(credited ?? "0", asset)}</dd>
+          </div>
+        </dl>
+      )}
+    </section>
+  );
+}
+
 export function PaymentReceipt({ order }: { order: PaymentOrder }) {
   const stage = paymentStage[order.status] ?? { label: "Unknown", tone: "neutral" as Tone, detail: "" };
   const kind = order.type;
@@ -135,11 +177,18 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
         ? ["Network cost charged", money(order.actual_execution_cost, asset)]
         : ["Network cost (at most)", money(order.execution_cost, asset)],
     );
-    rows.push([order.status === "completed" ? "Taken from your balance" : "Reserved from your balance", money(order.total_debit, asset)]);
+    const spent = order.status === "completed" || (order.refund !== null && order.refund.status !== "not_required");
+    const released = order.refund?.status === "not_required" || order.status === "cancelled" || order.status === "expired";
+    rows.push([
+      spent ? "Taken from your balance" : released ? "Reserved, then released" : "Reserved from your balance",
+      money(order.total_debit, asset),
+    ]);
   }
   if (kind === "onramp" || kind === "conversion") {
-    rows.push(["Credited to your wallet", order.credited ? "Yes" : order.status === "completed" ? "Arriving shortly" : "Not yet"]);
+    rows.push(["Credited to your wallet", creditedText(order)]);
   }
+  const partner = providerStatusText(order.provider_status);
+  if (partner) rows.push(["Payment partner status", partner]);
   rows.push(["Started", when(order.created_at)], ["Completed", when(order.completed_at)]);
   if (order.transaction_hash) {
     rows.push([
@@ -174,12 +223,13 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
         </span>
       </div>
       <p className="mt-5 max-w-2xl text-[0.9375rem] leading-relaxed text-ink-600">{stage.detail}</p>
-      {isPaymentInProgress(order.status) && (
+      {(isPaymentInProgress(order.status) || isRefundInProgress(order)) && (
         <div className="mt-2">
           <DepositRefresh active />
         </div>
       )}
       <Instructions order={order} />
+      <RefundPanel order={order} asset={asset} />
       <dl className="mt-6 grid gap-3 rounded-panel bg-paper p-4 text-sm sm:grid-cols-2">
         {rows.map(([label, value]) => (
           <div key={label} className="min-w-0">

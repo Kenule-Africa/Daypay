@@ -160,6 +160,8 @@ const activityStatus: Record<string, { label: string; tone: Tone }> = {
   refunded: { label: "Refunded", tone: "neutral" },
   // NGN payments and conversions
   awaiting_payment: { label: "Awaiting your transfer", tone: "caution" },
+  finalizing: { label: "Finalizing", tone: "caution" },
+  refund_pending: { label: "Refund pending", tone: "caution" },
   expired: { label: "Expired", tone: "neutral" },
 };
 
@@ -225,6 +227,8 @@ export function activityInProgress(item: Pick<ActivityItem, "status">): boolean 
     "under_review",
     "pending_reconciliation",
     "awaiting_payment",
+    "finalizing",
+    "refund_pending",
   ].includes(item.status);
 }
 

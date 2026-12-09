@@ -10,6 +10,14 @@
     - whether NET MFB (`90675`/`090675`) and Randalpha MFB (`90496`/`090496`), which differ only by a leading zero, are the same institution, and which code DEYPAY should use;
     - the same for Paga (`100002`/`327`) and Ikire MFB (`090275`/`090279`).
   - Until then, the duplicate pairs are routed exactly by the code the customer chose.
+- **Open — OnSwitch refund evidence (DEC-035).** OnSwitch documents only `refund_address`. It documents no refund reference, hash, amount, timing or guarantee.
+  - Refunds are therefore linked to returning deposits only by dual-controlled operator resolution with evidence. Each one is a manual reconciliation step until OnSwitch documents correlatable refund evidence.
+  - **To clarify with OnSwitch:**
+    - whether failed or reversed off-ramps, bank payments and swaps are always refunded to `refund_address`, in full, and within what time;
+    - which field identifies the refund transaction;
+    - whether `meta.hash` on a completed on-ramp or swap is the hash of the delivery to the customer's wallet;
+    - whether a lookup's `NOT_FOUND` can be relied on to mean a transaction was never created.
+  - Until then, uncertain initiations go to operator review instead of being cancelled automatically.
 - **Open — bank logo coverage.** 11 of 367 directory entries have an approved official logo ([BANK-LOGO-COVERAGE.md](BANK-LOGO-COVERAGE.md)). The rest show the default icon, which blocks nothing.
   - The major commercial banks (GTBank, Access, Zenith, UBA and others) and OPay and PalmPay refused automated download from their official sites.
   - Their official assets need to be obtained from each institution's brand page, or supplied by the owner with the source recorded.

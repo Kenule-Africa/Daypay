@@ -3,7 +3,14 @@
 // Anyone (to any verified bank account). The server prices, validates and
 // authorizes everything; these checks only stop requests that would certainly
 // be refused. Amounts stay exact decimal strings and are never rounded.
-import type { Beneficiary, PaymentInstructions, PaymentKind, PaymentStage } from "./contracts";
+import type {
+  Beneficiary,
+  PaymentInstructions,
+  PaymentKind,
+  PaymentOrder,
+  PaymentStage,
+  RefundStatus,
+} from "./contracts";
 import type { Tone } from "./wallets";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -117,6 +124,12 @@ export const paymentStage: Record<PaymentStage, { label: string; tone: Tone; det
     tone: "caution",
     detail: "The payment is moving. It completes once DEYPAY's payment partner confirms it.",
   },
+  finalizing: {
+    label: "Finalizing",
+    tone: "caution",
+    detail:
+      "DEYPAY's payment partner reports this payment sent. It completes once the stablecoin is confirmed on the network and credited to your wallet.",
+  },
   under_review: {
     label: "Being confirmed",
     tone: "caution",
@@ -127,7 +140,7 @@ export const paymentStage: Record<PaymentStage, { label: string; tone: Tone; det
   failed: {
     label: "Failed",
     tone: "danger",
-    detail: "This payment didn't go through. Anything reserved from your balance has been returned.",
+    detail: "This payment didn't go through.",
   },
   cancelled: {
     label: "Cancelled",
@@ -143,7 +156,98 @@ export const paymentStage: Record<PaymentStage, { label: string; tone: Tone; det
 
 /** Still moving without the customer's action, so worth refreshing. */
 export function isPaymentInProgress(stage: PaymentStage): boolean {
-  return stage === "pending" || stage === "processing" || stage === "under_review" || stage === "awaiting_payment";
+  return (
+    stage === "pending" ||
+    stage === "processing" ||
+    stage === "finalizing" ||
+    stage === "under_review" ||
+    stage === "awaiting_payment"
+  );
+}
+
+export const refundStage: Record<RefundStatus, { label: string; tone: Tone; detail: string }> = {
+  not_required: {
+    label: "Nothing to return",
+    tone: "neutral",
+    detail: "No money left your balance for this payment. Anything reserved for it has been released.",
+  },
+  expected: {
+    label: "Refund expected",
+    tone: "caution",
+    detail:
+      "The stablecoin sent for this payment is due back to your wallet from DEYPAY's payment partner. It appears in your balance once it's confirmed on the network.",
+  },
+  detected: {
+    label: "Refund on its way",
+    tone: "caution",
+    detail: "The returned stablecoin has been seen on the network and is being confirmed.",
+  },
+  verifying: {
+    label: "Refund confirming",
+    tone: "caution",
+    detail: "The returned stablecoin is being confirmed and checked before it's added to your balance.",
+  },
+  credited: { label: "Refunded", tone: "positive", detail: "The returned stablecoin is in your balance." },
+  partial: {
+    label: "Partly refunded",
+    tone: "caution",
+    detail: "Part of the amount has been returned to your balance. DEYPAY is following up on the rest.",
+  },
+  under_investigation: {
+    label: "Refund being checked",
+    tone: "caution",
+    detail:
+      "DEYPAY is investigating this refund with its payment partner. Contact support with the reference if you have questions.",
+  },
+  resolved: {
+    label: "Refund closed",
+    tone: "neutral",
+    detail: "DEYPAY has closed this refund case. Contact support with the reference for its details.",
+  },
+};
+
+/**
+ * Whether a failed payment's funds are back: null while the payment hasn't
+ * failed, or for an add-money payment (its NGN transfer is returned by the
+ * payment partner, outside DEYPAY's records).
+ */
+export function refundState(order: Pick<PaymentOrder, "refund">) {
+  if (!order.refund) return null;
+  return refundStage[order.refund.status] ?? null;
+}
+
+/** Whether an add-money or conversion delivery is in the customer's balance. */
+export function creditedText(order: Pick<PaymentOrder, "credited" | "status" | "settlement_status">): string {
+  if (order.credited) return "Yes";
+  if (order.settlement_status === "delayed") return "Delayed: DEYPAY is checking the network";
+  if (order.status === "finalizing") return "Awaiting network confirmation";
+  return "Not yet";
+}
+
+const PROVIDER_STATUS: Record<string, string> = {
+  awaiting_deposit: "Awaiting funds",
+  processing: "Processing",
+  scheduled: "Scheduled",
+  completed: "Reported complete",
+  failed: "Reported failed",
+  reversed: "Reported reversed",
+  blocked: "Held by the partner",
+};
+
+/**
+ * The payment partner's own status, shown apart from DEYPAY's. A partner's
+ * "complete" is not DEYPAY's: an add-money payment or conversion completes
+ * only once the stablecoin is credited to the wallet.
+ */
+export function providerStatusText(status: string | null): string | null {
+  if (!status) return null;
+  return PROVIDER_STATUS[status] ?? "Other";
+}
+
+/** Whether a refund is still moving, so worth refreshing. */
+export function isRefundInProgress(order: Pick<PaymentOrder, "refund">): boolean {
+  const status = order.refund?.status;
+  return status === "expected" || status === "detected" || status === "verifying";
 }
 
 /** Saved accounts a flow may pay: Cash Out only to the customer's own accounts. */
