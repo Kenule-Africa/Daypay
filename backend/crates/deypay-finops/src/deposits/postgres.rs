@@ -359,6 +359,39 @@ impl EvidenceStore for PgDepositEvidence {
             .await?;
         text(&row, "outcome")
     }
+
+    async fn recovery_work(&self, limit: u32) -> Result<Vec<RecoveryHint>, DepositError> {
+        let limit = i32::try_from(limit).map_err(|_| DepositError::InvalidRequest)?;
+        self.0
+            .call(
+                "SELECT hint_id, network_code, chain_family, tx_hash, recipient_address
+                 FROM deposits.recovery_work($1)",
+                vec![Arg::Int(Some(limit))],
+            )
+            .await?
+            .iter()
+            .map(|row| {
+                Ok(RecoveryHint {
+                    id: row.try_get("hint_id").map_err(corrupt)?,
+                    network: text(row, "network_code")?,
+                    chain_family: family(row)?,
+                    transaction_hash: text(row, "tx_hash")?,
+                    recipient: text(row, "recipient_address")?,
+                })
+            })
+            .collect()
+    }
+
+    async fn finish_recovery(&self, hint: Uuid, outcome: &str) -> Result<String, DepositError> {
+        let row = self
+            .0
+            .one(
+                "SELECT deposits.finish_recovery($1, $2) AS outcome",
+                vec![Arg::Id(Some(hint)), Arg::Text(Some(outcome.to_owned()))],
+            )
+            .await?;
+        text(&row, "outcome")
+    }
 }
 
 /// The deposit worker's crediting loop (IMP-P9-006). Disabled unless

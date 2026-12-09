@@ -17,10 +17,15 @@
 --      Polygon PoS 0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359).
 --   * USDT on Solana: Tether, tether.to/en/supported-protocols
 --     (Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB).
---   * USDT on Polygon (0xc2132d05d31c914a87c6611c10748aeb04b58e8f) is NOT listed by
---     Tether's supported-protocols page: it is the PoS-bridged token. It is
---     registered UNVERIFIED, so it cannot be enabled until Finance and Compliance
---     accept the bridged asset and record the evidence (BLOCKERS.md).
+--   * USDT on Polygon PoS (0xc2132d05d31c914a87c6611c10748aeb04b58e8f): the owner
+--     accepted it for V1 on 2026-12-09 (DEC-029), superseding the earlier hold on
+--     the PoS-bridged token. Evidence: the owner's authenticated OnSwitch live
+--     catalog (GET /asset, 2026-12-08) lists polygon:usdt at this contract with 6
+--     decimals and wallet, swap, on-ramp and off-ramp support; read-only eth_call
+--     on Polygon chain 137 (2026-12-09, finalized block 98730611) returns
+--     decimals() = 6 and symbol() = name() = "USDT0" (Tether's USDT0 upgrade of
+--     the same contract). Registered VERIFIED; an earlier UNVERIFIED row is
+--     promoted below. Verification enables nothing.
 --   * OnSwitch asset codes, chain ids (Polygon 137, Solana 10000) and contracts:
 --     docs.onswitch.xyz stablecoins.md, wallet.md and the OpenAPI AssetCode enum;
 --     each mapping is then checked against the live catalog (GET /asset) by
@@ -50,13 +55,23 @@ FROM (VALUES
      'Circle developers.circle.com/stablecoins/usdc-contract-addresses, checked 2026-12-03'),
     ('USDT', 'solana', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', 'VERIFIED',
      'Tether tether.to/en/supported-protocols, checked 2026-12-03'),
-    ('USDT', 'polygon', '0xc2132d05d31c914a87c6611c10748aeb04b58e8f', 'UNVERIFIED',
-     'PoS-bridged USDT; not listed by Tether (tether.to/en/supported-protocols, 2026-12-03)')
+    ('USDT', 'polygon', '0xc2132d05d31c914a87c6611c10748aeb04b58e8f', 'VERIFIED',
+     'Owner DEC-029 2026-12-09; OnSwitch live GET /asset 2026-12-08 polygon:usdt, 6 decimals; Polygon 137 eth_call 2026-12-09: decimals 6, symbol/name USDT0, finalized block 98730611')
 ) AS v(symbol, network, contract, verification, evidence)
 JOIN wallets.assets a ON a.symbol = v.symbol
 JOIN wallets.networks n ON n.code = v.network
 WHERE NOT EXISTS (SELECT FROM wallets.asset_networks m
                   WHERE m.network_id = n.id AND m.token_contract = v.contract);
+
+-- DEC-029: a database registered before the owner's decision holds Polygon
+-- USDT UNVERIFIED. Verify that exact contract and precision once (a decision
+-- that is then final); a REJECTED or RETIRED row is never touched.
+UPDATE wallets.asset_networks m SET verification_status = 'VERIFIED', verified_at = now(),
+    evidence_reference = 'Owner DEC-029 2026-12-09; OnSwitch live GET /asset 2026-12-08 polygon:usdt, 6 decimals; Polygon 137 eth_call 2026-12-09: decimals 6, symbol/name USDT0, finalized block 98730611'
+FROM wallets.assets a, wallets.networks n
+WHERE a.id = m.asset_id AND n.id = m.network_id AND a.symbol = 'USDT' AND n.code = 'polygon'
+  AND m.token_contract = '0xc2132d05d31c914a87c6611c10748aeb04b58e8f' AND m.token_decimals = 6
+  AND m.verification_status = 'UNVERIFIED' AND m.status <> 'RETIRED';
 
 -- Which DEYPAY network each OnSwitch network label (webhook `asset` prefix,
 -- wallet address key in upper case) means.

@@ -363,6 +363,20 @@ Phase 10 status by task (Claude, `feat/deypay-complete-wallet-onswitch`, owner a
 - **IMP-P10-012:** `operations.reconcile_withdrawals` and `operations.reconcile_custody_balances` (chain balances per custodial address against the custody account).
 - Verification: PostgreSQL suite `deypay-infrastructure/tests/withdrawals.rs`, unit tests, API tests and browser tests; GitHub Actions evidence in [PROGRESS.md](PROGRESS.md). No live or sandbox transfer has run.
 
+**Batch 1: production wallet completion.** Claude, `feat/deypay-production-wallet-completion`, owner assignment of 2026-12-08 and correction of 2026-12-09; PR pending owner review (DEC-028). Migration `202612090001_provider_backed_wallet_operations.sql`. Nothing is activated.
+
+- **PV001:** the worker lanes gate on `integrations.environment_status()` and report not ready with an actionable message. `dp provider-env sandbox` declares the local database. The live-acceptance mode was removed by owner direction.
+- **IMP-P7 / IMP-P10 internal transfers:** on chain and provider-backed through the withdrawal lifecycle (`POST /api/v1/transfers/internal/quotes`). The recipient is credited only by the deposit pipeline. Legacy transfers are labelled `LEDGER_TRANSFER`.
+- **IMP-P10-007 / 012 custody parity:** chain-observed custodial balances, open shortfalls that hold spending, provider balance evidence (`GET /wallet/{id}/balance`), `operations.reconcile_customer_custody`, and `GET /api/v1/wallets/custody-status`.
+- **IMP-P9-002 / 004 missed webhooks:** OnSwitch wallet history produces recovery hints, which the chain lane verifies. A hint never credits.
+- **Custody:** `dp custody-kek init|rotate|backup|restore` for the AES-256-GCM software KEK set, plus `dp financial-status`.
+- **Frontend:** the Send flow uses quote, confirmation and an idempotent submit, with route and fee disclosure and retry with the same key. It shows custody notices and the new activity kinds. Token logos ship in the image without the attribution line.
+- **Final corrections (DEC-029, 2026-12-09):**
+  - Polygon USDT is VERIFIED in the registry by owner decision.
+  - Missed-webhook recovery paginates through durable checkpoints.
+  - Custodial-transfer fees are booked as earned revenue held uncollected in customer custody (`1170`). Network cost is paid from those fees, and custody reconciliation covers backing plus uncollected fees.
+- **Verification:** focused PostgreSQL, unit, API and browser tests. GitHub Actions evidence is in [PROGRESS.md](PROGRESS.md).
+
 ## Phase 11 · STABLECOIN CONVERSION (§24)
 
 | Task ID | Roadmap task | Status |

@@ -13,10 +13,20 @@
 -- processor credits; operators decide screening and resolve reviews; provider
 -- webhooks reach deposits only through integrations.process_provider_webhook.
 BEGIN;
-GRANT USAGE ON SCHEMA deposits, payments, wallets, integrations, identity, audit, ledger TO deypay_deposits_owner;
+GRANT USAGE ON SCHEMA deposits, payments, wallets, integrations, identity, audit, ledger, custody
+    TO deypay_deposits_owner;
 GRANT SELECT, INSERT, UPDATE ON payments.deposits, payments.transactions TO deypay_deposits_owner;
 GRANT SELECT, INSERT ON payments.deposit_observations, payments.deposit_screening_decisions,
     payments.transaction_status_history TO deypay_deposits_owner;
+-- Deposit recovery without webhooks (202612090001): hints for the chain
+-- observer and the provider-history scan marks. A hint never credits.
+GRANT SELECT, INSERT, UPDATE ON payments.deposit_recovery_hints, payments.deposit_history_cursors
+    TO deypay_deposits_owner;
+GRANT SELECT (id, provider_id, environment, status, external_wallet_id, addresses) ON custody.provider_wallets
+    TO deypay_deposits_owner;
+GRANT SELECT (provider_id, environment, asset_network_id, provider_asset_code, status)
+    ON integrations.provider_assets TO deypay_deposits_owner;
+GRANT EXECUTE ON FUNCTION integrations.environment_status() TO deypay_deposits_owner;
 -- Registries and address records are read, never written.
 GRANT SELECT ON wallets.networks, integrations.provider_networks TO deypay_deposits_owner;
 GRANT SELECT (id, symbol, accounting_precision) ON wallets.assets TO deypay_deposits_owner;
@@ -72,8 +82,16 @@ TO deypay_deposit_processor;
 GRANT EXECUTE ON FUNCTION
     deposits.verification_work(integer,integer,integer),
     deposits.record_chain_transfer(text,text,text,text,text,text,text,text,integer,boolean,text,bytea,timestamptz),
-    deposits.record_chain_absence(uuid,text,text,bytea,timestamptz)
+    deposits.record_chain_absence(uuid,text,text,bytea,timestamptz),
+    deposits.recovery_work(integer),
+    deposits.finish_recovery(uuid,text)
 TO deypay_deposit_observer;
+-- Readiness probes (provider-grants.psql owns them). The withdrawal script
+-- grants the history scan to its executor and the recovery request to its
+-- owner (withdrawal-grants.psql).
+GRANT USAGE ON SCHEMA integrations TO deypay_deposit_processor, deypay_deposit_observer;
+GRANT EXECUTE ON FUNCTION integrations.environment_status()
+TO deypay_deposit_processor, deypay_deposit_observer;
 -- Operators, as the operator bound to the session's login.
 GRANT EXECUTE ON FUNCTION
     deposits.decide_screening(uuid,text,text,uuid),
@@ -91,7 +109,8 @@ DECLARE
         'deypay_custody_signer','deypay_custody_controller','deypay_withdrawal_executor',
         'deypay_withdrawal_verifier'];
     deposit_tables CONSTANT regclass[] := ARRAY['payments.deposits','payments.deposit_observations',
-        'payments.deposit_screening_decisions','integrations.provider_networks']::regclass[];
+        'payments.deposit_screening_decisions','integrations.provider_networks',
+        'payments.deposit_recovery_hints','payments.deposit_history_cursors']::regclass[];
     runtime text[];
     offending text;
 BEGIN
@@ -203,6 +222,11 @@ BEGIN
         ('deypay_deposit_observer',
          'deposits.record_chain_transfer(text,text,text,text,text,text,text,text,integer,boolean,text,bytea,timestamptz)'),
         ('deypay_deposit_observer', 'deposits.record_chain_absence(uuid,text,text,bytea,timestamptz)'),
+        ('deypay_deposit_observer', 'deposits.recovery_work(integer)'),
+        ('deypay_deposit_observer', 'deposits.finish_recovery(uuid,text)'),
+        ('deypay_withdrawal_executor', 'deposits.history_targets(integer,integer)'),
+        ('deypay_withdrawal_executor', 'deposits.record_history_page(uuid,integer,jsonb,boolean,bytea,integer)'),
+        ('deypay_withdrawal_executor', 'deposits.record_history_failure(uuid,integer)'),
         ('deypay_ledger_controller', 'deposits.decide_screening(uuid,text,text,uuid)'),
         ('deypay_ledger_controller', 'deposits.resolve_review(uuid,text,text,uuid)'),
         ('deypay_provider_owner', 'deposits.record_provider_observation(uuid)'))

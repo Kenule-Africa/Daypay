@@ -404,6 +404,7 @@ The following is the initial logical chart of accounts.
 | 1140 | NGN Provider Settlement Receivables | NGN |
 | 1150 | Treasury Stablecoin Assets | USDC/USDT |
 | 1160 | Treasury NGN Assets | NGN |
+| 1170 | Uncollected Fees in Customer Custody (DEC-029: fees earned on custodial transfers whose tokens remain in customer wallets; not customer backing, not treasury) | USDC/USDT |
 
 ### Liability Accounts
 

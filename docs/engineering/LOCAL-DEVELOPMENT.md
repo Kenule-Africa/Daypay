@@ -222,18 +222,26 @@ Optional tuning, each with a lane prefix: `CORE_EMAIL_RESEND_COOLDOWN_SECONDS`, 
 
 ### FinOps and OnSwitch sandbox
 
-Core does not need a provider key. FinOps webhook intake and outbound jobs are independently enabled. To configure **intake only** on your dedicated local sandbox, obtain an authorized OnSwitch sandbox service key. First inspect the local database declaration:
+Core does not need a provider key. FinOps webhook intake and outbound jobs are independently enabled. DEYPAY has two environments: this local deployment, which uses OnSwitch **sandbox** credentials, and production, which uses live credentials (DEC-028). There is no acceptance mode.
+
+Declare this Docker database as sandbox once. The command reads the current declaration first. It inserts `sandbox` only when the database is undeclared and `APP_ENV=local`. It does nothing when the database is already sandbox. It refuses a production declaration and never changes an existing one.
 
 ```bash
-dc exec -T --user postgres postgres psql -X -d deypay -c 'TABLE integrations.provider_environment'
+dp provider-env sandbox
+dp financial-status
 ```
 
-Proceed only for an empty result or an existing `sandbox` row. If empty, declare this **Docker database** as sandbox. If already sandbox, skip the insert. A different declaration requires investigation.
+`financial-status` is read-only. It shows:
 
-```bash
-dc exec -T --user postgres postgres psql -X -v ON_ERROR_STOP=1 -d deypay \
-  -c "INSERT INTO integrations.provider_environment(environment) VALUES ('sandbox')"
-```
+- the declared environment;
+- registered custody root keys;
+- open custody shortfalls and deposit recovery hints;
+- the selected lanes;
+- whether a custody KEK set is present (never its value).
+
+Until the database is declared, each provider-facing lane reports not ready and logs the command to run instead of failing every job with PV001. A lane whose configured OnSwitch environment differs from the declaration stays not ready until the configuration is corrected. Never change the declaration to make a lane ready.
+
+To configure **intake only**, obtain an authorized OnSwitch sandbox service key.
 
 Run `dp lane-db webhooks`, then edit `runtime.env`. Append `webhooks` to the existing `DEYPAY_LANES` value (for example `auth,email,webhooks`) and add:
 
@@ -260,7 +268,20 @@ The remaining workloads require separate decisions. Use the named `lane-db` comm
 | `deposits` · `dp lane-db deposits` | `DEPOSITS_DEPOSIT_CREDITING_ENABLED=true`; optional `DEPOSITS_DEPOSIT_CREDITING_BATCH` and `DEPOSITS_WORKER_POLL_MS`. Credits require eligible evidence and database release gates. |
 | `withdrawals` · `dp lane-db withdrawals` | `WITHDRAWALS_WITHDRAWAL_EXECUTION_ENABLED=true` and `WITHDRAWALS_` OnSwitch inputs; optional `WITHDRAWALS_WITHDRAWAL_EXECUTION_BATCH` and `WITHDRAWALS_WORKER_POLL_MS`. Requires approved execution, custody and reconciliation controls. |
 | `chain` · `dp lane-db chain` | `CHAIN_CHAIN_OBSERVER_ENABLED=true`; authorized `CHAIN_POLYGON_RPC_URL` and/or `CHAIN_SOLANA_RPC_URL` for the networks observed. Optional `CHAIN_CHAIN_OBSERVER_BATCH`, `CHAIN_CHAIN_RPC_TIMEOUT_SECONDS`, `CHAIN_WORKER_POLL_MS`. Use endpoints for the approved chain/network. |
-| `custody` · `dp lane-db custody` | Separate signer login, `CUSTODY_CUSTODY_KEY_PROTECTOR=SOFTWARE_KEK_AES256GCM` and protected supervisor input `CUSTODY_KEK` containing approved key-reference records (`reference=64-hex-key`). `CUSTODY_CUSTODY_KEK_FILE` is supervisor-managed. Optional `CUSTODY_CUSTODY_POLL_SECONDS`. Address provisioning additionally needs approval, `CUSTODY_CUSTODY_PROVISIONING_ENABLED=true`, `CUSTODY_` OnSwitch settings and `CUSTODY_ONSWITCH_WALLET_CALLBACK_URL` where required. Keep the signer off without an approved key-custody/recovery procedure and a supported secret injection method for the key set. Do not paste a multiline key set into raw line-oriented `runtime.env`. |
+| `custody` · `dp lane-db custody` | Separate signer login and the software KEK set managed by `dp custody-kek` (below). `CUSTODY_KEK` holds comma-separated `reference=64-hex-key` records; the supervisor writes one record per line to the signer's protected `CUSTODY_CUSTODY_KEK_FILE`. Optional `CUSTODY_CUSTODY_POLL_SECONDS`. Address provisioning additionally needs approval, `CUSTODY_CUSTODY_PROVISIONING_ENABLED=true`, `CUSTODY_` OnSwitch settings and `CUSTODY_ONSWITCH_WALLET_CALLBACK_URL` where required. |
+
+**Software KEK.** Each command is idempotent and changes nothing on failure:
+
+| Command | Effect |
+|---|---|
+| `dp custody-kek init APPROVAL_REFERENCE` | Generates an AES-256-GCM key and sets `CUSTODY_KEK` and `CUSTODY_CUSTODY_KEY_PROTECTOR=SOFTWARE_KEK_AES256GCM` in `runtime.env`. Registers the key as the active root key in `custody.root_keys`. If a key set already exists and matches the database, it reports the set as ready. |
+| `dp custody-kek rotate APPROVAL_REFERENCE` | Saves a new key to `runtime.env` first. Then the previous root key becomes decrypt-only and the new one becomes active. Existing wallets stay readable. |
+| `dp custody-kek backup NEW_FILE` | Writes the key set to a new file with mode 0600. Store it offline: without it, custodial wallet secrets cannot be recovered. |
+| `dp custody-kek restore FILE` | Restores the key set after a configuration loss. The file must contain every registered root key. |
+
+Run `dp up` after `init`, `rotate` or `restore` so that the signer reads the new set. Key values are never printed.
+
+**Internal transfers and balance sync.** Use the `withdrawals` lane with `WITHDRAWALS_` OnSwitch settings and the `chain` lane with RPC endpoints. Sending to a DEYPAY user also needs an approved `INTERNAL_TRANSFER` fee schedule and a `payments.internal_transfer_activations` row for the route; nothing is seeded. The withdrawal worker records `GET /wallet/{id}/balance` as reconciliation evidence and reads wallet history to recover missed deposit webhooks. The chain lane verifies those receipts and observes custodial balances. See [WALLET-OPERATIONS.md](WALLET-OPERATIONS.md).
 
 Pool defaults per selected lane are Auth 4, webhooks 2, email 3, provider 3, deposits 2, withdrawals 2, chain 2 and custody 2. Inputs are allowlisted per process. Never substitute the PostgreSQL administrator URL, share signing material across workloads or change an approval row to get a green readiness result. Provider sandbox acceptance, public callback access, wallet provisioning, independent chain evidence and live financial activation are separate gates. [Provider capabilities](PROVIDER-CAPABILITIES.md) · [Wallet operations](WALLET-OPERATIONS.md) · [Open gates](BLOCKERS.md)
 

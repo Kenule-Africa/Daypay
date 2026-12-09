@@ -32,4 +32,3 @@ export function networkArtwork(code: string): Artwork | null {
   return networkArt[code.trim().toLowerCase()] ?? null;
 }
 
-export const ICON_CREDIT = "Powered by CoinGecko";

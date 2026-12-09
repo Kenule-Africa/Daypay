@@ -17,7 +17,7 @@ Code:
 - Frontend:
   - pages `/app/withdraw`, `/app/withdrawals/[id]` and `/app/activity`;
   - components `components/account/{withdraw,activity}.tsx` and `components/ui/token-icon.tsx`;
-  - CoinGecko token and network artwork served locally with visible linked attribution; plan, redistribution, caching and issuer-mark terms remain an open release blocker.
+  - Token and network artwork (sourced from CoinGecko) served from the frontend image without a visible credit, by owner direction of 2026-12-09; licence, attribution and issuer-mark terms remain an open release blocker.
 
 ## 1. Processes and identities
 
@@ -104,7 +104,7 @@ The owner decided on 2026-12-03 to use DEYPAY's own software key-encryption key 
 - **Networks:** Polygon PoS (chain id 137) and Solana mainnet-beta.
 - **Token contracts:**
   - USDC on Polygon and on Solana, and USDT on Solana, all VERIFIED from issuer pages (Circle, Tether).
-  - USDT on Polygon (`0xc2132d…8e8f`) is **UNVERIFIED**: Tether does not list it, because it is the PoS-bridged token. It cannot be enabled until Finance and Compliance accept the bridged asset (BLOCKERS.md).
+  - USDT on Polygon (`0xc2132d…8e8f`) is **VERIFIED** by owner decision DEC-029: the live OnSwitch catalog lists `polygon:usdt` at this contract with 6 decimals, and on-chain reads return decimals 6 and symbol `USDT0`. The registry promotes an earlier UNVERIFIED row in place.
 - **Mappings:**
   - OnSwitch network labels.
   - `integrations.provider_assets` rows for both environments (`polygon:usdc`, `polygon:usdt`, `solana:usdc`, `solana:usdt`). Each starts DOCUMENTED.
@@ -153,9 +153,9 @@ UNDER_REVIEW / PENDING_RECONCILIATION → two operators (§8)
   - Polygon: the `finalized` block tag. Support depends on the RPC provider; without it, nothing settles (fail closed).
 
   Settlement consumes the reservation as follows:
-  - the amount goes to custody (1100/1110, instance `onswitch.<network>`);
-  - the fees go to revenue 4110;
-  - the provider's actual network cost is booked separately to expense 5100.
+  - the amount leaves customer backing (1100/1110, instance `onswitch.<network>`);
+  - the fees are earned (4110 for withdrawals, 4100 for internal transfers) and their tokens, still in the customer's wallet, move from backing to uncollected fees (1170, same instance);
+  - the provider's actual network cost is expense 5100, paid out of those fees, and any excess out of backing.
 - **Sandbox note.** OnSwitch's sandbox is "Mainnet (Simulated)": its transfers do not exist on chain. In a sandbox database, withdrawals therefore stop at CONFIRMING. They are never settled from a provider answer.
 
 **Activation, per token and network** (Finance, Compliance and Security approvals, applied by the DBA under change control). The default is closed. Steps:
@@ -164,8 +164,10 @@ UNDER_REVIEW / PENDING_RECONCILIATION → two operators (§8)
 2. Confirm the mapping is CATALOG_VERIFIED in the target environment.
 3. Add `integrations.provider_capabilities` (`WALLET_TRANSFER`, asset, network, environment, available) with its evidence reference.
 4. Open the platform accounts:
-   - custody `1100` (USDC) or `1110` (USDT), instance `onswitch.<network>`;
-   - `4110` and `5100`.
+   - custody `1100` (USDC) or `1110` (USDT), and uncollected fees `1170`, each with instance `onswitch.<network>`;
+   - `4110` (withdrawals), `4100` (internal transfers) and `5100`.
+
+   Without them, the executor holds work as `LEDGER_ACCOUNTS_NOT_OPEN` before anything moves.
 
    Use `ledger.open_platform_account` as an operator, per the ledger runbook.
 5. Activate `CUSTOMER_RESERVATION` for the asset with an approved ceiling (`ledger.capability_activations`).
@@ -196,7 +198,18 @@ Schedule rules:
 - Limits are checked under an exclusive per-customer lock, so two concurrent withdrawals cannot both slip under a rolling limit.
 - To change a limit, retire the row and insert a new one.
 
-**Revenue.** The customer pays the quoted total: the amount plus both fees. The recipient receives exactly the amount. Fees are revenue 4110 at settlement. The provider's real network cost is expense 5100. Nothing is booked for a failed or cancelled withdrawal, because the full reservation is released.
+**Revenue.** The customer pays the quoted total: the amount plus both fees. The recipient receives exactly the amount. Nothing is booked for a failed or cancelled transfer, because the full reservation is released. At settlement (DEC-029):
+
+| Quantity | Where it is |
+|---|---|
+| Fees charged | The transfer's `network_fee_minor + service_fee_minor` |
+| Revenue earned | `4110` (withdrawals), `4100` (internal transfers) |
+| Uncollected fees (DEYPAY's, still in customer wallets) | `1170`, per custody instance |
+| Provider network expense | `5100` (`actual_network_fee_minor` per transfer) |
+| Realized margin | Fees charged − actual cost: the `1170` residue the transfer leaves |
+| Collected corporate funds | Treasury `1150`: nothing is posted; no collection route exists |
+
+Custody reconciliation expects the chain to hold backing plus uncollected fees. A network cost above the fees charged is taken from backing and appears as a custody shortfall for operators. Collection is a Batch 2 matter: OnSwitch's documented `developer_fee` covers on-ramp, off-ramp and swap only, and `GET /developer/fees` returned 404 on the owner's live call (see DECISIONS DEC-029).
 
 ## 8. Reconciliation and review
 
@@ -226,7 +239,7 @@ Run each check within an operator reconciliation run (`operations.start_reconcil
 
 ## 9. Customer experience
 
-- **Navigation.** Wallet cards, wallet details, withdrawals and activity use the locally served CoinGecko token/network artwork with visible linked attribution. The applicable plan, redistribution, caching and issuer-mark permissions remain unverified; see [BLOCKERS.md](BLOCKERS.md). A **Withdraw** action appears only while a network is open for that wallet. **Activity** lists deposits, withdrawals and DEYPAY transfers.
+- **Navigation.** Wallet cards, wallet details, withdrawals and activity use the locally served token/network artwork (sourced from CoinGecko; no visible credit by owner direction). The applicable licence, attribution and issuer-mark permissions remain unverified; see [BLOCKERS.md](BLOCKERS.md). A **Withdraw** action appears only while a network is open for that wallet. **Activity** lists deposits, withdrawals and DEYPAY transfers.
 - **Withdrawing.** On `/app/withdraw` the customer:
   1. picks the coin and an open network;
   2. enters an address, format-checked in the browser and fully checked by the server;
@@ -315,13 +328,49 @@ The single backend supervisor gives each active lane a restricted operating-syst
 | Lost KEK version | Restore it from the offline backup. Without one, the records it wraps cannot be decrypted. Funds stay controllable through OnSwitch's own key export, a residual dependency recorded in BLOCKERS.md. |
 | Tampered key ciphertext | Authentication fails and the record needs recovery (custody dual control). Nothing ever decrypts it partially. |
 
+## 12a. Internal transfers, custody parity and deposit recovery (DEC-028)
+
+**Send to a DEYPAY user:**
+
+1. The customer enters an exact username. Core resolves it to a recipient ID.
+2. `POST /api/v1/transfers/internal/quotes` with `{recipient_id, asset, amount, network?}` chooses the cheapest eligible route. Both customers must hold a custodial address with the same provider. The quote shows the recipient's username, the network and the fees.
+3. The customer confirms at `/api/v1/withdrawals/authorizations/{challenge}/confirm` and submits with `POST /api/v1/withdrawals` and an `Idempotency-Key`.
+4. The transfer is a `payments.withdrawals` row with `recipient_user_id`. It is reserved, executed once by OnSwitch from the sender's custodial wallet to the recipient's custodial address, and settled on final chain evidence.
+5. The recipient is credited only by the deposit pipeline: a final, screened chain transfer to their address. A completed transfer leaves a `deposits.request_chain_recovery` hint so the chain observer looks promptly. A hint never credits.
+
+**Refusals:**
+
+| Code | Meaning |
+|---|---|
+| `SELF_TRANSFER_NOT_PERMITTED` | The recipient is the sender. |
+| `RECIPIENT_UNAVAILABLE` | The recipient has no eligible custodial address. |
+| `INSUFFICIENT_FUNDS` | The custodial holdings on chain are too low. |
+| `BALANCES_SYNCING` | No chain observation in the last 30 minutes. |
+| `BALANCE_UNDER_REVIEW` | A custody shortfall is open. |
+
+The route also needs activation and fees: `payments.internal_transfer_activations` and an `INTERNAL_TRANSFER` fee schedule, neither seeded. An uncertain submission follows the withdrawal reconciliation path and is never resent automatically. Ledger-only transfers made before this change appear in activity as `LEDGER_TRANSFER`.
+
+**Custody parity:**
+
+- **Chain observation.** The chain verifier records each custodial wallet's on-chain token balance. `withdrawals.evaluate_custody_position` compares it with the customer's ledger total, less in-flight submissions and credits newer than the observation.
+- **Shortfall.** A lower balance opens `payments.custody_shortfalls` and an audit event. Spending of that asset is refused while the shortfall is open, and it closes when parity returns. Nothing rewrites the ledger.
+- **Provider balances.** Balances from `GET /wallet/{id}/balance` are evidence only. `operations.reconcile_customer_custody` reports open shortfalls and provider-versus-chain differences.
+- **Customer view.** `GET /api/v1/wallets/custody-status` reports, per asset and network, the last observation, whether it is current and whether a review is open. The Send page shows the matching notice.
+
+**Missed webhooks:**
+
+- **Withdrawal worker.** It reads each custodial wallet's OnSwitch history through a durable checkpoint (`payments.deposit_history_cursors`). The head page is read every 15 minutes. A full paginated pass runs on the first scan, daily, after an hour without scans, or when a head page is entirely unseen; it reads at most 5 pages per wallet per run and resumes where it stopped. Each page's receipts and the checkpoint advance commit together. Provider failures back off without moving it.
+- **Chain lane.** It inspects each hint on the approved RPC source and records every transfer to a DEYPAY address through the normal deposit evidence path (outcomes: RECORDED, NO_TRANSFER, FAILED, NOT_FOUND).
+
+**Readiness.** See [RUNTIME.md](RUNTIME.md#environments-and-the-provider-declaration).
+
 ## 13. Known limits and open items
 
 The open items are tracked in [BLOCKERS.md](BLOCKERS.md):
 
-- Polygon USDT is bridged and stays unverified.
+- Wallet-operation fees are held uncollected in customer custody (`1170`) until an approved collection route exists.
 - Polygon `finalized` tag support depends on the RPC provider.
-- CoinGecko artwork is present with linked attribution at the owner's direction; production distribution remains blocked pending confirmation of the applicable plan, caching/refresh conditions and issuer-mark permissions.
+- Token artwork sourced from CoinGecko is shipped without a visible credit at the owner's direction (2026-12-09); production distribution remains blocked pending confirmation of the applicable licence, attribution, caching/refresh conditions and issuer-mark permissions.
 - The sandbox cannot produce chain evidence.
 - The Solana key derivation is unconfirmed.
 - Notification delivery is unbuilt: outbox events only.
