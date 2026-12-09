@@ -1,5 +1,24 @@
 # Engineering progress
 
+## Production wallet completion (Batch 1) · 2026-12-09
+
+| Area | Status | Evidence |
+|---|---|---|
+| PV001 readiness (no guard bypass) | Implemented | `prerequisites.rs` unit tests; PostgreSQL test `workers_read_the_declared_environment_instead_of_failing` |
+| Live-acceptance mode | Removed by owner direction (DEC-028) | No acceptance tables, settings, scripts or tests remain |
+| Internal transfers on chain via OnSwitch | Implemented, not activated | `an_internal_transfer_settles_on_chain_and_only_hints_the_recipient_credit`, `internal_transfers_refuse_self_uncustodied_and_unactivated_routes`, Core route tests, browser Send test |
+| Custody shortfall gate and custody status | Implemented | `an_open_custody_shortfall_holds_spending_until_it_is_resolved`; browser custody-notice test |
+| Provider balance sync and missed-webhook recovery | Implemented, not activated | FinOps unit tests (balance digest, history receipts, recovery) |
+| Software KEK commands, `provider-env`, `financial-status` | Implemented | `bash -n`; supervisor KEK-lines unit test |
+| Token logos in the deployed frontend, no credit line | Fixed | Browser logo test (decoded PNG, `/tokens/*.png`, no "CoinGecko" text); release CI serves each logo as `image/png` through the ingress |
+| Polygon USDT (DEC-029) | Registered VERIFIED; activates like the other routes (not activated) | `polygon_usdt_is_verified_and_activates_like_the_other_routes`; owner live catalog 2026-12-08; on-chain `eth_call` 2026-12-09 |
+| Paginated missed-webhook recovery with checkpoints | Implemented | `history_recovery_pages_through_checkpoints_without_skipping_or_crediting` (multiple pages, interruption and resume, duplicates, shifted pages, provider failure and back-off, stale page, downtime and escalation) |
+| Fee accounting: earned vs uncollected vs collected | Implemented | Settlement tests assert `1100` = customer balance, `1170` uncollected residue, `4110`/`4100` revenue, `5100` actual cost; custody reconciliation matches the chain |
+| Developer fee collection | Not implemented (Batch 2) | `GET /developer/fees` 404 on the owner's live call; recorded in PROVIDER-CAPABILITIES |
+| Sandbox or live fund movement | Not run | Needs owner authorization; sandbox transfers never reach the chain |
+
+GitHub Actions results for the final commit are recorded in the PR.
+
 ## PR #42 corrections · 2026-12-08
 
 | Area | Status | Evidence |
@@ -110,7 +129,7 @@ Owner assignment of 2026-12-03. Based on accepted `main` `58e33ad` (PR #31 docum
 
 - **Spending-restriction race (BLOCKERS).** Migration `202612040001` makes reservations and internal transfers take the P9-REV-001 customer guard shared (the transfer for both customers, in id order) in READ COMMITTED.
 - **Registry and provider mapping.**
-  - `stablecoin-registry.psql` seeds Polygon and Solana, three VERIFIED contracts and Polygon USDT as UNVERIFIED (bridged).
+  - `stablecoin-registry.psql` seeds Polygon and Solana, three VERIFIED contracts and Polygon USDT as UNVERIFIED (bridged); superseded on 2026-12-09 by DEC-029 (all four VERIFIED).
   - `integrations.provider_assets` holds the per-environment OnSwitch mappings, with catalog reconciliation in the provider worker. Duplicate IDs: identical entries verify, conflicting ones go AMBIGUOUS.
 - **Custody.**
   - AES-256-GCM envelope v2, with XChaCha20 records still readable.
@@ -130,7 +149,7 @@ Owner assignment of 2026-12-03. Based on accepted `main` `58e33ad` (PR #31 docum
 - **Customer API.** Quote, confirm, submit, list, detail and cancel at `/api/v1/withdrawals…`, plus `GET /api/v1/activity`.
 - **Web.**
   - `/app/withdraw`, `/app/withdrawals/[id]` and `/app/activity`;
-  - CoinGecko token and network artwork served locally with visible linked attribution; the legal and caching conditions remain open in [BLOCKERS.md](BLOCKERS.md).
+  - Token and network artwork sourced from CoinGecko served locally; the visible attribution was removed by owner direction on 2026-12-09, and the legal and caching conditions remain open in [BLOCKERS.md](BLOCKERS.md).
   - a Withdraw action only while a network is open;
   - Activity in the navigation, with Preferences off the phone tab bar.
 - **Sandbox acceptance.** `onswitch-sandbox.yml` gains an opt-in `wallet_lifecycle` input. It creates one empty wallet and records the key-derivation evidence; it makes no transfers.

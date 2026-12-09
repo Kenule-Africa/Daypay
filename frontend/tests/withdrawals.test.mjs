@@ -84,7 +84,14 @@ test("activity entries are titled, linked and labelled from the API's own fields
   const id = "2d1c0e2a-1b2c-4d3e-8f90-0123456789ab";
   assert.equal(activityHref({ type: "deposit", id }), `/app/deposits/${id}`);
   assert.equal(activityHref({ type: "withdrawal", id }), `/app/withdrawals/${id}`);
-  assert.equal(activityHref({ type: "internal_transfer", id }), `/app/payments/${id}`);
+  assert.equal(activityHref({ type: "internal_transfer", id }), `/app/withdrawals/${id}`);
+  assert.equal(activityHref({ type: "internal_receipt", id }), `/app/deposits/${id}`);
+  assert.equal(activityHref({ type: "ledger_transfer", id }), `/app/payments/${id}`);
+  // The sender's record is not the recipient's to open.
+  assert.equal(activityHref({ type: "incoming_transfer", id }), null);
+  assert.equal(activityTitle({ type: "incoming_transfer", direction: "in", counterparty: "ada" }), "Incoming from @ada");
+  assert.equal(activityTitle({ type: "internal_receipt", direction: "in", counterparty: "ada" }), "Received from @ada");
+  assert.equal(activityTitle({ type: "ledger_transfer", direction: "out", counterparty: "bob" }), "Sent to @bob");
   for (const status of ["detected", "confirming", "checking", "credited", "pending", "processing", "under_review", "completed", "failed", "cancelled", "reversed"]) {
     assert.notEqual(activityStatusText(status).label, "Unknown", status);
   }

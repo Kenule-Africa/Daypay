@@ -317,6 +317,37 @@ pub struct RecordedTransfer {
     pub disposition: String,
 }
 
+/// A transaction to inspect for transfers to one DEYPAY address: queued from
+/// the provider's wallet history (missed webhook) or after an internal
+/// transfer settled. Only chain evidence decides what it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryHint {
+    pub id: Uuid,
+    pub network: String,
+    pub chain_family: ChainFamily,
+    pub transaction_hash: String,
+    pub recipient: String,
+}
+
+impl RecoveryHint {
+    /// A chain source reads the transaction and every transfer it makes to the
+    /// recipient; no deposit exists yet, so the deposit, contract and amount
+    /// are not part of the question.
+    fn target(&self) -> VerificationTarget {
+        VerificationTarget {
+            deposit: self.id,
+            network: self.network.clone(),
+            chain_family: self.chain_family,
+            transaction_hash: self.transaction_hash.clone(),
+            transfer_index: None,
+            token_contract: String::new(),
+            recipient: self.recipient.clone(),
+            memo: None,
+            amount_base_units: "0".into(),
+        }
+    }
+}
+
 /// Evidence persistence, used only by a chain-evidence process
 /// (`deypay_deposit_observer`).
 pub trait EvidenceStore: Sync {
@@ -339,6 +370,16 @@ pub trait EvidenceStore: Sync {
         absence: Absence,
         evidence: &ChainEvidence,
     ) -> impl Future<Output = Result<String, DepositError>> + Send;
+    fn recovery_work(
+        &self,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<RecoveryHint>, DepositError>> + Send;
+    /// RECORDED, NO_TRANSFER, FAILED or NOT_FOUND (retried later).
+    fn finish_recovery(
+        &self,
+        hint: Uuid,
+        outcome: &str,
+    ) -> impl Future<Output = Result<String, DepositError>> + Send;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -353,6 +394,8 @@ pub struct VerificationReport {
     /// Answers the database refused as invalid; the target is skipped, so
     /// one bad answer never holds back the rest of the batch.
     pub rejected: u32,
+    /// Recovery hints resolved or rescheduled.
+    pub recovered: u32,
 }
 
 /// Collects chain evidence for deposits through registered sources. Every
@@ -406,7 +449,66 @@ impl<S: EvidenceStore, C: ChainTransferSource> DepositVerifier<S, C> {
                 Err(other) => return Err(other),
             }
         }
+        self.recover(limit, &mut report).await?;
         Ok(report)
+    }
+
+    /// Missed-webhook and internal-transfer recovery: each transfer the chain
+    /// shows to the hinted address is recorded exactly as a webhook-reported
+    /// one would be, so finality, screening and crediting follow the normal
+    /// path, and the database's unique transfer identity prevents a second
+    /// deposit for the same transfer.
+    async fn recover(
+        &self,
+        limit: u32,
+        report: &mut VerificationReport,
+    ) -> Result<(), DepositError> {
+        for hint in self.store.recovery_work(limit).await? {
+            let Some(source) = self.sources.iter().find(|s| s.serves(&hint.network)) else {
+                report.unserved += 1;
+                continue;
+            };
+            let Ok(evidence) = source.inspect(&hint.target()).await else {
+                report.unanswered += 1;
+                continue;
+            };
+            report.inspected += 1;
+            let outcome = match &evidence.report {
+                ChainReport::Included {
+                    transfers,
+                    transaction_final,
+                } => {
+                    let mut recorded = 0;
+                    for transfer in transfers {
+                        match self
+                            .store
+                            .record_transfer(
+                                &hint.network,
+                                &hint.transaction_hash,
+                                transfer,
+                                &evidence,
+                            )
+                            .await
+                        {
+                            Ok(_) => recorded += 1,
+                            Err(DepositError::InvalidRequest) => report.rejected += 1,
+                            Err(other) => return Err(other),
+                        }
+                    }
+                    report.transfers += recorded;
+                    match (recorded > 0, transaction_final) {
+                        (true, _) => "RECORDED",
+                        (false, true) => "NO_TRANSFER",
+                        (false, false) => "NOT_FOUND",
+                    }
+                }
+                ChainReport::Failed => "FAILED",
+                ChainReport::NotFound => "NOT_FOUND",
+            };
+            self.store.finish_recovery(hint.id, outcome).await?;
+            report.recovered += 1;
+        }
+        Ok(())
     }
 
     async fn record(
@@ -572,6 +674,7 @@ mod tests {
     #[derive(Default)]
     struct Evidence {
         targets: Vec<VerificationTarget>,
+        hints: Vec<RecoveryHint>,
         log: Mutex<Vec<String>>,
     }
     impl EvidenceStore for Evidence {
@@ -618,6 +721,16 @@ mod tests {
                 .unwrap()
                 .push(format!("absent {deposit} {}", absence.as_db()));
             Ok("MISSING".into())
+        }
+        async fn recovery_work(&self, _: u32) -> Result<Vec<RecoveryHint>, DepositError> {
+            Ok(self.hints.clone())
+        }
+        async fn finish_recovery(&self, hint: Uuid, outcome: &str) -> Result<String, DepositError> {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("hint {hint} {outcome}"));
+            Ok(outcome.into())
         }
     }
 
@@ -741,5 +854,58 @@ mod tests {
         let report = run(verifier.run_once(10)).unwrap();
         assert_eq!(report.unserved, 1);
         assert!(verifier.store.log.lock().unwrap().is_empty());
+    }
+
+    fn recover(report: Result<ChainReport, SourceError>) -> (VerificationReport, Vec<String>) {
+        let verifier = DepositVerifier::new(
+            Evidence {
+                hints: vec![RecoveryHint {
+                    id: Uuid::from_u128(42),
+                    network: "polygon".into(),
+                    chain_family: ChainFamily::Evm,
+                    transaction_hash: "0xabc".into(),
+                    recipient: "0x5c4c0b5e2d3f6a1b8e9d7c6b5a4f3e2d1c0b9a8f".into(),
+                }],
+                ..Evidence::default()
+            },
+            vec![Source(report)],
+            60,
+            0,
+        );
+        let report = run(verifier.run_once(10)).unwrap();
+        let log = verifier.store.log.lock().unwrap().clone();
+        (report, log)
+    }
+
+    #[test]
+    fn a_recovery_hint_records_chain_transfers_and_never_credits_by_itself() {
+        let hint = Uuid::from_u128(42);
+        let (report, log) = recover(Ok(ChainReport::Included {
+            transfers: vec![transfer("log:4", "1000000")],
+            transaction_final: true,
+        }));
+        assert_eq!((report.transfers, report.recovered), (1, 1));
+        // Recorded as chain evidence; nothing else (crediting is the processor's).
+        assert_eq!(
+            log,
+            vec!["transfer log:4".to_owned(), format!("hint {hint} RECORDED")]
+        );
+
+        let (_, log) = recover(Ok(ChainReport::Included {
+            transfers: vec![],
+            transaction_final: true,
+        }));
+        assert_eq!(log, vec![format!("hint {hint} NO_TRANSFER")]);
+        let (_, log) = recover(Ok(ChainReport::Included {
+            transfers: vec![],
+            transaction_final: false,
+        }));
+        assert_eq!(log, vec![format!("hint {hint} NOT_FOUND")]);
+        let (_, log) = recover(Ok(ChainReport::Failed));
+        assert_eq!(log, vec![format!("hint {hint} FAILED")]);
+        // No answer: nothing is recorded and the hint stays due.
+        let (report, log) = recover(Err(SourceError::Unavailable));
+        assert_eq!((report.unanswered, report.recovered), (1, 0));
+        assert!(log.is_empty());
     }
 }

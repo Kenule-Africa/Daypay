@@ -67,7 +67,8 @@ async fn app(pool: &PgPool) -> sqlx::Result<Router> {
              owner_type, instance_key)
          SELECT c.code, c.account_type, c.normal_balance, c.negative_allowed, a.id, 'PLATFORM', v.instance
          FROM ledger.chart_accounts c, wallets.assets a,
-              (VALUES ('1100','onswitch.polygon'), ('4110','primary'), ('5100','primary')) v(code, instance)
+              (VALUES ('1100','onswitch.polygon'), ('1170','onswitch.polygon'), ('4110','primary'),
+                      ('5100','primary')) v(code, instance)
          WHERE c.code = v.code AND a.symbol = 'USDC';
          INSERT INTO integrations.provider_capabilities(provider_id, service, asset_id, network_id, environment,
              available, verification_level, evidence_reference)
@@ -451,6 +452,7 @@ async fn a_withdrawal_is_quoted_confirmed_accepted_once_and_cancelled_over_http(
             "network",
             "network_fee",
             "network_name",
+            "recipient_username",
             "reference",
             "service_fee",
             "stage",
@@ -462,6 +464,8 @@ async fn a_withdrawal_is_quoted_confirmed_accepted_once_and_cancelled_over_http(
         ],
         "no internal status, review reason or provider fields"
     );
+    // An external withdrawal names no DEYPAY recipient.
+    assert!(withdrawal["recipient_username"].is_null());
     assert_eq!(
         (
             &withdrawal["stage"],

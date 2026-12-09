@@ -189,6 +189,8 @@ BEGIN
         ('deypay_withdrawals_owner', 'wallets.lock_wallet_for_spending(uuid,uuid)'),
         ('deypay_withdrawals_owner', 'wallets.canonical_address(text,text)'),
         ('deypay_withdrawals_owner', 'wallets.base58_byte_length(text)'),
+        -- Internal transfers (202612090001): the recipient's locked receiving rule.
+        ('deypay_withdrawals_owner', 'wallets.lock_receive_blocker(uuid,uuid)'),
         -- Deposits (deposit-grants.psql): the locked receiving rule and address forms.
         ('deypay_deposits_owner', 'wallets.lock_receive_blocker(uuid,uuid)'),
         ('deypay_deposits_owner', 'wallets.canonical_address(text,text)'),

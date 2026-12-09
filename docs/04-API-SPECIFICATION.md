@@ -1455,6 +1455,53 @@ Branch `feat/deypay-complete-wallet-onswitch`. These routes follow §20.7's auth
 
 See [WALLET-OPERATIONS.md](engineering/WALLET-OPERATIONS.md).
 
+## 21.7 Provider-backed internal transfers and custody status (DEC-028) — pending owner review
+
+Branch `feat/deypay-production-wallet-completion`. A transfer to another DEYPAY customer moves the funds on chain between the two customers' custodial wallets. It uses the §21.6 confirmation, execution, history and cancellation routes. It replaces the ledger-only `POST /api/v1/transfers` for new transfers in the web app.
+
+**Quote.** `POST /api/v1/transfers/internal/quotes` takes exactly:
+
+- `recipient_id`, from `/api/v1/recipients/resolve`;
+- `asset`;
+- `amount`;
+- optionally `network`; when omitted, DEYPAY chooses the cheapest eligible route.
+
+It returns 201 with:
+
+- `quote_id`, `challenge_id`, `expires_at` (5 minutes) and `verification_method` `confirmation`;
+- `operation_type` `internal_transfer`;
+- `terms`: `asset`, `network`, `network_name`, `chain_family`, `recipient_username`, `amount`, `network_fee`, `service_fee`, `total`, `receive` and `available`.
+
+The recipient's address is not returned. Confirm with `POST /api/v1/withdrawals/authorizations/{challenge_id}/confirm`, then submit with `POST /api/v1/withdrawals`.
+
+**Withdrawal object.** It gains these fields:
+
+- `type`: `withdrawal` or `internal_transfer`;
+- `recipient_username`: the recipient's username for an internal transfer, otherwise null.
+
+**Crediting.** The recipient is credited only through the deposit pipeline, on final, screened chain evidence. Their activity shows an `internal_receipt`.
+
+**Custody status.** `GET /api/v1/wallets/custody-status` returns `data`, a list of entries, each with:
+
+- `asset` and `network`;
+- `observed_at`: the latest chain observation of the custodial balance, or null;
+- `synchronized`: whether that observation is less than 30 minutes old;
+- `under_review`: whether an open custody shortfall holds spending of the asset.
+
+Balances are never returned by this route.
+
+**Activity types.** `deposit`, `internal_receipt`, `withdrawal`, `internal_transfer`, `incoming_transfer` and `ledger_transfer` (ledger-only transfers made before DEC-028).
+
+**Additional errors**, for both quote routes and for execution:
+
+| Status | Code | Meaning |
+|---|---|---|
+| 422 | `SELF_TRANSFER_NOT_PERMITTED` | The recipient is the sender. |
+| 422 | `RECIPIENT_UNAVAILABLE` | The recipient has no eligible custodial address on any route. |
+| 422 | `INSUFFICIENT_FUNDS` | No single network holds enough custodial funds for the amount and fees. |
+| 409 | `BALANCE_UNDER_REVIEW` | A custody shortfall is open for the asset. |
+| 503 | `BALANCES_SYNCING` | The custodial balance has not been observed on chain recently. |
+
 ---
 
 # 22. FX QUOTE AND CONVERSION APIS

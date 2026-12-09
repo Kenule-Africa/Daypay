@@ -1,5 +1,44 @@
 # Engineering handoff
 
+## Production wallet completion (Batch 1) · 2026-12-09
+
+Branch `feat/deypay-production-wallet-completion`; the PR to `main` is pending owner review. Decision: [DEC-028](DECISIONS.md). Migration: `202612090001_provider_backed_wallet_operations.sql` (forward-only; no merged migration was changed). Nothing is activated, and no live wallet, transfer or production change was made.
+
+- **Two environments.** Local uses sandbox and production uses live; the live-acceptance mode was removed. PV001 now surfaces as worker readiness: `workers/prerequisites.rs` and `integrations.environment_status()`. Declare the local database with `dp provider-env sandbox`. Production uses the DBA declaration in [RUNTIME.md](RUNTIME.md).
+- **Internal transfers.** OnSwitch executes them on chain through the withdrawal lifecycle (`withdrawals.quote_internal_transfer`, `POST /api/v1/transfers/internal/quotes`). Settlement leaves a recovery hint; the recipient is credited only by the deposit pipeline.
+- **Custody parity.** Chain observations open and close `payments.custody_shortfalls`, which gate spending. Provider balances are evidence only. Customers read `GET /api/v1/wallets/custody-status`.
+- **Missed webhooks.** The withdrawal worker turns provider history into recovery hints. The chain lane verifies them through `DepositVerifier::recover`.
+- **Operations.** New `dp` commands: `provider-env`, `financial-status` and `custody-kek init|rotate|backup|restore`. `CUSTODY_KEK` is comma-separated, and the supervisor writes it one record per line.
+- **Frontend.**
+  - The Send flow uses quote, confirm and an idempotent submit. It retries with the same key and shows custody notices and the new activity kinds.
+  - The token logos now ship in the image: the Dockerfile copies `public/`, and the logo images are unoptimized.
+  - The CoinGecko credit was removed by owner direction.
+- **Tests.**
+  - PostgreSQL tests:
+    - the internal transfer end to end (no recipient credit outside the deposit pipeline);
+    - the shortfall gate;
+    - the environment probe;
+    - the refused self, uncustodied and unactivated transfers.
+  - Unit tests for the readiness gate, scheduler degradation, KEK lines, balance digests and history receipts.
+  - Browser tests for the Send flow, the custody notices and the logos.
+  - The release CI checks that every logo is served as PNG through the ingress.
+
+**Next for the owner.**
+
+1. Review and merge the PR.
+2. Run `dp provider-env sandbox` and `dp custody-kek init <approval>` locally, then `dp custody-kek backup <file>`.
+3. Configure the lanes per [LOCAL-DEVELOPMENT.md](LOCAL-DEVELOPMENT.md).
+4. Approve the internal transfer fees, activations and ceilings.
+5. For production, make the DBA declaration and supply the live secrets privately.
+
+**Final corrections (DEC-029).**
+
+- **Polygon USDT.** It is VERIFIED in `stablecoin-registry.psql`; rerunning the script promotes an existing UNVERIFIED row.
+- **History recovery.** It paginates through `payments.deposit_history_cursors`, using `deposits.record_history_page` and `deposits.record_history_failure`.
+- **Fee accounting.** Fees are booked as earned revenue held uncollected in customer custody (chart `1170`), through `ledger.settle_custodial_transfer` and `ledger.record_custodial_network_cost`. Before activating a route, also open `1170` (instance `onswitch.<network>`) and `4100`.
+
+Open gates are in [BLOCKERS.md](BLOCKERS.md) (*Production wallet completion*).
+
 ## PR #42 corrections · 2026-12-08
 
 Same branch and PR as the entry below. These changes respond to the owner's review.
@@ -88,7 +127,7 @@ Every customer path is fail-closed until the data-driven approvals below exist.
 5. Finance and Compliance decide:
    - the fees and limits (as data);
    - the activation ceilings;
-   - bridged Polygon USDT;
+   - bridged Polygon USDT (accepted 2026-12-09, DEC-029);
    - the custodial-liquidity design before internal transfers and withdrawals run together.
 6. Only with explicit authorization, make one sandbox withdrawal through the flow. The sandbox cannot settle, because its transfers are simulated.
 

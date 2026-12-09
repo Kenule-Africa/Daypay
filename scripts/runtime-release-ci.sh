@@ -35,6 +35,10 @@ localstack health
 localstack migrate
 request() { curl --silent --show-error --cacert "$DEYPAY_DOCKER_CONFIG/ca.crt" -o /dev/null -w '%{http_code}' "$@"; }
 test "$(request https://localhost:8443/login)" = 200
+# The token and network logos are static files in the frontend image.
+for logo in usdc usdt pol sol; do
+    test "$(curl -sS --cacert "$DEYPAY_DOCKER_CONFIG/ca.crt" -o /dev/null -w '%{http_code} %{content_type}'         "https://localhost:8443/tokens/$logo.png")" = "200 image/png"
+done
 test "$(request https://localhost:8443/api/v1/deposits)" = 503
 test "$(request https://localhost:8443/api/v1/webhooks/other)" = 404
 # Confirmations enter the disabled verifier. Core has no confirmation route.

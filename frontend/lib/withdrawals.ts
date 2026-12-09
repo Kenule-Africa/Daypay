@@ -115,6 +115,14 @@ export function withdrawalFailure(code: string, status = 0): string {
       return "This confirmation is no longer valid. Get a new quote and confirm again.";
     case "IDEMPOTENCY_CONFLICT":
       return "This withdrawal clashes with an earlier request. Start again.";
+    case "BALANCES_SYNCING":
+      return "Your balances are being synchronised with the network. Try again in a minute.";
+    case "BALANCE_UNDER_REVIEW":
+      return "Sending is paused while DEYPAY reviews this balance. Your funds stay in your wallet; contact support if this persists.";
+    case "RECIPIENT_UNAVAILABLE":
+      return "This user can't receive this stablecoin yet.";
+    case "SELF_TRANSFER_NOT_PERMITTED":
+      return "You can't send money to yourself.";
     case "WALLET_NOT_READY":
       return "Your wallet isn't ready to send yet. Request a deposit address for this stablecoin first.";
     case "NOT_CANCELLABLE":
@@ -160,25 +168,35 @@ const activityKind: Record<ActivityType, { in: string; out: string }> = {
   deposit: { in: "Deposit", out: "Deposit" },
   withdrawal: { in: "Withdrawal", out: "Withdrawal" },
   internal_transfer: { in: "Received", out: "Sent" },
+  incoming_transfer: { in: "Incoming", out: "Incoming" },
+  internal_receipt: { in: "Received", out: "Received" },
+  ledger_transfer: { in: "Received", out: "Sent" },
 };
+
+const PERSON_TO_PERSON: ActivityType[] = ["internal_transfer", "incoming_transfer", "internal_receipt", "ledger_transfer"];
 
 /** "Withdrawal", "Received from @ada", "Sent to @bob". */
 export function activityTitle(item: Pick<ActivityItem, "type" | "direction" | "counterparty">): string {
   const kind = activityKind[item.type]?.[item.direction] ?? "Activity";
-  if (item.type !== "internal_transfer") return kind;
-  if (!item.counterparty) return item.direction === "in" ? "Received from a DEYPAY user" : "Sent to a DEYPAY user";
+  if (!PERSON_TO_PERSON.includes(item.type)) return kind;
+  if (!item.counterparty) return item.direction === "in" ? `${kind} from a DEYPAY user` : "Sent to a DEYPAY user";
   return `${kind} ${item.direction === "in" ? "from" : "to"} @${item.counterparty}`;
 }
 
-/** Where an entry's full details live. */
-export function activityHref(item: Pick<ActivityItem, "type" | "id">): string {
+/** Where an entry's full details live; null when this customer has no detail view of it. */
+export function activityHref(item: Pick<ActivityItem, "type" | "id">): string | null {
   switch (item.type) {
     case "deposit":
+    case "internal_receipt":
       return `/app/deposits/${item.id}`;
     case "withdrawal":
+    case "internal_transfer":
       return `/app/withdrawals/${item.id}`;
-    default:
+    case "ledger_transfer":
       return `/app/payments/${item.id}`;
+    default:
+      // The sender's record; it appears as a deposit once the network delivers it.
+      return null;
   }
 }
 

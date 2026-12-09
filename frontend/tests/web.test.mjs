@@ -183,7 +183,8 @@ const activityItems = [
     transaction_hash: creditedDeposit.transaction_hash, occurred_at: creditedDeposit.detected_at,
   },
   {
-    id: sent.id, type: "internal_transfer", direction: "out", reference: sent.reference, status: "completed",
+    // An earlier ledger-only transfer: its receipt stays on the payments page.
+    id: sent.id, type: "ledger_transfer", direction: "out", reference: sent.reference, status: "completed",
     asset: "USDT", network: null, amount: "25.500000", fee: "0.000000", counterparty: "bobmensah",
     transaction_hash: null, occurred_at: sent.created_at,
   },
@@ -199,7 +200,7 @@ let output = "";
 function reset() {
   state = {
     transferStatus: null, ready: true, me: 200, legal: 200, wallets: 200, transactions: 200, deposits: 200, activity: 200,
-    send: false, withdraw: false, setup: null, seen: [],
+    send: false, withdraw: false, setup: null, custody: null, seen: [],
   };
 }
 
@@ -237,6 +238,10 @@ before(async () => {
             ],
           },
         });
+      }
+      if (req.url === "/api/v1/wallets/custody-status") {
+        if (!state.custody) return json(res, 503, { error: { code: "SERVICE_UNAVAILABLE" } });
+        return json(res, 200, { data: state.custody });
       }
       if (req.url === "/api/v1/wallets/setup") {
         if (!state.setup) return json(res, 404, { error: { code: "NOT_FOUND" } });
@@ -622,9 +627,19 @@ test("sending stays closed until a wallet may send, then shows the confirmation 
   }
   const selected = await (await get("/app/payments/send?asset=USDT", signedIn)).text();
   assert.ok(selected.includes("Available: 0.00 USDT"));
+  assert.ok(!open.includes("paused for review") && !open.includes("synchronising"), "no custody state was claimed");
+  state.custody = [
+    { asset: "USDC", network: "polygon", observed_at: "2026-12-09T10:00:00.000000Z", synchronized: true, under_review: true },
+    { asset: "USDC", network: "solana", observed_at: null, synchronized: false, under_review: true },
+  ];
+  const paused = await (await get("/app/payments/send", signedIn)).text();
+  assert.ok(paused.includes("Sending is paused for review") && paused.includes("your USDC balance"));
+  state.custody = [{ asset: "USDT", network: "polygon", observed_at: null, synchronized: false, under_review: false }];
+  const syncing = await (await get("/app/payments/send", signedIn)).text();
+  assert.ok(syncing.includes("Balances are synchronising") && !syncing.includes("paused for review"));
 });
 
-test("the browser confirms the displayed terms and retries an uncertain payment with its original key", async () => {
+test("the browser confirms the quoted route and fees and retries an uncertain payment with its original key", async () => {
   state.send = true;
   const browser = await chromium.launch();
   try {
@@ -632,7 +647,12 @@ test("the browser confirms the displayed terms and retries an uncertain payment 
     await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
     const page = await context.newPage();
     const recipient = sent.counterparty;
-    const terms = { recipient, asset: "USDC", amount: "2.500000", fee: "0.000000", total: "2.500000", description: "Lunch" };
+    const terms = {
+      asset: "USDC", network: "polygon", network_name: "Polygon PoS", chain_family: "evm",
+      recipient_username: recipient.username, amount: "2.500000", network_fee: "0.010000", service_fee: "0.000000",
+      total: "2.510000", receive: "2.500000", available: "1234567.500000",
+    };
+    const quote = "6a0b6ad2-23c1-4f0d-9a52-6d8e2d0e7c11";
     const challenge = "58ff51bd-4fa0-4eb3-a676-2162123bd994";
     const proof = "b".repeat(64);
     const calls = [];
@@ -645,16 +665,21 @@ test("the browser confirms the displayed terms and retries an uncertain payment 
       if (path.startsWith("/api/v1/recipients/resolve?")) {
         return route.fulfill({ json: { data: { recipient_id: recipient.id, username: recipient.username, display_name: recipient.display_name, can_receive: true } } });
       }
-      if (path === "/api/v1/transaction-authorizations") {
-        return route.fulfill({ status: 201, json: { data: { challenge_id: challenge, verification_method: "confirmation", operation_type: "internal_transfer", expires_at: "2030-01-01T00:05:00Z", terms } } });
+      if (path === "/api/v1/transfers/internal/quotes") {
+        return route.fulfill({ status: 201, json: { data: { quote_id: quote, challenge_id: challenge, operation_type: "internal_transfer", verification_method: "confirmation", expires_at: "2030-01-01T00:05:00Z", terms } } });
       }
-      if (path === `/api/v1/transaction-authorizations/${challenge}/confirm`) {
+      if (path === `/api/v1/withdrawals/authorizations/${challenge}/confirm`) {
         return route.fulfill({ json: { data: { authorization_token: proof, expires_at: "2030-01-01T00:02:00Z" } } });
       }
-      if (path === "/api/v1/transfers/internal") {
+      if (path === "/api/v1/withdrawals") {
         if (calls.filter(call => call.path === path).length === 1) return route.abort("connectionreset");
-        return route.fulfill({ status: 201, headers: { "Idempotency-Replayed": "true" }, json: { data: {
-          ...terms, recipient, transaction_id: sent.id, reference: sent.reference, status: "completed", type: "internal_transfer"
+        return route.fulfill({ status: 202, headers: { "Idempotency-Replayed": "true" }, json: { data: {
+          id: sent.id, reference: sent.reference, type: "internal_transfer", recipient_username: recipient.username,
+          stage: "pending", asset: "USDC", network: "polygon", network_name: "Polygon PoS", chain_family: "evm",
+          destination_address: VERIFIED_ADDRESS, amount: terms.amount, network_fee: terms.network_fee,
+          service_fee: terms.service_fee, total: terms.total, transaction_hash: null, explorer_url: null,
+          failure_code: null, cancellable: true, created_at: "2026-12-09T10:00:00.000000Z", submitted_at: null,
+          completed_at: null, updated_at: "2026-12-09T10:00:00.000000Z",
         } } });
       }
       return route.abort();
@@ -663,24 +688,27 @@ test("the browser confirms the displayed terms and retries an uncertain payment 
     await page.getByPlaceholder("@username").fill("@" + recipient.username);
     await page.getByRole("button", { name: "Find", exact: true }).click();
     await page.getByLabel("Amount", { exact: true }).fill("2.5");
-    await page.getByLabel("Note (optional)").fill("Lunch");
     await page.getByRole("button", { name: "Review transfer" }).click();
     await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
+    const review = await page.locator("dl").innerText();
+    for (const shown of ["Polygon PoS", "0.01 USDC", "2.51 USDC", "@" + recipient.username]) {
+      assert.ok(review.includes(shown), shown);
+    }
     await page.getByRole("button", { name: "Confirm and send" }).click();
     await page.getByRole("button", { name: "Retry payment" }).waitFor();
     assert.ok(await page.getByRole("button", { name: "Edit" }).isDisabled());
     await page.getByRole("button", { name: "Retry payment" }).click();
-    await page.getByRole("link", { name: "View payment" }).waitFor();
+    await page.getByRole("link", { name: "Track transfer" }).waitFor();
     assert.deepEqual(calls.map(c => [c.method, c.path]), [
       ["GET", "/api/v1/recipients/resolve?username=" + recipient.username],
-      ["POST", "/api/v1/transaction-authorizations"],
-      ["POST", `/api/v1/transaction-authorizations/${challenge}/confirm`],
-      ["POST", "/api/v1/transfers/internal"], ["POST", "/api/v1/transfers/internal"],
+      ["POST", "/api/v1/transfers/internal/quotes"],
+      ["POST", `/api/v1/withdrawals/authorizations/${challenge}/confirm`],
+      ["POST", "/api/v1/withdrawals"], ["POST", "/api/v1/withdrawals"],
     ]);
-    assert.deepEqual(calls[1].body, { operation_type: "internal_transfer", recipient_id: recipient.id, asset: "USDC", amount: "2.5", description: "Lunch" });
+    assert.deepEqual(calls[1].body, { recipient_id: recipient.id, asset: "USDC", amount: "2.5" });
     assert.deepEqual(calls[2].body, { confirm: true });
     assert.match(calls[3].key, /^[A-Za-z0-9_.:-]{8,128}$/);
-    assert.deepEqual(calls[3].body, { recipient_id: recipient.id, authorization_token: proof, asset: terms.asset, amount: terms.amount, description: terms.description });
+    assert.deepEqual(calls[3].body, { quote_id: quote, authorization_token: proof });
     assert.deepEqual(calls[4], calls[3]);
   } finally {
     await browser.close();
@@ -828,7 +856,7 @@ test("wallets show a Withdraw action only when a network is open", async () => {
   assert.ok(open.includes(`/app/withdraw?asset=USDC`));
 });
 
-test("wallet cards and withdrawal choices display the corresponding local logos with linked attribution", async () => {
+test("wallet cards and withdrawal choices display the corresponding local logos, served as files", async () => {
   state.withdraw = true;
   const browser = await chromium.launch();
   try {
@@ -837,9 +865,7 @@ test("wallet cards and withdrawal choices display the corresponding local logos 
     const page = await context.newPage();
     for (const path of ["/app/wallets", "/app/withdraw"]) {
       await page.goto(origin + path);
-      const credit = page.getByRole("link", { name: "Powered by CoinGecko", exact: true });
-      assert.ok(await credit.isVisible(), `visible attribution on ${path}`);
-      assert.equal(await credit.getAttribute("href"), "https://www.coingecko.com");
+      assert.ok(!(await page.content()).includes("CoinGecko"), `no third-party attribution on ${path}`);
       for (const { id, asset } of [usdcWallet, usdtWallet]) {
         const choice = path === "/app/wallets"
           ? page.locator(`a[href="/app/wallets/${id}"]`)
@@ -847,13 +873,15 @@ test("wallet cards and withdrawal choices display the corresponding local logos 
         assert.ok((await choice.innerText()).includes(asset));
         const logo = choice.locator("img");
         assert.ok(await logo.isVisible(), `${asset} logo on ${path}`);
-        const src = new URL(await logo.evaluate(async img => {
+        const { src, width } = await logo.evaluate(async img => {
           await img.decode();
-          return img.currentSrc;
-        }));
-        assert.equal(src.origin, origin);
-        const sourcePath = src.pathname === "/_next/image" ? src.searchParams.get("url") : src.pathname;
-        assert.equal(sourcePath, `/tokens/${asset.toLowerCase()}.png`);
+          return { src: img.currentSrc, width: img.naturalWidth };
+        });
+        const url = new URL(src);
+        assert.equal(url.origin, origin);
+        // The file itself, not the image optimizer (the container is read-only).
+        assert.equal(url.pathname, `/tokens/${asset.toLowerCase()}.png`);
+        assert.ok(width > 0, `${asset} logo decoded on ${path}`);
       }
     }
     for (const file of ["usdc", "usdt", "sol", "pol"]) {

@@ -42,6 +42,7 @@ enum Arg {
     Bytes(Vec<u8>),
     Texts(Vec<String>),
     Json(Value),
+    Bool(bool),
 }
 
 fn map_error(error: &sqlx::Error) -> WithdrawalError {
@@ -69,6 +70,11 @@ fn map_error(error: &sqlx::Error) -> WithdrawalError {
         Some("WD019") => WithdrawalError::NotCancellable,
         Some("WD020") => WithdrawalError::NotFound,
         Some("WD021") => WithdrawalError::NoCustodialWallet,
+        Some("WD022") => WithdrawalError::InsufficientCustody,
+        Some("WD023") => WithdrawalError::BalancesSyncing,
+        Some("WD024") => WithdrawalError::CustodyReview,
+        Some("WD026") => WithdrawalError::RecipientUnavailable,
+        Some("WD027") => WithdrawalError::SelfTransfer,
         Some("TR015") => WithdrawalError::SessionInvalid,
         Some("55P03" | "40P01" | "40001" | "23505") => WithdrawalError::Busy,
         _ => WithdrawalError::Unavailable,
@@ -124,6 +130,7 @@ impl Calls {
                 Arg::Bytes(value) => query.bind(value.clone()),
                 Arg::Texts(value) => query.bind(value.clone()),
                 Arg::Json(value) => query.bind(value.clone()),
+                Arg::Bool(value) => query.bind(*value),
             };
         }
         let rows = query.fetch_all(&mut *tx).await?;
@@ -168,7 +175,8 @@ fn family(row: &PgRow) -> Result<ChainFamily, WithdrawalError> {
 
 const VIEW_COLUMNS: &str = "withdrawal_id, reference, status, stage, asset, accounting_precision, network_code, \
     network_name, chain_family, recipient, amount_minor, network_fee_minor, service_fee_minor, total_minor, \
-    transaction_hash, explorer_url, failure_code, cancellable, created_at, submitted_at, completed_at, updated_at";
+    transaction_hash, explorer_url, failure_code, cancellable, created_at, submitted_at, completed_at, updated_at, \
+    kind, counterparty_username";
 
 fn withdrawal(row: &PgRow) -> Result<Withdrawal, WithdrawalError> {
     Ok(Withdrawal {
@@ -194,6 +202,29 @@ fn withdrawal(row: &PgRow) -> Result<Withdrawal, WithdrawalError> {
         submitted_at: optional(row, "submitted_at")?,
         completed_at: optional(row, "completed_at")?,
         updated_at: text(row, "updated_at")?,
+        kind: text(row, "kind")?,
+        counterparty_username: optional(row, "counterparty_username")?,
+    })
+}
+
+fn quote_row(row: &PgRow, recipient: &str) -> Result<Quote, WithdrawalError> {
+    Ok(Quote {
+        id: row.try_get("quote_id").map_err(corrupt)?,
+        challenge: row.try_get("challenge_id").map_err(corrupt)?,
+        expires_at: text(row, "expires_at")?,
+        asset: text(row, "asset")?,
+        precision: precision(row)?,
+        network: text(row, "network_code")?,
+        network_name: text(row, "network_name")?,
+        chain_family: family(row)?,
+        recipient: text(row, recipient)?,
+        amount: units(row, "amount_minor")?,
+        network_fee: units(row, "network_fee_minor")?,
+        service_fee: units(row, "service_fee_minor")?,
+        total: units(row, "total_minor")?,
+        receive: units(row, "receive_minor")?,
+        available: units(row, "available_minor")?,
+        verification_method: text(row, "verification_method")?,
     })
 }
 
@@ -234,24 +265,58 @@ impl WithdrawalStore for PgWithdrawals {
                 ],
             )
             .await?;
-        Ok(Quote {
-            id: row.try_get("quote_id").map_err(corrupt)?,
-            challenge: row.try_get("challenge_id").map_err(corrupt)?,
-            expires_at: text(&row, "expires_at")?,
-            asset: text(&row, "asset")?,
-            precision: precision(&row)?,
-            network: text(&row, "network_code")?,
-            network_name: text(&row, "network_name")?,
-            chain_family: family(&row)?,
-            recipient: text(&row, "recipient")?,
-            amount: units(&row, "amount_minor")?,
-            network_fee: units(&row, "network_fee_minor")?,
-            service_fee: units(&row, "service_fee_minor")?,
-            total: units(&row, "total_minor")?,
-            receive: units(&row, "receive_minor")?,
-            available: units(&row, "available_minor")?,
-            verification_method: text(&row, "verification_method")?,
-        })
+        quote_row(&row, "recipient")
+    }
+
+    async fn quote_internal(
+        &self,
+        customer: Uuid,
+        session: &str,
+        recipient: Uuid,
+        asset: &str,
+        network: Option<&str>,
+        amount: MinorUnits,
+    ) -> Result<Quote, WithdrawalError> {
+        let row = self
+            .0
+            .one(
+                "SELECT quote_id, challenge_id, expires_at, asset, accounting_precision, network_code, network_name,
+                        chain_family, recipient_username, amount_minor, network_fee_minor, service_fee_minor,
+                        total_minor, receive_minor, available_minor, verification_method
+                 FROM withdrawals.quote_internal_transfer($1, $2, $3, $4, $5, $6)",
+                vec![
+                    Arg::Id(Some(customer)),
+                    Arg::Text(Some(session.to_owned())),
+                    Arg::Id(Some(recipient)),
+                    Arg::Text(Some(asset.to_owned())),
+                    Arg::Text(network.map(str::to_owned)),
+                    Arg::Text(Some(amount.to_string())),
+                ],
+            )
+            .await?;
+        quote_row(&row, "recipient_username")
+    }
+
+    async fn custody_status(&self, customer: Uuid) -> Result<Vec<CustodyStatus>, WithdrawalError> {
+        let rows = self
+            .0
+            .call(
+                "SELECT asset, network_code, observed_at, synchronized, under_review
+                 FROM withdrawals.custody_status($1)",
+                vec![Arg::Id(Some(customer))],
+            )
+            .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(CustodyStatus {
+                    asset: text(row, "asset")?,
+                    network: text(row, "network_code")?,
+                    observed_at: optional(row, "observed_at")?,
+                    synchronized: row.try_get("synchronized").map_err(corrupt)?,
+                    under_review: row.try_get("under_review").map_err(corrupt)?,
+                })
+            })
+            .collect()
     }
 
     async fn confirm(
@@ -633,6 +698,133 @@ impl ExecutionStore for PgWithdrawalExecution {
             .await?;
         Ok(())
     }
+
+    async fn provider_balance_targets(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<(Uuid, String)>, WithdrawalError> {
+        let limit = i32::try_from(limit).map_err(|_| WithdrawalError::InvalidRequest)?;
+        let rows = self
+            .0
+            .call(
+                "SELECT provider_wallet_id, external_wallet_id FROM withdrawals.provider_balance_targets($1)",
+                vec![Arg::Int(limit)],
+            )
+            .await?;
+        wallet_targets(&rows)
+    }
+
+    async fn record_provider_balances(
+        &self,
+        provider_wallet: Uuid,
+        entries: &[(String, String)],
+        evidence: [u8; 32],
+    ) -> Result<u32, WithdrawalError> {
+        let entries = Value::Array(
+            entries
+                .iter()
+                .map(|(id, balance)| json!({"id": id, "balance": balance}))
+                .collect(),
+        );
+        let row = self
+            .0
+            .one(
+                "SELECT withdrawals.record_provider_balances($1, $2, $3) AS recorded",
+                vec![
+                    Arg::Id(Some(provider_wallet)),
+                    Arg::Json(entries),
+                    Arg::Bytes(evidence.to_vec()),
+                ],
+            )
+            .await?;
+        let recorded: i32 = row.try_get("recorded").map_err(corrupt)?;
+        u32::try_from(recorded).map_err(|_| WithdrawalError::Corrupt)
+    }
+
+    async fn history_targets(&self, limit: u32) -> Result<Vec<HistoryTarget>, WithdrawalError> {
+        let limit = i32::try_from(limit).map_err(|_| WithdrawalError::InvalidRequest)?;
+        let rows = self
+            .0
+            .call(
+                // A pass in progress resumes; an idle wallet's head page is
+                // read at most every 15 minutes.
+                "SELECT provider_wallet_id, external_wallet_id, page FROM deposits.history_targets($1, 900)",
+                vec![Arg::Int(limit)],
+            )
+            .await?;
+        rows.iter()
+            .map(|row| {
+                let page: i32 = row.try_get("page").map_err(corrupt)?;
+                Ok(HistoryTarget {
+                    provider_wallet: row.try_get("provider_wallet_id").map_err(corrupt)?,
+                    wallet: text(row, "external_wallet_id")?,
+                    page: u32::try_from(page).map_err(|_| WithdrawalError::Corrupt)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn record_history_page(
+        &self,
+        provider_wallet: Uuid,
+        page: u32,
+        receipts: &[(&str, &str, Option<&str>)],
+        has_more: bool,
+        evidence: [u8; 32],
+    ) -> Result<HistoryProgress, WithdrawalError> {
+        let page = i32::try_from(page).map_err(|_| WithdrawalError::InvalidRequest)?;
+        let receipts = Value::Array(
+            receipts
+                .iter()
+                .map(|(asset, hash, receiver)| json!({"asset": asset, "hash": hash, "receiver": receiver}))
+                .collect(),
+        );
+        let row = self
+            .0
+            .one(
+                "SELECT deposits.record_history_page($1, $2, $3, $4, $5, 900) AS progress",
+                vec![
+                    Arg::Id(Some(provider_wallet)),
+                    Arg::Int(page),
+                    Arg::Json(receipts),
+                    Arg::Bool(has_more),
+                    Arg::Bytes(evidence.to_vec()),
+                ],
+            )
+            .await?;
+        match text(&row, "progress")?.as_str() {
+            "CONTINUE" => Ok(HistoryProgress::Continue),
+            "COMPLETE" => Ok(HistoryProgress::Complete),
+            "STALE" => Ok(HistoryProgress::Stale),
+            _ => Err(WithdrawalError::Corrupt),
+        }
+    }
+
+    async fn record_history_failure(
+        &self,
+        provider_wallet: Uuid,
+        page: u32,
+    ) -> Result<(), WithdrawalError> {
+        let page = i32::try_from(page).map_err(|_| WithdrawalError::InvalidRequest)?;
+        self.0
+            .call(
+                "SELECT deposits.record_history_failure($1, $2)",
+                vec![Arg::Id(Some(provider_wallet)), Arg::Int(page)],
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+fn wallet_targets(rows: &[PgRow]) -> Result<Vec<(Uuid, String)>, WithdrawalError> {
+    rows.iter()
+        .map(|row| {
+            Ok((
+                row.try_get("provider_wallet_id").map_err(corrupt)?,
+                text(row, "external_wallet_id")?,
+            ))
+        })
+        .collect()
 }
 
 /// The chain verifier's store (`deypay_withdrawal_verifier`).
@@ -801,6 +993,13 @@ impl WithdrawalWorker {
     /// One pass; returns whether anything was done.
     pub async fn tick(&self) -> Result<bool, WithdrawalError> {
         let report = self.executor.run_once(self.batch).await?;
+        if report.balances + report.scans > 0 {
+            tracing::info!(
+                balances = report.balances,
+                history_scans = report.scans,
+                "Provider balances and history read"
+            );
+        }
         if report.submitted + report.uncertain + report.held > 0 {
             tracing::info!(
                 submitted = report.submitted,
@@ -909,10 +1108,12 @@ impl ChainWorker {
                 "Withdrawals settled on chain evidence"
             );
         }
-        Ok(
-            deposits.transfers + deposits.absences + withdrawals.verdicts + withdrawals.balances
-                > 0,
-        )
+        Ok(deposits.transfers
+            + deposits.absences
+            + deposits.recovered
+            + withdrawals.verdicts
+            + withdrawals.balances
+            > 0)
     }
 }
 

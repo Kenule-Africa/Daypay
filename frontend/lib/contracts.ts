@@ -263,10 +263,48 @@ export type WithdrawalQuote = {
 
 export type WithdrawalProof = { authorization_token: string; expires_at: string };
 
+/**
+ * An on-chain transfer to another DEYPAY customer (POST
+ * /api/v1/transfers/internal/quotes): the server picks the route the sender's
+ * custodial holdings cover and quotes its actual fees. It is confirmed and
+ * submitted through the withdrawal endpoints.
+ */
+export type InternalTransferQuote = {
+  quote_id: string;
+  challenge_id: string;
+  operation_type: "internal_transfer";
+  expires_at: string;
+  verification_method: "confirmation";
+  terms: {
+    asset: string;
+    network: string;
+    network_name: string;
+    chain_family: "evm" | "solana";
+    recipient_username: string;
+    amount: string;
+    network_fee: string;
+    service_fee: string;
+    total: string;
+    receive: string;
+    available: string;
+  };
+};
+
+/** Per network: when the custodial balance was last read from the chain. Never a balance. */
+export type CustodyStatus = {
+  asset: string;
+  network: string;
+  observed_at: string | null;
+  synchronized: boolean;
+  under_review: boolean;
+};
+
 export type Withdrawal = {
   id: string;
   reference: string;
-  type: "withdrawal";
+  type: "withdrawal" | "internal_transfer";
+  /** The recipient's username for an internal transfer. */
+  recipient_username: string | null;
   stage: WithdrawalStage;
   asset: string;
   network: string;
@@ -288,7 +326,18 @@ export type Withdrawal = {
   updated_at: string;
 };
 
-export type ActivityType = "deposit" | "withdrawal" | "internal_transfer";
+/**
+ * internal_transfer: sent on chain to a DEYPAY user; incoming_transfer: on its
+ * way to you, not yet credited; internal_receipt: credited from a DEYPAY user;
+ * ledger_transfer: an earlier ledger-only transfer.
+ */
+export type ActivityType =
+  | "deposit"
+  | "withdrawal"
+  | "internal_transfer"
+  | "incoming_transfer"
+  | "internal_receipt"
+  | "ledger_transfer";
 
 /** One entry of the unified history; statuses are customer-facing stages. */
 export type ActivityItem = {

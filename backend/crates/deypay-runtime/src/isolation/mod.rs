@@ -332,6 +332,14 @@ pub fn command(
             use std::io::Write;
             use std::os::unix::fs::OpenOptionsExt;
             let value = env::var(source).map_err(|_| "Missing protected workload secret")?;
+            // Line-oriented env files cannot hold the KEK set's lines; its
+            // versions may be comma-separated instead (no reference or key
+            // contains a comma).
+            let value = if key == "CUSTODY_KEK_FILE" {
+                kek_lines(&value)
+            } else {
+                value
+            };
             let dest = Path::new(ROOT).join(format!("{}-{key}", lane.name));
             if dest.exists() {
                 fs::remove_file(&dest).map_err(|_| "Cannot replace protected file")?;
@@ -351,6 +359,11 @@ pub fn command(
     }
     Ok(c)
 }
+/// One KEK version per line, from a newline- or comma-separated set.
+pub fn kek_lines(value: &str) -> String {
+    value.replace(',', "\n")
+}
+
 /// The private outbox serves only the email workload on a workstation or in tests.
 pub fn local_outbox(
     lane: &Lane,
@@ -380,6 +393,12 @@ mod tests {
 
     fn lane(name: &str) -> &'static Lane {
         LANES.iter().find(|l| l.name == name).unwrap()
+    }
+
+    #[test]
+    fn a_comma_separated_kek_set_becomes_one_version_per_line() {
+        assert_eq!(kek_lines("kek-1=aa,kek-2=bb"), "kek-1=aa\nkek-2=bb");
+        assert_eq!(kek_lines("kek-1=aa\nkek-2=bb"), "kek-1=aa\nkek-2=bb");
     }
 
     #[test]
