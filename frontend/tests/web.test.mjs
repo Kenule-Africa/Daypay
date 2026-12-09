@@ -1487,7 +1487,7 @@ test("institution codes keep their leading zeros; a logo needs its code and inst
     // The approved logo for exactly this code and institution loads.
     assert.equal(await option("First Bank").getAttribute("data-bank-logo"), "000016");
     const first = option("First Bank").locator("img");
-    assert.equal(await first.getAttribute("src"), "/banks/ng/000016.png");
+    assert.equal(new URL(await first.evaluate(image => image.src)).pathname, "/banks/ng/000016.png");
     await page.waitForFunction(() => document.querySelector('[data-bank-logo="000016"] img')?.complete);
     assert.ok(await first.evaluate(image => image.naturalWidth > 0), "the First Bank logo is served");
     // A logo that fails to load, no approved logo, and a code under another
@@ -1566,8 +1566,16 @@ test("logos keep their proportions and cause no horizontal overflow on a phone",
     const page = await context.newPage();
     for (const path of ["/", "/login", "/app", `/app/orders/bank_payment/${bankOrder.id}`]) {
       await page.goto(origin + path);
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-      assert.ok(overflow <= 0, `${path} overflows by ${overflow}px`);
+      const { overflow, offenders } = await page.evaluate(() => ({
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+        // The innermost elements crossing the right edge, to name the cause.
+        offenders: [...document.querySelectorAll("body *")]
+          .filter(element => element.getBoundingClientRect().right > window.innerWidth + 0.5
+            && ![...element.children].some(child => child.getBoundingClientRect().right > window.innerWidth + 0.5))
+          .slice(0, 6)
+          .map(element => `${element.tagName.toLowerCase()}.${String(element.className).slice(0, 80)} "${(element.textContent ?? "").trim().slice(0, 40)}"`),
+      }));
+      assert.ok(overflow <= 0, `${page.url()} overflows by ${overflow}px: ${offenders.join(" | ")}`);
       const logos = await page.locator('img[src="/brand/deypay-logo.png"]:visible').evaluateAll(images =>
         images.map(image => ({ ratio: image.getBoundingClientRect().width / image.getBoundingClientRect().height, loaded: image.complete && image.naturalWidth > 0 })));
       assert.ok(logos.length > 0, `${path} shows the logo`);
