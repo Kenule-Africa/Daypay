@@ -27,8 +27,13 @@ import { cn } from "@/lib/utils";
 const navigation = [
   { href: "/app", label: "Overview", icon: LayoutDashboard },
   { href: "/app/wallets", label: "Wallets", icon: Wallet, also: ["/app/deposits", "/app/withdraw"] },
-  { href: "/app/activity", label: "Activity", icon: History, also: ["/app/withdrawals"] },
-  { href: "/app/payments", label: "Payments", icon: ArrowLeftRight },
+  { href: "/app/activity", label: "Activity", icon: History, also: ["/app/withdrawals", "/app/orders"] },
+  {
+    href: "/app/payments",
+    label: "Payments",
+    icon: ArrowLeftRight,
+    also: ["/app/add-money", "/app/convert", "/app/cash-out", "/app/pay-anyone", "/app/beneficiaries"],
+  },
   { href: "/app/profile", label: "Profile", icon: UserRound },
   { href: "/app/preferences", label: "Preferences", icon: SlidersHorizontal, mobile: false },
   { href: "/app/security", label: "Security", icon: ShieldCheck },

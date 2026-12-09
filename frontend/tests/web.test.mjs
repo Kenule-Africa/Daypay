@@ -192,6 +192,40 @@ const activityItems = [
 const ACTIVITY_CURSOR = { before: sent.created_at, before_id: sent.id };
 
 let state;
+// Batch 2 NGN payments. The browser drives the real flows; these are the
+// server-rendered reads (saved accounts and receipts) behind them.
+const ownAccount = {
+  id: "5b0f3d1e-2a4c-4b6d-8e9f-0a1b2c3d4e5f", type: "bank", relationship: "self", bank_code: "058",
+  bank_name: "Fixture Bank", account_number_masked: "******1234", account_name: "ADA OKAFOR", holder_type: "individual",
+  display_label: null, verified_at: "2026-12-09T09:00:00Z", verification_current: true, created_at: "2026-12-09T09:00:00Z",
+};
+const otherAccount = {
+  ...ownAccount, id: "6c1f4e2f-3b5d-4c7e-9f0a-1b2c3d4e5f60", relationship: "third_party",
+  account_number_masked: "******6789", account_name: "CHIDI OBI",
+};
+const bankOrder = {
+  id: "7d2a5f30-4c6e-4d8f-a01b-2c3d4e5f6071", reference: "DP-7D2A5F304C6E4D8F", type: "bank_payment", status: "processing",
+  source: { currency: "USDC", network: "base-fixture", amount: "10.000000" },
+  destination: { currency: "NGN", network: null, amount: "15000.00" },
+  delivered_amount: null, rate: "1500.00", fee: { rate_bps: 50, amount: "0.050000", currency: "USDC" },
+  execution_cost: "0.200000", actual_execution_cost: null, total_debit: "10.250000",
+  beneficiary: { bank_name: "Fixture Bank", account_number_masked: "******6789", account_name: "CHIDI OBI" },
+  payment_instructions: null, instructions_expire_at: null, transaction_hash: null, explorer_url: null, credited: null,
+  failure_code: null, created_at: "2026-12-09T10:00:00.000000Z", completed_at: null, updated_at: "2026-12-09T10:00:00.000000Z",
+};
+const onrampOrder = {
+  ...bankOrder, id: "8e3b6041-5d7f-4e90-b12c-3d4e5f607182", reference: "DP-8E3B60415D7F4E90", type: "onramp",
+  status: "awaiting_payment",
+  source: { currency: "NGN", network: null, amount: "15000.00" },
+  destination: { currency: "USDC", network: "base-fixture", amount: "9.950000" },
+  execution_cost: null, total_debit: null, beneficiary: null, fee: { rate_bps: 50, amount: "0.050000", currency: "USDC" },
+  payment_instructions: {
+    account_number: "0123456789", account_name: "Fixture Collections", bank_name: "Fixture Bank", bank_code: "058",
+    amount_minor: "1500000", currency: "NGN", precision: 2,
+  },
+  instructions_expire_at: "2030-01-01T00:30:00Z", credited: false,
+};
+
 let api;
 let web;
 let origin;
@@ -200,7 +234,7 @@ let output = "";
 function reset() {
   state = {
     transferStatus: null, ready: true, me: 200, legal: 200, wallets: 200, transactions: 200, deposits: 200, activity: 200,
-    send: false, withdraw: false, setup: null, custody: null, seen: [],
+    send: false, withdraw: false, setup: null, custody: null, seen: [], beneficiaries: 200,
   };
 }
 
@@ -285,6 +319,17 @@ before(async () => {
       }
       if (req.url === `/api/v1/transactions/${sent.id}`) return json(res, 200, { data: { ...sent, status: state.transferStatus ?? sent.status } });
       return json(res, 404, { error: { code: "TRANSACTION_NOT_FOUND", message: "Transaction not found", details: {} } });
+    }
+    if (req.url.startsWith("/api/v1/beneficiaries") || req.url.startsWith("/api/v1/payments/bank/")
+        || req.url.startsWith("/api/v1/onramp/") || req.url.startsWith("/api/v1/fx/")) {
+      if (req.headers.cookie !== `${SESSION}=${TOKEN}`) return json(res, 401, { error: { code: "AUTHENTICATION_REQUIRED" } });
+      if (req.url === "/api/v1/beneficiaries") {
+        if (state.beneficiaries !== 200) return json(res, state.beneficiaries, { error: { code: "SERVICE_UNAVAILABLE" } });
+        return json(res, 200, { data: [ownAccount, otherAccount] });
+      }
+      if (req.url === `/api/v1/payments/bank/${bankOrder.id}`) return json(res, 200, { data: bankOrder });
+      if (req.url === `/api/v1/onramp/orders/${onrampOrder.id}`) return json(res, 200, { data: onrampOrder });
+      return json(res, 404, { error: { code: "TRANSACTION_NOT_FOUND", message: "Payment not found", details: {} } });
     }
     switch (req.url) {
       case "/health/ready":
@@ -1233,4 +1278,200 @@ test("registration gates account creation on the password requirements and repor
   } finally {
     await browser.close();
   }
+});
+
+// ---------------------------------------------------------------------------
+// Batch 2: NGN payments, conversion and saved bank accounts
+// ---------------------------------------------------------------------------
+
+/** A signed-in browser whose client-side API calls are answered by `answer` and recorded. */
+async function paymentBrowser(answer) {
+  const browser = await chromium.launch();
+  const context = await browser.newContext();
+  await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+  const page = await context.newPage();
+  const calls = [];
+  await page.route("**/api/v1/**", async route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname + url.search;
+    const call = { path, method: req.method(), key: await req.headerValue("idempotency-key"), body: req.postDataJSON() };
+    calls.push(call);
+    return answer(route, call, calls);
+  });
+  return { browser, page, calls };
+}
+
+const bankQuote = {
+  quote_id: "9f4c7152-6e80-4fa1-b23d-4e5f60718293", challenge_id: "a05d8263-7f91-40b2-834e-5f6071829304",
+  operation_type: "bank_payment", expires_at: "2030-01-01T00:05:00Z", verification_method: "confirmation",
+  terms: {
+    source: bankOrder.source, destination: bankOrder.destination, exact_output: false, rate: "1500.00",
+    fee: bankOrder.fee, provider_fee: "0.000000", execution_cost: "0.200000", total_debit: "10.250000",
+    beneficiary: { id: otherAccount.id, bank_name: "Fixture Bank", account_number_masked: "******6789", account_name: "CHIDI OBI" },
+  },
+};
+
+test("Pay Anyone confirms the quoted fee and recipient and retries an uncertain payment with its original key", async () => {
+  const proof = "c".repeat(64);
+  const { browser, page, calls } = await paymentBrowser((route, call, all) => {
+    if (call.path === "/api/v1/payments/bank/quotes") return route.fulfill({ status: 201, json: { data: bankQuote } });
+    if (call.path === `/api/v1/withdrawals/authorizations/${bankQuote.challenge_id}/confirm`) {
+      return route.fulfill({ json: { data: { authorization_token: proof, expires_at: "2030-01-01T00:02:00Z" } } });
+    }
+    if (call.path === "/api/v1/payments/bank") {
+      if (all.filter(c => c.path === call.path).length === 1) return route.abort("connectionreset");
+      return route.fulfill({ status: 202, headers: { "Idempotency-Replayed": "true" }, json: { data: bankOrder } });
+    }
+    return route.abort();
+  });
+  try {
+    await page.goto(origin + "/app/pay-anyone");
+    await page.getByLabel("Pay to").selectOption(otherAccount.id);
+    await page.getByLabel("Amount of USDC to send").fill("10");
+    await page.getByRole("button", { name: "Review payment" }).click();
+    await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
+    const review = await page.locator("dl").innerText();
+    for (const shown of ["CHIDI OBI", "******6789", "0.05 USDC", "(0.5%)", "10.25 USDC", "15,000.00 NGN", "0.20 USDC"]) {
+      assert.ok(review.includes(shown), shown);
+    }
+    await page.getByRole("button", { name: "Confirm payment" }).click();
+    await page.getByRole("button", { name: "Retry payment" }).waitFor();
+    assert.ok(await page.getByRole("button", { name: "Edit" }).isDisabled());
+    await page.getByRole("button", { name: "Retry payment" }).click();
+    await page.waitForURL(`**/app/orders/bank_payment/${bankOrder.id}`);
+    await page.getByText(bankOrder.reference).waitFor();
+    assert.deepEqual(calls.map(c => [c.method, c.path]), [
+      ["POST", "/api/v1/payments/bank/quotes"],
+      ["POST", `/api/v1/withdrawals/authorizations/${bankQuote.challenge_id}/confirm`],
+      ["POST", "/api/v1/payments/bank"], ["POST", "/api/v1/payments/bank"],
+    ]);
+    assert.deepEqual(calls[0].body, {
+      funding_asset: "USDC", network: "base-fixture", beneficiary_id: otherAccount.id, destination_currency: "NGN",
+      source_amount: "10",
+    });
+    assert.match(calls[2].key, /^[A-Za-z0-9_.:-]{8,128}$/);
+    assert.deepEqual(calls[2].body, { quote_id: bankQuote.quote_id, authorization_token: proof });
+    assert.deepEqual(calls[3], calls[2]);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("Add Money needs no confirmation and shows the exact transfer details", async () => {
+  const quote = {
+    ...bankQuote, operation_type: "onramp", challenge_id: null, verification_method: "none",
+    terms: { ...bankQuote.terms, source: onrampOrder.source, destination: onrampOrder.destination, beneficiary: null,
+      execution_cost: "0.000000", total_debit: "0.000000" },
+  };
+  const { browser, page, calls } = await paymentBrowser((route, call) => {
+    if (call.path === "/api/v1/onramp/quotes") return route.fulfill({ status: 201, json: { data: quote } });
+    if (call.path === "/api/v1/onramp/orders") return route.fulfill({ status: 201, json: { data: onrampOrder } });
+    return route.abort();
+  });
+  try {
+    await page.goto(origin + "/app/add-money");
+    await page.getByLabel("Amount to pay").fill("15000");
+    await page.getByRole("button", { name: "Get a quote" }).click();
+    await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
+    const review = await page.locator("dl").innerText();
+    assert.ok(review.includes("0.05 USDC"));
+    assert.ok(!review.includes("Network cost"), "an on-ramp debits nothing");
+    await page.getByRole("button", { name: "Get payment details" }).click();
+    await page.waitForURL(`**/app/orders/onramp/${onrampOrder.id}`);
+    assert.equal(await page.getByTestId("pay-account").innerText(), "0123456789");
+    assert.match(await page.getByTestId("pay-amount").innerText(), /15,000\.00\s+NGN/);
+    assert.deepEqual(calls.map(c => [c.method, c.path]), [["POST", "/api/v1/onramp/quotes"], ["POST", "/api/v1/onramp/orders"]]);
+    assert.deepEqual(calls[0].body, { source_currency: "NGN", destination_asset: "USDC", network: "base-fixture", source_amount: "15000" });
+    assert.deepEqual(calls[1].body, { quote_id: quote.quote_id });
+    assert.match(calls[1].key, /^[A-Za-z0-9_.:-]{8,128}$/);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a conversion quote is requested without fee fields and shows no DEYPAY fee", async () => {
+  const quote = {
+    ...bankQuote, operation_type: "conversion",
+    terms: { ...bankQuote.terms, beneficiary: null, destination: { currency: "USDT", network: "base-fixture", amount: "4.990000" },
+      source: { currency: "USDC", network: "base-fixture", amount: "5.000000" }, rate: "0.998",
+      fee: { rate_bps: 0, amount: null, currency: null }, total_debit: "5.200000" },
+  };
+  const { browser, page, calls } = await paymentBrowser((route, call) =>
+    call.path === "/api/v1/fx/quotes" ? route.fulfill({ status: 201, json: { data: quote } }) : route.abort());
+  try {
+    await page.goto(origin + "/app/convert");
+    await page.getByLabel("Amount of USDC to convert").fill("5");
+    await page.getByRole("button", { name: "Review conversion" }).click();
+    await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
+    assert.equal(await page.getByTestId("quote-fee").innerText(), "None");
+    assert.deepEqual(calls[0].body, { source_asset: "USDC", destination_asset: "USDT", network: "base-fixture", source_amount: "5" });
+    await page.getByRole("button", { name: "Edit" }).click();
+    await page.getByRole("button", { name: "Review conversion" }).waitFor();
+    assert.equal(calls.length, 1, "nothing is submitted without confirmation");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a bank account is verified before it is saved, and only the verified name is shown", async () => {
+  const lookup = "b16e9374-8a02-41c3-945f-607182930415";
+  const { browser, page, calls } = await paymentBrowser((route, call) => {
+    if (call.path === "/api/v1/banks?country=NG") {
+      return route.fulfill({ json: { data: [{ code: "058", name: "Fixture Bank" }, { code: "011", name: "Second Fixture Bank" }] } });
+    }
+    if (call.path === "/api/v1/banks/resolve-account") {
+      return route.fulfill({ json: { data: { lookup_id: lookup, bank_code: "058", bank_name: "Fixture Bank",
+        account_number_masked: "******6789", account_name: "CHIDI OBI", verification_status: "verified" } } });
+    }
+    if (call.path === "/api/v1/beneficiaries" && call.method === "POST") {
+      return route.fulfill({ status: 201, json: { data: otherAccount } });
+    }
+    return route.abort();
+  });
+  try {
+    await page.goto(origin + "/app/beneficiaries");
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await page.getByLabel("Bank", { exact: true }).selectOption("058");
+    await page.getByLabel("Account number").fill("01234x56789");
+    await page.getByRole("button", { name: "Verify account" }).click();
+    assert.equal(await page.getByTestId("verified-name").innerText(), "CHIDI OBI");
+    await page.getByRole("button", { name: "Save bank account" }).click();
+    await page.getByRole("button", { name: "Add", exact: true }).waitFor();
+    assert.deepEqual(calls.map(c => [c.method, c.path]), [
+      ["GET", "/api/v1/banks?country=NG"], ["POST", "/api/v1/banks/resolve-account"], ["POST", "/api/v1/beneficiaries"],
+    ]);
+    assert.deepEqual(calls[1].body, { bank_code: "058", account_number: "0123456789" });
+    assert.deepEqual(calls[2].body, { type: "bank", lookup_id: lookup, holder_type: "individual" });
+  } finally {
+    await browser.close();
+  }
+});
+
+test("cash out offers only the customer's own accounts; an unavailable list sends nothing", async () => {
+  let html = await (await get("/app/cash-out", signedIn)).text();
+  assert.ok(html.includes("ADA OKAFOR"));
+  assert.ok(!html.includes("CHIDI OBI"), "a third party's account is never offered for cash out");
+  html = await (await get("/app/pay-anyone", signedIn)).text();
+  assert.ok(html.includes("ADA OKAFOR") && html.includes("CHIDI OBI"));
+  state.beneficiaries = 503;
+  html = await (await get("/app/cash-out", signedIn)).text();
+  assert.ok(html.includes("load your bank accounts right now"));
+  assert.ok(!html.includes("Review payment"));
+});
+
+test("payment receipts render for their own kind; other kinds and malformed ids are not found", async () => {
+  const response = await get(`/app/orders/bank_payment/${bankOrder.id}`, signedIn);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+  const html = await response.text();
+  for (const shown of [bankOrder.reference, "CHIDI OBI", "0.05", "10.25", "Network cost (at most)"]) {
+    assert.ok(html.includes(shown), shown);
+  }
+  for (const path of [
+    `/app/orders/conversion/${bankOrder.id}`, `/app/orders/withdrawal/${bankOrder.id}`, "/app/orders/bank_payment/not-an-id",
+  ]) {
+    assert.equal((await get(path, signedIn)).status, 404, path);
+  }
+  assert.equal((await get(`/app/orders/bank_payment/${bankOrder.id}`)).status, 307, "a receipt needs a session");
 });

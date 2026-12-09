@@ -158,19 +158,26 @@ const activityStatus: Record<string, { label: string; tone: Tone }> = {
   failed: { label: "Failed", tone: "danger" },
   cancelled: { label: "Cancelled", tone: "neutral" },
   refunded: { label: "Refunded", tone: "neutral" },
+  // NGN payments and conversions
+  awaiting_payment: { label: "Awaiting your transfer", tone: "caution" },
+  expired: { label: "Expired", tone: "neutral" },
 };
 
 export function activityStatusText(status: string): { label: string; tone: Tone } {
   return activityStatus[status] ?? { label: "Unknown", tone: "neutral" };
 }
 
-const activityKind: Record<ActivityType, { in: string; out: string }> = {
+const activityKind: Record<ActivityType, { in: string; out: string; swap?: string }> = {
   deposit: { in: "Deposit", out: "Deposit" },
   withdrawal: { in: "Withdrawal", out: "Withdrawal" },
   internal_transfer: { in: "Received", out: "Sent" },
   incoming_transfer: { in: "Incoming", out: "Incoming" },
   internal_receipt: { in: "Received", out: "Received" },
   ledger_transfer: { in: "Received", out: "Sent" },
+  onramp: { in: "Added from NGN", out: "Added from NGN" },
+  offramp: { in: "Cash out", out: "Cash out" },
+  pay_anyone: { in: "Bank payment", out: "Bank payment" },
+  conversion: { in: "Converted", out: "Converted", swap: "Converted" },
 };
 
 const PERSON_TO_PERSON: ActivityType[] = ["internal_transfer", "incoming_transfer", "internal_receipt", "ledger_transfer"];
@@ -178,6 +185,7 @@ const PERSON_TO_PERSON: ActivityType[] = ["internal_transfer", "incoming_transfe
 /** "Withdrawal", "Received from @ada", "Sent to @bob". */
 export function activityTitle(item: Pick<ActivityItem, "type" | "direction" | "counterparty">): string {
   const kind = activityKind[item.type]?.[item.direction] ?? "Activity";
+  if (item.type === "conversion" && item.counterparty) return `${kind} to ${item.counterparty}`;
   if (!PERSON_TO_PERSON.includes(item.type)) return kind;
   if (!item.counterparty) return item.direction === "in" ? `${kind} from a DEYPAY user` : "Sent to a DEYPAY user";
   return `${kind} ${item.direction === "in" ? "from" : "to"} @${item.counterparty}`;
@@ -194,6 +202,12 @@ export function activityHref(item: Pick<ActivityItem, "type" | "id">): string | 
       return `/app/withdrawals/${item.id}`;
     case "ledger_transfer":
       return `/app/payments/${item.id}`;
+    case "onramp":
+    case "offramp":
+    case "conversion":
+      return `/app/orders/${item.type}/${item.id}`;
+    case "pay_anyone":
+      return `/app/orders/bank_payment/${item.id}`;
     default:
       // The sender's record; it appears as a deposit once the network delivers it.
       return null;
@@ -202,7 +216,16 @@ export function activityHref(item: Pick<ActivityItem, "type" | "id">): string | 
 
 /** Only entries that move without anyone's action are worth refreshing for. */
 export function activityInProgress(item: Pick<ActivityItem, "status">): boolean {
-  return ["detected", "confirming", "checking", "pending", "processing", "under_review", "pending_reconciliation"].includes(item.status);
+  return [
+    "detected",
+    "confirming",
+    "checking",
+    "pending",
+    "processing",
+    "under_review",
+    "pending_reconciliation",
+    "awaiting_payment",
+  ].includes(item.status);
 }
 
 /** The `before`/`before_id` query of the next page, or null when the cursor is malformed. */

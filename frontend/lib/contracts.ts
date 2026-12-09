@@ -337,13 +337,18 @@ export type ActivityType =
   | "internal_transfer"
   | "incoming_transfer"
   | "internal_receipt"
-  | "ledger_transfer";
+  | "ledger_transfer"
+  | "onramp"
+  | "offramp"
+  | "pay_anyone"
+  | "conversion";
 
 /** One entry of the unified history; statuses are customer-facing stages. */
 export type ActivityItem = {
   id: string;
   type: ActivityType;
-  direction: "in" | "out";
+  /** `swap` is a conversion between the customer's own stablecoins. */
+  direction: "in" | "out" | "swap";
   reference: string;
   status: string;
   asset: string;
@@ -378,4 +383,106 @@ export type WalletSetup = {
   addresses_visible: boolean;
   /** When a failed route is retried automatically (UTC). */
   retry_at: string | null;
+};
+
+// NGN payments and conversion (Batch 2; backend deypay-core payments/orders.rs).
+// Amounts are exact decimal strings; NGN has 2 decimals, USDC and USDT 6.
+export type PaymentKind = "conversion" | "onramp" | "offramp" | "bank_payment";
+
+/** One side of a payment: a stablecoin on a network, or NGN (network null). */
+export type PaymentLeg = { currency: string; network: string | null; amount: string };
+
+export type PaymentFee = { rate_bps: number; amount: string | null; currency: string | null };
+
+export type PaymentQuote = {
+  quote_id: string;
+  /** Null for an on-ramp, which debits nothing and needs no confirmation. */
+  challenge_id: string | null;
+  operation_type: PaymentKind;
+  expires_at: string;
+  verification_method: "confirmation" | "none";
+  terms: {
+    source: PaymentLeg;
+    destination: PaymentLeg;
+    exact_output: boolean;
+    rate: string;
+    fee: PaymentFee;
+    provider_fee: string;
+    /** The most the network cost of funding the payment can be; the actual cost is charged. */
+    execution_cost: string;
+    total_debit: string;
+    beneficiary: { id: string; bank_name: string; account_number_masked: string; account_name: string } | null;
+  };
+};
+
+export type PaymentStage =
+  | "pending"
+  | "awaiting_payment"
+  | "processing"
+  | "under_review"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "expired";
+
+export type PaymentInstructions = {
+  account_number: string;
+  account_name: string;
+  bank_name: string;
+  bank_code: string | null;
+  amount_minor: string;
+  currency: "NGN";
+  precision: number;
+};
+
+export type PaymentOrder = {
+  id: string;
+  reference: string;
+  type: PaymentKind;
+  status: PaymentStage;
+  source: PaymentLeg;
+  destination: PaymentLeg;
+  delivered_amount: string | null;
+  rate: string | null;
+  fee: PaymentFee;
+  execution_cost: string | null;
+  actual_execution_cost: string | null;
+  total_debit: string | null;
+  beneficiary: { bank_name: string; account_number_masked: string; account_name: string } | null;
+  payment_instructions: PaymentInstructions | null;
+  instructions_expire_at: string | null;
+  transaction_hash: string | null;
+  explorer_url: string | null;
+  credited: boolean | null;
+  failure_code: string | null;
+  created_at: string;
+  completed_at: string | null;
+  updated_at: string;
+};
+
+export type Bank = { code: string; name: string };
+
+export type VerifiedAccount = {
+  lookup_id: string;
+  bank_code: string;
+  bank_name: string;
+  account_number_masked: string;
+  account_name: string;
+  verification_status: "verified";
+};
+
+export type Beneficiary = {
+  id: string;
+  type: "bank";
+  /** `self`: the account name matches the customer's own; only these can receive a cash out. */
+  relationship: "self" | "third_party";
+  bank_code: string;
+  bank_name: string;
+  account_number_masked: string;
+  account_name: string;
+  holder_type: "individual" | "business";
+  display_label: string | null;
+  verified_at: string;
+  verification_current: boolean;
+  created_at: string;
 };

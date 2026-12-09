@@ -1,4 +1,4 @@
-import { ArrowDownLeft, ArrowRight, ArrowUpRight, ExternalLink, ServerCrash } from "lucide-react";
+import { ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, ExternalLink, ServerCrash } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { DepositRefresh } from "@/components/account/deposit-refresh";
@@ -81,7 +81,7 @@ function ActivityAmount({ item, className }: { item: ActivityItem; className?: s
 }
 
 function Direction({ item }: { item: ActivityItem }) {
-  const Icon = item.direction === "in" ? ArrowDownLeft : ArrowUpRight;
+  const Icon = item.direction === "in" ? ArrowDownLeft : item.direction === "swap" ? ArrowLeftRight : ArrowUpRight;
   return (
     <span className="relative inline-flex shrink-0">
       <TokenIcon asset={item.asset} className="size-10" />
@@ -102,6 +102,8 @@ function subtitle(item: ActivityItem): string {
   const parts = [when(item.occurred_at)];
   if (item.type === "withdrawal" && item.counterparty) parts.push(`to ${shortValue(item.counterparty)}`);
   if (item.type === "incoming_transfer") parts.push("arriving on the network");
+  if ((item.type === "offramp" || item.type === "pay_anyone") && item.counterparty) parts.push(`to ${item.counterparty}`);
+  if (item.type === "onramp") parts.push("by NGN bank transfer");
   return parts.join(" · ");
 }
 

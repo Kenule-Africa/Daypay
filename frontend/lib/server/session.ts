@@ -8,8 +8,11 @@ import { cache } from "react";
 import type {
   ActivityCursor,
   ActivityItem,
+  Beneficiary,
   CustodyStatus,
   Deposit,
+  PaymentKind,
+  PaymentOrder,
   Preferences,
   Profile,
   Transaction,
@@ -19,6 +22,7 @@ import type {
   Withdrawal,
 } from "../contracts";
 import { isDepositId } from "../deposits";
+import { orderApiPath } from "../payments";
 import { isTransactionId } from "../transfers";
 import { isWalletId } from "../wallets";
 import { activityCursorQuery, isWithdrawalId } from "../withdrawals";
@@ -243,6 +247,31 @@ export async function loadWalletDetails(): Promise<{ state: "ok"; wallets: Walle
     loaded.push(detail.wallet);
   }
   return { state: "ok", wallets: loaded };
+}
+
+export type PaymentOrderState = { state: "ok"; order: PaymentOrder } | { state: "not_found" } | { state: "unavailable" };
+
+/** One of the customer's NGN payments or conversions, read from the detail route of its kind. */
+export async function loadPaymentOrder(kind: string, id: string): Promise<PaymentOrderState> {
+  const path = orderApiPath(kind, id);
+  if (!path) return { state: "not_found" };
+  const result = await customerRead(path);
+  if (result === "expired") leaveExpired(`/app/orders/${kind}/${id}`);
+  if (result?.status === 404) return { state: "not_found" };
+  if (result?.status !== 200) return { state: "unavailable" };
+  const data = (result.body as { data?: PaymentOrder }).data;
+  return data?.id && data.type === (kind as PaymentKind) ? { state: "ok", order: data } : { state: "unavailable" };
+}
+
+export type BeneficiariesState = { state: "ok"; items: Beneficiary[] } | { state: "unavailable" };
+
+/** The customer's saved, verified bank accounts. */
+export async function loadBeneficiaries(next = "/app/beneficiaries"): Promise<BeneficiariesState> {
+  const result = await customerRead("/api/v1/beneficiaries");
+  if (result === "expired") leaveExpired(next);
+  if (result?.status !== 200) return { state: "unavailable" };
+  const data = (result.body as { data?: Beneficiary[] }).data;
+  return Array.isArray(data) ? { state: "ok", items: data } : { state: "unavailable" };
 }
 
 export type ActivityState =

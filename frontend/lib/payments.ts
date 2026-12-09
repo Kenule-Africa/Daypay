@@ -1,0 +1,213 @@
+// Rules and wording for NGN payments and conversion: Add Money (on-ramp),
+// Convert, Cash Out (off-ramp to the customer's own bank account) and Pay
+// Anyone (to any verified bank account). The server prices, validates and
+// authorizes everything; these checks only stop requests that would certainly
+// be refused. Amounts stay exact decimal strings and are never rounded.
+import type { Beneficiary, PaymentInstructions, PaymentKind, PaymentStage } from "./contracts";
+import type { Tone } from "./wallets";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isOrderId(value: string): boolean {
+  return UUID.test(value);
+}
+
+export const STABLECOINS = ["USDC", "USDT"] as const;
+
+/** The other stablecoin of a USDC↔USDT conversion. */
+export function otherStablecoin(asset: string): string {
+  return asset === "USDC" ? "USDT" : "USDC";
+}
+
+/** A positive NGN amount with at most 2 decimals. */
+export function validNaira(value: string): boolean {
+  const match = /^(0|[1-9]\d{0,15})(?:\.(\d{1,2}))?$/.exec(value.trim());
+  return !!match && /[1-9]/.test(match[1] + (match[2] ?? ""));
+}
+
+/** Nigerian NUBAN account numbers have exactly 10 digits. */
+export function validAccountNumber(value: string): boolean {
+  return /^\d{10}$/.test(value.trim());
+}
+
+/** "1234567" at precision 2 → "12345.67"; null for anything that isn't whole minor units. */
+export function fromMinor(minor: string, precision: number): string | null {
+  if (!/^(0|[1-9]\d*)$/.test(minor) || !Number.isInteger(precision) || precision < 0 || precision > 18) return null;
+  if (precision === 0) return minor;
+  const padded = minor.padStart(precision + 1, "0");
+  return `${padded.slice(0, -precision)}.${padded.slice(-precision)}`;
+}
+
+/** The NGN amount and bank details a customer transfers to fund an on-ramp, or null if malformed. */
+export function readInstructions(value: PaymentInstructions | null): (PaymentInstructions & { amount: string }) | null {
+  if (!value || value.currency !== "NGN") return null;
+  if (!/^\d{6,20}$/.test(value.account_number ?? "") || !value.bank_name || !value.account_name) return null;
+  const amount = fromMinor(value.amount_minor, value.precision);
+  return amount ? { ...value, amount } : null;
+}
+
+/** "0.5%" from 50 basis points. */
+export function feeRate(bps: number): string {
+  if (!Number.isInteger(bps) || bps < 0) return "—";
+  const whole = Math.floor(bps / 100);
+  const rest = String(bps % 100).padStart(2, "0").replace(/0+$/, "");
+  return rest ? `${whole}.${rest}%` : `${whole}%`;
+}
+
+/** Where a payment's receipt lives in the app. */
+export function orderHref(kind: PaymentKind, id: string): string {
+  return `/app/orders/${kind}/${id.toLowerCase()}`;
+}
+
+const DETAIL_PATH: Record<PaymentKind, string> = {
+  conversion: "/api/v1/fx/conversions/",
+  onramp: "/api/v1/onramp/orders/",
+  offramp: "/api/v1/offramp/withdrawals/",
+  bank_payment: "/api/v1/payments/bank/",
+};
+
+/** The API detail path for a payment of `kind`, or null for an unknown kind or malformed id. */
+export function orderApiPath(kind: string, id: string): string | null {
+  if (!(kind in DETAIL_PATH) || !isOrderId(id)) return null;
+  return DETAIL_PATH[kind as PaymentKind] + id.toLowerCase();
+}
+
+export function isPaymentKind(value: string): value is PaymentKind {
+  return value in DETAIL_PATH;
+}
+
+export const paymentKindName: Record<PaymentKind, string> = {
+  conversion: "Conversion",
+  onramp: "Add money",
+  offramp: "Cash out",
+  bank_payment: "Bank payment",
+};
+
+/** The quote and submission endpoints of each flow. */
+export const paymentEndpoints: Record<PaymentKind, { quote: string; submit: string }> = {
+  conversion: { quote: "/api/v1/fx/quotes", submit: "/api/v1/fx/conversions" },
+  onramp: { quote: "/api/v1/onramp/quotes", submit: "/api/v1/onramp/orders" },
+  offramp: { quote: "/api/v1/offramp/quotes", submit: "/api/v1/offramp/withdrawals" },
+  bank_payment: { quote: "/api/v1/payments/bank/quotes", submit: "/api/v1/payments/bank" },
+};
+
+export const paymentStage: Record<PaymentStage, { label: string; tone: Tone; detail: string }> = {
+  pending: {
+    label: "Pending",
+    tone: "caution",
+    detail: "DEYPAY has accepted this payment and is starting it with its payment partner.",
+  },
+  awaiting_payment: {
+    label: "Awaiting your transfer",
+    tone: "caution",
+    detail: "Transfer the exact amount to the account shown before it expires. Your stablecoin arrives once the transfer is received.",
+  },
+  processing: {
+    label: "Processing",
+    tone: "caution",
+    detail: "The payment is moving. It completes once DEYPAY's payment partner confirms it.",
+  },
+  under_review: {
+    label: "Being confirmed",
+    tone: "caution",
+    detail:
+      "DEYPAY is confirming this payment's outcome with its payment partner. It is never sent twice. Contact support with the reference if you have questions.",
+  },
+  completed: { label: "Successful", tone: "positive", detail: "This payment is complete." },
+  failed: {
+    label: "Failed",
+    tone: "danger",
+    detail: "This payment didn't go through. Anything reserved from your balance has been returned.",
+  },
+  cancelled: {
+    label: "Cancelled",
+    tone: "neutral",
+    detail: "This payment was cancelled before any money moved. Anything reserved from your balance has been returned.",
+  },
+  expired: {
+    label: "Expired",
+    tone: "neutral",
+    detail: "The time to complete this payment ran out before any money moved.",
+  },
+};
+
+/** Still moving without the customer's action, so worth refreshing. */
+export function isPaymentInProgress(stage: PaymentStage): boolean {
+  return stage === "pending" || stage === "processing" || stage === "under_review" || stage === "awaiting_payment";
+}
+
+/** Saved accounts a flow may pay: Cash Out only to the customer's own accounts. */
+export function eligibleBeneficiaries(items: Beneficiary[], kind: "offramp" | "bank_payment"): Beneficiary[] {
+  return items.filter(item => item.verification_current && (kind === "bank_payment" || item.relationship === "self"));
+}
+
+/** "GTBank ••••1234" or the customer's own label. */
+export function beneficiaryLabel(item: Pick<Beneficiary, "display_label" | "bank_name" | "account_number_masked">): string {
+  return item.display_label?.trim() || `${item.bank_name} ${item.account_number_masked}`;
+}
+
+/** Customer wording for payment refusals. Never more specific than the API's. */
+export function paymentFailure(code: string, status = 0): string {
+  switch (code) {
+    case "VALIDATION_ERROR":
+      return "Check the details and try again.";
+    case "INVALID_AMOUNT":
+      return "Enter an amount greater than zero with no more decimal places than allowed.";
+    case "UNSUPPORTED_ASSET":
+      return "This stablecoin isn't available on that network for this service.";
+    case "BENEFICIARY_INVALID":
+      return "Choose a saved bank account that's still verified. Cash out goes only to an account in your own name.";
+    case "ACCOUNT_NOT_VERIFIED":
+      return "We couldn't verify that bank account. Check the bank and account number.";
+    case "SERVICE_NOT_ENABLED":
+    case "SERVICE_NOT_CONFIGURED":
+      return "This service isn't open for this stablecoin and network yet. Your balance is safe.";
+    case "SERVICE_UNAVAILABLE":
+      return "This service is temporarily unavailable. Your balance is safe; please try again later.";
+    case "QUOTE_UNAVAILABLE":
+      return "This amount can't be quoted right now. Try a different amount.";
+    case "PROVIDER_UNAVAILABLE":
+    case "PROVIDER_TIMEOUT":
+    case "TRY_AGAIN":
+      return "This is taking longer than usual. Please try again in a moment.";
+    case "RATE_LIMITED":
+      return "Too many attempts. Wait a little, then try again.";
+    case "KYC_REQUIRED":
+      return "Identity verification is needed before you can use this service.";
+    case "ACCOUNT_RESTRICTED":
+      return "Your account can't make payments right now. Contact support for help.";
+    case "LIMIT_EXCEEDED":
+      return "This amount is above your limit.";
+    case "INSUFFICIENT_FUNDS":
+      return "Your available balance doesn't cover the amount and costs.";
+    case "QUOTE_EXPIRED":
+      return "This quote has expired. Get a new quote to continue.";
+    case "AUTHORIZATION_INVALID":
+      return "This confirmation is no longer valid. Get a new quote and confirm again.";
+    case "IDEMPOTENCY_CONFLICT":
+      return "This payment clashes with an earlier request. Start again.";
+    case "WALLET_NOT_READY":
+      return "Your wallet isn't ready yet. Request a deposit address for this stablecoin first.";
+    case "BALANCE_UNDER_REVIEW":
+      return "Payments are paused while DEYPAY reviews this balance. Your funds stay in your wallet; contact support if this persists.";
+    case "TRANSACTION_NOT_FOUND":
+      return "We couldn't find this payment.";
+    case "SESSION_INVALID":
+      return "Sign in again to continue.";
+    case "NETWORK_ERROR":
+      return "We couldn't reach DEYPAY. Check your connection and try again.";
+    default:
+      return status >= 500
+        ? "This service is temporarily unavailable. Please try again shortly."
+        : "We couldn't complete that request. Please try again.";
+  }
+}
+
+/** Codes after which a reviewed quote can no longer be used. */
+export const RESTART_CODES = new Set(["AUTHORIZATION_INVALID", "QUOTE_EXPIRED", "IDEMPOTENCY_CONFLICT"]);
+
+/** No definite answer came back, so a retry with the same key and token is the only safe step. */
+export function submissionUncertain(status: number, code: string): boolean {
+  if (status === 0) return true;
+  return status >= 500 && code !== "SERVICE_NOT_CONFIGURED";
+}
