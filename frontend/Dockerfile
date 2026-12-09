@@ -14,5 +14,7 @@ WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0
 COPY --from=build /src/.next/standalone ./
 COPY --from=build /src/.next/static ./.next/static
+# Standalone output omits public/: the token and network logos are served from it.
+COPY --from=build /src/public ./public
 USER 10106:10106
 CMD ["node", "server.js"]

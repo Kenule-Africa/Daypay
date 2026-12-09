@@ -856,7 +856,7 @@ test("wallets show a Withdraw action only when a network is open", async () => {
   assert.ok(open.includes(`/app/withdraw?asset=USDC`));
 });
 
-test("wallet cards and withdrawal choices display the corresponding local logos with linked attribution", async () => {
+test("wallet cards and withdrawal choices display the corresponding local logos, served as files", async () => {
   state.withdraw = true;
   const browser = await chromium.launch();
   try {
@@ -865,9 +865,7 @@ test("wallet cards and withdrawal choices display the corresponding local logos 
     const page = await context.newPage();
     for (const path of ["/app/wallets", "/app/withdraw"]) {
       await page.goto(origin + path);
-      const credit = page.getByRole("link", { name: "Powered by CoinGecko", exact: true });
-      assert.ok(await credit.isVisible(), `visible attribution on ${path}`);
-      assert.equal(await credit.getAttribute("href"), "https://www.coingecko.com");
+      assert.ok(!(await page.content()).includes("CoinGecko"), `no third-party attribution on ${path}`);
       for (const { id, asset } of [usdcWallet, usdtWallet]) {
         const choice = path === "/app/wallets"
           ? page.locator(`a[href="/app/wallets/${id}"]`)
@@ -875,13 +873,15 @@ test("wallet cards and withdrawal choices display the corresponding local logos 
         assert.ok((await choice.innerText()).includes(asset));
         const logo = choice.locator("img");
         assert.ok(await logo.isVisible(), `${asset} logo on ${path}`);
-        const src = new URL(await logo.evaluate(async img => {
+        const { src, width } = await logo.evaluate(async img => {
           await img.decode();
-          return img.currentSrc;
-        }));
-        assert.equal(src.origin, origin);
-        const sourcePath = src.pathname === "/_next/image" ? src.searchParams.get("url") : src.pathname;
-        assert.equal(sourcePath, `/tokens/${asset.toLowerCase()}.png`);
+          return { src: img.currentSrc, width: img.naturalWidth };
+        });
+        const url = new URL(src);
+        assert.equal(url.origin, origin);
+        // The file itself, not the image optimizer (the container is read-only).
+        assert.equal(url.pathname, `/tokens/${asset.toLowerCase()}.png`);
+        assert.ok(width > 0, `${asset} logo decoded on ${path}`);
       }
     }
     for (const file of ["usdc", "usdt", "sol", "pol"]) {
