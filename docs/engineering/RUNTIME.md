@@ -21,3 +21,27 @@ Supply `APP_ENV`, `CORE_DATABASE_URL` and an optional comma-separated `DEYPAY_LA
 In `local` and `test`, `EMAIL_EMAIL_PROVIDER=outbox` lets the Email workload write messages to the `outbox` volume at `/var/lib/deypay/outbox`. The supervisor gives that directory to UID 10104 with mode 0700 and sets `EMAIL_OUTBOX_DIR` itself. The setting is refused in staging and production. The read-only `/opt/deypay/screening` mount provides the password-screening digests. Core and Auth verify them against `DEYPAY_SCREENING_SHA256`. `DEYPAY_SCREENING_VALID_UNTIL_UNIX` is required in hosted environments and ignored in `local` and `test`. A missing, corrupted or expired dataset does not stop startup: registration and reset completion return 503 until a verified dataset is restored, which the processes detect without a restart. [Local email outbox](LOCAL-EMAIL-VERIFICATION.md)
 
 HTTP liveness is available at `/health/live`; readiness is at `/health/ready`. Check custody separately with its signer login and verify external provider evidence before activation. Details of financial eligibility, approval, balances and settlement remain in the ledger and security specifications. [Local operations](LOCAL-DEVELOPMENT.md) · [Hosting](../deployment/RENDER-VERCEL-SETUP.md)
+
+## Environments and the provider declaration
+
+DEYPAY runs in two environments: `local`, which uses OnSwitch sandbox credentials, and `production`, which uses live credentials (DEC-028). Automated tests use ephemeral GitHub Actions databases. There is no acceptance or staging mode.
+
+Each database declares its provider environment once, in `integrations.provider_environment`. The declaration is never updated or deleted.
+
+- **Local.** Run `dp provider-env sandbox`.
+- **Production.** The database administrator runs the following once, under change control, before any provider-facing lane is enabled:
+
+```sql
+INSERT INTO integrations.provider_environment(environment) VALUES ('production');
+```
+
+The worker lanes `provider`, `deposits`, `withdrawals` and `chain` each read `integrations.environment_status()` at start and every 30 seconds.
+
+- **Readiness.** A lane reports not ready while the declaration is missing or differs from the lane's `*_ONSWITCH_ENVIRONMENT`.
+- **Jobs.** The lane runs no jobs in that state.
+- **Logs.** It logs the corrective action every five minutes.
+
+Do not suppress this check, and do not change the declaration to pass it. A lane whose jobs fail five times in a row also reports not ready until a job succeeds.
+
+The custody signer reads its KEK set from the protected file that the supervisor writes. `CUSTODY_KEK` holds comma-separated `reference=hex` records, and the file holds one record per line. Inject the value through the platform's secret store; it is never logged.
+

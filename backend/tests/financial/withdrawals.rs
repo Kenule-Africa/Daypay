@@ -1822,3 +1822,192 @@ async fn internal_transfers_refuse_self_uncustodied_and_unactivated_routes(pool:
         ("100000000".into(), "0".into())
     );
 }
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn an_internal_transfer_settles_on_chain_and_only_hints_the_recipient_credit(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    // Approved internal transfer fees (fixed 0.20 network fee, no service
+    // fee) and the Polygon USDC internal transfer activation.
+    sqlx::raw_sql(
+        "INSERT INTO payments.fee_schedules(operation_type, asset_id, network_fee_mode, network_fee_fixed_minor,
+             approval_reference)
+         SELECT 'INTERNAL_TRANSFER', id, 'FIXED', 200000, 'TEST-FIXTURE' FROM wallets.assets WHERE symbol = 'USDC';
+         INSERT INTO payments.internal_transfer_activations(asset_network_id, approval_reference, max_operation_minor)
+         SELECT m.id, 'TEST-FIXTURE', 1000000000 FROM wallets.asset_networks m
+         JOIN wallets.assets a ON a.id = m.asset_id JOIN wallets.networks n ON n.id = m.network_id
+         WHERE a.symbol = 'USDC' AND n.code = 'polygon';",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let alice = world.customer(1, 100_000_000, true).await;
+    let bob = world.customer(2, 0, true).await;
+    // Bob's verified deposit address is his custodial wallet's Polygon address.
+    let bob_address = format!("0x{:040x}", 0x000A_11CE_u128 * 1000 + 2);
+    sqlx::query(
+        "INSERT INTO wallets.wallet_addresses(wallet_profile_id, asset_id, asset_network_id, network_id, provider_id,
+             address, external_wallet_reference, status)
+         SELECT w.id, w.asset_id, an.id, an.network_id, p.id, $2, 'wallet-bob', 'PENDING_VERIFICATION'
+         FROM wallets.wallet_profiles w
+         JOIN wallets.asset_networks an ON an.asset_id = w.asset_id
+         JOIN wallets.networks n ON n.id = an.network_id
+         CROSS JOIN integrations.providers p
+         WHERE w.user_id = $1 AND w.asset_symbol = 'USDC' AND n.code = 'polygon' AND p.provider_code = 'ONSWITCH';
+         ",
+    )
+    .bind(bob.id)
+    .bind(&bob_address)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE wallets.wallet_addresses SET status = 'ACTIVE', verification_status = 'VERIFIED', verified_at = now(),
+             activated_at = now(), evidence_reference = 'TEST-FIXTURE', evidence_sha256 = sha256('fixture'::bytea)
+         WHERE address = $1",
+    )
+    .bind(&bob_address)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+
+    // Without a chain observation of Alice's custodial wallet: syncing.
+    let quote = || async {
+        world
+            .service
+            .quote_internal(alice.id, &alice.session, bob.id, "USDC", None, "10")
+            .await
+    };
+    assert!(matches!(
+        quote().await,
+        Err(WithdrawalError::BalancesSyncing)
+    ));
+    // The chain lane observes both custodial wallets holding 100 USDC.
+    let observer = WithdrawalVerifier::new(
+        world.verification.clone(),
+        vec![Chain(Mutex::new(ChainReport::Failed), "100000000")],
+    );
+    assert_eq!(observer.run_once(10).await.unwrap().balances, 2);
+
+    let quoted = quote().await.unwrap();
+    let token = format!("{:064x}", TOKENS.fetch_add(1, Ordering::SeqCst));
+    let proof = world
+        .verifier
+        .confirm(alice.id, &alice.session, quoted.challenge, token)
+        .await
+        .unwrap();
+    let transfer = world
+        .service
+        .submit(
+            alice.id,
+            &alice.session,
+            "internal-key-1",
+            &proof.token,
+            quoted.id,
+        )
+        .await
+        .unwrap()
+        .withdrawal;
+    assert_eq!(transfer.kind, "INTERNAL_TRANSFER");
+    assert_eq!(transfer.total, units(10_200_000));
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("89800000".into(), "10200000".into())
+    );
+
+    // OnSwitch executes it once; the chain shows the exact transfer to Bob.
+    let SubmissionDecision::Submit { lease } = world
+        .execution
+        .begin_submission(transfer.id, Some(units(100_000_000)), 60)
+        .await
+        .unwrap()
+    else {
+        panic!("not submitted");
+    };
+    let to_bob = ProviderTransfer {
+        receiver: Some(bob_address.clone()),
+        ..sent(9, "successful", Some(hash(0x09)))
+    };
+    world
+        .execution
+        .record_submission(
+            transfer.id,
+            lease,
+            &SubmissionResult::Accepted {
+                reference: reference(9),
+                status: Some("processing".into()),
+                transaction_hash: None,
+                explorer_url: None,
+            },
+            [1; 32],
+        )
+        .await
+        .unwrap();
+    world
+        .execution
+        .record_status(transfer.id, &status_result(Some(&to_bob)), [2; 32])
+        .await
+        .unwrap();
+    let on_chain = ChainReport::Included {
+        transfers: vec![ChainTransfer {
+            transfer_index: "log:3".into(),
+            token_contract: POLYGON_USDC.into(),
+            recipient: bob_address.clone(),
+            memo: None,
+            amount_base_units: "10000000".into(),
+            block_reference: "70000002".into(),
+            confirmations: None,
+            finalized: true,
+        }],
+        transaction_final: true,
+    };
+    let verifier = WithdrawalVerifier::new(
+        world.verification.clone(),
+        vec![Chain(Mutex::new(on_chain), "100000000")],
+    );
+    assert_eq!(verifier.run_once(10).await.unwrap().settled, 1);
+    assert_eq!(world.status(transfer.id).await.0, "COMPLETED");
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("89800000".into(), "0".into())
+    );
+    // Bob is not credited by the settlement: only a recovery hint for the
+    // deposit pipeline, which credits on its own chain evidence.
+    assert_eq!(world.balance(bob.id).await, ("0".into(), "0".into()));
+    let hints: Vec<(String, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT tx_hash, source, withdrawal_id FROM payments.deposit_recovery_hints WHERE recipient_address = $1",
+    )
+    .bind(&bob_address)
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        hints,
+        [(
+            hash(0x09),
+            "INTERNAL_TRANSFER".to_owned(),
+            Some(transfer.id)
+        )]
+    );
+    // A second verification pass changes nothing.
+    sqlx::query("UPDATE payments.withdrawals SET next_check_at = now() WHERE id = $1")
+        .bind(transfer.id)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    verifier.run_once(10).await.unwrap();
+    let count: i64 = scalar(
+        &world.pool,
+        "SELECT count(*) FROM payments.deposit_recovery_hints",
+    )
+    .await;
+    assert_eq!(count, 1);
+    assert_eq!(world.balance(bob.id).await, ("0".into(), "0".into()));
+    let listed = world
+        .service
+        .withdrawal(alice.id, transfer.id)
+        .await
+        .unwrap();
+    assert_eq!(listed.kind, "INTERNAL_TRANSFER");
+    assert_eq!(world.violations().await, 0);
+}

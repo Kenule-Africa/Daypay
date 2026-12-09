@@ -1,5 +1,44 @@
 # Engineering decisions
 
+## Two environments, provider-backed wallet operations and token artwork · 2026-12-09 (DEC-028)
+
+**Owner direction — two environments only.** DEYPAY has two operational environments: local development, which uses OnSwitch sandbox credentials, and production, which uses live credentials. There is no live-acceptance mode, acceptance allowlist, acceptance ceiling or acceptance-only configuration, profile, script or test. There is one provider implementation. The owner deploys to production and tests there personally. Ephemeral GitHub Actions databases remain the automated test environment. This supersedes every earlier instruction about isolated local live acceptance or an OnSwitch acceptance mode.
+
+**PV001 (undeclared provider environment).** The guard stays. A database declares its environment once and the declaration is never mutated:
+
+- **Local:** `dp provider-env sandbox`. It refuses unless `APP_ENV=local`.
+- **Production:** the database administrator's declaration in [RUNTIME.md](RUNTIME.md). `dp` refuses to declare production.
+
+Each provider-facing worker lane reads `integrations.environment_status()` every 30 seconds. If the environment is undeclared or does not match the lane's configured OnSwitch environment, the lane reports not ready, skips its jobs and logs the action to take. It no longer runs jobs that each fail with PV001.
+
+**Internal transfers (Send to a DEYPAY user).** These engineering choices are pending owner confirmation:
+
+- **Execution on chain.** OnSwitch moves the funds from the sender's custodial wallet to the recipient's custodial address on chain. A transfer is stored as a `payments.withdrawals` row with `recipient_user_id`. It uses the withdrawal quote, confirmation, reservation, provider execution and chain-verification lifecycle.
+- **One credit path.** The recipient is credited only by the deposit pipeline: a verified, final and screened chain transfer to their address. A completed transfer leaves a recovery hint that prompts the chain observer. A hint never credits, so the recipient cannot be credited twice.
+- **No automatic resend.** An ambiguous submission is never sent again automatically.
+- **Fees.** Fees come from an approved `INTERNAL_TRANSFER` fee schedule and the provider's actual network fee.
+- **Activation.** Internal transfers need a per-route `payments.internal_transfer_activations` row and an approval reference. Nothing is seeded.
+- **Legacy transfers.** Earlier ledger-only transfers are labelled `LEDGER_TRANSFER` in activity.
+
+**Custody parity.** DEYPAY never overwrites the ledger from the provider or the chain:
+
+- **Chain.** The chain verifier records the custodial on-chain balance. A balance lower than the ledger requires, after in-flight transfers, opens a `payments.custody_shortfall`. While a shortfall is open, spending of that asset is refused (`BALANCE_UNDER_REVIEW`). The shortfall closes when parity returns.
+- **Provider.** Provider balances from `GET /wallet/{id}/balance` are recorded only as reconciliation evidence.
+
+**Missed webhooks.** The withdrawal worker reads OnSwitch wallet history for receipts, and the chain observer verifies each one. A webhook or history entry alone never credits.
+
+**Software KEK custody.** `dp custody-kek init|rotate|backup|restore` generates and manages the AES-256-GCM software KEK set and registers root keys. `CUSTODY_KEK` is comma-separated; the supervisor writes one version per line to the custody signer's protected file.
+
+**Token artwork.** By owner direction, the four token and network PNGs (sourced from CoinGecko) are served locally from `frontend/public/tokens/` without a visible "Powered by CoinGecko" credit. The deployed image now ships `public/`, and the logos are served unoptimized. The applicable licence and issuer-mark terms remain unverified; see [BLOCKERS.md](BLOCKERS.md).
+
+**Owner evidence (2026-12-08):**
+
+- **Asset catalog.** `GET https://api.onswitch.xyz/asset` returned 200. It listed Solana and Polygon USDC and USDT, each supporting wallet, swap, on-ramp and off-ramp, with 6 decimals. Polygon USDT stays disabled as an unverified bridged asset.
+- **Polygon RPC.** `https://polygon.drpc.org` reported chain 137, finalized block 98701389, hash `0x4fe00552f3c92532e6fd10d1b80e43abbcd7fab2d58649f06c150d84e3089f35`.
+- **Solana RPC.** `https://api.mainnet.solana.com` reported genesis `5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`, finalized slot 479107414.
+
+Migration `202612090001_provider_backed_wallet_operations.sql`. Operations: [WALLET-OPERATIONS.md](WALLET-OPERATIONS.md) · [LOCAL-DEVELOPMENT.md](LOCAL-DEVELOPMENT.md).
+
 ## Enrollment password policy and screening availability · 2026-12-08
 
 **Owner-approved product decision.** This is not a claim of strict NIST SP 800-63B alignment. It supersedes the *Provisional password policy* row below.

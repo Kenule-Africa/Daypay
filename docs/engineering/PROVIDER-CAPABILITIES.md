@@ -161,13 +161,21 @@ This branch implements the OnSwitch operations below from the documentation (rea
 | `GET /wallets?name=` and `POST /wallet/export` | The only recovery for a creation whose answer was lost (OnSwitch has no idempotency). More than one wallet with the name goes to REVIEW. | The name filter's matching rule (DEYPAY keeps exact matches only). |
 | `GET /wallet/{id}` | A second, authenticated read confirms the addresses before any is shown; its digest is recorded. | — |
 | `GET /asset` | Checked every 30 minutes against `integrations.provider_assets`. Duplicate catalog IDs: identical entries verify; conflicting ones become CATALOG_AMBIGUOUS. | Why the catalog lists some IDs more than once. |
-| `GET /wallet/{id}/balance` | Executor pre-flight: never submits more than the wallet holds for that token. | The units of `breakdown` amounts (read as decimal token units). |
+| `GET /wallet/{id}/balance` | Executor pre-flight: never submits more than the wallet holds for that token. The withdrawal worker also records each custodial wallet's balances (`withdrawals.record_provider_balances`, with a SHA-256 evidence digest) for reconciliation against the chain observation and the ledger (`operations.reconcile_customer_custody`). A provider balance never changes the ledger and never opens or closes a shortfall; only chain observations do. | The units of `breakdown` amounts (read as decimal token units). |
 | `POST /wallet/transfer` | Exactly once per withdrawal, by the executor login only. A response that may have reached OnSwitch is never resent. | Idempotency, error contract, and the meaning of `processing` and fee fields. |
-| `GET /wallet/{id}/transaction/{reference}` and `GET /wallet/{id}/transactions` | Lookup of the returned reference, and history matching (receiver, asset, amount, time) when the outcome is unknown. | The answer for an unknown reference. |
+| `GET /wallet/{id}/transaction/{reference}` and `GET /wallet/{id}/transactions` | Lookup of the returned reference, and history matching (receiver, asset, amount, time) when the outcome is unknown. Missed-webhook recovery: the first history page of each custodial wallet is read at most every 15 minutes; each non-failed `receive` with an asset and hash becomes a deposit recovery hint that the chain observer verifies. History never credits. | The answer for an unknown reference; history paging guarantees. |
 | `POST /wallet/fee` | The USD network-fee estimate for `PROVIDER_ESTIMATE` fee schedules, converted at stablecoin par plus a buffer. | Commercial fee terms. |
 | Wallet webhooks | Phase 9 deposit observations; never finality evidence. Chain finality comes from DEYPAY's RPC lane. | Event identity and redelivery. |
 
-**Sandbox limit.** OnSwitch documents its sandbox as "Mainnet (Simulated)": sandbox transfers do not exist on chain. In a sandbox database, a withdrawal therefore stops at CONFIRMING and never settles.
+**Owner evidence, 2026-12-08** (recorded in DEC-028, not re-run by CI):
+
+- **Live catalog.** `GET https://api.onswitch.xyz/asset` returned 200. Solana and Polygon USDC and USDT were listed, each with wallet, swap, on-ramp and off-ramp support and 6 decimals. Polygon USDT stays disabled as an unverified bridged asset.
+- **Polygon RPC.** `https://polygon.drpc.org` returned chain 137, finalized block 98701389, hash `0x4fe00552f3c92532e6fd10d1b80e43abbcd7fab2d58649f06c150d84e3089f35`.
+- **Solana RPC.** `https://api.mainnet.solana.com` returned genesis `5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`, finalized slot 479107414.
+
+DEYPAY has two environments, local sandbox and production live (DEC-028). There is no acceptance mode.
+
+**Sandbox limit.** OnSwitch documents its sandbox as "Mainnet (Simulated)": sandbox transfers do not exist on chain. In a sandbox database, a withdrawal or internal transfer therefore stops at CONFIRMING and never settles, and its recipient is never credited, because crediting needs chain evidence.
 
 **Acceptance.** The manual `onswitch-sandbox.yml` run with `wallet_lifecycle` creates one empty wallet. It records:
 

@@ -130,7 +130,7 @@ Owner assignment of 2026-12-03. Based on accepted `main` `58e33ad` (PR #31 docum
 - **Customer API.** Quote, confirm, submit, list, detail and cancel at `/api/v1/withdrawals…`, plus `GET /api/v1/activity`.
 - **Web.**
   - `/app/withdraw`, `/app/withdrawals/[id]` and `/app/activity`;
-  - CoinGecko token and network artwork served locally with visible linked attribution; the legal and caching conditions remain open in [BLOCKERS.md](BLOCKERS.md).
+  - Token and network artwork sourced from CoinGecko served locally; the visible attribution was removed by owner direction on 2026-12-09, and the legal and caching conditions remain open in [BLOCKERS.md](BLOCKERS.md).
   - a Withdraw action only while a network is open;
   - Activity in the navigation, with Preferences off the phone tab bar.
 - **Sandbox acceptance.** `onswitch-sandbox.yml` gains an opt-in `wallet_lifecycle` input. It creates one empty wallet and records the key-derivation evidence; it makes no transfers.
