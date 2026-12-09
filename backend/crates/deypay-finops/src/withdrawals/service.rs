@@ -60,8 +60,6 @@ pub enum WithdrawalError {
     BalancesSyncing,
     /// An open custody shortfall holds this balance for review.
     CustodyReview,
-    /// Outside the owner-declared live-acceptance scope.
-    LiveAcceptanceScope,
     /// The recipient cannot receive this asset yet.
     RecipientUnavailable,
     /// A transfer to oneself.

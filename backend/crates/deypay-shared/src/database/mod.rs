@@ -80,7 +80,6 @@ impl WorkloadAccess {
                 vec![
                     "integrations.record_provider_webhook(text,text,text,text,text,text,text,text,jsonb)",
                     "integrations.environment_status()",
-                    "integrations.live_acceptance_state()",
                 ],
             ),
             Self::Provider => (
@@ -93,7 +92,6 @@ impl WorkloadAccess {
                     "integrations.expire_provider_submissions(integer)",
                     "integrations.reconcile_provider_catalog(text,jsonb,bytea)",
                     "integrations.environment_status()",
-                    "integrations.live_acceptance_state()",
                 ],
             ),
             Self::Deposits => (
@@ -102,7 +100,6 @@ impl WorkloadAccess {
                     "deposits.credit_work(integer)",
                     "deposits.credit_deposit(uuid)",
                     "integrations.environment_status()",
-                    "integrations.live_acceptance_state()",
                 ],
             ),
             Self::Withdrawals => (
@@ -122,7 +119,6 @@ impl WorkloadAccess {
                     "deposits.record_history_receipt(uuid,text,text,text)",
                     "deposits.record_history_scan(uuid,integer,bytea)",
                     "integrations.environment_status()",
-                    "integrations.live_acceptance_state()",
                 ],
             ),
             Self::Chain => (
@@ -138,7 +134,6 @@ impl WorkloadAccess {
                     "deposits.recovery_work(integer)",
                     "deposits.finish_recovery(uuid,text)",
                     "integrations.environment_status()",
-                    "integrations.live_acceptance_state()",
                 ],
             ),
             Self::Email {

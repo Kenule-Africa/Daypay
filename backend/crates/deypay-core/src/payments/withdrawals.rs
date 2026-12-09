@@ -224,11 +224,6 @@ fn failure(problem: WithdrawalError) -> Response {
             "BALANCE_UNDER_REVIEW",
             "This balance is under review; sending is paused until it is resolved",
         ),
-        WithdrawalError::LiveAcceptanceScope => (
-            StatusCode::FORBIDDEN,
-            "NOT_PERMITTED",
-            "This operation is not permitted for this account",
-        ),
         WithdrawalError::RecipientUnavailable => (
             unprocessable,
             "RECIPIENT_UNAVAILABLE",

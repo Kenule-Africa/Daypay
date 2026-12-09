@@ -19,8 +19,6 @@ use tokio::sync::watch;
 pub struct Expectation {
     /// The provider environment of the lane's key, when it holds one.
     pub provider: Option<&'static str>,
-    /// An owner-run live acceptance (`ONSWITCH_LIVE_ACCEPTANCE=true`).
-    pub live_acceptance: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,7 +29,6 @@ pub enum Blocker {
         declared: String,
         expected: &'static str,
     },
-    LiveAcceptanceInactive,
 }
 
 impl Blocker {
@@ -42,24 +39,17 @@ impl Blocker {
                 "the provider environment could not be read; check the lane's database login and grants"
             }
             Self::Undeclared => {
-                "declare this database's provider environment once with `dp provider-env sandbox` (or `production` for a production database); the declaration is permanent"
+                "declare this database's provider environment once: `dp provider-env sandbox` for local development, or the production DBA declaration (RUNTIME.md); the declaration is permanent"
             }
             Self::Mismatch { .. } => {
                 "this database is declared for a different provider environment than ONSWITCH_ENVIRONMENT; use the configuration that belongs to this database (a declaration is never changed)"
-            }
-            Self::LiveAcceptanceInactive => {
-                "ONSWITCH_LIVE_ACCEPTANCE requires a production-declared database with an active scope: `dp live-acceptance init <approval-reference> <ceiling>`"
             }
         }
     }
 }
 
 /// The decision, separate from I/O so it is tested exhaustively.
-pub fn evaluate(
-    declared: Option<&str>,
-    live_active: bool,
-    expected: Expectation,
-) -> Option<Blocker> {
+pub fn evaluate(declared: Option<&str>, expected: Expectation) -> Option<Blocker> {
     let Some(declared) = declared else {
         return Some(Blocker::Undeclared);
     };
@@ -69,19 +59,14 @@ pub fn evaluate(
             expected: provider,
         });
     }
-    if expected.live_acceptance && (declared != "production" || !live_active) {
-        return Some(Blocker::LiveAcceptanceInactive);
-    }
     None
 }
 
 async fn inspect(pool: &DatabasePool, expected: Expectation) -> Option<Blocker> {
-    let read = sqlx::query_as::<_, (Option<String>, bool)>(
-        "SELECT integrations.environment_status(), s.active FROM integrations.live_acceptance_state() s",
-    )
-    .fetch_one(pool);
+    let read = sqlx::query_scalar::<_, Option<String>>("SELECT integrations.environment_status()")
+        .fetch_one(pool);
     match tokio::time::timeout(Duration::from_secs(2), read).await {
-        Ok(Ok((declared, active))) => evaluate(declared.as_deref(), active, expected),
+        Ok(Ok(declared)) => evaluate(declared.as_deref(), expected),
         _ => Some(Blocker::Unreachable),
     }
 }
@@ -179,21 +164,16 @@ mod tests {
 
     const SANDBOX: Expectation = Expectation {
         provider: Some("sandbox"),
-        live_acceptance: false,
     };
-    const CHAIN: Expectation = Expectation {
-        provider: None,
-        live_acceptance: false,
-    };
-    const LIVE: Expectation = Expectation {
+    const PRODUCTION: Expectation = Expectation {
         provider: Some("production"),
-        live_acceptance: true,
     };
+    const CHAIN: Expectation = Expectation { provider: None };
 
     #[test]
     fn an_undeclared_database_blocks_every_financial_lane() {
-        for expected in [SANDBOX, CHAIN, LIVE] {
-            assert_eq!(evaluate(None, false, expected), Some(Blocker::Undeclared));
+        for expected in [SANDBOX, PRODUCTION, CHAIN] {
+            assert_eq!(evaluate(None, expected), Some(Blocker::Undeclared));
         }
         assert!(Blocker::Undeclared.action().contains("dp provider-env"));
     }
@@ -201,29 +181,21 @@ mod tests {
     #[test]
     fn a_key_never_serves_a_database_declared_for_the_other_environment() {
         assert_eq!(
-            evaluate(Some("production"), false, SANDBOX),
+            evaluate(Some("production"), SANDBOX),
             Some(Blocker::Mismatch {
                 declared: "production".into(),
                 expected: "sandbox"
             })
         );
-        assert_eq!(evaluate(Some("sandbox"), false, SANDBOX), None);
-        // Lanes without a provider key only need a declaration.
-        assert_eq!(evaluate(Some("sandbox"), false, CHAIN), None);
-        assert_eq!(evaluate(Some("production"), false, CHAIN), None);
-    }
-
-    #[test]
-    fn live_acceptance_needs_an_active_scope_on_a_production_database() {
         assert!(matches!(
-            evaluate(Some("sandbox"), true, LIVE),
+            evaluate(Some("sandbox"), PRODUCTION),
             Some(Blocker::Mismatch { .. })
         ));
-        assert_eq!(
-            evaluate(Some("production"), false, LIVE),
-            Some(Blocker::LiveAcceptanceInactive)
-        );
-        assert_eq!(evaluate(Some("production"), true, LIVE), None);
+        assert_eq!(evaluate(Some("sandbox"), SANDBOX), None);
+        assert_eq!(evaluate(Some("production"), PRODUCTION), None);
+        // Lanes without a provider key only need a declaration.
+        assert_eq!(evaluate(Some("sandbox"), CHAIN), None);
+        assert_eq!(evaluate(Some("production"), CHAIN), None);
     }
 
     #[tokio::test]

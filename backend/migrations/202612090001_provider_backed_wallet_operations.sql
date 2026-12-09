@@ -1,7 +1,7 @@
 -- Batch 1, production wallet completion: provider-backed internal transfers,
 -- deposit recovery without webhooks, provider and chain balance
 -- synchronization, per-customer custody shortfalls, the provider-environment
--- readiness probe and the isolated live-acceptance scope.
+-- readiness probe.
 --
 -- Internal transfers (replacing the ledger-only model of
 -- 202611271601_internal_transfers.sql, whose execution path stays refused by
@@ -27,7 +27,6 @@
 --   WD022 the sender's custodial balance on every possible route is too low
 --   WD023 custodial balances are being synchronized; retry shortly
 --   WD024 the account's balance is under custody review (shortfall)
---   WD025 outside the live-acceptance scope
 --   WD026 the recipient cannot receive this asset
 --   WD027 a transfer to oneself
 
@@ -40,114 +39,6 @@
 CREATE FUNCTION integrations.environment_status() RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT e.environment FROM integrations.provider_environment e;
-$$;
-
----------------------------------------------------------------------------
--- Live acceptance (owner-authorized, isolated deployment only)
----------------------------------------------------------------------------
--- A production-declared database used for a bounded live acceptance from a
--- separate, protected configuration: company-controlled accounts only, one
--- ceiling per operation. The scope is recorded once; it can be ended but
--- never widened. A database without a row has no live-acceptance scope.
-CREATE TABLE integrations.live_acceptance (
-    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
-    approval_reference text NOT NULL CHECK (length(approval_reference) BETWEEN 1 AND 256
-        AND approval_reference !~ '[[:cntrl:]]' AND btrim(approval_reference) <> ''),
-    max_operation_minor numeric NOT NULL CHECK (max_operation_minor > 0
-        AND max_operation_minor = trunc(max_operation_minor) AND max_operation_minor < 1e30),
-    declared_by text NOT NULL DEFAULT session_user,
-    declared_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    ended_by text,
-    ended_at timestamptz,
-    CHECK ((ended_at IS NULL) = (ended_by IS NULL))
-);
-CREATE TRIGGER live_acceptance_history BEFORE UPDATE ON integrations.live_acceptance FOR EACH ROW
-    WHEN (OLD.ended_at IS NOT NULL OR NEW.ended_at IS NULL
-          OR (OLD.singleton, OLD.approval_reference, OLD.max_operation_minor, OLD.declared_by, OLD.declared_at)
-             IS DISTINCT FROM
-             (NEW.singleton, NEW.approval_reference, NEW.max_operation_minor, NEW.declared_by, NEW.declared_at))
-    EXECUTE FUNCTION audit.reject_mutation();
-CREATE TRIGGER no_live_acceptance_delete BEFORE DELETE OR TRUNCATE ON integrations.live_acceptance
-    FOR EACH STATEMENT EXECUTE FUNCTION audit.reject_mutation();
-
-CREATE FUNCTION integrations.require_production_for_live_acceptance() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
-BEGIN
-    IF integrations.environment_status() IS DISTINCT FROM 'production' THEN
-        RAISE EXCEPTION 'live acceptance requires a database declared production' USING ERRCODE = 'PV002';
-    END IF;
-    RETURN NEW;
-END;
-$$;
-CREATE TRIGGER live_acceptance_requires_production BEFORE INSERT ON integrations.live_acceptance
-    FOR EACH ROW EXECUTE FUNCTION integrations.require_production_for_live_acceptance();
-
--- The company-controlled accounts allowed to act during live acceptance.
-CREATE TABLE integrations.live_acceptance_accounts (
-    user_id uuid PRIMARY KEY REFERENCES identity.users,
-    approval_reference text NOT NULL CHECK (length(approval_reference) BETWEEN 1 AND 256
-        AND approval_reference !~ '[[:cntrl:]]' AND btrim(approval_reference) <> ''),
-    added_by text NOT NULL DEFAULT session_user,
-    added_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    removed_by text,
-    removed_at timestamptz,
-    CHECK ((removed_at IS NULL) = (removed_by IS NULL))
-);
-CREATE TRIGGER live_acceptance_account_history BEFORE UPDATE ON integrations.live_acceptance_accounts FOR EACH ROW
-    WHEN (OLD.removed_at IS NOT NULL OR NEW.removed_at IS NULL
-          OR (OLD.user_id, OLD.approval_reference, OLD.added_by, OLD.added_at)
-             IS DISTINCT FROM (NEW.user_id, NEW.approval_reference, NEW.added_by, NEW.added_at))
-    EXECUTE FUNCTION audit.reject_mutation();
-CREATE TRIGGER no_live_acceptance_account_delete BEFORE DELETE OR TRUNCATE ON integrations.live_acceptance_accounts
-    FOR EACH STATEMENT EXECUTE FUNCTION audit.reject_mutation();
-CREATE TRIGGER live_acceptance_account_requires_production BEFORE INSERT ON integrations.live_acceptance_accounts
-    FOR EACH ROW EXECUTE FUNCTION integrations.require_production_for_live_acceptance();
-
--- Why this customer may not act under the live-acceptance scope (NULL: no
--- scope, or permitted). p_amount is the operation's total, NULL for actions
--- without an amount (creating a custodial wallet).
-CREATE FUNCTION integrations.live_acceptance_blocker(p_customer uuid, p_amount numeric) RETURNS text
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT CASE
-        WHEN l.singleton IS NULL THEN NULL
-        WHEN l.ended_at IS NOT NULL THEN 'LIVE_ACCEPTANCE_ENDED'
-        WHEN NOT EXISTS (SELECT 1 FROM integrations.live_acceptance_accounts a
-                         WHERE a.user_id = p_customer AND a.removed_at IS NULL) THEN 'LIVE_ACCEPTANCE_ACCOUNT'
-        WHEN p_amount IS NOT NULL AND p_amount > l.max_operation_minor THEN 'LIVE_ACCEPTANCE_CEILING'
-    END
-    FROM (SELECT 1) AS one LEFT JOIN integrations.live_acceptance l ON true;
-$$;
-
--- For worker readiness: whether a live-acceptance scope is in force.
-CREATE FUNCTION integrations.live_acceptance_state()
-RETURNS TABLE(active boolean, accounts integer)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT coalesce(l.ended_at IS NULL AND l.singleton, false),
-           (SELECT count(*)::integer FROM integrations.live_acceptance_accounts a WHERE a.removed_at IS NULL)
-    FROM (SELECT 1) AS one LEFT JOIN integrations.live_acceptance l ON true;
-$$;
-
--- Custodial wallets are created only for accounts inside the scope.
-CREATE OR REPLACE FUNCTION wallets.provisioning_blocker(p_wallet uuid, p_asset_network uuid) RETURNS text
-LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT CASE
-        WHEN w.id IS NULL THEN 'WALLET_UNKNOWN'
-        WHEN NOT wallets.customer_eligible(w.user_id) THEN 'CUSTOMER_NOT_ELIGIBLE'
-        WHEN w.status NOT IN ('ACTIVE','RESTRICTED') THEN 'WALLET_NOT_RECEIVABLE'
-        WHEN r.limits @> ARRAY['ACCOUNT_RESTRICTED'] THEN 'ACCOUNT_RESTRICTED'
-        WHEN r.limits @> ARRAY['ASSET_UNAVAILABLE'] THEN 'ASSET_UNAVAILABLE'
-        WHEN r.limits @> ARRAY['ASSET_ON_HOLD'] THEN 'ASSET_ON_HOLD'
-        WHEN m.id IS NULL THEN 'NETWORK_UNAVAILABLE'
-        WHEN NOT (m.deposit_enabled AND m.network_deposits) THEN 'DEPOSITS_NOT_ENABLED'
-        WHEN integrations.live_acceptance_blocker(w.user_id, NULL) IS NOT NULL THEN 'LIVE_ACCEPTANCE_ACCOUNT'
-    END
-    FROM (SELECT 1) AS one
-    LEFT JOIN wallets.wallet_profiles w ON w.id = p_wallet
-    LEFT JOIN LATERAL (SELECT wallets.restrictions(w.id) AS limits) r ON w.id IS NOT NULL
-    LEFT JOIN LATERAL (SELECT an.id, an.deposit_enabled, n.deposits_enabled AS network_deposits
-                       FROM wallets.asset_networks an JOIN wallets.networks n ON n.id = an.network_id
-                       WHERE an.id = p_asset_network AND an.asset_id = w.asset_id AND an.status = 'ENABLED'
-                         AND an.verification_status = 'VERIFIED' AND n.enabled) m ON true;
 $$;
 
 ---------------------------------------------------------------------------
@@ -513,17 +404,14 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     WHERE l.observed_at > clock_timestamp() - p_max_age;
 $$;
 
--- Spending gates shared by quoting, accepting and executing: an open custody
--- shortfall and the live-acceptance scope.
+-- Spending gate shared by quoting, accepting and executing: an open custody
+-- shortfall holds the asset's balance for review.
 CREATE FUNCTION withdrawals.spending_gate(p_customer uuid, p_asset uuid, p_total numeric) RETURNS void
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF EXISTS (SELECT 1 FROM payments.custody_shortfalls s
                WHERE s.user_id = p_customer AND s.asset_id = p_asset AND s.resolved_at IS NULL) THEN
         RAISE EXCEPTION 'this balance is under custody review' USING ERRCODE = 'WD024';
-    END IF;
-    IF integrations.live_acceptance_blocker(p_customer, p_total) IS NOT NULL THEN
-        RAISE EXCEPTION 'this account or amount is outside the live acceptance scope' USING ERRCODE = 'WD025';
     END IF;
 END;
 $$;
@@ -754,8 +642,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     WHERE w.user_id = p_customer;
 $$;
 
--- IMP-P10: external withdrawal quotes now also respect custody shortfalls
--- and the live-acceptance scope.
+-- IMP-P10: external withdrawal quotes now also respect custody shortfalls.
 CREATE OR REPLACE FUNCTION withdrawals.quote_withdrawal(p_customer uuid, p_session_digest text, p_asset text,
     p_network text, p_recipient text, p_amount_minor text)
 RETURNS TABLE(quote_id uuid, challenge_id uuid, expires_at text, asset text, accounting_precision smallint,
@@ -840,9 +727,6 @@ BEGIN
         RAISE EXCEPTION 'internal transfers are not available for this asset now' USING ERRCODE = 'WD006';
     END IF;
     PERFORM withdrawals.spending_gate(p_customer, v_terms.asset_id, v_terms.total);
-    IF integrations.live_acceptance_blocker(p_recipient, v_terms.amount) IS NOT NULL THEN
-        RAISE EXCEPTION 'the recipient is outside the live acceptance scope' USING ERRCODE = 'WD025';
-    END IF;
     PERFORM withdrawals.check_limits(p_customer, v_terms.asset_id, v_terms.amount);
     v_available := withdrawals.available(p_customer, v_terms.asset_id);
     IF v_available < v_terms.total THEN
@@ -878,7 +762,7 @@ $$;
 
 -- IMP-P10-005/006 for both kinds: accepts an authorized quote in one
 -- transaction (see 202612040002 for the steps). An internal transfer re-runs
--- its route, recipient, holdings, shortfall and live-acceptance checks under
+-- its route, recipient, holdings and shortfall checks under
 -- the customer's exclusive limit lock, so two concurrent transfers cannot
 -- both count the same custodial holdings.
 CREATE FUNCTION withdrawals.submit_withdrawal(p_customer uuid, p_session_digest text, p_idempotency_key text,
@@ -975,9 +859,6 @@ BEGIN
             RAISE EXCEPTION 'the recipient cannot receive this asset' USING ERRCODE = 'WD026';
         ELSIF v_blocker IS NOT NULL THEN
             RAISE EXCEPTION 'internal transfers are not available for this asset now' USING ERRCODE = 'WD006';
-        END IF;
-        IF integrations.live_acceptance_blocker(v_quote.recipient_user_id, v_quote.amount_minor) IS NOT NULL THEN
-            RAISE EXCEPTION 'the recipient is outside the live acceptance scope' USING ERRCODE = 'WD025';
         END IF;
     ELSE
         SELECT * INTO v_terms FROM withdrawals.prepare(p_customer, v_symbol, v_network, v_quote.recipient,
@@ -1252,16 +1133,9 @@ BEGIN
         v_reason := 'ACCOUNT_RESTRICTED';
         v_hold := true;
     END IF;
-    IF v_reason IS NULL AND integrations.live_acceptance_blocker(v_withdrawal.user_id, v_withdrawal.total_minor)
-                            IS NOT NULL THEN
-        v_reason := 'LIVE_ACCEPTANCE_RESTRICTED';
-        v_hold := true;
-    END IF;
     IF v_reason IS NULL AND v_internal THEN
         v_recipient := withdrawals.recipient_blocker(v_withdrawal.recipient_wallet_address_id);
-        IF v_recipient = 'RECIPIENT'
-           OR integrations.live_acceptance_blocker(v_withdrawal.recipient_user_id, v_withdrawal.amount_minor)
-              IS NOT NULL THEN
+        IF v_recipient = 'RECIPIENT' THEN
             v_reason := 'RECIPIENT_UNAVAILABLE';
             v_hold := true;
         ELSIF v_recipient IS NOT NULL THEN
@@ -1761,9 +1635,6 @@ $$;
 
 REVOKE ALL ON FUNCTION
     integrations.environment_status(),
-    integrations.require_production_for_live_acceptance(),
-    integrations.live_acceptance_blocker(uuid,numeric),
-    integrations.live_acceptance_state(),
     deposits.request_chain_recovery(uuid,text,text,text,uuid),
     deposits.history_targets(integer,integer),
     deposits.record_history_receipt(uuid,text,text,text),

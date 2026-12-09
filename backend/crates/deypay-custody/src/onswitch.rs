@@ -109,19 +109,8 @@ impl WalletApiConfig {
             Some("true") => {}
             Some(_) => return Err("Invalid ONSWITCH_ENABLED"),
         }
-        // An owner-run live acceptance uses a production key from a separate,
-        // isolated local deployment whose database is declared production.
-        let live_acceptance = match get("ONSWITCH_LIVE_ACCEPTANCE").as_deref() {
-            None | Some("false") => false,
-            Some("true") if deployment == Environment::Local => true,
-            Some("true") => {
-                return Err("ONSWITCH_LIVE_ACCEPTANCE is only for an isolated local deployment");
-            }
-            Some(_) => return Err("Invalid ONSWITCH_LIVE_ACCEPTANCE"),
-        };
         let expected = match deployment {
             Environment::Production => "production",
-            Environment::Local if live_acceptance => "production",
             Environment::Local | Environment::Test | Environment::Staging => "sandbox",
         };
         if get("ONSWITCH_ENVIRONMENT").as_deref() != Some(expected) {
@@ -484,26 +473,6 @@ mod tests {
         let mut missing = base.to_vec();
         missing.retain(|(name, _)| *name != "ONSWITCH_WALLET_CALLBACK_URL");
         assert!(read(&missing).is_err());
-        // Live acceptance: only an isolated local deployment, only a live key.
-        let mut live = base.to_vec();
-        live.retain(|(name, _)| *name != "ONSWITCH_ENVIRONMENT");
-        live.push(("ONSWITCH_ENVIRONMENT", "production"));
-        live.push(("ONSWITCH_LIVE_ACCEPTANCE", "true"));
-        let get = |values: &[(&str, &str)], name: &str| {
-            values
-                .iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, value)| (*value).to_owned())
-        };
-        assert!(
-            WalletApiConfig::read(Environment::Local, |name| get(&live, name))
-                .unwrap()
-                .is_some()
-        );
-        assert!(read(&live).is_err());
-        let mut sandbox = base.to_vec();
-        sandbox.push(("ONSWITCH_LIVE_ACCEPTANCE", "true"));
-        assert!(WalletApiConfig::read(Environment::Local, |name| get(&sandbox, name)).is_err());
     }
 
     #[test]

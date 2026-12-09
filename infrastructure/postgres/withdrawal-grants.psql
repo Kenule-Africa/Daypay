@@ -89,7 +89,6 @@ TO deypay_withdrawals_owner;
 GRANT EXECUTE ON FUNCTION
     integrations.declared_environment(),
     integrations.environment_status(),
-    integrations.live_acceptance_blocker(uuid,numeric),
     integrations.create_provider_operation(text,text,text,text,uuid,integer,text,text,uuid,uuid),
     integrations.release_provider_operation(uuid),
     integrations.claim_provider_submission(uuid,integer),
@@ -163,7 +162,7 @@ GRANT EXECUTE ON FUNCTION
     deposits.record_history_scan(uuid,integer,bytea)
 TO deypay_withdrawal_executor;
 -- Readiness probes (provider-grants.psql owns them).
-GRANT EXECUTE ON FUNCTION integrations.environment_status(), integrations.live_acceptance_state()
+GRANT EXECUTE ON FUNCTION integrations.environment_status()
 TO deypay_withdrawal_executor, deypay_withdrawal_verifier;
 -- Chain verifier: final chain evidence, settlement and custody balances.
 GRANT EXECUTE ON FUNCTION

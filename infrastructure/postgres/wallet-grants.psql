@@ -11,9 +11,6 @@
 -- database administrator.
 BEGIN;
 GRANT USAGE ON SCHEMA wallets, identity, compliance, audit, integrations, ledger TO deypay_wallet_owner;
--- Custodial wallets are created only inside a live-acceptance scope's
--- accounts when one exists (202612090001).
-GRANT EXECUTE ON FUNCTION integrations.live_acceptance_blocker(uuid,numeric) TO deypay_wallet_owner;
 GRANT SELECT ON wallets.assets, wallets.networks, wallets.asset_networks TO deypay_wallet_owner;
 GRANT SELECT, INSERT, UPDATE ON wallets.wallet_profiles, wallets.wallet_addresses,
     wallets.wallet_provisioning_requests TO deypay_wallet_owner;

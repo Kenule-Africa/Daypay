@@ -90,7 +90,6 @@ pub const LANES: &[Lane] = &[
         keys: &[
             "ONSWITCH_ENABLED",
             "ONSWITCH_ENVIRONMENT",
-            "ONSWITCH_LIVE_ACCEPTANCE",
             "ONSWITCH_SERVICE_KEY",
             "ONSWITCH_TIMEOUT_SECONDS",
         ],
@@ -110,7 +109,6 @@ pub const LANES: &[Lane] = &[
         keys: &[
             "ONSWITCH_ENABLED",
             "ONSWITCH_ENVIRONMENT",
-            "ONSWITCH_LIVE_ACCEPTANCE",
             "ONSWITCH_SERVICE_KEY",
             "ONSWITCH_TIMEOUT_SECONDS",
             "PROVIDER_WORKER_CONCURRENCY",
@@ -139,7 +137,6 @@ pub const LANES: &[Lane] = &[
             "WITHDRAWAL_EXECUTION_BATCH",
             "ONSWITCH_ENABLED",
             "ONSWITCH_ENVIRONMENT",
-            "ONSWITCH_LIVE_ACCEPTANCE",
             "ONSWITCH_SERVICE_KEY",
             "ONSWITCH_TIMEOUT_SECONDS",
             "WORKER_POLL_MS",
@@ -171,7 +168,6 @@ pub const LANES: &[Lane] = &[
             "CUSTODY_PROVISIONING_ENABLED",
             "ONSWITCH_ENABLED",
             "ONSWITCH_ENVIRONMENT",
-            "ONSWITCH_LIVE_ACCEPTANCE",
             "ONSWITCH_SERVICE_KEY",
             "ONSWITCH_WALLET_CALLBACK_URL",
             "ONSWITCH_TIMEOUT_SECONDS",

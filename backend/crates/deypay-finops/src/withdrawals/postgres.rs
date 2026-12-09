@@ -72,7 +72,6 @@ fn map_error(error: &sqlx::Error) -> WithdrawalError {
         Some("WD022") => WithdrawalError::InsufficientCustody,
         Some("WD023") => WithdrawalError::BalancesSyncing,
         Some("WD024") => WithdrawalError::CustodyReview,
-        Some("WD025") => WithdrawalError::LiveAcceptanceScope,
         Some("WD026") => WithdrawalError::RecipientUnavailable,
         Some("WD027") => WithdrawalError::SelfTransfer,
         Some("TR015") => WithdrawalError::SessionInvalid,

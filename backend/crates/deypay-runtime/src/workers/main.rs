@@ -115,7 +115,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
             };
             let expected = Expectation {
                 provider: key.as_ref().map(|c| c.environment().as_str()),
-                live_acceptance: key.as_ref().is_some_and(OnSwitchConfig::live_acceptance),
             };
             let (gate, watcher) =
                 prerequisites::start(lane_name(mode), pool.clone(), expected, stopping.clone())

@@ -90,7 +90,7 @@ TO deypay_deposit_observer;
 -- grants the history scan to its executor and the recovery request to its
 -- owner (withdrawal-grants.psql).
 GRANT USAGE ON SCHEMA integrations TO deypay_deposit_processor, deypay_deposit_observer;
-GRANT EXECUTE ON FUNCTION integrations.environment_status(), integrations.live_acceptance_state()
+GRANT EXECUTE ON FUNCTION integrations.environment_status()
 TO deypay_deposit_processor, deypay_deposit_observer;
 -- Operators, as the operator bound to the session's login.
 GRANT EXECUTE ON FUNCTION

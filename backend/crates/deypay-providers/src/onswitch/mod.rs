@@ -80,7 +80,6 @@ impl fmt::Debug for ServiceKey {
 #[derive(Debug)]
 pub struct OnSwitchConfig {
     environment: ProviderEnvironment,
-    live_acceptance: bool,
     key: ServiceKey,
     timeouts: Timeouts,
 }
@@ -93,11 +92,7 @@ impl OnSwitchConfig {
     /// Disabled unless ONSWITCH_ENABLED is "true". ONSWITCH_ENVIRONMENT must be
     /// stated explicitly and match the deployment: a production key only in a
     /// production deployment, a sandbox key everywhere else. Changing the key
-    /// never enables anything by itself. The one exception is an owner-run live
-    /// acceptance: `ONSWITCH_LIVE_ACCEPTANCE=true` lets a separate local
-    /// deployment use a production key, and its workers then refuse to act
-    /// unless their database is declared production and holds an active,
-    /// bounded live-acceptance scope.
+    /// never enables anything by itself.
     pub fn read(
         deployment: Environment,
         get: impl Fn(&str) -> Option<String>,
@@ -111,10 +106,8 @@ impl OnSwitchConfig {
             .as_deref()
             .and_then(ProviderEnvironment::parse)
             .ok_or("ONSWITCH_ENVIRONMENT must be sandbox or production")?;
-        let live_acceptance = live_acceptance(deployment, &get)?;
         let expected = match deployment {
             Environment::Production => ProviderEnvironment::Production,
-            Environment::Local if live_acceptance => ProviderEnvironment::Production,
             Environment::Local | Environment::Test | Environment::Staging => {
                 ProviderEnvironment::Sandbox
             }
@@ -135,7 +128,6 @@ impl OnSwitchConfig {
         };
         Ok(Some(Self {
             environment,
-            live_acceptance,
             key,
             timeouts: Timeouts {
                 connect: DEFAULT_TIMEOUTS.connect,
@@ -148,7 +140,6 @@ impl OnSwitchConfig {
     pub fn sandbox(key: ServiceKey) -> Self {
         Self {
             environment: ProviderEnvironment::Sandbox,
-            live_acceptance: false,
             key,
             timeouts: DEFAULT_TIMEOUTS,
         }
@@ -160,25 +151,6 @@ impl OnSwitchConfig {
 
     pub fn environment(&self) -> ProviderEnvironment {
         self.environment
-    }
-
-    /// Whether this is an owner-run live-acceptance deployment.
-    pub fn live_acceptance(&self) -> bool {
-        self.live_acceptance
-    }
-}
-
-/// `ONSWITCH_LIVE_ACCEPTANCE`: absent or "false" normally; "true" only in a
-/// local (isolated) deployment, never in test, staging or production.
-pub fn live_acceptance(
-    deployment: Environment,
-    get: impl Fn(&str) -> Option<String>,
-) -> Result<bool, &'static str> {
-    match get("ONSWITCH_LIVE_ACCEPTANCE").as_deref() {
-        None | Some("false") => Ok(false),
-        Some("true") if deployment == Environment::Local => Ok(true),
-        Some("true") => Err("ONSWITCH_LIVE_ACCEPTANCE is only for an isolated local deployment"),
-        Some(_) => Err("Invalid ONSWITCH_LIVE_ACCEPTANCE"),
     }
 }
 
@@ -1144,39 +1116,6 @@ mod tests {
             );
         }
         assert!(config(&live, Environment::Production).unwrap().is_some());
-        // A live key in a local deployment only for a declared live acceptance.
-        assert_eq!(
-            config(&live, Environment::Local).err(),
-            Some("ONSWITCH_ENVIRONMENT does not match APP_ENV")
-        );
-        let mut acceptance = live.to_vec();
-        acceptance.push(("ONSWITCH_LIVE_ACCEPTANCE", "true"));
-        let loaded = config(&acceptance, Environment::Local).unwrap().unwrap();
-        assert!(loaded.live_acceptance());
-        assert_eq!(loaded.environment(), ProviderEnvironment::Production);
-        for deployment in [
-            Environment::Test,
-            Environment::Staging,
-            Environment::Production,
-        ] {
-            assert_eq!(
-                config(&acceptance, deployment).err(),
-                Some("ONSWITCH_LIVE_ACCEPTANCE is only for an isolated local deployment")
-            );
-        }
-        // Live acceptance never turns a sandbox key into anything else.
-        let mut sandbox_acceptance = sandbox.to_vec();
-        sandbox_acceptance.push(("ONSWITCH_LIVE_ACCEPTANCE", "true"));
-        assert_eq!(
-            config(&sandbox_acceptance, Environment::Local).err(),
-            Some("ONSWITCH_ENVIRONMENT does not match APP_ENV")
-        );
-        let mut invalid = sandbox.to_vec();
-        invalid.push(("ONSWITCH_LIVE_ACCEPTANCE", "yes"));
-        assert_eq!(
-            config(&invalid, Environment::Local).err(),
-            Some("Invalid ONSWITCH_LIVE_ACCEPTANCE")
-        );
         for (values, error) in [
             (
                 &[

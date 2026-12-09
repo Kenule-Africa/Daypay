@@ -395,13 +395,11 @@ mail() {
     esac
 }
 # --- Financial activation (idempotent; every refusal changes nothing) -------
-# The default project and configuration belong to the ordinary local stack.
-isolated() { [[ $project != deypay-docker && $config != "$HOME/.deypay/docker" ]]; }
 declared_env() { admin -At -c "SELECT coalesce((SELECT environment FROM integrations.provider_environment), '')"; }
 # Declares this database's provider environment once. A declaration is
-# permanent: a different one is refused, never changed. The ordinary local
-# stack is sandbox only; production is declared only by live-acceptance init
-# in a separate, isolated project.
+# permanent: a different one is refused, never changed. Local development is
+# sandbox only; a production database is declared by its DBA during the
+# production deployment (RUNTIME.md), never from a workstation.
 provider_env() {
     local want=${1:-} have
     compose up -d --wait --wait-timeout 90 postgres >/dev/null
@@ -411,7 +409,7 @@ provider_env() {
     if [[ $have = "$want" ]]; then echo "Provider environment already declared: $have."; return; fi
     [[ -z $have ]] || fail "This database is declared $have; a declaration is never changed. Nothing was changed."
     if [[ $want = production ]]; then
-        fail "A local database is declared production only by 'live-acceptance init' in an isolated project. Nothing was changed."
+        fail "Local development uses sandbox; a production database is declared by its DBA in the production deployment (RUNTIME.md). Nothing was changed."
     fi
     [[ $(env_get APP_ENV) = local ]] || fail "provider-env sandbox requires APP_ENV=local. Nothing was changed."
     admin -c "INSERT INTO integrations.provider_environment(environment) VALUES ('sandbox')"
@@ -421,13 +419,9 @@ provider_env() {
 financial_status() {
     compose up -d --wait --wait-timeout 90 postgres >/dev/null
     local lane value
-    echo "Compose project: $project ($(isolated && echo isolated || echo ordinary local stack))"
+    echo "Compose project: $project"
     echo "Provider environment: $(declared_env | sed 's/^$/undeclared (run: dp provider-env sandbox)/')"
     admin -At <<'SQL'
-SELECT 'Live acceptance: ' || coalesce((SELECT CASE WHEN ended_at IS NULL THEN 'ACTIVE' ELSE 'ENDED' END
-    || ' (approval ' || approval_reference || ', ceiling ' || (max_operation_minor / 1000000)::text || ' per operation, '
-    || (SELECT count(*) FROM integrations.live_acceptance_accounts WHERE removed_at IS NULL) || ' account(s))'
-    FROM integrations.live_acceptance), 'none');
 SELECT 'Root key: ' || key_reference || ' ' || status FROM custody.root_keys ORDER BY registered_at;
 SELECT 'Open custody shortfalls: ' || count(*) FROM payments.custody_shortfalls WHERE resolved_at IS NULL;
 SELECT 'Pending deposit recovery hints: ' || count(*) FROM payments.deposit_recovery_hints WHERE resolved_at IS NULL;
@@ -435,7 +429,7 @@ SQL
     echo "Lanes: $(env_get DEYPAY_LANES)"
     for lane in WEBHOOKS PROVIDER WITHDRAWALS CUSTODY; do
         value=$(env_get "${lane}_ONSWITCH_ENVIRONMENT")
-        [[ -z $value ]] || echo "${lane,,}: ONSWITCH_ENVIRONMENT=$value live_acceptance=$(env_get "${lane}_ONSWITCH_LIVE_ACCEPTANCE")"
+        [[ -z $value ]] || echo "${lane,,}: ONSWITCH_ENVIRONMENT=$value"
     done
     [[ -n $(env_get CUSTODY_KEK) ]] && echo "Custody KEK set: present (value not shown)" || echo "Custody KEK set: absent (run: dp custody-kek init APPROVAL)"
 }
@@ -520,75 +514,10 @@ SQL
         *) fail "Expected custody-kek init APPROVAL | rotate APPROVAL | backup NEW_FILE | restore FILE";;
     esac
 }
-# Owner-authorized live acceptance in a separate, isolated project and
-# configuration (DEYPAY_DOCKER_PROJECT and DEYPAY_DOCKER_CONFIG), never the
-# ordinary local stack: production-declared database, company accounts only,
-# one ceiling per operation. The scope can be ended but never widened.
-live_acceptance() {
-    local action=${1:-} a=${2:-} b=${3:-} have
-    isolated || fail "Live acceptance needs its own project and configuration: set DEYPAY_DOCKER_PROJECT and DEYPAY_DOCKER_CONFIG to new values, then dp init. Nothing was changed."
-    [[ $(env_get APP_ENV) = local ]] || fail "Expected APP_ENV=local in the isolated configuration."
-    compose up -d --wait --wait-timeout 90 postgres >/dev/null
-    case "$action" in
-        init)
-            [[ $a && ${#a} -le 256 && $a != *[[:cntrl:]]* ]] && [[ $b =~ ^[0-9]{1,9}(\.[0-9]{1,6})?$ && ! $b =~ ^0+(\.0*)?$ ]] \
-                || fail "Expected live-acceptance init APPROVAL_REFERENCE CEILING (for example 5.00 per operation)"
-            have=$(declared_env)
-            [[ -z $have || $have = production ]] || fail "This database is declared $have; use a new isolated project. Nothing was changed."
-            admin -v approval="$a" -v ceiling="$b" <<'SQL'
-BEGIN;
-INSERT INTO integrations.provider_environment(environment)
-SELECT 'production' WHERE NOT EXISTS (SELECT FROM integrations.provider_environment);
-SELECT (approval_reference IS DISTINCT FROM :'approval' OR max_operation_minor <> (:'ceiling')::numeric * 1000000) AS differs
-FROM integrations.live_acceptance \gset
-\if :{?differs}
-\if :differs
-DO $$ BEGIN RAISE EXCEPTION 'A different live-acceptance scope is already recorded; it cannot be changed. Nothing was changed.'; END $$;
-\endif
-\endif
-INSERT INTO integrations.live_acceptance(approval_reference, max_operation_minor)
-SELECT :'approval', (:'ceiling')::numeric * 1000000 WHERE NOT EXISTS (SELECT FROM integrations.live_acceptance);
-COMMIT;
-SQL
-            env_set WEBHOOKS_ONSWITCH_LIVE_ACCEPTANCE=true PROVIDER_ONSWITCH_LIVE_ACCEPTANCE=true \
-                WITHDRAWALS_ONSWITCH_LIVE_ACCEPTANCE=true CUSTODY_ONSWITCH_LIVE_ACCEPTANCE=true
-            echo "Live-acceptance scope recorded. Add company accounts with: dp live-acceptance allow EMAIL";;
-        allow|remove)
-            [[ $a =~ ^[^[:space:]@]+@[^[:space:]@]+$ ]] || fail "Expected live-acceptance $action EMAIL"
-            admin -v email="${a,,}" -v action="$action" <<'SQL'
-BEGIN;
-SELECT id AS uid FROM identity.users WHERE email = :'email' \gset
-\if :{?uid}
-\else
-DO $$ BEGIN RAISE EXCEPTION 'No account with that email in this database. Nothing was changed.'; END $$;
-\endif
-SELECT EXISTS (SELECT FROM integrations.live_acceptance WHERE ended_at IS NULL) AS active \gset
-\if :active
-\else
-DO $$ BEGIN RAISE EXCEPTION 'No active live-acceptance scope (run live-acceptance init). Nothing was changed.'; END $$;
-\endif
-INSERT INTO integrations.live_acceptance_accounts(user_id, approval_reference)
-SELECT :'uid', l.approval_reference FROM integrations.live_acceptance l
-WHERE :'action' = 'allow' AND l.ended_at IS NULL
-  AND NOT EXISTS (SELECT FROM integrations.live_acceptance_accounts a WHERE a.user_id = :'uid');
-UPDATE integrations.live_acceptance_accounts SET removed_at = clock_timestamp(), removed_by = session_user
-WHERE :'action' = 'remove' AND user_id = :'uid' AND removed_at IS NULL;
-SELECT CASE WHEN removed_at IS NULL THEN 'Account is in the live-acceptance scope.' ELSE 'Account is not in the live-acceptance scope.' END
-FROM integrations.live_acceptance_accounts WHERE user_id = :'uid';
-COMMIT;
-SQL
-            ;;
-        end)
-            admin -c "UPDATE integrations.live_acceptance SET ended_at = clock_timestamp(), ended_by = session_user WHERE ended_at IS NULL"
-            echo "Live acceptance ended: no further custodial wallet, withdrawal or transfer is accepted in this database.";;
-        status) financial_status;;
-        *) fail "Expected live-acceptance init APPROVAL CEILING | allow EMAIL | remove EMAIL | end | status";;
-    esac
-}
 cmd=${1:-}; shift || true
 case "$cmd" in
     init) init; exit;;
-    '') fail "Expected init, pull, up, local-auth, mail, down, health, logs, stats, migrate, lane-db, provider-env, financial-status, custody-kek, live-acceptance, backup or restore";;
+    '') fail "Expected init, pull, up, local-auth, mail, down, health, logs, stats, migrate, lane-db, provider-env, financial-status, custody-kek, backup or restore";;
 esac
 require_local_engine
 [[ -f $config/runtime.env ]] || fail "Run init first"
@@ -612,7 +541,6 @@ case "$cmd" in
     provider-env) provider_env "$@";;
     financial-status) financial_status;;
     custody-kek) custody_kek "$@";;
-    live-acceptance) live_acceptance "$@";;
     backup) out=${1:?Expected a new private dump file}
         ( set -C; pg pg_dump --format=custom > "$out" ) || fail "Backup did not complete; keep the previous verified backup."
         echo "Backup written; verify it by restoring to a fresh database.";;
