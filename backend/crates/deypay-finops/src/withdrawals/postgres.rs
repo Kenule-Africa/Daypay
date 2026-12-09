@@ -14,6 +14,8 @@
 //! its own login and explicit enablement.
 use crate::deposits::postgres::PgDepositEvidence;
 use crate::deposits::service::{ChainEvidence, DepositVerifier};
+use crate::payments::postgres::{PgPaymentExecution, PgRevenueVerification};
+use crate::payments::service::{PaymentExecutor, RevenueVerifier};
 use crate::settlement::chain_rpc::ChainRpc;
 use crate::withdrawals::service::*;
 use deypay_providers::onswitch::{OnSwitch, OnSwitchConfig};
@@ -961,6 +963,9 @@ fn batch(get: &impl Fn(&str) -> Option<String>, name: &'static str) -> Result<u3
 /// verified asset mapping, freezes, restrictions) allows it.
 pub struct WithdrawalWorker {
     executor: WithdrawalExecutor<PgWithdrawalExecution, OnSwitch>,
+    /// Batch 2 payments share this lane's login and provider key: quotes,
+    /// account checks, initiations, status recovery and the revenue wallet.
+    payments: PaymentExecutor<PgPaymentExecution, OnSwitch>,
     batch: u32,
 }
 
@@ -985,6 +990,11 @@ impl WithdrawalWorker {
         let lease = u32::try_from(config.request_timeout().as_secs()).unwrap_or(60) + 30;
         let provider = OnSwitch::new(&config)?;
         Ok(Some(Self {
+            payments: PaymentExecutor::new(
+                PgPaymentExecution::new(pool.clone()),
+                OnSwitch::new(&config)?,
+                lease,
+            ),
             executor: WithdrawalExecutor::new(PgWithdrawalExecution::new(pool), provider, lease),
             batch: batch(&get, "WITHDRAWAL_EXECUTION_BATCH")?,
         }))
@@ -1014,7 +1024,25 @@ impl WithdrawalWorker {
                 "Withdrawal provider calls failed"
             );
         }
-        Ok(report.worked())
+        let payments = self
+            .payments
+            .run_once(self.batch)
+            .await
+            .map_err(|_| WithdrawalError::Unavailable)?;
+        if payments.initiated + payments.uncertain > 0 {
+            tracing::info!(
+                initiated = payments.initiated,
+                uncertain = payments.uncertain,
+                "Payments initiated"
+            );
+        }
+        if payments.provider_errors > 0 {
+            tracing::warn!(
+                errors = payments.provider_errors,
+                "Payment provider calls failed"
+            );
+        }
+        Ok(report.worked() || payments.worked())
     }
 }
 
@@ -1027,6 +1055,7 @@ impl WithdrawalWorker {
 pub struct ChainWorker {
     deposits: DepositVerifier<PgDepositEvidence, ChainRpc>,
     withdrawals: WithdrawalVerifier<PgWithdrawalVerification, ChainRpc>,
+    revenue: RevenueVerifier<PgRevenueVerification, ChainRpc>,
     probes: Vec<ChainRpc>,
     sources: Vec<String>,
     batch: u32,
@@ -1048,6 +1077,7 @@ impl ChainWorker {
         }
         let deposit_sources = ChainRpc::from_env(&get)?;
         let withdrawal_sources = ChainRpc::from_env(&get)?;
+        let revenue_sources = ChainRpc::from_env(&get)?;
         let probes = ChainRpc::from_env(&get)?;
         if deposit_sources.is_empty() {
             return Err("CHAIN_OBSERVER_ENABLED requires POLYGON_RPC_URL or SOLANA_RPC_URL");
@@ -1065,9 +1095,10 @@ impl ChainWorker {
                 7200,
             ),
             withdrawals: WithdrawalVerifier::new(
-                PgWithdrawalVerification::new(pool),
+                PgWithdrawalVerification::new(pool.clone()),
                 withdrawal_sources,
             ),
+            revenue: RevenueVerifier::new(PgRevenueVerification::new(pool), revenue_sources),
             probes,
             sources,
             batch: batch(&get, "CHAIN_OBSERVER_BATCH")?,
@@ -1095,6 +1126,17 @@ impl ChainWorker {
             .await
             .map_err(|_| WithdrawalError::Unavailable)?;
         let withdrawals = self.withdrawals.run_once(self.batch).await?;
+        let revenue = self
+            .revenue
+            .run_once(self.batch)
+            .await
+            .map_err(|_| WithdrawalError::Unavailable)?;
+        if revenue.collected > 0 {
+            tracing::info!(
+                collected = revenue.collected,
+                "Revenue receipts confirmed on chain"
+            );
+        }
         if deposits.unanswered + withdrawals.unanswered > 0 {
             tracing::warn!(
                 deposits = deposits.unanswered,
@@ -1113,6 +1155,7 @@ impl ChainWorker {
             + deposits.recovered
             + withdrawals.verdicts
             + withdrawals.balances
+            + revenue.verdicts
             > 0)
     }
 }

@@ -2551,15 +2551,16 @@ END;
 $$;
 
 -- The answer to an initiation: ACCEPTED (the provider's payment record),
--- REJECTED (a definitive refusal: nothing was created) or UNCERTAIN (no
--- usable answer: looked up by reference, never sent again).
+-- REJECTED (a definitive refusal: nothing was created), NOT_SENT (the request
+-- provably never left DEYPAY: retried with backoff, then cancelled) or
+-- UNCERTAIN (no usable answer: looked up by reference, never sent again).
 CREATE FUNCTION withdrawals.record_payment_initiation(p_order uuid, p_lease uuid, p_result text, p_answer jsonb,
     p_sha256 bytea) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '10s' AS $$
 DECLARE
     v_order payments.payment_orders%ROWTYPE;
 BEGIN
-    IF p_result IS NULL OR p_result NOT IN ('ACCEPTED','REJECTED','UNCERTAIN')
+    IF p_result IS NULL OR p_result NOT IN ('ACCEPTED','REJECTED','NOT_SENT','UNCERTAIN')
        OR (p_result = 'ACCEPTED' AND (p_answer IS NULL OR p_sha256 IS NULL OR length(p_sha256) <> 32)) THEN
         RAISE EXCEPTION 'invalid initiation result' USING ERRCODE = 'PY001';
     END IF;
@@ -2574,6 +2575,17 @@ BEGIN
         WHERE o.id = p_order;
         PERFORM withdrawals.order_audit('SYSTEM', NULL, 'PAYMENT_INITIATION_UNCERTAIN', p_order, NULL, NULL);
         RETURN 'INITIATION_UNKNOWN';
+    END IF;
+    IF p_result = 'NOT_SENT' THEN
+        IF v_order.check_attempts >= 4 THEN
+            PERFORM withdrawals.end_unfunded_order(p_order, 'CANCELLED', 'PROVIDER_UNAVAILABLE');
+            RETURN 'CANCELLED';
+        END IF;
+        UPDATE payments.payment_orders o SET status = 'ACCEPTED', status_reason = 'PROVIDER_UNAVAILABLE',
+            lease_token = NULL, locked_until = NULL, check_attempts = o.check_attempts + 1,
+            next_check_at = clock_timestamp() + make_interval(secs => 15 * (1 << least(o.check_attempts, 4)))
+        WHERE o.id = p_order;
+        RETURN 'ACCEPTED';
     END IF;
     IF p_result = 'REJECTED' THEN
         PERFORM withdrawals.end_unfunded_order(p_order, 'CANCELLED', 'PROVIDER_REFUSED');
@@ -3131,10 +3143,10 @@ $$;
 ---------------------------------------------------------------------------
 CREATE FUNCTION withdrawals.revenue_chain_work(p_limit integer)
 RETURNS TABLE(receipt_id uuid, network_code text, chain_family text, tx_hash text, recipient text,
-    token_contract text, token_decimals smallint, accounting_precision smallint, amount_minor text)
+    token_contract text, amount_base_units text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT r.id, n.code, n.chain_family, r.tx_hash, r.recipient_address, an.token_contract::text, an.token_decimals,
-           a.accounting_precision, r.amount_minor::text
+    SELECT r.id, n.code, n.chain_family, r.tx_hash, r.recipient_address, an.token_contract::text,
+           withdrawals.base_units(r.amount_minor, a.accounting_precision, an.token_decimals)::text
     FROM payments.revenue_receipts r
     JOIN wallets.asset_networks an ON an.id = r.asset_network_id
     JOIN wallets.networks n ON n.id = r.network_id
