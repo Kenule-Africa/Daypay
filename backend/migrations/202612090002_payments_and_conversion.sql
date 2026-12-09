@@ -2261,7 +2261,8 @@ BEGIN
                     WHEN w.status IN ('PENDING_RECONCILIATION','UNDER_REVIEW') THEN 'UNDER_REVIEW'
                     ELSE w.status END,
                a.symbol, a.accounting_precision, n.code,
-               w.amount_minor::text, (w.network_fee_minor + w.service_fee_minor)::text,
+               w.amount_minor::text,
+               (coalesce(w.charged_network_fee_minor, w.network_fee_minor) + w.service_fee_minor)::text,
                CASE WHEN w.recipient_user_id IS NULL THEN w.recipient
                     ELSE withdrawals.username(w.recipient_user_id) END,
                w.transaction_hash, w.created_at, withdrawals.utc(w.created_at)

@@ -1325,7 +1325,7 @@ mod tests {
 
     #[test]
     fn initiations_are_bound_to_the_reference_and_the_authorized_fee() {
-        let reference = Uuid::new_v4();
+        let reference = Uuid::from_u128(0x5eed);
         let mut instruction = fee_payload("offramp/initiate");
         instruction["reference"] = json!(reference.to_string());
         instruction["refund_address"] = json!("0x00000000000000000000000000000000000000bb");
@@ -1409,7 +1409,7 @@ mod tests {
     #[test]
     fn a_receipt_is_collected_only_on_a_final_exact_transfer() {
         let task = ReceiptTask {
-            receipt: Uuid::new_v4(),
+            receipt: Uuid::from_u128(0x5eed),
             network: "polygon".into(),
             chain_family: ChainFamily::Evm,
             transaction_hash: "0xabc".into(),
