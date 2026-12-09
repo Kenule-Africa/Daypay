@@ -1174,6 +1174,12 @@ DECLARE
     v_state record;
     v_policy payments.pricing_policies%ROWTYPE;
     v_recipient record;
+    -- Copied out of the records above where they are assigned: a record
+    -- that a kind never assigns can't be read, even in an unused branch.
+    v_to_network uuid;
+    v_to_code text;
+    v_recipient_id uuid;
+    v_recipient_address text;
     v_beneficiary payments.bank_beneficiaries%ROWTYPE;
     v_exact boolean;
     v_amount numeric;
@@ -1204,6 +1210,8 @@ BEGIN
             RAISE EXCEPTION 'choose two different stablecoins' USING ERRCODE = 'PY003';
         END IF;
         SELECT * INTO v_to FROM withdrawals.payment_route(p_customer, p_to_asset, p_network);
+        v_to_network := v_to.asset_network_id;
+        v_to_code := v_to.provider_asset_code;
         SELECT * INTO v_state FROM wallets.lock_wallet_for_spending(p_customer, v_to.asset_id);
         PERFORM withdrawals.require_eligible(v_state);
         IF wallets.lock_receive_blocker(v_to.wallet_id, v_to.asset_network_id) IS NOT NULL THEN
@@ -1240,23 +1248,27 @@ BEGIN
         -- source asset: both are this route.
         SELECT * INTO v_recipient FROM withdrawals.revenue_recipient(v_route.asset_network_id, v_route.provider_id,
             true);
+        v_recipient_id := v_recipient.recipient_id;
+        v_recipient_address := v_recipient.address;
     END IF;
     v_terms := jsonb_build_object('kind', p_kind, 'session_id', v_session, 'side', p_side,
         'amount_minor', v_amount::text, 'amount_precision', v_amount_precision,
-        'asset_network_id', v_route.asset_network_id, 'to_asset_network_id', v_to.asset_network_id,
+        'asset_network_id', v_route.asset_network_id, 'to_asset_network_id', v_to_network,
         'pricing_policy_id', v_policy.id, 'developer_fee_bps', v_policy.developer_fee_bps,
-        'revenue_recipient_id', v_recipient.recipient_id, 'beneficiary_id', v_beneficiary.id);
-    v_payload := CASE p_kind
-        WHEN 'CONVERSION' THEN jsonb_build_object('endpoint', 'swap/quote',
+        'revenue_recipient_id', v_recipient_id, 'beneficiary_id', v_beneficiary.id);
+    -- v_to is assigned only for a conversion, so it is read only there.
+    IF p_kind = 'CONVERSION' THEN
+        v_payload := jsonb_build_object('endpoint', 'swap/quote',
             'amount', withdrawals.minor_decimal(v_amount, v_amount_precision), 'from_asset', v_route.provider_asset_code,
-            'to_asset', v_to.provider_asset_code, 'exact_output', v_exact)
-        ELSE jsonb_build_object('endpoint', CASE p_kind WHEN 'ONRAMP' THEN 'onramp/quote' ELSE 'offramp/quote' END,
+            'to_asset', v_to_code, 'exact_output', v_exact);
+    ELSE
+        v_payload := jsonb_build_object('endpoint', CASE p_kind WHEN 'ONRAMP' THEN 'onramp/quote' ELSE 'offramp/quote' END,
             'amount', withdrawals.minor_decimal(v_amount, v_amount_precision), 'asset', v_route.provider_asset_code,
             'country', 'NG', 'currency', 'NGN', 'channel', 'BANK', 'exact_output', v_exact)
             || CASE WHEN v_policy.developer_fee_bps > 0 THEN jsonb_build_object(
                    'developer_fee', withdrawals.fee_percent(v_policy.developer_fee_bps),
-                   'developer_recipient', v_recipient.address) ELSE '{}'::jsonb END
-        END;
+                   'developer_recipient', v_recipient_address) ELSE '{}'::jsonb END;
+    END IF;
     INSERT INTO payments.provider_requests(user_id, provider_id, environment, request_kind, terms, payload, expires_at)
     VALUES (p_customer, v_route.provider_id, integrations.declared_environment(), 'QUOTE', v_terms, v_payload,
         clock_timestamp() + interval '1 minute')

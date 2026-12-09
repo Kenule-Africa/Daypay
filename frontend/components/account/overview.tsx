@@ -124,7 +124,7 @@ export function Overview() {
               style={{ width: `${(completed / steps.length) * 100}%` }}
             />
           </div>
-          <ul className="mt-5 grid gap-1">
+          <ul className="mt-5 grid grid-cols-1 gap-1">
             {steps.map(({ icon: Icon, title, detail, done, href, unavailable }) => {
               const content = (
                 <>
@@ -187,7 +187,7 @@ export function Overview() {
           >
             View wallets <ArrowRight aria-hidden className="size-4" />
           </Link>
-          <ul className="mt-5 grid gap-1">
+          <ul className="mt-5 grid grid-cols-1 gap-1">
             {upcoming.map(({ icon: Icon, title, text }) => (
               <li key={title} className="flex items-start gap-3.5 rounded-panel p-2.5">
                 <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-white/[0.07] text-brand-300">
