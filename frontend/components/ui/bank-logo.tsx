@@ -7,23 +7,28 @@ import { bankLogoSrc, DEFAULT_BANK_LOGO } from "@/lib/bank-logos";
 import { cn } from "@/lib/utils";
 
 /**
- * An institution's logo by country and provider institution code, in a fixed
- * square so nothing shifts while it loads. Missing or failing logos fall back
- * to the default bank icon; the container is never empty or broken.
+ * An institution's logo by country, provider institution code and the name
+ * the provider gave it, in a fixed square so nothing shifts while it loads.
+ * Missing, mismatched or failing logos fall back to the default bank icon;
+ * the container is never empty or broken. Decoration only: a logo is never
+ * evidence that an institution or account is verified.
  */
 export function BankLogo({
   code,
   name,
+  announce = false,
   country = "ng",
   className,
 }: {
   code: string | null | undefined;
-  /** The provider's institution name; when given, the logo is announced as "<name> logo". */
-  name?: string;
+  /** The provider's institution name for this code. */
+  name: string | null | undefined;
+  /** Announce the logo as "<name> logo" where the name isn't already shown beside it. */
+  announce?: boolean;
   country?: string;
   className?: string;
 }) {
-  const src = bankLogoSrc(country, code);
+  const src = bankLogoSrc(country, code, name);
   const [failed, setFailed] = React.useState<string[]>([]);
   const shown = failed.includes(src) ? DEFAULT_BANK_LOGO : src;
   const fallback = shown === DEFAULT_BANK_LOGO;
@@ -40,17 +45,17 @@ export function BankLogo({
       {drawn ? (
         <Landmark aria-hidden data-bank-logo-drawn className="size-[55%] text-ink-500" />
       ) : (
-      <Image
-        key={shown}
-        src={shown}
-        width={64}
-        height={64}
-        alt={name ? `${name} logo` : ""}
-        aria-hidden={name ? undefined : true}
-        unoptimized
-        className={cn("object-contain", fallback ? "size-[55%]" : "size-full p-[12%]")}
-        onError={() => setFailed(list => (list.includes(shown) ? list : [...list, shown]))}
-      />
+        <Image
+          key={shown}
+          src={shown}
+          width={64}
+          height={64}
+          alt={announce && name ? `${name} logo` : ""}
+          aria-hidden={announce && name ? undefined : true}
+          unoptimized
+          className={cn("object-contain", fallback ? "size-[55%]" : "size-full p-[12%]")}
+          onError={() => setFailed(list => (list.includes(shown) ? list : [...list, shown]))}
+        />
       )}
     </span>
   );

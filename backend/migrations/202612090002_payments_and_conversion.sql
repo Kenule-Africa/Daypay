@@ -263,6 +263,12 @@ CREATE TABLE payments.institutions (
     country text NOT NULL CHECK (country ~ '^[A-Z]{2}$'),
     code text NOT NULL CHECK (code ~ '^[A-Za-z0-9_-]{1,32}$'),
     name text NOT NULL CHECK (length(name) BETWEEN 1 AND 128 AND name !~ '[[:cntrl:]]'),
+    -- The provider returned this code for more than one institution in the
+    -- same directory (e.g. 090567, 100010 on 2026-12-09). Which institution
+    -- a payment would reach can't be established, so the code is neither
+    -- offered, verified nor paid to until the provider resolves it; `name`
+    -- then records every name it returned, for operators.
+    ambiguous boolean NOT NULL DEFAULT false,
     refreshed_at timestamptz NOT NULL,
     PRIMARY KEY (provider_id, environment, country, code)
 );
@@ -895,6 +901,20 @@ $$;
 ---------------------------------------------------------------------------
 -- Bank directory and account verification (Core asks; the executor answers)
 ---------------------------------------------------------------------------
+-- Whether payments can be routed to this institution code: it is in the
+-- provider's latest Nigerian directory and names exactly one institution.
+CREATE FUNCTION withdrawals.routable_institution(p_provider uuid, p_environment text, p_code text)
+RETURNS boolean
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM payments.institutions i
+        WHERE i.provider_id = p_provider AND i.environment = p_environment AND i.country = 'NG'
+          AND i.code = p_code AND NOT i.ambiguous
+          AND i.refreshed_at = (SELECT max(l.refreshed_at) FROM payments.institutions l
+                                WHERE l.provider_id = p_provider AND l.environment = p_environment
+                                  AND l.country = 'NG'));
+$$;
+
 -- Nigerian banks from the latest directory refresh. A directory older than
 -- a day (or missing) queues one refresh; Core waits briefly for it.
 CREATE FUNCTION withdrawals.list_institutions(p_customer uuid)
@@ -925,7 +945,7 @@ BEGIN
     END IF;
     RETURN QUERY SELECT i.code, i.name, i.refreshed_at FROM payments.institutions i
     WHERE i.provider_id = v_provider AND i.environment = v_environment AND i.country = 'NG'
-      AND i.refreshed_at = v_latest
+      AND i.refreshed_at = v_latest AND NOT i.ambiguous
     ORDER BY i.name, i.code;
 END;
 $$;
@@ -948,8 +968,7 @@ BEGIN
        OR p_account_number IS NULL OR p_account_number !~ '^[0-9]{10}$' THEN
         RAISE EXCEPTION 'a bank and a 10-digit account number are required' USING ERRCODE = 'PY001';
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM payments.institutions i WHERE i.provider_id = v_provider
-                   AND i.environment = v_environment AND i.country = 'NG' AND i.code = p_bank_code) THEN
+    IF NOT withdrawals.routable_institution(v_provider, v_environment, p_bank_code) THEN
         RAISE EXCEPTION 'unknown bank' USING ERRCODE = 'PY001';
     END IF;
     SELECT * INTO v_policy FROM payments.account_lookup_policy;
@@ -1060,6 +1079,10 @@ BEGIN
     SELECT * INTO v_lookup FROM payments.account_lookups l WHERE l.id = p_lookup AND l.user_id = p_customer;
     IF NOT FOUND OR v_lookup.status <> 'VERIFIED' OR v_lookup.resolved_at < clock_timestamp() - interval '30 minutes' THEN
         RAISE EXCEPTION 'verify the account again' USING ERRCODE = 'PY012';
+    END IF;
+    IF NOT withdrawals.routable_institution(withdrawals.payment_provider(), integrations.declared_environment(),
+                                            v_lookup.bank_code) THEN
+        RAISE EXCEPTION 'this bank is not available right now' USING ERRCODE = 'PY005';
     END IF;
     SELECT i.name INTO v_bank FROM payments.institutions i WHERE i.code = v_lookup.bank_code AND i.country = 'NG'
     ORDER BY i.refreshed_at DESC LIMIT 1;
@@ -1200,6 +1223,10 @@ BEGIN
         END IF;
         IF v_beneficiary.verified_at < clock_timestamp() - interval '30 days' THEN
             RAISE EXCEPTION 'verify this bank account again' USING ERRCODE = 'PY004';
+        END IF;
+        IF NOT withdrawals.routable_institution(withdrawals.payment_provider(), integrations.declared_environment(),
+                                                v_beneficiary.bank_code) THEN
+            RAISE EXCEPTION 'this bank is not available right now' USING ERRCODE = 'PY005';
         END IF;
         IF p_kind = 'OFFRAMP' AND v_beneficiary.relationship <> 'SELF' THEN
             RAISE EXCEPTION 'cash out goes to a bank account in your own name; use Pay Anyone for others'
@@ -1739,6 +1766,11 @@ BEGIN
     IF v_quote.beneficiary_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM payments.bank_beneficiaries b
             WHERE b.id = v_quote.beneficiary_id AND b.user_id = p_customer AND b.removed_at IS NULL) THEN
         RAISE EXCEPTION 'unknown beneficiary' USING ERRCODE = 'PY004';
+    END IF;
+    IF v_quote.beneficiary_id IS NOT NULL AND NOT withdrawals.routable_institution(v_quote.provider_id,
+            v_quote.environment, (SELECT b.bank_code FROM payments.bank_beneficiaries b
+                                  WHERE b.id = v_quote.beneficiary_id)) THEN
+        RAISE EXCEPTION 'this bank is not available right now' USING ERRCODE = 'PY005';
     END IF;
     SELECT pw.id INTO v_provider_wallet FROM custody.provider_wallets pw
     WHERE pw.customer_id = p_customer AND pw.provider_id = v_quote.provider_id AND pw.environment = v_quote.environment
@@ -2373,7 +2405,6 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_request payments.provider_requests%ROWTYPE;
     v_lookup payments.account_lookups%ROWTYPE;
-    v_item jsonb;
     v_stamp timestamptz := clock_timestamp();
     v_name text;
 BEGIN
@@ -2404,14 +2435,22 @@ BEGIN
             WHERE l.id = v_lookup.id;
         END IF;
     ELSIF v_request.request_kind = 'INSTITUTIONS' AND p_outcome = 'ANSWERED' AND jsonb_typeof(p_answer) = 'array' THEN
-        FOR v_item IN SELECT e FROM jsonb_array_elements(p_answer) e LOOP
-            IF (v_item ->> 'code') ~ '^[A-Za-z0-9_-]{1,32}$' AND (v_item ->> 'name') ~ '^[^[:cntrl:]]{1,128}$' THEN
-                INSERT INTO payments.institutions(provider_id, environment, country, code, name, refreshed_at)
-                VALUES (v_request.provider_id, v_request.environment, 'NG', v_item ->> 'code', v_item ->> 'name', v_stamp)
-                ON CONFLICT (provider_id, environment, country, code)
-                DO UPDATE SET name = EXCLUDED.name, refreshed_at = EXCLUDED.refreshed_at;
-            END IF;
-        END LOOP;
+        -- One row per code. A code returned for more than one institution
+        -- (names differing beyond case and spacing) is kept as ambiguous,
+        -- never resolved by picking one of its names.
+        INSERT INTO payments.institutions(provider_id, environment, country, code, name, ambiguous, refreshed_at)
+        SELECT v_request.provider_id, v_request.environment, 'NG', g.code,
+               CASE WHEN g.identities = 1 THEN g.first_name ELSE left(g.names, 128) END, g.identities > 1, v_stamp
+        FROM (SELECT e ->> 'code' AS code,
+                     count(DISTINCT lower(regexp_replace(btrim(e ->> 'name'), '\s+', ' ', 'g'))) AS identities,
+                     min(btrim(e ->> 'name')) AS first_name,
+                     string_agg(DISTINCT btrim(e ->> 'name'), ' | ' ORDER BY btrim(e ->> 'name')) AS names
+              FROM jsonb_array_elements(p_answer) e
+              WHERE jsonb_typeof(e) = 'object' AND (e ->> 'code') ~ '^[A-Za-z0-9_-]{1,32}$'
+                AND (e ->> 'name') ~ '^[^[:cntrl:]]{1,128}$'
+              GROUP BY e ->> 'code') g
+        ON CONFLICT (provider_id, environment, country, code)
+        DO UPDATE SET name = EXCLUDED.name, ambiguous = EXCLUDED.ambiguous, refreshed_at = EXCLUDED.refreshed_at;
     END IF;
     RETURN p_outcome;
 END;
@@ -2519,6 +2558,13 @@ BEGIN
                          ELSE withdrawals.minor_decimal(v_quote.source_amount_minor, v_quote.source_precision) END;
         IF v_quote.operation_type IN ('OFFRAMP','PAY_ANYONE') THEN
             SELECT * INTO v_beneficiary FROM payments.bank_beneficiaries b WHERE b.id = v_quote.beneficiary_id;
+            -- Nothing is sent to a code the latest directory no longer names
+            -- unambiguously; the order is unfunded, so nothing is reversed.
+            IF NOT withdrawals.routable_institution(v_quote.provider_id, v_quote.environment,
+                                                    v_beneficiary.bank_code) THEN
+                PERFORM withdrawals.end_unfunded_order(v_row.id, 'CANCELLED', 'BANK_UNAVAILABLE');
+                CONTINUE;
+            END IF;
         END IF;
         v_lease := gen_random_uuid();
         UPDATE payments.payment_orders o SET status = 'INITIATING', status_reason = 'INITIATION_SENT',

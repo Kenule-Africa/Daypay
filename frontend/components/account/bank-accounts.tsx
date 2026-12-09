@@ -66,7 +66,7 @@ function BankPicker({
                 bank.code === value ? "bg-brand-50 font-semibold text-ink-950" : "text-ink-800 hover:bg-surface",
               )}
             >
-              <BankLogo code={bank.code} className="size-8" />
+              <BankLogo code={bank.code} name={bank.name} className="size-8" />
               <span className="min-w-0 flex-1 truncate">{bank.name}</span>
             </button>
           ))
@@ -195,7 +195,6 @@ function AddAccount({ onSaved, onCancel }: { onSaved: (item: Beneficiary) => voi
             invalid={invalid}
             inputMode="numeric"
             autoComplete="off"
-            maxLength={10}
             value={number}
             onChange={e => setNumber(e.target.value.replace(/\D/g, "").slice(0, 10))}
           />
@@ -209,7 +208,7 @@ function AddAccount({ onSaved, onCancel }: { onSaved: (item: Beneficiary) => voi
         )}
         {account && (
           <div className="flex items-center gap-3 rounded-panel bg-positive-soft p-3.5 text-positive">
-            <BankLogo code={account.bank_code} />
+            <BankLogo code={account.bank_code} name={account.bank_name} />
             <div className="min-w-0 flex-1">
               <p className="flex items-center gap-1.5 font-semibold" data-testid="verified-name">
                 {account.account_name}
@@ -305,7 +304,7 @@ function AccountRow({ item, onChanged, onRemoved }: { item: Beneficiary; onChang
   return (
     <li className="grid gap-3 rounded-panel p-3 sm:p-4">
       <div className="flex items-start gap-3">
-        <BankLogo code={item.bank_code} />
+        <BankLogo code={item.bank_code} name={item.bank_name} />
         <div className="min-w-0 flex-1">
           <p className="truncate font-medium text-ink-900">{beneficiaryLabel(item)}</p>
           <p className="truncate text-sm text-ink-500">

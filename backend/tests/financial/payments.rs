@@ -55,6 +55,25 @@ const REVENUE_WALLET: &str = "aaaaaaaaaaaaaaaaaaaaaaaa";
 const REVENUE_ADDRESS: &str = "0x7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e";
 /// The provider's transaction-specific deposit address of an off-ramp.
 const PROVIDER_DEPOSIT: &str = "0x5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d";
+/// OnSwitch's actual answer to `GET /institution?country=NG&currency=NGN&channel=BANK`
+/// (production, 2026-12-09): 367 entries, 364 codes, of which 090567 and
+/// 100010 each name more than one institution.
+const DIRECTORY: &str = include_str!("../fixtures/onswitch/institutions-ng-2026-12-09.json");
+/// GTBank's code as the provider issues it.
+const GTBANK: &str = "000013";
+
+fn directory() -> Vec<ProviderInstitution> {
+    let answer: Value = serde_json::from_str(DIRECTORY).unwrap();
+    answer["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| ProviderInstitution {
+            code: item["code"].as_str().unwrap().into(),
+            name: item["name"].as_str().unwrap().into(),
+        })
+        .collect()
+}
 
 fn acting_as(pool: &PgPool, role: &'static str) -> PgPool {
     PgPoolOptions::new()
@@ -140,10 +159,11 @@ async fn setup(pool: PgPool) -> World {
              owner_type, instance_key)
          SELECT c.code, c.account_type, c.normal_balance, c.negative_allowed, a.id, 'PLATFORM', v.instance
          FROM ledger.chart_accounts c, wallets.assets a,
-              (VALUES ('1100','onswitch.polygon'), ('1170','onswitch.polygon'), ('4100','primary'),
+              (VALUES ('1100','onswitch.polygon'), ('1110','onswitch.polygon'), ('1170','onswitch.polygon'), ('4100','primary'),
                       ('4110','primary'), ('5100','primary'), ('1150','revenue.onswitch.polygon'),
                       ('1180','revenue.onswitch.polygon'), ('4120','primary'), ('4130','primary')) v(code, instance)
-         WHERE c.code = v.code AND a.symbol IN ('USDC','USDT');
+         WHERE c.code = v.code AND a.symbol IN ('USDC','USDT')
+           AND (c.asset_symbols IS NULL OR a.symbol = ANY (c.asset_symbols));
          INSERT INTO integrations.provider_capabilities(provider_id, service, asset_id, network_id, environment,
              available, verification_level, evidence_reference)
          SELECT p.id, 'WALLET_TRANSFER', a.id, n.id, 'sandbox', true, 'DOCUMENTED', 'TEST-FIXTURE'
@@ -442,7 +462,7 @@ impl World {
             .token
     }
 
-    /// A verified Pay Anyone beneficiary for `customer` (GTBank 0123456789).
+    /// A verified Pay Anyone beneficiary for `customer` (GTBank 000013, 0123456789).
     async fn beneficiary(&self, customer: &Customer) -> Uuid {
         // The bank directory is refreshed through the provider lane.
         assert!(
@@ -456,11 +476,13 @@ impl World {
             .run_once(10)
             .await
             .unwrap();
+        // Every code that names one institution is offered; the two
+        // ambiguous codes are not.
         let banks = self.service.institutions(customer.id).await.unwrap();
-        assert_eq!(banks.len(), 1);
+        assert_eq!(banks.len(), 362);
         let lookup = self
             .store
-            .request_lookup(customer.id, &customer.session, "058", "0123456789")
+            .request_lookup(customer.id, &customer.session, GTBANK, "0123456789")
             .await
             .unwrap();
         executor(self, Onswitch::default())
@@ -568,13 +590,7 @@ impl PaymentProvider for Onswitch {
         country: &str,
     ) -> Result<Evidenced<Vec<ProviderInstitution>>, ProviderError> {
         assert_eq!(country, "NG");
-        Ok(evidenced(
-            vec![ProviderInstitution {
-                code: "058".into(),
-                name: "Guaranty Trust Bank".into(),
-            }],
-            0x15,
-        ))
+        Ok(evidenced(directory(), 0x15))
     }
 
     async fn resolve_account(
@@ -583,7 +599,7 @@ impl PaymentProvider for Onswitch {
         bank_code: &str,
         account_number: &str,
     ) -> Result<Evidenced<Option<ResolvedAccount>>, ProviderError> {
-        let known = bank_code == "058" && account_number == "0123456789";
+        let known = bank_code == GTBANK && account_number == "0123456789";
         Ok(evidenced(
             known.then(|| ResolvedAccount {
                 account_number: account_number.into(),
@@ -1518,4 +1534,149 @@ async fn runtime_roles_reach_only_their_payment_interface(pool: PgPool) {
             "{table}"
         );
     }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_code_the_provider_gives_two_institutions_is_never_offered_verified_or_paid(
+    pool: PgPool,
+) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let alice = world.customer(1, 100_000_000).await;
+    let beneficiary = world.beneficiary(&alice).await;
+
+    // The refresh keeps one row per code, exactly as issued: leading zeros
+    // and 3-, 5- and 6-character codes alike. A code returned for several
+    // institutions is recorded as ambiguous with every name, never resolved
+    // to one of them.
+    let rows: Vec<(String, String, bool)> =
+        sqlx::query_as("SELECT code, name, ambiguous FROM payments.institutions ORDER BY code")
+            .fetch_all(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 364);
+    let row = |code: &str| rows.iter().find(|r| r.0 == code).cloned().unwrap();
+    assert_eq!(
+        row(GTBANK),
+        (GTBANK.into(), "Guaranty Trust Bank".into(), false)
+    );
+    assert_eq!(
+        row("090567"),
+        (
+            "090567".into(),
+            "Flutterwave Microfinance Bank | OK Microfinance Bank | Orokam Microfinance Bank"
+                .into(),
+            true
+        )
+    );
+    assert_eq!(
+        row("100010"),
+        (
+            "100010".into(),
+            "Teasy International | Teasy Mobile".into(),
+            true
+        )
+    );
+    let lengths: Vec<usize> = rows.iter().map(|r| r.0.len()).collect();
+    assert!(lengths.contains(&3) && lengths.contains(&5) && lengths.contains(&6));
+    assert_eq!(rows.iter().filter(|r| r.2).count(), 2);
+
+    // Not offered, and no account can be verified at it.
+    let banks = world.service.institutions(alice.id).await.unwrap();
+    assert!(
+        banks
+            .iter()
+            .all(|b| b.code != "090567" && b.code != "100010")
+    );
+    assert!(banks.iter().any(|b| b.code == "000014"));
+    assert_eq!(
+        world
+            .store
+            .request_lookup(alice.id, &alice.session, "090567", "0123456789")
+            .await,
+        Err(PaymentError::InvalidRequest)
+    );
+
+    // A saved account whose code later becomes ambiguous can't be quoted...
+    let mark = |ambiguous: bool| {
+        sqlx::query("UPDATE payments.institutions SET ambiguous = $1 WHERE code = $2")
+            .bind(ambiguous)
+            .bind(GTBANK)
+    };
+    mark(true).execute(&world.pool).await.unwrap();
+    assert_eq!(
+        world
+            .store
+            .request_quote(alice.id, &alice.session, &pay_anyone(beneficiary))
+            .await
+            .map(|_| ()),
+        Err(PaymentError::NotEnabled)
+    );
+    // ...nor submitted from a quote taken before...
+    mark(false).execute(&world.pool).await.unwrap();
+    let provider = Onswitch {
+        quote: Mutex::new(Some(offramp_quote())),
+        ..Onswitch::default()
+    };
+    let quote = world
+        .quote(&alice, pay_anyone(beneficiary), provider)
+        .await
+        .unwrap();
+    let token = world.confirm(&alice, quote.challenge.unwrap()).await;
+    mark(true).execute(&world.pool).await.unwrap();
+    assert_eq!(
+        world
+            .service
+            .submit(
+                alice.id,
+                &alice.session,
+                "ambiguous-0001",
+                Some(&token),
+                quote.id
+            )
+            .await
+            .map(|_| ()),
+        Err(PaymentError::NotEnabled)
+    );
+    // ...and an accepted order is cancelled unfunded, with nothing sent.
+    mark(false).execute(&world.pool).await.unwrap();
+    let quote = world
+        .quote(
+            &alice,
+            pay_anyone(beneficiary),
+            Onswitch {
+                quote: Mutex::new(Some(offramp_quote())),
+                ..Onswitch::default()
+            },
+        )
+        .await
+        .unwrap();
+    let token = world.confirm(&alice, quote.challenge.unwrap()).await;
+    let order = world
+        .service
+        .submit(
+            alice.id,
+            &alice.session,
+            "ambiguous-0002",
+            Some(&token),
+            quote.id,
+        )
+        .await
+        .unwrap();
+    mark(true).execute(&world.pool).await.unwrap();
+    let provider = Onswitch::default();
+    let initiated = provider.initiated.clone();
+    executor(&world, provider).run_once(10).await.unwrap();
+    assert!(initiated.lock().unwrap().is_empty());
+    assert_eq!(
+        world.order_status(order.id).await,
+        ("CANCELLED".into(), Some("BANK_UNAVAILABLE".into()))
+    );
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("100000000".into(), "0".into())
+    );
+    assert_eq!(world.violations().await, 0);
 }

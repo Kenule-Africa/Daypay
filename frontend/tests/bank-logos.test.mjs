@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { BANK_LOGOS, bankLogoSrc, DEFAULT_BANK_LOGO, institutionCode, logoCoverage } from "../lib/bank-logos.ts";
+import { BANK_LOGOS, bankLogoSrc, DEFAULT_BANK_LOGO, institutionCode, institutionIdentity, logoCoverage } from "../lib/bank-logos.ts";
 import { accountLookupKey } from "../lib/payments.ts";
 
 const PUBLIC = new URL("../public/", import.meta.url);
@@ -16,34 +16,76 @@ test("institution codes are kept exactly as the provider sends them", () => {
   }
 });
 
+// OnSwitch's actual production directory (2026-12-09), the same snapshot the
+// backend tests use. A test reference only: at run time the directory always
+// comes from the provider through GET /api/v1/banks.
+const DIRECTORY = JSON.parse(readFileSync(new URL("../../backend/tests/fixtures/onswitch/institutions-ng-2026-12-09.json", import.meta.url), "utf8")).data;
+const namesOf = code => DIRECTORY.filter(item => item.code === code).map(item => item.name);
+
 test("a code without an approved logo, or an unsafe one, resolves to the default icon", () => {
   assert.equal(DEFAULT_BANK_LOGO, "/banks/default.svg");
-  for (const code of ["058", "58", "999999", "090267"]) {
-    const src = bankLogoSrc("ng", code);
-    const asset = BANK_LOGOS.ng[code];
-    assert.equal(src, asset ? `/banks/ng/${code}.${asset.ext}` : DEFAULT_BANK_LOGO, code);
+  for (const item of DIRECTORY) {
+    const asset = BANK_LOGOS.ng[item.code];
+    const expected = asset && namesOf(item.code).length === 1 ? `/banks/ng/${item.code}.${asset.ext}` : DEFAULT_BANK_LOGO;
+    assert.equal(bankLogoSrc("ng", item.code, item.name), expected, item.code);
   }
-  assert.equal(bankLogoSrc("ng", "../../logo1"), DEFAULT_BANK_LOGO);
-  assert.equal(bankLogoSrc("ng", "__proto__"), DEFAULT_BANK_LOGO);
-  assert.equal(bankLogoSrc("gh", "058"), DEFAULT_BANK_LOGO, "another country never borrows Nigeria's logos");
-  assert.equal(bankLogoSrc("../ng", "058"), DEFAULT_BANK_LOGO);
-  assert.equal(bankLogoSrc("NG", null), DEFAULT_BANK_LOGO);
+  assert.equal(bankLogoSrc("ng", "../../logo1", "First Bank"), DEFAULT_BANK_LOGO);
+  assert.equal(bankLogoSrc("ng", "__proto__", "First Bank"), DEFAULT_BANK_LOGO);
+  assert.equal(bankLogoSrc("gh", "000016", "First Bank"), DEFAULT_BANK_LOGO, "another country never borrows Nigeria's logos");
+  assert.equal(bankLogoSrc("../ng", "000016", "First Bank"), DEFAULT_BANK_LOGO);
+  assert.equal(bankLogoSrc("NG", null, "First Bank"), DEFAULT_BANK_LOGO);
 });
 
-test("a leading zero is never dropped when matching a logo", () => {
-  // "058" and "58" are different institutions to the provider.
-  const fake = { ng: { "058": { ext: "svg" } } };
-  const lookup = (code) => (Object.prototype.hasOwnProperty.call(fake.ng, code) ? `/banks/ng/${code}.svg` : DEFAULT_BANK_LOGO);
-  assert.equal(lookup("058"), "/banks/ng/058.svg");
-  assert.equal(lookup("58"), DEFAULT_BANK_LOGO);
-  assert.equal(bankLogoSrc("ng", "58"), DEFAULT_BANK_LOGO);
+test("a logo needs both its exact code and the institution the provider names for it", () => {
+  assert.equal(bankLogoSrc("ng", "000016", "First Bank"), "/banks/ng/000016.png");
+  assert.equal(bankLogoSrc("NG", "000016", "  FIRST   bank "), "/banks/ng/000016.png", "case and spacing aside");
+  // A reused or reassigned code shows the default icon, never another bank's logo.
+  assert.equal(bankLogoSrc("ng", "000016", "Orokam Microfinance Bank"), DEFAULT_BANK_LOGO);
+  // No fuzzy matching: a similar name is a different identity.
+  assert.equal(bankLogoSrc("ng", "000016", "First Bank of Nigeria"), DEFAULT_BANK_LOGO);
+  assert.equal(bankLogoSrc("ng", "000016", "FirstBank"), DEFAULT_BANK_LOGO);
+  assert.equal(bankLogoSrc("ng", "000016", ""), DEFAULT_BANK_LOGO);
+  assert.equal(bankLogoSrc("ng", "000016", undefined), DEFAULT_BANK_LOGO);
+  // A name never finds a logo under another code.
+  assert.equal(bankLogoSrc("ng", "16", "First Bank"), DEFAULT_BANK_LOGO);
+  assert.equal(institutionIdentity(" Kuda Microfinance  Bank "), "kuda microfinance bank");
 });
 
-test("coverage reports name every institution still showing the default icon", () => {
-  const codes = ["058", "011", "090267"];
-  const { covered, missing } = logoCoverage("ng", codes);
-  assert.equal(covered + missing.length, codes.length);
-  for (const code of missing) assert.equal(bankLogoSrc("ng", code), DEFAULT_BANK_LOGO);
+test("the actual directory: variable-length codes, leading zeros and no country per entry", () => {
+  assert.equal(DIRECTORY.length, 367);
+  assert.ok(DIRECTORY.every(item => Object.keys(item).sort().join() === "code,name"));
+  const codes = new Set(DIRECTORY.map(item => item.code));
+  assert.equal(codes.size, 364);
+  const lengths = new Set(DIRECTORY.map(item => item.code.length));
+  assert.deepEqual([...lengths].sort(), [3, 5, 6]);
+  for (const item of DIRECTORY) assert.equal(institutionCode(item.code), item.code, "kept exactly as issued");
+  assert.deepEqual(namesOf("000013"), ["Guaranty Trust Bank"]);
+  assert.deepEqual(namesOf("058"), [], "the documentation's GTBank example is not the provider's code");
+});
+
+test("codes the provider gives to several institutions never show a logo", () => {
+  const conflicts = [...new Set(DIRECTORY.map(item => item.code))].filter(code => namesOf(code).length > 1).sort();
+  assert.deepEqual(conflicts, ["090567", "100010"]);
+  assert.deepEqual(namesOf("090567"), ["OK Microfinance Bank", "Flutterwave Microfinance Bank", "Orokam Microfinance Bank"]);
+  assert.deepEqual(namesOf("100010"), ["Teasy International", "Teasy Mobile"]);
+  for (const code of conflicts) {
+    assert.ok(!Object.prototype.hasOwnProperty.call(BANK_LOGOS.ng, code), `${code} has no logo while it is ambiguous`);
+    for (const name of namesOf(code)) assert.equal(bankLogoSrc("ng", code, name), DEFAULT_BANK_LOGO);
+  }
+});
+
+test("every logo is recorded against the institution the provider names for its code", () => {
+  for (const [code, asset] of Object.entries(BANK_LOGOS.ng)) {
+    assert.deepEqual(namesOf(code), [asset.institution], `${code} is ${asset.institution} in the provider's directory`);
+  }
+});
+
+test("coverage is reported against the actual directory", () => {
+  const { covered, missing } = logoCoverage("ng", DIRECTORY);
+  assert.equal(covered, Object.keys(BANK_LOGOS.ng).length);
+  assert.equal(covered + missing.length, DIRECTORY.length);
+  for (const item of missing) assert.equal(bankLogoSrc("ng", item.code, item.name), DEFAULT_BANK_LOGO);
+  console.log(`bank logo coverage: ${covered} of ${DIRECTORY.length} directory entries (${new Set(DIRECTORY.map(i => i.code)).size} codes)`);
 });
 
 test("every manifest entry has its file, a source and usage terms; no file is unlisted", () => {

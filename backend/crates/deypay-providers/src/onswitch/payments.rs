@@ -1185,6 +1185,58 @@ mod tests {
         assert!(more);
     }
 
+    /// OnSwitch's actual production answer (2026-12-09): `code` and `name`
+    /// only, no country per entry, codes of 3, 5 and 6 characters with
+    /// leading zeros, and two codes each returned for several institutions.
+    #[tokio::test]
+    async fn the_actual_directory_is_read_exactly_as_issued() {
+        let body =
+            include_str!("../../../../tests/fixtures/onswitch/institutions-ng-2026-12-09.json");
+        let (origin, server) = serve_once(Some(answer("200 OK", body)));
+        let list = client(origin).institutions("NG").await.unwrap().value;
+        assert!(
+            server
+                .join()
+                .unwrap()
+                .starts_with("GET /institution?country=NG&currency=NGN&channel=BANK ")
+        );
+        assert_eq!(list.len(), 367);
+        let codes: std::collections::BTreeSet<&str> =
+            list.iter().map(|i| i.code.as_str()).collect();
+        assert_eq!(codes.len(), 364);
+        let named = |code: &str| -> Vec<&str> {
+            list.iter()
+                .filter(|i| i.code == code)
+                .map(|i| i.name.as_str())
+                .collect()
+        };
+        assert_eq!(named("000013"), ["Guaranty Trust Bank"]);
+        assert_eq!(named("090267"), ["Kuda Microfinance Bank"]);
+        assert_eq!(
+            named("090567"),
+            [
+                "OK Microfinance Bank",
+                "Flutterwave Microfinance Bank",
+                "Orokam Microfinance Bank"
+            ]
+        );
+        assert_eq!(named("100010"), ["Teasy International", "Teasy Mobile"]);
+        for length in [3, 5, 6] {
+            assert!(list.iter().any(|i| i.code.len() == length));
+        }
+        // The adapter reports duplicates as returned; deciding what a
+        // conflicting code means is left to the directory refresh.
+        assert!(named("13").is_empty() && named("58").is_empty());
+        // A country field, if one is ever added, changes nothing.
+        let (origin, server) = serve_once(Some(answer(
+            "200 OK",
+            r#"{"success":true,"data":[{"code":"000014","name":"Access Bank","country":"NG"}]}"#,
+        )));
+        let list = client(origin).institutions("NG").await.unwrap().value;
+        server.join().unwrap();
+        assert_eq!(list[0].code, "000014");
+    }
+
     #[test]
     fn the_inactive_developer_fee_endpoints_are_never_called() {
         let forbidden = concat!("/develop", "er/");

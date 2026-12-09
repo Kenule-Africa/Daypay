@@ -195,8 +195,8 @@ let state;
 // Batch 2 NGN payments. The browser drives the real flows; these are the
 // server-rendered reads (saved accounts and receipts) behind them.
 const ownAccount = {
-  id: "5b0f3d1e-2a4c-4b6d-8e9f-0a1b2c3d4e5f", type: "bank", relationship: "self", bank_code: "058",
-  bank_name: "Fixture Bank", account_number_masked: "******1234", account_name: "ADA OKAFOR", holder_type: "individual",
+  id: "5b0f3d1e-2a4c-4b6d-8e9f-0a1b2c3d4e5f", type: "bank", relationship: "self", bank_code: "000013",
+  bank_name: "Guaranty Trust Bank", account_number_masked: "******1234", account_name: "ADA OKAFOR", holder_type: "individual",
   display_label: null, verified_at: "2026-12-09T09:00:00Z", verification_current: true, created_at: "2026-12-09T09:00:00Z",
 };
 const otherAccount = {
@@ -209,7 +209,7 @@ const bankOrder = {
   destination: { currency: "NGN", network: null, amount: "15000.00" },
   delivered_amount: null, rate: "1500.00", fee: { rate_bps: 50, amount: "0.050000", currency: "USDC" },
   execution_cost: "0.200000", actual_execution_cost: null, total_debit: "10.250000",
-  beneficiary: { bank_code: "058", bank_name: "Fixture Bank", account_number_masked: "******6789", account_name: "CHIDI OBI" },
+  beneficiary: { bank_code: "000013", bank_name: "Guaranty Trust Bank", account_number_masked: "******6789", account_name: "CHIDI OBI" },
   payment_instructions: null, instructions_expire_at: null, transaction_hash: null, explorer_url: null, credited: null,
   failure_code: null, created_at: "2026-12-09T10:00:00.000000Z", completed_at: null, updated_at: "2026-12-09T10:00:00.000000Z",
 };
@@ -220,7 +220,7 @@ const onrampOrder = {
   destination: { currency: "USDC", network: "base-fixture", amount: "9.950000" },
   execution_cost: null, total_debit: null, beneficiary: null, fee: { rate_bps: 50, amount: "0.050000", currency: "USDC" },
   payment_instructions: {
-    account_number: "0123456789", account_name: "Fixture Collections", bank_name: "Fixture Bank", bank_code: "058",
+    account_number: "0123456789", account_name: "Fixture Collections", bank_name: "Providus Bank", bank_code: "000023",
     amount_minor: "1500000", currency: "NGN", precision: 2,
   },
   instructions_expire_at: "2030-01-01T00:30:00Z", credited: false,
@@ -1308,7 +1308,7 @@ const bankQuote = {
   terms: {
     source: bankOrder.source, destination: bankOrder.destination, exact_output: false, rate: "1500.00",
     fee: bankOrder.fee, provider_fee: "0.000000", execution_cost: "0.200000", total_debit: "10.250000",
-    beneficiary: { id: otherAccount.id, bank_code: "058", bank_name: "Fixture Bank", account_number_masked: "******6789", account_name: "CHIDI OBI" },
+    beneficiary: { id: otherAccount.id, bank_code: "000013", bank_name: "Guaranty Trust Bank", account_number_masked: "******6789", account_name: "CHIDI OBI" },
   },
 };
 
@@ -1423,12 +1423,12 @@ test("a bank account is verified as soon as it is complete; a stale answer is ne
   const firstHeld = new Promise(resolve => { releaseFirst = resolve; });
   const { browser, page, calls } = await paymentBrowser(async (route, call) => {
     if (call.path === "/api/v1/banks?country=NG") {
-      return route.fulfill({ json: { data: [{ code: "058", name: "Fixture Bank" }, { code: "090267", name: "Second Fixture Bank" }] } });
+      return route.fulfill({ json: { data: [{ code: "000013", name: "Guaranty Trust Bank" }, { code: "090267", name: "Kuda Microfinance Bank" }] } });
     }
     if (call.path === "/api/v1/banks/resolve-account") {
       const number = call.body.account_number;
       if (number === "0123456789") await firstHeld;
-      return route.fulfill({ json: { data: { lookup_id: lookups[number], bank_code: call.body.bank_code, bank_name: "Fixture Bank",
+      return route.fulfill({ json: { data: { lookup_id: lookups[number], bank_code: call.body.bank_code, bank_name: "Guaranty Trust Bank",
         account_number_masked: "******" + number.slice(-4), account_name: names[number], verification_status: "verified" } } }).catch(() => {});
     }
     if (call.path === "/api/v1/beneficiaries" && call.method === "POST") {
@@ -1439,7 +1439,7 @@ test("a bank account is verified as soon as it is complete; a stale answer is ne
   try {
     await page.goto(origin + "/app/beneficiaries");
     await page.getByRole("button", { name: "Add", exact: true }).click();
-    await page.getByRole("radio", { name: "Fixture Bank", exact: true }).click();
+    await page.getByRole("radio", { name: "Guaranty Trust Bank", exact: true }).click();
     assert.ok(await page.getByRole("button", { name: "Save bank account" }).isDisabled(), "nothing unverified can be saved");
     await page.getByLabel("Account number").fill("01234x56789");
     await page.getByTestId("lookup-checking").waitFor();
@@ -1458,7 +1458,7 @@ test("a bank account is verified as soon as it is complete; a stale answer is ne
     await page.getByRole("button", { name: "Add", exact: true }).waitFor();
     const lookupsMade = calls.filter(c => c.path === "/api/v1/banks/resolve-account");
     assert.deepEqual(lookupsMade.map(c => c.body), [
-      { bank_code: "058", account_number: "0123456789" }, { bank_code: "058", account_number: "0123456788" },
+      { bank_code: "000013", account_number: "0123456789" }, { bank_code: "000013", account_number: "0123456788" },
     ]);
     const saved = calls.find(c => c.path === "/api/v1/beneficiaries");
     assert.deepEqual(saved.body, { type: "bank", lookup_id: lookups["0123456788"], holder_type: "individual" });
@@ -1467,21 +1467,35 @@ test("a bank account is verified as soon as it is complete; a stale answer is ne
   }
 });
 
-test("institution codes keep their leading zeros, and a missing or failing logo shows the bank icon", async () => {
-  const { browser, page } = await paymentBrowser(route =>
-    route.fulfill({ json: { data: [{ code: "058", name: "Fixture Bank" }, { code: "090267", name: "Second Fixture Bank" }] } }));
+test("institution codes keep their leading zeros; a logo needs its code and institution; anything else shows the bank icon", async () => {
+  // Codes and names as OnSwitch issues them. 000017 is Wema Bank's code: under
+  // another institution's name it must not show Wema's logo.
+  const banks = [
+    { code: "000016", name: "First Bank" },
+    { code: "090267", name: "Kuda Microfinance Bank" },
+    { code: "000013", name: "Guaranty Trust Bank" },
+    { code: "000017", name: "Orokam Microfinance Bank" },
+  ];
+  const { browser, page } = await paymentBrowser(route => route.fulfill({ json: { data: banks } }));
   try {
     await page.route("**/banks/default.svg", route => route.abort());
+    await page.route("**/banks/ng/090267.png", route => route.abort());
     await page.goto(origin + "/app/beneficiaries");
     await page.getByRole("button", { name: "Add", exact: true }).click();
-    const options = page.getByRole("radiogroup", { name: "Banks" }).getByRole("radio");
-    await options.first().waitFor();
-    assert.equal(await options.count(), 2);
-    for (const option of await options.all()) {
-      const logo = option.locator("[data-bank-logo]");
-      assert.equal(await logo.getAttribute("data-bank-logo"), "default");
-      await logo.locator("[data-bank-logo-drawn]").waitFor();
-      assert.equal(await logo.locator("img").count(), 0, "no broken image is left on screen");
+    const option = name => page.getByRole("radiogroup", { name: "Banks" }).getByRole("radio", { name, exact: true }).locator("[data-bank-logo]");
+    await option("First Bank").waitFor();
+    // The approved logo for exactly this code and institution loads.
+    assert.equal(await option("First Bank").getAttribute("data-bank-logo"), "000016");
+    const first = option("First Bank").locator("img");
+    assert.equal(await first.getAttribute("src"), "/banks/ng/000016.png");
+    await page.waitForFunction(() => document.querySelector('[data-bank-logo="000016"] img')?.complete);
+    assert.ok(await first.evaluate(image => image.naturalWidth > 0), "the First Bank logo is served");
+    // A logo that fails to load, no approved logo, and a code under another
+    // institution's name all end on the drawn icon; nothing is left broken.
+    for (const name of ["Kuda Microfinance Bank", "Guaranty Trust Bank", "Orokam Microfinance Bank"]) {
+      await option(name).locator("[data-bank-logo-drawn]").waitFor();
+      assert.equal(await option(name).getAttribute("data-bank-logo"), "default", name);
+      assert.equal(await option(name).locator("img").count(), 0, `${name}: no broken image is left on screen`);
     }
   } finally {
     await browser.close();

@@ -108,7 +108,7 @@ export function QuoteTerms({ quote }: { quote: PaymentQuote }) {
       {terms.beneficiary && (
         <Row label="To bank account" wide testId="quote-recipient">
           <span className="mt-1 flex items-center gap-3">
-            <BankLogo code={terms.beneficiary.bank_code} className="size-9" />
+            <BankLogo code={terms.beneficiary.bank_code} name={terms.beneficiary.bank_name} className="size-9" />
             <span className="min-w-0">
               <span className="block truncate">{terms.beneficiary.account_name}</span>
               <span className="block truncate text-ink-500">
@@ -762,7 +762,7 @@ export function BankPayoutFlow({
                       current ? "bg-brand-50" : "bg-paper hover:bg-paper-2",
                     )}
                   >
-                    <BankLogo code={item.bank_code} className="size-9" />
+                    <BankLogo code={item.bank_code} name={item.bank_name} className="size-9" />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate font-medium text-ink-900">{item.account_name}</span>
                       <span className="block truncate text-sm text-ink-500">{beneficiaryLabel(item)}</span>

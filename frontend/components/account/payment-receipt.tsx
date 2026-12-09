@@ -59,7 +59,7 @@ function Instructions({ order }: { order: PaymentOrder }) {
         <div>
           <dt className="text-ink-500">Bank</dt>
           <dd className="mt-0.5 flex items-center gap-2 font-medium text-ink-900">
-            <BankLogo code={instructions.bank_code} className="size-7" />
+            <BankLogo code={instructions.bank_code} name={instructions.bank_name} className="size-7" />
             {instructions.bank_name}
           </dd>
         </div>

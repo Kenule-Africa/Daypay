@@ -78,12 +78,12 @@ const DETAIL_PATH: Record<PaymentKind, string> = {
 
 /** The API detail path for a payment of `kind`, or null for an unknown kind or malformed id. */
 export function orderApiPath(kind: string, id: string): string | null {
-  if (!(kind in DETAIL_PATH) || !isOrderId(id)) return null;
+  if (!isPaymentKind(kind) || !isOrderId(id)) return null;
   return DETAIL_PATH[kind as PaymentKind] + id.toLowerCase();
 }
 
 export function isPaymentKind(value: string): value is PaymentKind {
-  return value in DETAIL_PATH;
+  return Object.prototype.hasOwnProperty.call(DETAIL_PATH, value);
 }
 
 export const paymentKindName: Record<PaymentKind, string> = {
