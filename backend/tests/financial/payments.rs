@@ -2336,7 +2336,7 @@ async fn a_funded_payment_the_provider_fails_is_refunded_only_on_verified_eviden
     );
     assert_eq!(
         world.activity_status(alice.id, order).await,
-        "REFUND_PENDING"
+        "REFUND_EXPECTED"
     );
 
     // A transfer of exactly that amount reaches the refund address: the
@@ -2366,6 +2366,10 @@ async fn a_funded_payment_the_provider_fails_is_refunded_only_on_verified_eviden
         .await
         .unwrap();
     assert_eq!(world.refund(order).await.1, "OVERDUE");
+    assert_eq!(
+        world.activity_status(alice.id, order).await,
+        "REFUND_OVERDUE"
+    );
     assert_eq!(world.events(refund, "PAYMENT_REFUND_OVERDUE").await, 1);
     let shown = world.service.order(alice.id, order).await.unwrap();
     assert_eq!(
