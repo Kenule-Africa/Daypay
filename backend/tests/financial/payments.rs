@@ -1247,14 +1247,25 @@ async fn a_bank_payment_funds_the_provider_once_and_earns_then_collects_its_fee(
         .execute(&world.pool)
         .await
         .unwrap();
-    assert_eq!(
-        executor(&world, provider)
-            .run_once(10)
-            .await
-            .unwrap()
-            .receipts,
-        1
-    );
+    let report = match executor(&world, provider).run_once(10).await {
+        Ok(report) => report,
+        // The store reports only SQLSTATEs; repeat the receipt call to see
+        // the database's own message.
+        Err(error) => {
+            let wallet: Uuid = scalar(&world.pool, "SELECT id FROM payments.revenue_wallets").await;
+            let replay = sqlx::query("SELECT withdrawals.record_revenue_receipts($1, $2, $3)")
+                .bind(wallet)
+                .bind(json!([{
+                    "asset": "polygon:usdc", "hash": hash(0x5e), "amount": "0.05",
+                    "address": REVENUE_ADDRESS, "reference": reference.to_string(),
+                }]))
+                .bind(vec![9u8; 32])
+                .execute(&acting_as(&world.pool, "deypay_withdrawal_executor"))
+                .await;
+            panic!("revenue history run failed ({error:?}); receipt replay: {replay:?}");
+        }
+    };
+    assert_eq!(report.receipts, 1);
     assert_eq!(world.platform("1150").await, "0");
     let revenue = RevenueVerifier::new(
         PgRevenueVerification::new(acting_as(&world.pool, "deypay_withdrawal_verifier")),
@@ -1476,7 +1487,13 @@ async fn a_lost_initiation_is_never_sent_again_and_an_unsent_one_retries(pool: P
     let payments = executor(&world, provider);
     payments.run_once(10).await.unwrap();
     let sent_once = initiated.lock().unwrap().len();
-    assert_eq!(sent_once, 2);
+    let after: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT status, status_reason FROM payments.payment_orders ORDER BY created_at",
+    )
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(sent_once, 2, "orders after the run: {after:?}");
     let unknown: i64 = scalar(
         &world.pool,
         "SELECT count(*) FROM payments.payment_orders WHERE status = 'INITIATION_UNKNOWN'",
