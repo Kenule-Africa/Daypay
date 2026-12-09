@@ -66,7 +66,7 @@ BEGIN
         SELECT FROM pg_roles r WHERE r.rolname IN ('deypay_app', 'deypay_wallet_provisioner',
             'deypay_provider_webhooks', 'deypay_provider_worker', 'deypay_custody_signer',
             'deypay_custody_controller', 'deypay_deposit_processor', 'deypay_deposit_observer',
-            'deypay_withdrawal_executor', 'deypay_withdrawal_verifier')
+            'deypay_withdrawal_executor', 'deypay_withdrawal_verifier', 'deypay_notification_mailer')
           AND pg_has_role(current_user, r.oid, 'MEMBER')
     ) THEN
         RAISE EXCEPTION 'Migration login holds both module owner and application or worker memberships';

@@ -187,7 +187,8 @@ pub struct ActivityFilter {
 impl ActivityFilter {
     fn valid(&self) -> bool {
         let code = |value: &String| {
-            (1..=32).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+            (1..=32).contains(&value.len())
+                && value.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
         };
         let date = |value: &Option<String>| {
             value.as_deref().is_none_or(|v| {
@@ -195,7 +196,9 @@ impl ActivityFilter {
                 b.len() == 10
                     && b[4] == b'-'
                     && b[7] == b'-'
-                    && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+                    && b.iter()
+                        .enumerate()
+                        .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
             })
         };
         self.kinds.len() <= 12

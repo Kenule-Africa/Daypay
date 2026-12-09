@@ -770,7 +770,11 @@ mod tests {
         assert_eq!(filter.kinds, ["ONRAMP", "PAY_ANYONE"]);
         assert_eq!(filter.statuses, ["REFUND_EXPECTED"]);
         assert_eq!(
-            (filter.from.as_deref(), filter.to.as_deref(), filter.search.as_deref()),
+            (
+                filter.from.as_deref(),
+                filter.to.as_deref(),
+                filter.search.as_deref()
+            ),
             (Some("2026-12-01"), Some("2026-12-09"), Some("DP-12"))
         );
         assert_eq!(activity_query(Some("type=deposit&type=withdrawal")), None);

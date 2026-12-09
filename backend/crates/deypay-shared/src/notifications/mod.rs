@@ -36,7 +36,9 @@ impl AppOrigin {
     /// `http` is accepted only for loopback hosts when `local` is true.
     pub fn parse(value: &str, local: bool) -> Result<Self, TemplateError> {
         let value = value.trim().trim_end_matches('/');
-        let (scheme, rest) = value.split_once("://").ok_or(TemplateError::InvalidBaseUrl)?;
+        let (scheme, rest) = value
+            .split_once("://")
+            .ok_or(TemplateError::InvalidBaseUrl)?;
         let host = rest.split(':').next().unwrap_or("");
         let port_ok = match rest.split_once(':') {
             None => true,
@@ -78,7 +80,9 @@ impl AppOrigin {
                 p.starts_with("/app/")
                     && p.len() <= 205
                     && p.bytes().all(|b| {
-                        b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'/' | b'_' | b'-')
+                        b.is_ascii_lowercase()
+                            || b.is_ascii_digit()
+                            || matches!(b, b'/' | b'_' | b'-')
                     })
             })
             .unwrap_or("/app/activity");
@@ -94,10 +98,26 @@ struct Palette {
 
 fn palette(tone: &str) -> Palette {
     match tone {
-        "positive" => Palette { accent: "#13734c", soft: "#e2f3ea", label: "Completed" },
-        "caution" => Palette { accent: "#8f5a0b", soft: "#fbefd9", label: "Update" },
-        "danger" => Palette { accent: "#b1213a", soft: "#fbe5e9", label: "Needs attention" },
-        _ => Palette { accent: "#5a29ee", soft: "#f5f2ff", label: "Update" },
+        "positive" => Palette {
+            accent: "#13734c",
+            soft: "#e2f3ea",
+            label: "Completed",
+        },
+        "caution" => Palette {
+            accent: "#8f5a0b",
+            soft: "#fbefd9",
+            label: "Update",
+        },
+        "danger" => Palette {
+            accent: "#b1213a",
+            soft: "#fbe5e9",
+            label: "Needs attention",
+        },
+        _ => Palette {
+            accent: "#5a29ee",
+            soft: "#f5f2ff",
+            label: "Update",
+        },
     }
 }
 
@@ -129,7 +149,9 @@ fn plain(value: &str) -> String {
 }
 
 fn field<'a>(data: &'a Value, name: &str) -> Option<&'a str> {
-    data.get(name).and_then(Value::as_str).filter(|v| !v.trim().is_empty())
+    data.get(name)
+        .and_then(Value::as_str)
+        .filter(|v| !v.trim().is_empty())
 }
 
 /// Renders one stored notification email.
@@ -253,7 +275,11 @@ pub fn render(template_id: &str, data: &Value, origin: &AppOrigin) -> Result<Ema
         link = escape(&link),
         closing = closing,
     );
-    Ok(Email { subject, html, text })
+    Ok(Email {
+        subject,
+        html,
+        text,
+    })
 }
 
 #[cfg(test)]
@@ -317,7 +343,11 @@ mod tests {
         let email = render("transaction_success", &data, &origin()).unwrap();
         assert!(!email.text.contains("10.00"));
         assert!(!email.html.contains("bob"));
-        assert!(email.text.contains("https://deypay.app/app/withdrawals/abc"));
+        assert!(
+            email
+                .text
+                .contains("https://deypay.app/app/withdrawals/abc")
+        );
     }
 
     #[test]

@@ -1070,19 +1070,23 @@ impl WithdrawalWorker {
         }
         // Notifications never hold up financial work: a failure is logged and
         // the events are projected on a later pass.
-        let projected = match sqlx::query_scalar::<_, i32>("SELECT withdrawals.project_notifications($1)")
-            .bind(i32::try_from(self.batch.clamp(1, 500)).unwrap_or(100))
-            .fetch_one(&self.notifications)
-            .await
-        {
-            Ok(count) => count,
-            Err(error) => {
-                let code = error.as_database_error().and_then(|db| db.code()).map(|c| c.into_owned());
-                tracing::warn!(event = "notification_projection_failure", sqlstate = ?code,
+        let projected =
+            match sqlx::query_scalar::<_, i32>("SELECT withdrawals.project_notifications($1)")
+                .bind(i32::try_from(self.batch.clamp(1, 500)).unwrap_or(100))
+                .fetch_one(&self.notifications)
+                .await
+            {
+                Ok(count) => count,
+                Err(error) => {
+                    let code = error
+                        .as_database_error()
+                        .and_then(|db| db.code())
+                        .map(|c| c.into_owned());
+                    tracing::warn!(event = "notification_projection_failure", sqlstate = ?code,
                     "Notification projection failed");
-                0
-            }
-        };
+                    0
+                }
+            };
         if projected > 0 {
             tracing::info!(events = projected, "Customer notifications projected");
         }

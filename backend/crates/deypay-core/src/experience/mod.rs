@@ -9,7 +9,9 @@
 //! confirmation, `POST /api/v1/withdrawals`), and a support case never
 //! changes a balance, a reservation or the ledger.
 use crate::customers::routes::{error, json_object, json_response};
-use crate::payments::withdrawals::{failure as withdrawal_failure, internal_quote_json, session_digest};
+use crate::payments::withdrawals::{
+    failure as withdrawal_failure, internal_quote_json, session_digest,
+};
 use axum::{
     Router,
     extract::{Path, RawQuery, Request, State},
@@ -172,7 +174,12 @@ fn problem(error: &sqlx::Error) -> Problem {
 fn respond(problem: Problem) -> Response {
     let unprocessable = StatusCode::UNPROCESSABLE_ENTITY;
     match problem {
-        Problem::Invalid => error(unprocessable, "VALIDATION_ERROR", "Invalid request", json!({})),
+        Problem::Invalid => error(
+            unprocessable,
+            "VALIDATION_ERROR",
+            "Invalid request",
+            json!({}),
+        ),
         Problem::NotFound => error(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found", json!({})),
         Problem::ConsentRequired => error(
             unprocessable,
@@ -223,8 +230,8 @@ fn invalid() -> Response {
     )
 }
 
-fn corrupt(error: sqlx::Error) -> Response {
-    tracing::error!(event = "experience_decode_failure", error = %error, "Customer experience result could not be decoded");
+fn corrupt(failure: sqlx::Error) -> Response {
+    tracing::error!(event = "experience_decode_failure", error = %failure, "Customer experience result could not be decoded");
     error(
         StatusCode::INTERNAL_SERVER_ERROR,
         "INTERNAL_ERROR",
@@ -234,8 +241,14 @@ fn corrupt(error: sqlx::Error) -> Response {
 }
 
 /// Runs one routine and returns its rows, or the customer-facing failure.
-async fn rows(query: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>, pool: &PgPool) -> Result<Vec<PgRow>, Response> {
-    query.fetch_all(pool).await.map_err(|e| respond(problem(&e)))
+async fn rows(
+    query: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
+    pool: &PgPool,
+) -> Result<Vec<PgRow>, Response> {
+    query
+        .fetch_all(pool)
+        .await
+        .map_err(|e| respond(problem(&e)))
 }
 
 fn text(row: &PgRow, column: &str) -> Result<String, Response> {
@@ -293,9 +306,9 @@ fn page(query: Option<&str>, flags: &[&str]) -> Option<(Cursor, u32, Vec<String>
             ("before", value) if before.is_none() => {
                 let time = percent_decode_str(value).decode_utf8().ok()?.into_owned();
                 if time.len() > 40
-                    || !time
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b':' | b'.' | b'T' | b'Z'))
+                    || !time.bytes().all(|b| {
+                        b.is_ascii_digit() || matches!(b, b'-' | b':' | b'.' | b'T' | b'Z')
+                    })
                 {
                     return None;
                 }
@@ -408,8 +421,10 @@ async fn notifications(
             Err(response) => return response,
         }
         last = Some((
-            row.try_get::<String, _>("created_at_text").unwrap_or_default(),
-            row.try_get::<Uuid, _>("notification_id").unwrap_or_default(),
+            row.try_get::<String, _>("created_at_text")
+                .unwrap_or_default(),
+            row.try_get::<Uuid, _>("notification_id")
+                .unwrap_or_default(),
         ));
     }
     let count = match unread(&api.pool, customer.id()).await {
@@ -454,7 +469,10 @@ async fn read_all(State(api): Api, customer: AuthenticatedCustomer) -> Response 
         .fetch_one(&api.pool)
         .await
     {
-        Ok(count) => json_response(StatusCode::OK, json!({"data": {"marked": count, "unread": 0}})),
+        Ok(count) => json_response(
+            StatusCode::OK,
+            json!({"data": {"marked": count, "unread": 0}}),
+        ),
         Err(e) => respond(problem(&e)),
     }
 }
@@ -552,9 +570,10 @@ const REQUEST_COLUMNS: &str = "request_id, token, asset, accounting_precision, a
 fn request_json(row: &PgRow) -> Result<Value, Response> {
     let precision: i16 = row.try_get("accounting_precision").map_err(corrupt)?;
     let amount = match optional(row, "amount_minor")? {
-        Some(minor) => Some(decimal(&minor, precision).ok_or_else(|| {
-            corrupt(sqlx::Error::Protocol("invalid stored amount".into()))
-        })?),
+        Some(minor) => Some(
+            decimal(&minor, precision)
+                .ok_or_else(|| corrupt(sqlx::Error::Protocol("invalid stored amount".into())))?,
+        ),
         None => None,
     };
     let token = text(row, "token")?;
@@ -591,7 +610,10 @@ async fn create_link(State(api): Api, customer: AuthenticatedCustomer, req: Requ
     let Some(fields) = json_object(req).await else {
         return invalid();
     };
-    if !only(&fields, &["asset", "amount", "description", "expires_in_hours"]) {
+    if !only(
+        &fields,
+        &["asset", "amount", "description", "expires_in_hours"],
+    ) {
         return invalid();
     }
     let Some(asset) = fields.get("asset").and_then(Value::as_str) else {
@@ -666,7 +688,8 @@ async fn list_links(
             Err(response) => return response,
         }
         last = Some((
-            row.try_get::<String, _>("created_at_text").unwrap_or_default(),
+            row.try_get::<String, _>("created_at_text")
+                .unwrap_or_default(),
             row.try_get::<Uuid, _>("request_id").unwrap_or_default(),
         ));
     }
@@ -730,7 +753,11 @@ async fn quote_link(State(api): Api, customer: AuthenticatedCustomer, req: Reque
     if !only(&fields, &["token", "network", "amount"]) {
         return invalid();
     }
-    let Some(token) = fields.get("token").and_then(Value::as_str).filter(|t| valid_token(t)) else {
+    let Some(token) = fields
+        .get("token")
+        .and_then(Value::as_str)
+        .filter(|t| valid_token(t))
+    else {
         return respond(Problem::RequestUnavailable);
     };
     let optional_text = |name: &str| match fields.get(name) {
@@ -871,7 +898,12 @@ async fn create_ticket(State(api): Api, customer: AuthenticatedCustomer, req: Re
     };
     if !only(
         &fields,
-        &["category", "subject", "description", "transaction_reference"],
+        &[
+            "category",
+            "subject",
+            "description",
+            "transaction_reference",
+        ],
     ) {
         return invalid();
     }
@@ -885,7 +917,9 @@ async fn create_ticket(State(api): Api, customer: AuthenticatedCustomer, req: Re
     };
     let reference = match fields.get("transaction_reference") {
         None | Some(Value::Null) => None,
-        Some(Value::String(v)) if v.len() <= 64 => Some(v.trim().to_owned()).filter(|v| !v.is_empty()),
+        Some(Value::String(v)) if v.len() <= 64 => {
+            Some(v.trim().to_owned()).filter(|v| !v.is_empty())
+        }
         Some(_) => return invalid(),
     };
     let found = match rows(
@@ -915,7 +949,11 @@ async fn create_ticket(State(api): Api, customer: AuthenticatedCustomer, req: Re
     match case_json(row) {
         Ok(data) => {
             let mut response = json_response(
-                if replayed { StatusCode::OK } else { StatusCode::CREATED },
+                if replayed {
+                    StatusCode::OK
+                } else {
+                    StatusCode::CREATED
+                },
                 json!({"data": data}),
             );
             if replayed {
@@ -966,7 +1004,8 @@ async fn list_tickets(
             Err(response) => return response,
         }
         last = Some((
-            row.try_get::<String, _>("created_at_text").unwrap_or_default(),
+            row.try_get::<String, _>("created_at_text")
+                .unwrap_or_default(),
             row.try_get::<Uuid, _>("case_id").unwrap_or_default(),
         ));
     }

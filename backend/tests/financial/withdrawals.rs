@@ -876,7 +876,12 @@ async fn a_withdrawal_settles_once_on_final_chain_evidence_and_books_its_fees(po
     assert_eq!(world.platform("4110").await, "60000");
     let activity = world
         .service
-        .activity(alice.id, None, 10, &deypay_finops::withdrawals::service::ActivityFilter::default())
+        .activity(
+            alice.id,
+            None,
+            10,
+            &deypay_finops::withdrawals::service::ActivityFilter::default(),
+        )
         .await
         .unwrap();
     assert_eq!(activity.len(), 1);
@@ -2478,11 +2483,10 @@ async fn notifications_follow_settled_records_and_are_delivered_once(pool: PgPoo
         deypay_shared::notifications::AppOrigin::parse("https://deypay.app", false).unwrap();
     let rendered = deypay_shared::notifications::render(&template, &data, &origin).unwrap();
     assert!(rendered.text.contains("10.00 USDC"), "{}", rendered.text);
-    assert!(
-        rendered
-            .text
-            .contains(&format!("https://deypay.app/app/withdrawals/{}", accepted.id))
-    );
+    assert!(rendered.text.contains(&format!(
+        "https://deypay.app/app/withdrawals/{}",
+        accepted.id
+    )));
     let again: Vec<(Uuid,)> =
         sqlx::query_as("SELECT delivery_id FROM withdrawals.claim_notification_emails(10, 60)")
             .fetch_all(&mailer)
@@ -2497,7 +2501,10 @@ async fn notifications_follow_settled_records_and_are_delivered_once(pool: PgPoo
         .bind(lease)
         .fetch_one(&mailer)
     };
-    assert_eq!(code_of(finish(Uuid::from_u128(1)).await).as_deref(), Some("NT409"));
+    assert_eq!(
+        code_of(finish(Uuid::from_u128(1)).await).as_deref(),
+        Some("NT409")
+    );
     assert_eq!(finish(lease).await.unwrap(), "SENT");
     assert_eq!(code_of(finish(lease).await).as_deref(), Some("NT409"));
 
@@ -2626,7 +2633,10 @@ async fn notification_preferences_gate_optional_email_and_marketing_needs_consen
         .bind(market)
         .fetch_one(&app)
     };
-    assert_eq!(code_of(update(Some(true), None).await).as_deref(), Some("NT422"));
+    assert_eq!(
+        code_of(update(Some(true), None).await).as_deref(),
+        Some("NT422")
+    );
     assert_eq!(update(None, Some(false)).await.unwrap(), (false, false));
     let blocker = |category: &'static str, required: bool| {
         sqlx::query_scalar::<_, Option<String>>("SELECT withdrawals.email_blocker($1, $2, $3)")
@@ -2747,10 +2757,16 @@ async fn a_payment_request_is_paid_once_by_an_ordinary_confirmed_transfer(pool: 
         .fetch_one(&app)
     };
     // A requester needs a username, which payers see.
-    assert_eq!(code_of(create(bob.id, token, Some("10")).await).as_deref(), Some("PR003"));
+    assert_eq!(
+        code_of(create(bob.id, token, Some("10")).await).as_deref(),
+        Some("PR003")
+    );
     let bob_address = internal_route(&world, &bob).await;
     let (request, status, amount) = create(bob.id, token, Some("10")).await.unwrap();
-    assert_eq!((status.as_str(), amount.as_deref()), ("OPEN", Some("10000000")));
+    assert_eq!(
+        (status.as_str(), amount.as_deref()),
+        ("OPEN", Some("10000000"))
+    );
 
     // Anyone with the link sees only the minimal view; unknown tokens see nothing.
     let public: (Option<String>, String, Option<String>, String) = sqlx::query_as(
@@ -2794,7 +2810,9 @@ async fn a_payment_request_is_paid_once_by_an_ordinary_confirmed_transfer(pool: 
         code_of(quote_request(&world, &carol, token, None).await).as_deref(),
         Some("PR002")
     );
-    let second = quote_request(&world, &alice, token, Some("10")).await.unwrap();
+    let second = quote_request(&world, &alice, token, Some("10"))
+        .await
+        .unwrap();
     assert_ne!(first.0, second.0);
     let cancel = |request: Uuid| {
         sqlx::query_as::<_, (String,)>(
@@ -2830,7 +2848,13 @@ async fn a_payment_request_is_paid_once_by_an_ordinary_confirmed_transfer(pool: 
         .unwrap();
     let transfer = world
         .service
-        .submit(alice.id, &alice.session, "request-pay-1", &proof.token, second.0)
+        .submit(
+            alice.id,
+            &alice.session,
+            "request-pay-1",
+            &proof.token,
+            second.0,
+        )
         .await
         .unwrap()
         .withdrawal;
@@ -2998,13 +3022,10 @@ async fn support_cases_are_owned_rate_limited_audited_and_never_move_money(pool:
         code_of(open(bob.id, "support-key-b1".into(), Some(reference.clone())).await).as_deref(),
         Some("SP404")
     );
-    let (replayed, case, status, priority) = open(
-        alice.id,
-        "support-key-a1".into(),
-        Some(reference.clone()),
-    )
-    .await
-    .unwrap();
+    let (replayed, case, status, priority) =
+        open(alice.id, "support-key-a1".into(), Some(reference.clone()))
+            .await
+            .unwrap();
     assert_eq!(
         (replayed, status.as_str(), priority.as_str()),
         (false, "OPEN", "NORMAL")
@@ -3033,7 +3054,10 @@ async fn support_cases_are_owned_rate_limited_audited_and_never_move_money(pool:
         .bind(body)
         .fetch_one(&app)
     };
-    assert_eq!(code_of(reply(bob.id, "hello").await).as_deref(), Some("SP404"));
+    assert_eq!(
+        code_of(reply(bob.id, "hello").await).as_deref(),
+        Some("SP404")
+    );
 
     // Operators (Batch 5) answer through their bound login with permissions.
     sqlx::query(
@@ -3061,17 +3085,17 @@ async fn support_cases_are_owned_rate_limited_audited_and_never_move_money(pool:
             .is_err()
     );
     let respond = |body: &'static str, internal: bool| {
-        sqlx::query_scalar::<_, String>(
-            "SELECT withdrawals.support_respond($1, $2, $3, $4, NULL)",
-        )
-        .bind(world.maker)
-        .bind(case)
-        .bind(body)
-        .bind(internal)
-        .fetch_one(&operator)
+        sqlx::query_scalar::<_, String>("SELECT withdrawals.support_respond($1, $2, $3, $4, NULL)")
+            .bind(world.maker)
+            .bind(case)
+            .bind(body)
+            .bind(internal)
+            .fetch_one(&operator)
     };
     assert_eq!(
-        respond("Checked the provider; still pending.", true).await.unwrap(),
+        respond("Checked the provider; still pending.", true)
+            .await
+            .unwrap(),
         "OPEN"
     );
     assert_eq!(
@@ -3111,8 +3135,14 @@ async fn support_cases_are_owned_rate_limited_audited_and_never_move_money(pool:
             .await
             .unwrap();
     assert_eq!(closed.0, "CLOSED");
-    assert_eq!(code_of(reply(alice.id, "again").await).as_deref(), Some("SP409"));
-    assert_eq!(code_of(respond("late", false).await).as_deref(), Some("SP409"));
+    assert_eq!(
+        code_of(reply(alice.id, "again").await).as_deref(),
+        Some("SP409")
+    );
+    assert_eq!(
+        code_of(respond("late", false).await).as_deref(),
+        Some("SP409")
+    );
 
     // Rate limit: ten new cases a day.
     for n in 2..=10 {
