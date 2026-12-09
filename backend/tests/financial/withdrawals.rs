@@ -496,8 +496,17 @@ fn sent(n: u128, status: &str, tx: Option<String>) -> ProviderTransfer {
     }
 }
 
-/// The chain: one receipt, scripted per test.
-struct Chain(Mutex<ChainReport>);
+/// The chain: one receipt and the custodial wallet's token balance in base
+/// units, scripted per test.
+struct Chain(Mutex<ChainReport>, &'static str);
+
+/// Holdings after one settled 10 USDC withdrawal from a 100 USDC wallet
+/// (100 − 10 − 0.181067 network fee).
+const SETTLED_HOLDINGS: &str = "89818933";
+
+fn chain(report: ChainReport) -> Chain {
+    Chain(Mutex::new(report), SETTLED_HOLDINGS)
+}
 
 impl ChainTransferSource for Chain {
     fn serves(&self, network: &str) -> bool {
@@ -521,7 +530,7 @@ impl BalanceSource for Chain {
 
     async fn token_balance(&self, _: &BalanceTarget) -> Result<BalanceEvidence, SourceError> {
         Ok(BalanceEvidence {
-            base_units: "89818933".into(),
+            base_units: self.1.into(),
             block_reference: "70000001".into(),
             evidence_reference: "rpc:polygon:balanceOf:test".into(),
             sha256: [6; 32],
@@ -752,11 +761,11 @@ async fn a_withdrawal_settles_once_on_final_chain_evidence_and_books_its_fees(po
     assert_eq!(world.status(accepted.id).await.0, "CONFIRMING");
 
     // A transfer not yet final waits; a final, exact transfer settles.
-    let chain = Chain(Mutex::new(ChainReport::Included {
+    let pending = chain(ChainReport::Included {
         transfers: vec![],
         transaction_final: false,
-    }));
-    let verifier = WithdrawalVerifier::new(world.verification.clone(), vec![chain]);
+    });
+    let verifier = WithdrawalVerifier::new(world.verification.clone(), vec![pending]);
     let report = verifier.run_once(10).await.unwrap();
     assert_eq!((report.settled, report.balances), (0, 1));
     assert_eq!(world.status(accepted.id).await.0, "CONFIRMING");
@@ -767,7 +776,7 @@ async fn a_withdrawal_settles_once_on_final_chain_evidence_and_books_its_fees(po
         .unwrap();
     let verifier = WithdrawalVerifier::new(
         world.verification.clone(),
-        vec![Chain(Mutex::new(final_transfer("10000000")))],
+        vec![chain(final_transfer("10000000"))],
     );
     let report = verifier.run_once(10).await.unwrap();
     assert_eq!(report.settled, 1);
@@ -1136,6 +1145,9 @@ async fn an_uncertain_submission_is_never_sent_again_and_is_reconciled(pool: PgP
 
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn failures_release_only_when_nothing_moved(pool: PgPool) {
+    // No transfer in this test reaches the chain double's wallet balance:
+    // it still holds the 100 USDC it was funded with, so no shortfall opens.
+    const UNMOVED_HOLDINGS: &str = "100000000";
     let world = setup(pool).await;
     world.configure().await;
     let alice = world.customer(1, 100_000_000, true).await;
@@ -1206,7 +1218,7 @@ async fn failures_release_only_when_nothing_moved(pool: PgPool) {
     );
     let verifier = WithdrawalVerifier::new(
         world.verification.clone(),
-        vec![Chain(Mutex::new(ChainReport::Failed))],
+        vec![Chain(Mutex::new(ChainReport::Failed), UNMOVED_HOLDINGS)],
     );
     verifier.run_once(10).await.unwrap();
     assert_eq!(
@@ -1226,7 +1238,10 @@ async fn failures_release_only_when_nothing_moved(pool: PgPool) {
         .unwrap();
     let verifier = WithdrawalVerifier::new(
         world.verification.clone(),
-        vec![Chain(Mutex::new(final_transfer("10000000")))],
+        vec![Chain(
+            Mutex::new(final_transfer("10000000")),
+            UNMOVED_HOLDINGS,
+        )],
     );
     verifier.run_once(10).await.unwrap();
     assert_eq!(
@@ -1248,7 +1263,10 @@ async fn failures_release_only_when_nothing_moved(pool: PgPool) {
         .unwrap();
     let verifier = WithdrawalVerifier::new(
         world.verification.clone(),
-        vec![Chain(Mutex::new(final_transfer("9999999")))],
+        vec![Chain(
+            Mutex::new(final_transfer("9999999")),
+            UNMOVED_HOLDINGS,
+        )],
     );
     verifier.run_once(10).await.unwrap();
     assert_eq!(
@@ -1573,7 +1591,7 @@ async fn reconciliation_reports_settlements_stalls_and_custody_backing(pool: PgP
     // The chain double reports a custody balance of 89.818933 USDC.
     let verifier = WithdrawalVerifier::new(
         world.verification.clone(),
-        vec![Chain(Mutex::new(final_transfer("10000000")))],
+        vec![chain(final_transfer("10000000"))],
     );
     let report = verifier.run_once(10).await.unwrap();
     assert_eq!((report.settled, report.balances), (1, 1));
@@ -1670,4 +1688,137 @@ async fn runtime_roles_reach_only_their_withdrawal_interface(pool: PgPool) {
             "{role}: {sql}"
         );
     }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn workers_read_the_declared_environment_instead_of_failing(pool: PgPool) {
+    // Undeclared: the probe answers NULL (a readiness failure), not PV001.
+    let undeclared: Option<String> =
+        scalar(&pool, "SELECT integrations.environment_status()").await;
+    assert_eq!(undeclared, None);
+    let world = setup(pool).await;
+    for role in [
+        "deypay_provider_worker",
+        "deypay_provider_webhooks",
+        "deypay_deposit_processor",
+        "deypay_deposit_observer",
+        "deypay_withdrawal_executor",
+        "deypay_withdrawal_verifier",
+    ] {
+        let declared: Option<String> =
+            sqlx::query_scalar("SELECT integrations.environment_status()")
+                .fetch_one(&acting_as(&world.pool, role))
+                .await
+                .unwrap();
+        assert_eq!(declared.as_deref(), Some("sandbox"), "{role}");
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn an_open_custody_shortfall_holds_spending_until_it_is_resolved(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    let alice = world.customer(1, 100_000_000, true).await;
+    let polygon = |status: &[CustodyStatus]| {
+        status
+            .iter()
+            .find(|s| s.asset == "USDC" && s.network == "polygon")
+            .cloned()
+            .expect("the custodial Polygon USDC route is reported")
+    };
+    let before = polygon(&world.service.custody_status(alice.id).await.unwrap());
+    assert!(!before.under_review);
+    assert!(!before.synchronized, "no chain observation yet");
+    assert_eq!(before.observed_at, None);
+
+    let shortfall: Uuid = sqlx::query_scalar(
+        "INSERT INTO payments.custody_shortfalls(user_id, asset_id, expected_minor, observed_minor)
+         VALUES ($1, $2, 100000000, 90000000) RETURNING id",
+    )
+    .bind(alice.id)
+    .bind(world.usdc)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert!(polygon(&world.service.custody_status(alice.id).await.unwrap()).under_review);
+    assert!(matches!(
+        world.accepted(&alice, "10", "shortfall-key-1").await,
+        Err(WithdrawalError::CustodyReview)
+    ));
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("100000000".into(), "0".into())
+    );
+
+    // Parity returns: the shortfall closes and spending resumes. Nothing
+    // in the ledger was rewritten while it was open.
+    sqlx::query(
+        "UPDATE payments.custody_shortfalls SET resolved_at = clock_timestamp() WHERE id = $1",
+    )
+    .bind(shortfall)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    assert!(!polygon(&world.service.custody_status(alice.id).await.unwrap()).under_review);
+    world
+        .accepted(&alice, "10", "shortfall-key-2")
+        .await
+        .unwrap();
+    assert_eq!(world.violations().await, 0);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn internal_transfers_refuse_self_uncustodied_and_unactivated_routes(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    let alice = world.customer(1, 100_000_000, true).await;
+    let bob = world.customer(2, 0, true).await;
+    let carol = world.customer(3, 0, false).await;
+    let quote = |recipient: Uuid| {
+        let world = &world;
+        let alice = &alice;
+        async move {
+            world
+                .service
+                .quote_internal(alice.id, &alice.session, recipient, "USDC", None, "10")
+                .await
+        }
+    };
+    assert!(matches!(
+        quote(alice.id).await,
+        Err(WithdrawalError::SelfTransfer)
+    ));
+    // The database refuses a self transfer on its own, too.
+    assert_eq!(
+        sqlstate_as(
+            &world.pool,
+            "deypay_app",
+            &format!(
+                "SELECT * FROM withdrawals.quote_internal_transfer('{}', '{}', '{}', 'USDC', NULL, '10000000')",
+                alice.id, alice.session, alice.id
+            ),
+        )
+        .await
+        .as_deref(),
+        Some("WD027")
+    );
+    assert!(matches!(
+        quote(carol.id).await,
+        Err(WithdrawalError::RecipientUnavailable)
+    ));
+    // No internal transfer activation exists: fail closed.
+    assert!(matches!(
+        quote(bob.id).await,
+        Err(WithdrawalError::NotEnabled)
+    ));
+    let quotes: i64 = scalar(
+        &world.pool,
+        "SELECT count(*) FROM payments.withdrawal_quotes",
+    )
+    .await;
+    assert_eq!(quotes, 0);
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("100000000".into(), "0".into())
+    );
 }

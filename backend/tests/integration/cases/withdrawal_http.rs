@@ -451,6 +451,7 @@ async fn a_withdrawal_is_quoted_confirmed_accepted_once_and_cancelled_over_http(
             "network",
             "network_fee",
             "network_name",
+            "recipient_username",
             "reference",
             "service_fee",
             "stage",
@@ -462,6 +463,8 @@ async fn a_withdrawal_is_quoted_confirmed_accepted_once_and_cancelled_over_http(
         ],
         "no internal status, review reason or provider fields"
     );
+    // An external withdrawal names no DEYPAY recipient.
+    assert!(withdrawal["recipient_username"].is_null());
     assert_eq!(
         (
             &withdrawal["stage"],

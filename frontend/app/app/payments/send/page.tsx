@@ -32,8 +32,8 @@ export default async function SendPage({ searchParams }: { searchParams: Promise
       />
       {review.length > 0 && (
         <Notice tone="warning" title="Sending is paused for review" className="mb-6">
-          DEYPAY is reviewing your {[...new Set(review)].join(" and ")} balance against the network. Your funds stay in
-          your wallet and you can still receive; sending resumes once the review is resolved.
+          {`DEYPAY is reviewing your ${[...new Set(review)].join(" and ")} balance against the network.`} Your funds
+          stay in your wallet and you can still receive; sending resumes once the review is resolved.
         </Notice>
       )}
       {review.length === 0 && syncing && (
