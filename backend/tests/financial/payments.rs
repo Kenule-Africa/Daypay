@@ -1435,8 +1435,10 @@ async fn a_lost_initiation_is_never_sent_again_and_an_unsent_one_retries(pool: P
     world.verify_revenue().await;
     let alice = world.customer(1, 100_000_000).await;
     let beneficiary = world.beneficiary(&alice).await;
-    let mut orders = Vec::new();
-    for key in ["bank-pay-1001", "bank-pay-1002"] {
+    // Both quotes come first: taking a quote runs the provider lane, which
+    // would otherwise initiate an order already submitted.
+    let mut confirmed = Vec::new();
+    for _ in 0..2 {
         let provider = Onswitch {
             quote: Mutex::new(Some(offramp_quote())),
             ..Onswitch::default()
@@ -1446,10 +1448,17 @@ async fn a_lost_initiation_is_never_sent_again_and_an_unsent_one_retries(pool: P
             .await
             .unwrap();
         let token = world.confirm(&alice, quote.challenge.unwrap()).await;
+        confirmed.push((quote.id, token));
+    }
+    let mut orders = Vec::new();
+    for (key, (quote, token)) in ["bank-pay-1001", "bank-pay-1002"]
+        .into_iter()
+        .zip(confirmed)
+    {
         orders.push(
             world
                 .service
-                .submit(alice.id, &alice.session, key, Some(&token), quote.id)
+                .submit(alice.id, &alice.session, key, Some(&token), quote)
                 .await
                 .unwrap()
                 .id,

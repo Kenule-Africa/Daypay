@@ -105,7 +105,9 @@ GRANT EXECUTE ON FUNCTION
     custody.lock_provider_execution(uuid,uuid,uuid)
 TO deypay_withdrawals_owner;
 GRANT EXECUTE ON FUNCTION
-    deposits.request_chain_recovery(uuid,text,text,text,uuid)
+    deposits.request_chain_recovery(uuid,text,text,text,uuid),
+    -- Revenue receipts store chain hashes in the deposit pipeline's form.
+    deposits.canonical_tx_hash(text,text)
 TO deypay_withdrawals_owner;
 GRANT EXECUTE ON FUNCTION
     integrations.declared_environment(),
