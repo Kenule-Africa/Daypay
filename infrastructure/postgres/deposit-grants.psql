@@ -20,7 +20,7 @@ GRANT SELECT, INSERT ON payments.deposit_observations, payments.deposit_screenin
     payments.transaction_status_history TO deypay_deposits_owner;
 -- Deposit recovery without webhooks (202612090001): hints for the chain
 -- observer and the provider-history scan marks. A hint never credits.
-GRANT SELECT, INSERT, UPDATE ON payments.deposit_recovery_hints, payments.deposit_history_scans
+GRANT SELECT, INSERT, UPDATE ON payments.deposit_recovery_hints, payments.deposit_history_cursors
     TO deypay_deposits_owner;
 GRANT SELECT (id, provider_id, environment, status, external_wallet_id, addresses) ON custody.provider_wallets
     TO deypay_deposits_owner;
@@ -110,7 +110,7 @@ DECLARE
         'deypay_withdrawal_verifier'];
     deposit_tables CONSTANT regclass[] := ARRAY['payments.deposits','payments.deposit_observations',
         'payments.deposit_screening_decisions','integrations.provider_networks',
-        'payments.deposit_recovery_hints','payments.deposit_history_scans']::regclass[];
+        'payments.deposit_recovery_hints','payments.deposit_history_cursors']::regclass[];
     runtime text[];
     offending text;
 BEGIN
@@ -225,8 +225,8 @@ BEGIN
         ('deypay_deposit_observer', 'deposits.recovery_work(integer)'),
         ('deypay_deposit_observer', 'deposits.finish_recovery(uuid,text)'),
         ('deypay_withdrawal_executor', 'deposits.history_targets(integer,integer)'),
-        ('deypay_withdrawal_executor', 'deposits.record_history_receipt(uuid,text,text,text)'),
-        ('deypay_withdrawal_executor', 'deposits.record_history_scan(uuid,integer,bytea)'),
+        ('deypay_withdrawal_executor', 'deposits.record_history_page(uuid,integer,jsonb,boolean,bytea,integer)'),
+        ('deypay_withdrawal_executor', 'deposits.record_history_failure(uuid,integer)'),
         ('deypay_ledger_controller', 'deposits.decide_screening(uuid,text,text,uuid)'),
         ('deypay_ledger_controller', 'deposits.resolve_review(uuid,text,text,uuid)'),
         ('deypay_provider_owner', 'deposits.record_provider_observation(uuid)'))

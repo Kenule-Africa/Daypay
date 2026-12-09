@@ -67,7 +67,10 @@ GRANT EXECUTE ON FUNCTION
     ledger.authenticated_operator(uuid,text),
     ledger.withdrawal_accounts(uuid,text),
     ledger.settle_withdrawal(uuid,text,text,text,text,text),
-    ledger.record_withdrawal_network_cost(text,uuid,text,text,uuid)
+    ledger.record_withdrawal_network_cost(text,uuid,text,text,uuid),
+    ledger.custodial_transfer_accounts(uuid,text,text),
+    ledger.settle_custodial_transfer(uuid,text,text,text,text,text,text),
+    ledger.record_custodial_network_cost(text,uuid,text,text,text,uuid)
 TO deypay_withdrawals_owner;
 GRANT EXECUTE ON FUNCTION
     wallets.lock_wallet_for_spending(uuid,uuid),
@@ -158,8 +161,8 @@ TO deypay_withdrawal_executor;
 GRANT USAGE ON SCHEMA deposits, integrations TO deypay_withdrawal_executor, deypay_withdrawal_verifier;
 GRANT EXECUTE ON FUNCTION
     deposits.history_targets(integer,integer),
-    deposits.record_history_receipt(uuid,text,text,text),
-    deposits.record_history_scan(uuid,integer,bytea)
+    deposits.record_history_page(uuid,integer,jsonb,boolean,bytea,integer),
+    deposits.record_history_failure(uuid,integer)
 TO deypay_withdrawal_executor;
 -- Readiness probes (provider-grants.psql owns them).
 GRANT EXECUTE ON FUNCTION integrations.environment_status()

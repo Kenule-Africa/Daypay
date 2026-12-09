@@ -288,7 +288,11 @@ BEGIN
         ('deypay_withdrawals_owner', 'ledger.authenticated_operator(uuid,text)'),
         ('deypay_withdrawals_owner', 'ledger.withdrawal_accounts(uuid,text)'),
         ('deypay_withdrawals_owner', 'ledger.settle_withdrawal(uuid,text,text,text,text,text)'),
-        ('deypay_withdrawals_owner', 'ledger.record_withdrawal_network_cost(text,uuid,text,text,uuid)'))
+        ('deypay_withdrawals_owner', 'ledger.record_withdrawal_network_cost(text,uuid,text,text,uuid)'),
+        -- 202612090001: settlement with fees held uncollected in custody (1170).
+        ('deypay_withdrawals_owner', 'ledger.custodial_transfer_accounts(uuid,text,text)'),
+        ('deypay_withdrawals_owner', 'ledger.settle_custodial_transfer(uuid,text,text,text,text,text,text)'),
+        ('deypay_withdrawals_owner', 'ledger.record_custodial_network_cost(text,uuid,text,text,text,uuid)'))
     SELECT string_agg(r.name || ' → ' || p.oid::regprocedure::text, ', ') INTO offending
     FROM pg_proc p CROSS JOIN unnest(runtime) AS r(name)
     WHERE p.pronamespace IN ('ledger'::regnamespace, 'operations'::regnamespace)

@@ -185,16 +185,39 @@ CREATE INDEX deposit_recovery_work ON payments.deposit_recovery_hints(next_attem
 CREATE TRIGGER no_deposit_recovery_delete BEFORE DELETE OR TRUNCATE ON payments.deposit_recovery_hints
     FOR EACH STATEMENT EXECUTE FUNCTION audit.reject_mutation();
 
-CREATE TABLE payments.deposit_history_scans (
+-- The durable history-scan checkpoint of one custodial wallet. OnSwitch
+-- pages its wallet history (page, limit 100) without documenting an order,
+-- so recovery never skips on an assumed order:
+--   * a HEAD pass reads page 1 (every 15 minutes);
+--   * a FULL pass reads every page to the end, at most a few pages per tick,
+--     resuming from next_page after any interruption. It runs on the first
+--     scan, daily, after a scan gap (downtime), and when a head page holds
+--     only receipts DEYPAY has never seen while more pages exist.
+-- next_page advances only in the transaction that records that page's
+-- receipts, and only from the page it expects, so a checkpoint can never
+-- move past an unrecorded page. Failures back off without moving it.
+CREATE TABLE payments.deposit_history_cursors (
     provider_wallet_id uuid PRIMARY KEY REFERENCES custody.provider_wallets,
-    scanned_at timestamptz NOT NULL,
-    receipts_seen integer NOT NULL CHECK (receipts_seen >= 0),
-    evidence_sha256 bytea NOT NULL CHECK (length(evidence_sha256) = 32)
+    pass_kind text CHECK (pass_kind IN ('HEAD','FULL')),
+    next_page integer CHECK (next_page BETWEEN 1 AND 2000),
+    pass_started_at timestamptz,
+    pass_pages integer NOT NULL DEFAULT 0 CHECK (pass_pages >= 0),
+    last_head_at timestamptz,
+    last_full_at timestamptz,
+    last_full_truncated boolean NOT NULL DEFAULT false,
+    last_page_at timestamptz,
+    receipts_seen bigint NOT NULL DEFAULT 0 CHECK (receipts_seen >= 0),
+    failures integer NOT NULL DEFAULT 0 CHECK (failures >= 0),
+    next_attempt_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    last_evidence_sha256 bytea CHECK (length(last_evidence_sha256) = 32),
+    CHECK ((pass_kind IS NULL) = (next_page IS NULL) AND (pass_kind IS NULL) = (pass_started_at IS NULL))
 );
+CREATE TRIGGER no_deposit_history_cursor_delete BEFORE DELETE OR TRUNCATE ON payments.deposit_history_cursors
+    FOR EACH STATEMENT EXECUTE FUNCTION audit.reject_mutation();
 
 -- Queues one transaction for chain inspection. Idempotent per (network,
--- transaction, recipient). Returns QUEUED, KNOWN (a bound deposit exists) or
--- INVALID.
+-- transaction, recipient). Returns QUEUED (a new hint), KNOWN (a bound
+-- deposit or an earlier hint exists) or INVALID.
 CREATE FUNCTION deposits.request_chain_recovery(p_network uuid, p_tx_hash text, p_recipient text, p_source text,
     p_withdrawal uuid) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -219,24 +242,31 @@ BEGIN
     INSERT INTO payments.deposit_recovery_hints(network_id, tx_hash, recipient_address, source, withdrawal_id)
     VALUES (p_network, v_tx, v_recipient, p_source, p_withdrawal)
     ON CONFLICT (network_id, tx_hash, recipient_address) DO NOTHING;
+    IF NOT FOUND THEN
+        RETURN 'KNOWN';
+    END IF;
     RETURN 'QUEUED';
 END;
 $$;
 
--- The provider wallets whose recent history should be read for missed
--- incoming transfers, least recently scanned first.
+-- The provider wallets due a history page, with the page to read: a pass
+-- in progress resumes at its checkpoint first; an idle wallet starts at
+-- page 1 once its last head scan is p_interval_seconds old. Wallets backing
+-- off after a provider failure wait.
 CREATE FUNCTION deposits.history_targets(p_limit integer, p_interval_seconds integer)
-RETURNS TABLE(provider_wallet_id uuid, external_wallet_id text)
+RETURNS TABLE(provider_wallet_id uuid, external_wallet_id text, page integer)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT pw.id, pw.external_wallet_id
+    SELECT pw.id, pw.external_wallet_id, coalesce(c.next_page, 1)
     FROM custody.provider_wallets pw
-    LEFT JOIN payments.deposit_history_scans s ON s.provider_wallet_id = pw.id
+    LEFT JOIN payments.deposit_history_cursors c ON c.provider_wallet_id = pw.id
     WHERE pw.status = 'CREATED' AND pw.environment = integrations.environment_status()
       AND pw.external_wallet_id IS NOT NULL
-      AND (s.scanned_at IS NULL
-           OR s.scanned_at < clock_timestamp() - make_interval(secs => greatest(60, least(coalesce(p_interval_seconds,
-               900), 86400))))
-    ORDER BY s.scanned_at NULLS FIRST, pw.id
+      AND (c.provider_wallet_id IS NULL
+           OR (c.next_attempt_at <= clock_timestamp()
+               AND (c.next_page IS NOT NULL OR c.last_head_at IS NULL
+                    OR c.last_head_at < clock_timestamp() - make_interval(secs => greatest(60,
+                        least(coalesce(p_interval_seconds, 900), 86400))))))
+    ORDER BY c.next_page IS NULL, c.last_head_at NULLS FIRST, pw.id
     LIMIT least(greatest(coalesce(p_limit, 1), 1), 50);
 $$;
 
@@ -279,17 +309,116 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION deposits.record_history_scan(p_provider_wallet uuid, p_receipts integer, p_evidence_sha256 bytea)
-RETURNS void
+-- Records one history page and advances the wallet's checkpoint in the
+-- same transaction. p_receipts: [{"asset","hash","receiver"}], the page's
+-- incoming, not-failed transfers. Returns CONTINUE (read p_page + 1 next),
+-- COMPLETE (pass finished) or STALE (not the page the checkpoint expects:
+-- nothing changes). Receipts are idempotent hints; none credits.
+CREATE FUNCTION deposits.record_history_page(p_provider_wallet uuid, p_page integer, p_receipts jsonb,
+    p_has_more boolean, p_evidence_sha256 bytea, p_interval_seconds integer)
+RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_cursor payments.deposit_history_cursors%ROWTYPE;
+    v_now constant timestamptz := clock_timestamp();
+    v_interval constant interval := make_interval(secs => greatest(60, least(coalesce(p_interval_seconds, 900),
+        86400)));
+    v_kind text;
+    v_receipt jsonb;
+    v_outcome text;
+    v_count integer := 0;
+    v_new integer := 0;
+    v_known integer := 0;
+BEGIN
+    IF p_page IS NULL OR p_page < 1 OR p_page > 2000 OR p_has_more IS NULL
+       OR p_receipts IS NULL OR jsonb_typeof(p_receipts) <> 'array' OR jsonb_array_length(p_receipts) > 1000
+       OR p_evidence_sha256 IS NULL OR length(p_evidence_sha256) <> 32 THEN
+        RAISE EXCEPTION 'invalid history page' USING ERRCODE = 'DP001';
+    END IF;
+    PERFORM 1 FROM custody.provider_wallets pw
+    WHERE pw.id = p_provider_wallet AND pw.status = 'CREATED' AND pw.environment = integrations.environment_status();
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'unknown provider wallet' USING ERRCODE = 'DP002';
+    END IF;
+    INSERT INTO payments.deposit_history_cursors(provider_wallet_id) VALUES (p_provider_wallet)
+    ON CONFLICT (provider_wallet_id) DO NOTHING;
+    SELECT * INTO v_cursor FROM payments.deposit_history_cursors c
+    WHERE c.provider_wallet_id = p_provider_wallet FOR UPDATE;
+    IF p_page <> coalesce(v_cursor.next_page, 1) THEN
+        RETURN 'STALE';
+    END IF;
+
+    FOR v_receipt IN SELECT * FROM jsonb_array_elements(p_receipts) LOOP
+        IF jsonb_typeof(v_receipt) <> 'object' OR jsonb_typeof(v_receipt->'asset') <> 'string'
+           OR jsonb_typeof(v_receipt->'hash') <> 'string'
+           OR coalesce(jsonb_typeof(v_receipt->'receiver'), 'null') NOT IN ('string','null') THEN
+            RAISE EXCEPTION 'invalid history receipt' USING ERRCODE = 'DP001';
+        END IF;
+        v_outcome := deposits.record_history_receipt(p_provider_wallet, v_receipt->>'asset', v_receipt->>'hash',
+            v_receipt->>'receiver');
+        v_count := v_count + 1;
+        IF v_outcome = 'KNOWN' THEN
+            v_known := v_known + 1;
+        ELSIF v_outcome = 'QUEUED' THEN
+            v_new := v_new + 1;
+        END IF;
+    END LOOP;
+
+    v_kind := v_cursor.pass_kind;
+    IF v_kind IS NULL THEN
+        -- A new pass. FULL when the wallet was never fully read, its last
+        -- full read is a day old, or head scans stopped for four intervals
+        -- (downtime during which webhooks may have been missed).
+        v_kind := CASE WHEN v_cursor.last_full_at IS NULL OR v_cursor.last_full_at < v_now - interval '1 day'
+                            OR v_cursor.last_head_at IS NULL OR v_cursor.last_head_at < v_now - 4 * v_interval
+                       THEN 'FULL' ELSE 'HEAD' END;
+        v_cursor.pass_started_at := v_now;
+        v_cursor.pass_pages := 0;
+    END IF;
+    -- A head page of nothing but never-seen receipts with more pages behind
+    -- it may hide older misses: read on.
+    IF v_kind = 'HEAD' AND p_has_more AND v_new > 0 AND v_known = 0 THEN
+        v_kind := 'FULL';
+    END IF;
+
+    IF v_kind = 'FULL' AND p_has_more AND p_page < 2000 THEN
+        UPDATE payments.deposit_history_cursors c SET pass_kind = 'FULL', next_page = p_page + 1,
+            pass_started_at = v_cursor.pass_started_at, pass_pages = v_cursor.pass_pages + 1,
+            last_page_at = v_now, receipts_seen = c.receipts_seen + v_count, failures = 0, next_attempt_at = v_now,
+            last_evidence_sha256 = p_evidence_sha256
+        WHERE c.provider_wallet_id = p_provider_wallet;
+        RETURN 'CONTINUE';
+    END IF;
+    UPDATE payments.deposit_history_cursors c SET pass_kind = NULL, next_page = NULL, pass_started_at = NULL,
+        pass_pages = 0, last_head_at = v_now,
+        last_full_at = CASE WHEN v_kind = 'FULL' THEN v_now ELSE c.last_full_at END,
+        last_full_truncated = CASE WHEN v_kind = 'FULL' THEN p_has_more ELSE c.last_full_truncated END,
+        last_page_at = v_now, receipts_seen = c.receipts_seen + v_count, failures = 0, next_attempt_at = v_now,
+        last_evidence_sha256 = p_evidence_sha256
+    WHERE c.provider_wallet_id = p_provider_wallet;
+    IF v_kind = 'FULL' AND p_has_more THEN
+        INSERT INTO audit.audit_events(actor_type, actor_id, action, resource_type, resource_id, reason, metadata)
+        VALUES ('SYSTEM', NULL, 'DEPOSIT_HISTORY_SCAN_TRUNCATED', 'custody.provider_wallet', p_provider_wallet,
+            'HISTORY_PAGE_LIMIT', jsonb_build_object('pages', p_page));
+    END IF;
+    RETURN 'COMPLETE';
+END;
+$$;
+
+-- A provider failure on the page the checkpoint expects: back off
+-- (1, 2, 4 … 60 minutes) without moving the checkpoint.
+CREATE FUNCTION deposits.record_history_failure(p_provider_wallet uuid, p_page integer) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    IF p_receipts IS NULL OR p_receipts < 0 OR p_evidence_sha256 IS NULL OR length(p_evidence_sha256) <> 32 THEN
-        RAISE EXCEPTION 'invalid history scan' USING ERRCODE = 'DP001';
+    IF p_provider_wallet IS NULL OR p_page IS NULL OR p_page < 1 THEN
+        RAISE EXCEPTION 'invalid history failure' USING ERRCODE = 'DP001';
     END IF;
-    INSERT INTO payments.deposit_history_scans(provider_wallet_id, scanned_at, receipts_seen, evidence_sha256)
-    VALUES (p_provider_wallet, clock_timestamp(), p_receipts, p_evidence_sha256)
-    ON CONFLICT (provider_wallet_id) DO UPDATE SET scanned_at = EXCLUDED.scanned_at,
-        receipts_seen = EXCLUDED.receipts_seen, evidence_sha256 = EXCLUDED.evidence_sha256;
+    INSERT INTO payments.deposit_history_cursors(provider_wallet_id)
+    SELECT pw.id FROM custody.provider_wallets pw WHERE pw.id = p_provider_wallet
+    ON CONFLICT (provider_wallet_id) DO NOTHING;
+    UPDATE payments.deposit_history_cursors c SET failures = c.failures + 1,
+        next_attempt_at = clock_timestamp() + make_interval(mins => least(60, 1 << least(c.failures, 6)))
+    WHERE c.provider_wallet_id = p_provider_wallet AND coalesce(c.next_page, 1) = p_page;
 END;
 $$;
 
@@ -1178,11 +1307,12 @@ BEGIN
         END IF;
     END IF;
     IF v_reason IS NULL THEN
-        SELECT * INTO v_accounts FROM ledger.withdrawal_accounts(v_withdrawal.asset_id,
-            withdrawals.custody_instance(v_withdrawal.provider_id, v_withdrawal.network_id));
+        SELECT * INTO v_accounts FROM ledger.custodial_transfer_accounts(v_withdrawal.asset_id,
+            withdrawals.custody_instance(v_withdrawal.provider_id, v_withdrawal.network_id),
+            CASE WHEN v_withdrawal.recipient_user_id IS NULL THEN '4110' ELSE '4100' END);
         IF v_accounts.custody_account IS NULL OR v_accounts.expense_account IS NULL
            OR (v_withdrawal.network_fee_minor + v_withdrawal.service_fee_minor > 0
-               AND v_accounts.revenue_account IS NULL) THEN
+               AND (v_accounts.revenue_account IS NULL OR v_accounts.uncollected_account IS NULL)) THEN
             v_reason := 'LEDGER_ACCOUNTS_NOT_OPEN';
         END IF;
     END IF;
@@ -1245,6 +1375,116 @@ BEGIN
         jsonb_build_object('provider_operation_id', v_operation.operation_id));
     RETURN QUERY SELECT 'SUBMIT'::text, NULL::text, v_claim.lease, v_wallet.external_wallet_id,
         v_withdrawal.provider_asset_code, v_withdrawal.recipient, v_withdrawal.amount_minor::text, v_precision;
+END;
+$$;
+
+---------------------------------------------------------------------------
+-- Fee accounting for custodial transfers (deypay_ledger_owner)
+---------------------------------------------------------------------------
+-- A withdrawal or internal transfer leaves the customer's own custodial
+-- wallet: the amount and the actual network cost leave on chain, but the
+-- fees charged never move. They are earned (revenue 4110 for withdrawals,
+-- 4100 for internal transfers) yet still sit in the customer's wallet:
+-- chart 1170 holds them, per custody instance, as uncollected DEYPAY assets,
+-- apart from the customer backing in 1100/1110. Nothing here collects them;
+-- DEYPAY treasury (1150) receives nothing until an approved collection route
+-- exists. The provider's actual network cost is paid out of those fees; any
+-- cost above the fees charged came out of customer backing and is booked
+-- there, so the shortfall is visible rather than hidden in the fee account.
+INSERT INTO ledger.chart_accounts
+    (code, name, account_type, normal_balance, negative_allowed, customer_role, asset_symbols, reconciliation_role)
+VALUES ('1170','Uncollected Fees in Customer Custody','ASSET','DEBIT',false,NULL,'{USDC,USDT}',NULL);
+
+CREATE FUNCTION ledger.custodial_transfer_accounts(p_asset uuid, p_custody_instance text, p_revenue_chart text)
+RETURNS TABLE(custody_account uuid, revenue_account uuid, expense_account uuid, uncollected_account uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT w.custody_account,
+           (SELECT a.id FROM ledger.accounts a WHERE a.owner_type = 'PLATFORM' AND a.asset_id = p_asset
+              AND p_revenue_chart IN ('4100','4110') AND a.chart_code = p_revenue_chart
+              AND a.instance_key = 'primary' AND a.status = 'OPEN'),
+           w.expense_account,
+           (SELECT a.id FROM ledger.accounts a WHERE a.owner_type = 'PLATFORM' AND a.asset_id = p_asset
+              AND a.chart_code = '1170' AND a.instance_key = p_custody_instance AND a.status = 'OPEN')
+    FROM ledger.withdrawal_accounts(p_asset, p_custody_instance) w;
+$$;
+
+-- Settles a custodial transfer's reservation: the amount leaves customer
+-- backing, the fees are earned, and the fee tokens (still in the customer's
+-- wallet) move from customer backing to uncollected fees.
+CREATE FUNCTION ledger.settle_custodial_transfer(p_reservation uuid, p_economic_key text, p_custody_instance text,
+    p_amount text, p_fees text, p_revenue_chart text, p_evidence_reference text)
+RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_asset uuid;
+    v_accounts record;
+    v_posted record;
+    v_fees numeric := ledger.parse_amount_or_zero(p_fees);
+BEGIN
+    SELECT r.asset_id INTO v_asset FROM ledger.reservations r WHERE r.id = p_reservation;
+    SELECT * INTO v_accounts FROM ledger.custodial_transfer_accounts(v_asset, p_custody_instance, p_revenue_chart);
+    IF v_accounts.custody_account IS NULL
+       OR (v_fees > 0 AND (v_accounts.revenue_account IS NULL OR v_accounts.uncollected_account IS NULL)) THEN
+        RAISE EXCEPTION 'the custody, fee revenue and uncollected fee accounts must be open' USING ERRCODE = 'LE008';
+    END IF;
+    IF v_fees > 0 THEN
+        SELECT * INTO v_posted FROM ledger.consume_reservation(p_reservation, p_economic_key, 'WITHDRAWAL_SETTLEMENT',
+            'WITHDRAWAL_SETTLED', ARRAY[v_accounts.custody_account, v_accounts.revenue_account],
+            ARRAY[p_amount, v_fees::text], p_evidence_reference, 'SYSTEM', NULL, NULL);
+        PERFORM ledger.post_journal('CUSTODIAL_FEE_UNCOLLECTED', p_economic_key, 'FEE_HELD_IN_CUSTODY', NULL,
+            ARRAY[v_accounts.uncollected_account, v_accounts.custody_account], ARRAY[v_asset, v_asset],
+            ARRAY['DEBIT','CREDIT'], ARRAY[v_fees::text, v_fees::text],
+            'Fees earned and still held, uncollected, in the customer custodial wallet', 'SYSTEM', NULL, NULL);
+    ELSE
+        SELECT * INTO v_posted FROM ledger.consume_reservation(p_reservation, p_economic_key, 'WITHDRAWAL_SETTLEMENT',
+            'WITHDRAWAL_SETTLED', ARRAY[v_accounts.custody_account], ARRAY[p_amount], p_evidence_reference,
+            'SYSTEM', NULL, NULL);
+    END IF;
+    RETURN v_posted.journal_id;
+END;
+$$;
+
+-- The network cost the provider actually charged, in the transferred token:
+-- an expense paid out of the transfer's uncollected fees (p_fees), and any
+-- excess out of customer backing.
+CREATE FUNCTION ledger.record_custodial_network_cost(p_economic_key text, p_asset uuid, p_custody_instance text,
+    p_amount text, p_fees text, p_transaction uuid)
+RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_accounts record;
+    v_posted record;
+    v_amount numeric := ledger.parse_amount(p_amount);
+    v_from_fees numeric;
+    v_excess numeric;
+    v_lines uuid[];
+    v_amounts text[];
+    v_directions text[];
+BEGIN
+    v_from_fees := least(v_amount, ledger.parse_amount_or_zero(p_fees));
+    v_excess := v_amount - v_from_fees;
+    SELECT * INTO v_accounts FROM ledger.custodial_transfer_accounts(p_asset, p_custody_instance, '4110');
+    IF v_accounts.custody_account IS NULL OR v_accounts.expense_account IS NULL
+       OR (v_from_fees > 0 AND v_accounts.uncollected_account IS NULL) THEN
+        RAISE EXCEPTION 'the custody, uncollected fee and network expense accounts must be open' USING ERRCODE = 'LE008';
+    END IF;
+    v_lines := ARRAY[v_accounts.expense_account];
+    v_amounts := ARRAY[v_amount::text];
+    v_directions := ARRAY['DEBIT'];
+    IF v_from_fees > 0 THEN
+        v_lines := v_lines || v_accounts.uncollected_account;
+        v_amounts := v_amounts || v_from_fees::text;
+        v_directions := v_directions || 'CREDIT'::text;
+    END IF;
+    IF v_excess > 0 THEN
+        v_lines := v_lines || v_accounts.custody_account;
+        v_amounts := v_amounts || v_excess::text;
+        v_directions := v_directions || 'CREDIT'::text;
+    END IF;
+    SELECT * INTO v_posted FROM ledger.post_journal('WITHDRAWAL_NETWORK_COST', p_economic_key, 'WITHDRAWAL_COST',
+        p_transaction, v_lines, array_fill(p_asset, ARRAY[cardinality(v_lines)]), v_directions, v_amounts,
+        'Provider network cost of a custodial transfer', 'SYSTEM', NULL, NULL);
+    RETURN v_posted.journal_id;
 END;
 $$;
 
@@ -1326,17 +1566,19 @@ BEGIN
     PERFORM ledger.record_provider_outcome(v_withdrawal.reservation_id, 'EXECUTED',
         v_withdrawal.provider_operation_id, v_withdrawal.provider_reference, p_evidence_sha256, p_observed_at);
     v_instance := withdrawals.custody_instance(v_withdrawal.provider_id, v_withdrawal.network_id);
-    v_settled := ledger.settle_withdrawal(v_withdrawal.reservation_id, 'withdrawal-settlement:' || p_withdrawal::text,
-        v_instance, v_withdrawal.amount_minor::text,
-        (v_withdrawal.network_fee_minor + v_withdrawal.service_fee_minor)::text, p_evidence_reference);
+    v_settled := ledger.settle_custodial_transfer(v_withdrawal.reservation_id,
+        'withdrawal-settlement:' || p_withdrawal::text, v_instance, v_withdrawal.amount_minor::text,
+        (v_withdrawal.network_fee_minor + v_withdrawal.service_fee_minor)::text,
+        CASE WHEN v_withdrawal.recipient_user_id IS NULL THEN '4110' ELSE '4100' END, p_evidence_reference);
     SELECT a.accounting_precision INTO v_precision FROM wallets.assets a WHERE a.id = v_withdrawal.asset_id;
     SELECT sum(ceil((f->>'amount')::numeric * (10::numeric ^ v_precision))) INTO v_actual
     FROM jsonb_array_elements(coalesce(v_withdrawal.provider_fee, '[]'::jsonb)) f
     WHERE f->>'id' = v_withdrawal.provider_asset_code AND (f->>'amount') ~ '^[0-9]{1,18}(\.[0-9]{1,18})?$';
     IF v_actual > 0 THEN
         BEGIN
-            v_fee_journal := ledger.record_withdrawal_network_cost('withdrawal-network-cost:' || p_withdrawal::text,
-                v_withdrawal.asset_id, v_instance, v_actual::text, v_withdrawal.transaction_id);
+            v_fee_journal := ledger.record_custodial_network_cost('withdrawal-network-cost:' || p_withdrawal::text,
+                v_withdrawal.asset_id, v_instance, v_actual::text,
+                (v_withdrawal.network_fee_minor + v_withdrawal.service_fee_minor)::text, v_withdrawal.transaction_id);
         EXCEPTION WHEN SQLSTATE 'LE002' OR SQLSTATE 'LE008' OR SQLSTATE 'LE003' THEN
             v_fee_journal := NULL;
             PERFORM withdrawals.audit('SYSTEM', NULL, 'WITHDRAWAL_NETWORK_COST_UNBOOKED', p_withdrawal, SQLSTATE,
@@ -1397,6 +1639,7 @@ DECLARE
     v_position record;
     v_ledger numeric;
     v_inflight numeric;
+    v_uncollected numeric;
     v_expected numeric;
 BEGIN
     SELECT pw.id INTO v_wallet FROM custody.provider_wallets pw
@@ -1436,7 +1679,13 @@ BEGIN
     SELECT coalesce(sum(w.total_minor), 0) INTO v_inflight FROM payments.withdrawals w
     WHERE w.user_id = p_customer AND w.asset_id = p_asset AND w.submitted_before
       AND w.status IN ('SUBMITTING','SUBMITTED','CONFIRMING','PENDING_RECONCILIATION','UNDER_REVIEW');
-    v_expected := v_ledger - v_inflight - v_position.late_credits;
+    -- Fees earned on this wallet's settled transfers stay in it, uncollected
+    -- (net of the network cost they paid): the chain must hold them too.
+    SELECT coalesce(sum(w.network_fee_minor + w.service_fee_minor
+                        - least(coalesce(w.actual_network_fee_minor, 0), w.network_fee_minor + w.service_fee_minor)), 0)
+    INTO v_uncollected FROM payments.withdrawals w
+    WHERE w.provider_wallet_id = v_wallet AND w.asset_id = p_asset AND w.status = 'COMPLETED';
+    v_expected := v_ledger - v_inflight - v_position.late_credits + v_uncollected;
     IF v_position.observed < v_expected THEN
         UPDATE payments.custody_shortfalls s SET expected_minor = v_expected, observed_minor = v_position.observed,
             last_evaluated_at = clock_timestamp()
@@ -1584,6 +1833,82 @@ $$;
 ---------------------------------------------------------------------------
 -- Reconciliation (deypay_ledger_controller)
 ---------------------------------------------------------------------------
+-- Custody per provider network (202612040002), now against customer backing
+-- plus uncollected fees: the chain holds both.
+CREATE OR REPLACE FUNCTION operations.reconcile_custody_balances(p_run uuid, p_max_age interval) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    run operations.reconciliation_runs%ROWTYPE := operations.running(p_run);
+    item record;
+    found_count integer := 0;
+    outcome text;
+BEGIN
+    IF p_max_age IS NULL OR p_max_age <= interval '0' THEN
+        RAISE EXCEPTION 'a positive observation age is required' USING ERRCODE = 'LE006';
+    END IF;
+    FOR item IN
+        WITH targets AS (
+            SELECT pw.id AS wallet, pw.provider_id, an.id AS asset_network, an.asset_id, an.network_id,
+                   an.token_decimals, s.accounting_precision, s.symbol
+            FROM custody.provider_wallets pw
+            JOIN integrations.provider_networks pn ON pn.provider_id = pw.provider_id AND pn.retired_at IS NULL
+            JOIN wallets.asset_networks an ON an.network_id = pn.network_id AND an.status = 'ENABLED'
+            JOIN wallets.assets s ON s.id = an.asset_id
+            WHERE pw.status = 'CREATED'),
+        latest AS (
+            SELECT t.*, o.balance_base_units, o.observed_at
+            FROM targets t
+            LEFT JOIN LATERAL (SELECT b.balance_base_units, b.observed_at FROM payments.custody_balance_observations b
+                               WHERE b.provider_wallet_id = t.wallet AND b.asset_network_id = t.asset_network
+                               ORDER BY b.observed_at DESC LIMIT 1) o ON true)
+        SELECT l.provider_id, l.network_id, l.asset_id, l.symbol,
+               count(*) AS wallets,
+               count(*) FILTER (WHERE l.observed_at IS NULL OR l.observed_at < now() - p_max_age) AS stale,
+               sum(l.balance_base_units / (10::numeric ^ (l.token_decimals - l.accounting_precision))) AS observed,
+               -- Customer backing plus the fees DEYPAY earned that are still
+               -- held, uncollected, in the same custodial wallets (1170).
+               (SELECT b.balance_minor FROM ledger.accounts a JOIN ledger.balances b ON b.account_id = a.id
+                WHERE a.owner_type = 'PLATFORM' AND a.asset_id = l.asset_id
+                  AND a.chart_code = CASE l.symbol WHEN 'USDC' THEN '1100' WHEN 'USDT' THEN '1110' END
+                  AND a.instance_key = (SELECT lower(p.provider_code) || '.' || n.code
+                                        FROM integrations.providers p, wallets.networks n
+                                        WHERE p.id = l.provider_id AND n.id = l.network_id))
+               + coalesce((SELECT b.balance_minor FROM ledger.accounts a JOIN ledger.balances b ON b.account_id = a.id
+                WHERE a.owner_type = 'PLATFORM' AND a.asset_id = l.asset_id AND a.chart_code = '1170'
+                  AND a.instance_key = (SELECT lower(p.provider_code) || '.' || n.code
+                                        FROM integrations.providers p, wallets.networks n
+                                        WHERE p.id = l.provider_id AND n.id = l.network_id)), 0) AS ledger_balance,
+               (SELECT a.id FROM ledger.accounts a
+                WHERE a.owner_type = 'PLATFORM' AND a.asset_id = l.asset_id
+                  AND a.chart_code = CASE l.symbol WHEN 'USDC' THEN '1100' WHEN 'USDT' THEN '1110' END
+                  AND a.instance_key = (SELECT lower(p.provider_code) || '.' || n.code
+                                        FROM integrations.providers p, wallets.networks n
+                                        WHERE p.id = l.provider_id AND n.id = l.network_id)) AS account
+        FROM latest l
+        GROUP BY l.provider_id, l.network_id, l.asset_id, l.symbol
+    LOOP
+        outcome := CASE WHEN item.stale > 0 THEN 'MISSING_EXTERNAL'
+                        WHEN item.ledger_balance IS NULL THEN 'MISSING_INTERNAL'
+                        WHEN item.observed < item.ledger_balance THEN 'SHORTFALL'
+                        WHEN item.observed > item.ledger_balance THEN 'SURPLUS'
+                        ELSE 'MATCHED' END;
+        PERFORM operations.record_item(run.id, outcome,
+            CASE outcome WHEN 'MATCHED' THEN NULL WHEN 'MISSING_EXTERNAL' THEN 'CUSTODY_OBSERVATION_STALE'
+                         WHEN 'MISSING_INTERNAL' THEN 'CUSTODY_ACCOUNT_MISSING' WHEN 'SHORTFALL' THEN 'CUSTODY_SHORTFALL'
+                         ELSE 'CUSTODY_SURPLUS' END,
+            CASE outcome WHEN 'SHORTFALL' THEN 'CRITICAL' WHEN 'SURPLUS' THEN 'MEDIUM' ELSE 'HIGH' END,
+            item.account, NULL, 'custody:' || item.provider_id::text || ':' || item.network_id::text, NULL, now(),
+            item.asset_id, CASE WHEN item.stale = 0 THEN trunc(item.observed) END, item.ledger_balance,
+            jsonb_build_object('check', 'CUSTODY_BACKING_AND_UNCOLLECTED_FEES', 'network_id', item.network_id, 'wallets', item.wallets,
+                'stale_observations', item.stale));
+        IF outcome <> 'MATCHED' THEN
+            found_count := found_count + 1;
+        END IF;
+    END LOOP;
+    RETURN found_count;
+END;
+$$;
+
 -- Per-customer custody: open shortfalls, and the provider's latest reported
 -- balance against the latest chain observation of the same wallet and
 -- token (both no older than p_max_age).
@@ -1635,10 +1960,14 @@ $$;
 
 REVOKE ALL ON FUNCTION
     integrations.environment_status(),
+    ledger.custodial_transfer_accounts(uuid,text,text),
+    ledger.settle_custodial_transfer(uuid,text,text,text,text,text,text),
+    ledger.record_custodial_network_cost(text,uuid,text,text,text,uuid),
     deposits.request_chain_recovery(uuid,text,text,text,uuid),
     deposits.history_targets(integer,integer),
     deposits.record_history_receipt(uuid,text,text,text),
-    deposits.record_history_scan(uuid,integer,bytea),
+    deposits.record_history_page(uuid,integer,jsonb,boolean,bytea,integer),
+    deposits.record_history_failure(uuid,integer),
     deposits.recovery_work(integer),
     deposits.finish_recovery(uuid,text),
     operations.reconcile_customer_custody(uuid,interval)

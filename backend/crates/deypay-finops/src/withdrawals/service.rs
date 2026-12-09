@@ -647,24 +647,28 @@ pub trait ExecutionStore: Sync {
         entries: &[(String, String)],
         evidence: [u8; 32],
     ) -> impl Future<Output = Result<u32, WithdrawalError>> + Send;
-    /// Provider wallets due a history scan for missed incoming transfers.
+    /// Provider wallets due a history page for missed incoming transfers,
+    /// each with the page its durable checkpoint expects next.
     fn history_targets(
         &self,
         limit: u32,
-    ) -> impl Future<Output = Result<Vec<(Uuid, String)>, WithdrawalError>> + Send;
-    /// Queues one reported incoming transfer for independent chain inspection.
-    fn record_history_receipt(
+    ) -> impl Future<Output = Result<Vec<HistoryTarget>, WithdrawalError>> + Send;
+    /// Records one history page's receipts as chain-inspection hints and
+    /// advances the checkpoint in the same transaction.
+    fn record_history_page(
         &self,
         provider_wallet: Uuid,
-        asset_code: &str,
-        transaction_hash: &str,
-        receiver: Option<&str>,
-    ) -> impl Future<Output = Result<String, WithdrawalError>> + Send;
-    fn record_history_scan(
-        &self,
-        provider_wallet: Uuid,
-        receipts: u32,
+        page: u32,
+        receipts: &[(&str, &str, Option<&str>)],
+        has_more: bool,
         evidence: [u8; 32],
+    ) -> impl Future<Output = Result<HistoryProgress, WithdrawalError>> + Send;
+    /// The provider did not answer for the expected page: back off without
+    /// moving the checkpoint.
+    fn record_history_failure(
+        &self,
+        provider_wallet: Uuid,
+        page: u32,
     ) -> impl Future<Output = Result<(), WithdrawalError>> + Send;
     fn record_fee_estimate(
         &self,
@@ -699,6 +703,28 @@ impl ExecutionReport {
             + self.scans
             > 0
     }
+}
+
+/// History pages read for one wallet in one executor run.
+pub const HISTORY_PAGES_PER_WALLET: u32 = 5;
+
+/// A custodial wallet due a history page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryTarget {
+    pub provider_wallet: Uuid,
+    pub wallet: String,
+    pub page: u32,
+}
+
+/// What the checkpoint did with a recorded page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryProgress {
+    /// The pass continues at the next page.
+    Continue,
+    /// The pass finished.
+    Complete,
+    /// Not the page the checkpoint expected; nothing changed.
+    Stale,
 }
 
 /// Classifies a provider lookup answer.
@@ -857,33 +883,52 @@ impl<S: ExecutionStore, P: TransferProvider> WithdrawalExecutor<S, P> {
         Ok(())
     }
 
-    /// Missed-webhook recovery: the newest page of each due wallet's history.
-    /// A reported receipt is only a hint; the chain lane decides whether a
-    /// transfer exists, and only the deposit pipeline credits.
+    /// Missed-webhook recovery: reads each due wallet's history from its
+    /// durable checkpoint, at most `HISTORY_PAGES_PER_WALLET` pages per wallet
+    /// and `limit` pages per run. A reported receipt is only a hint; the chain
+    /// lane decides whether a transfer exists, and only the deposit pipeline
+    /// credits.
     async fn scan_history(
         &self,
         limit: u32,
         report: &mut ExecutionReport,
     ) -> Result<(), WithdrawalError> {
-        for (provider_wallet, wallet) in self.store.history_targets(limit).await? {
-            let answer = match self.provider.history(&wallet, 1).await {
-                Ok(answer) => answer,
-                Err(_) => {
-                    report.provider_errors += 1;
-                    continue;
+        let mut budget = limit.max(1);
+        for target in self.store.history_targets(limit).await? {
+            let mut page = target.page;
+            for _ in 0..HISTORY_PAGES_PER_WALLET {
+                if budget == 0 {
+                    return Ok(());
                 }
-            };
-            let mut receipts = 0;
-            for (asset, hash, receiver) in history_receipts(&answer.value.0) {
-                self.store
-                    .record_history_receipt(provider_wallet, asset, hash, receiver)
+                budget -= 1;
+                let answer = match self.provider.history(&target.wallet, page).await {
+                    Ok(answer) => answer,
+                    Err(_) => {
+                        report.provider_errors += 1;
+                        self.store
+                            .record_history_failure(target.provider_wallet, page)
+                            .await?;
+                        break;
+                    }
+                };
+                let (transfers, has_more) = &answer.value;
+                let receipts: Vec<_> = history_receipts(transfers).collect();
+                let progress = self
+                    .store
+                    .record_history_page(
+                        target.provider_wallet,
+                        page,
+                        &receipts,
+                        *has_more,
+                        answer.sha256,
+                    )
                     .await?;
-                receipts += 1;
+                report.scans += 1;
+                match progress {
+                    HistoryProgress::Continue => page += 1,
+                    HistoryProgress::Complete | HistoryProgress::Stale => break,
+                }
             }
-            self.store
-                .record_history_scan(provider_wallet, receipts, answer.sha256)
-                .await?;
-            report.scans += 1;
         }
         Ok(())
     }

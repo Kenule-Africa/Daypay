@@ -67,7 +67,8 @@ async fn app(pool: &PgPool) -> sqlx::Result<Router> {
              owner_type, instance_key)
          SELECT c.code, c.account_type, c.normal_balance, c.negative_allowed, a.id, 'PLATFORM', v.instance
          FROM ledger.chart_accounts c, wallets.assets a,
-              (VALUES ('1100','onswitch.polygon'), ('4110','primary'), ('5100','primary')) v(code, instance)
+              (VALUES ('1100','onswitch.polygon'), ('1170','onswitch.polygon'), ('4110','primary'),
+                      ('5100','primary')) v(code, instance)
          WHERE c.code = v.code AND a.symbol = 'USDC';
          INSERT INTO integrations.provider_capabilities(provider_id, service, asset_id, network_id, environment,
              available, verification_level, evidence_reference)

@@ -42,6 +42,7 @@ enum Arg {
     Bytes(Vec<u8>),
     Texts(Vec<String>),
     Json(Value),
+    Bool(bool),
 }
 
 fn map_error(error: &sqlx::Error) -> WithdrawalError {
@@ -129,6 +130,7 @@ impl Calls {
                 Arg::Bytes(value) => query.bind(value.clone()),
                 Arg::Texts(value) => query.bind(value.clone()),
                 Arg::Json(value) => query.bind(value.clone()),
+                Arg::Bool(value) => query.bind(*value),
             };
         }
         let rows = query.fetch_all(&mut *tx).await?;
@@ -739,56 +741,75 @@ impl ExecutionStore for PgWithdrawalExecution {
         u32::try_from(recorded).map_err(|_| WithdrawalError::Corrupt)
     }
 
-    async fn history_targets(&self, limit: u32) -> Result<Vec<(Uuid, String)>, WithdrawalError> {
+    async fn history_targets(&self, limit: u32) -> Result<Vec<HistoryTarget>, WithdrawalError> {
         let limit = i32::try_from(limit).map_err(|_| WithdrawalError::InvalidRequest)?;
         let rows = self
             .0
             .call(
-                // Each wallet's newest history page at most every 15 minutes.
-                "SELECT provider_wallet_id, external_wallet_id FROM deposits.history_targets($1, 900)",
+                // A pass in progress resumes; an idle wallet's head page is
+                // read at most every 15 minutes.
+                "SELECT provider_wallet_id, external_wallet_id, page FROM deposits.history_targets($1, 900)",
                 vec![Arg::Int(limit)],
             )
             .await?;
-        wallet_targets(&rows)
+        rows.iter()
+            .map(|row| {
+                let page: i32 = row.try_get("page").map_err(corrupt)?;
+                Ok(HistoryTarget {
+                    provider_wallet: row.try_get("provider_wallet_id").map_err(corrupt)?,
+                    wallet: text(row, "external_wallet_id")?,
+                    page: u32::try_from(page).map_err(|_| WithdrawalError::Corrupt)?,
+                })
+            })
+            .collect()
     }
 
-    async fn record_history_receipt(
+    async fn record_history_page(
         &self,
         provider_wallet: Uuid,
-        asset_code: &str,
-        transaction_hash: &str,
-        receiver: Option<&str>,
-    ) -> Result<String, WithdrawalError> {
+        page: u32,
+        receipts: &[(&str, &str, Option<&str>)],
+        has_more: bool,
+        evidence: [u8; 32],
+    ) -> Result<HistoryProgress, WithdrawalError> {
+        let page = i32::try_from(page).map_err(|_| WithdrawalError::InvalidRequest)?;
+        let receipts = Value::Array(
+            receipts
+                .iter()
+                .map(|(asset, hash, receiver)| json!({"asset": asset, "hash": hash, "receiver": receiver}))
+                .collect(),
+        );
         let row = self
             .0
             .one(
-                "SELECT deposits.record_history_receipt($1, $2, $3, $4) AS outcome",
+                "SELECT deposits.record_history_page($1, $2, $3, $4, $5, 900) AS progress",
                 vec![
                     Arg::Id(Some(provider_wallet)),
-                    Arg::Text(Some(asset_code.to_owned())),
-                    Arg::Text(Some(transaction_hash.to_owned())),
-                    Arg::Text(receiver.map(str::to_owned)),
+                    Arg::Int(page),
+                    Arg::Json(receipts),
+                    Arg::Bool(has_more),
+                    Arg::Bytes(evidence.to_vec()),
                 ],
             )
             .await?;
-        text(&row, "outcome")
+        match text(&row, "progress")?.as_str() {
+            "CONTINUE" => Ok(HistoryProgress::Continue),
+            "COMPLETE" => Ok(HistoryProgress::Complete),
+            "STALE" => Ok(HistoryProgress::Stale),
+            _ => Err(WithdrawalError::Corrupt),
+        }
     }
 
-    async fn record_history_scan(
+    async fn record_history_failure(
         &self,
         provider_wallet: Uuid,
-        receipts: u32,
-        evidence: [u8; 32],
+        page: u32,
     ) -> Result<(), WithdrawalError> {
-        let receipts = i32::try_from(receipts).map_err(|_| WithdrawalError::InvalidRequest)?;
+        let page = i32::try_from(page).map_err(|_| WithdrawalError::InvalidRequest)?;
         self.0
             .call(
-                "SELECT deposits.record_history_scan($1, $2, $3)",
-                vec![
-                    Arg::Id(Some(provider_wallet)),
-                    Arg::Int(receipts),
-                    Arg::Bytes(evidence.to_vec()),
-                ],
+                "SELECT deposits.record_history_failure($1, $2)",
+                vec![Arg::Id(Some(provider_wallet)), Arg::Int(page)],
             )
             .await?;
         Ok(())

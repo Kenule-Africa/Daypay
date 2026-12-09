@@ -147,7 +147,8 @@ async fn setup(pool: PgPool) -> World {
              owner_type, instance_key)
          SELECT c.code, c.account_type, c.normal_balance, c.negative_allowed, a.id, 'PLATFORM', v.instance
          FROM ledger.chart_accounts c, wallets.assets a,
-              (VALUES ('1100','onswitch.polygon'), ('4110','primary'), ('5100','primary')) v(code, instance)
+              (VALUES ('1100','onswitch.polygon'), ('1170','onswitch.polygon'), ('4100','primary'),
+                      ('4110','primary'), ('5100','primary')) v(code, instance)
          WHERE c.code = v.code AND a.symbol = 'USDC';
          INSERT INTO integrations.provider_capabilities(provider_id, service, asset_id, network_id, environment,
              available, verification_level, evidence_reference)
@@ -401,6 +402,11 @@ struct Provider {
     transfer: Mutex<Option<Result<ProviderTransfer, ProviderError>>>,
     lookup: Mutex<Option<Option<ProviderTransfer>>>,
     history: Mutex<Vec<ProviderTransfer>>,
+    /// Paged history by page number (`None`: the provider fails that page).
+    /// When empty, page 1 is `history` and there are no more pages.
+    pages: Mutex<std::collections::HashMap<u32, Option<(Vec<ProviderTransfer>, bool)>>>,
+    /// Every history page asked for, in order.
+    asked: std::sync::Arc<Mutex<Vec<u32>>>,
     sent: Mutex<u32>,
 }
 
@@ -453,10 +459,31 @@ impl TransferProvider for Provider {
     async fn history(
         &self,
         _: &str,
-        _: u32,
+        page: u32,
     ) -> Result<Evidenced<(Vec<ProviderTransfer>, bool)>, ProviderError> {
+        self.asked.lock().unwrap().push(page);
+        let pages = self.pages.lock().unwrap();
+        let value = if pages.is_empty() {
+            let history = if page == 1 {
+                self.history.lock().unwrap().clone()
+            } else {
+                Vec::new()
+            };
+            (history, false)
+        } else {
+            match pages.get(&page).cloned() {
+                Some(Some(answer)) => answer,
+                Some(None) => {
+                    return Err(ProviderError::new(
+                        ProviderErrorKind::RateLimited,
+                        Delivery::Answered,
+                    ));
+                }
+                None => (Vec::new(), false),
+            }
+        };
         Ok(Evidenced {
-            value: (self.history.lock().unwrap().clone(), false),
+            value,
             sha256: [3; 32],
         })
     }
@@ -788,15 +815,20 @@ async fn a_withdrawal_settles_once_on_final_chain_evidence_and_books_its_fees(po
     assert_eq!(done.stage, "completed");
     assert_eq!(done.transaction_hash.as_deref(), Some(hash(0xab).as_str()));
 
-    // The customer paid amount and fees once; custody lost the amount and the
-    // provider's actual cost; the fees charged are revenue.
+    // The customer paid amount and fees once. The fees charged are earned
+    // revenue, but their tokens never left Alice's custodial wallet: they
+    // are uncollected DEYPAY assets (1170), apart from customer backing
+    // (1100, exactly Alice's balance). The provider's actual network cost
+    // was paid out of them; nothing reached a DEYPAY treasury.
     assert_eq!(
         world.balance(alice.id).await,
         ("89740000".into(), "0".into())
     );
-    assert_eq!(world.platform("1100").await, "89818933");
+    assert_eq!(world.platform("1100").await, "89740000");
+    assert_eq!(world.platform("1170").await, "78933");
     assert_eq!(world.platform("4110").await, "260000");
     assert_eq!(world.platform("5100").await, "181067");
+    // The chain double's 89.818933 is backing plus uncollected fees.
     assert_eq!(world.violations().await, 0);
     let operation: String = scalar(
         &world.pool,
@@ -2024,5 +2056,288 @@ async fn an_internal_transfer_settles_on_chain_and_only_hints_the_recipient_cred
         .await
         .unwrap();
     assert_eq!(listed.kind, "INTERNAL_TRANSFER");
+    // Internal transfer fees are transfer revenue (4100), held uncollected in
+    // Alice's wallet net of the 0.181067 network cost they paid.
+    assert_eq!(world.platform("4100").await, "200000");
+    assert_eq!(world.platform("1170").await, "18933");
+    assert_eq!(world.platform("5100").await, "181067");
     assert_eq!(world.violations().await, 0);
+}
+
+/// An incoming transfer to `receiver` as OnSwitch's wallet history reports it.
+fn receive(n: u8, receiver: &str) -> ProviderTransfer {
+    ProviderTransfer {
+        reference: Some(reference(0x4ec0_0000 + u128::from(n))),
+        kind: Some("receive".into()),
+        status: Some("successful".into()),
+        asset: Some("polygon:usdc".into()),
+        amount: Some("1".into()),
+        receiver: Some(receiver.into()),
+        transaction_hash: Some(hash(n)),
+        ..ProviderTransfer::default()
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn history_recovery_pages_through_checkpoints_without_skipping_or_crediting(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    let alice = world.customer(1, 100_000_000, true).await;
+    let address = format!("0x{:040x}", 0x000A_11CE_u128 * 1000 + 1);
+    let wallet: Uuid =
+        sqlx::query_scalar("SELECT id FROM custody.provider_wallets WHERE customer_id = $1")
+            .bind(alice.id)
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    let hints = || async {
+        let hashes: Vec<String> = sqlx::query_scalar(
+            "SELECT tx_hash FROM payments.deposit_recovery_hints WHERE source = 'PROVIDER_HISTORY' ORDER BY tx_hash",
+        )
+        .fetch_all(&world.pool)
+        .await
+        .unwrap();
+        hashes
+    };
+    let cursor = || async {
+        let row: (Option<String>, Option<i32>, i32, bool, bool) = sqlx::query_as(
+            "SELECT pass_kind, next_page, failures, last_full_at IS NOT NULL, last_full_truncated
+             FROM payments.deposit_history_cursors WHERE provider_wallet_id = $1",
+        )
+        .bind(wallet)
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+        row
+    };
+    let page = |n: u32, entries: Vec<ProviderTransfer>, more: bool| (n, Some((entries, more)));
+    let run = |pages: Vec<(u32, Option<(Vec<ProviderTransfer>, bool)>)>| {
+        let world = &world;
+        async move {
+            let provider = Provider::default();
+            provider.pages.lock().unwrap().extend(pages);
+            let asked = provider.asked.clone();
+            let executor = WithdrawalExecutor::new(world.execution.clone(), provider, 60);
+            let report = executor.run_once(10).await.unwrap();
+            let asked = asked.lock().unwrap().clone();
+            (report, asked)
+        }
+    };
+
+    // First scan: a full pass. Pages 1 and 2 are recorded; page 3 fails
+    // (rate limited), so the pass stops at its checkpoint and backs off.
+    let (report, asked) = run(vec![
+        page(1, vec![receive(1, &address), receive(2, &address)], true),
+        page(2, vec![receive(3, &address)], true),
+        (3, None),
+    ])
+    .await;
+    assert_eq!(asked, [1, 2, 3]);
+    assert_eq!((report.scans, report.provider_errors >= 1), (2, true));
+    assert_eq!(hints().await, [hash(1), hash(2), hash(3)]);
+    assert_eq!(
+        cursor().await,
+        (Some("FULL".into()), Some(3), 1, false, false)
+    );
+
+    // While backing off, nothing is read.
+    let (_, asked) = run(vec![page(3, vec![], false)]).await;
+    assert!(asked.is_empty(), "{asked:?}");
+
+    // After the back-off the pass resumes at page 3, not page 1. A new
+    // transaction meanwhile shifted the history by one: page 3 repeats an
+    // entry already recorded (a duplicate, recorded once) and the pass
+    // reads on to the end.
+    sqlx::query("UPDATE payments.deposit_history_cursors SET next_attempt_at = now() WHERE provider_wallet_id = $1")
+        .bind(wallet)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let (_, asked) = run(vec![
+        page(1, vec![receive(6, &address), receive(1, &address)], true),
+        page(3, vec![receive(3, &address), receive(4, &address)], true),
+        page(4, vec![receive(5, &address)], false),
+    ])
+    .await;
+    assert_eq!(asked, [3, 4]);
+    assert_eq!(hints().await, [hash(1), hash(2), hash(3), hash(4), hash(5)]);
+    assert_eq!(cursor().await, (None, None, 0, true, false));
+
+    // A page the checkpoint does not expect changes nothing.
+    let stale = world
+        .execution
+        .record_history_page(
+            wallet,
+            7,
+            &[("polygon:usdc", hash(9).as_str(), None)],
+            false,
+            [9; 32],
+        )
+        .await
+        .unwrap();
+    assert_eq!(stale, HistoryProgress::Stale);
+    assert_eq!(hints().await.len(), 5);
+
+    // Head scans are not due again for 15 minutes.
+    let (_, asked) = run(vec![page(1, vec![receive(6, &address)], true)]).await;
+    assert!(asked.is_empty(), "{asked:?}");
+
+    // Fifteen minutes later: a head scan reads page 1 only. It holds one
+    // new receipt and one already recorded, so nothing older was missed.
+    sqlx::query(
+        "UPDATE payments.deposit_history_cursors SET last_head_at = now() - interval '20 minutes'
+         WHERE provider_wallet_id = $1",
+    )
+    .bind(wallet)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let (_, asked) = run(vec![
+        page(1, vec![receive(6, &address), receive(1, &address)], true),
+        page(2, vec![receive(7, &address)], false),
+    ])
+    .await;
+    assert_eq!(asked, [1]);
+    assert_eq!(hints().await.len(), 6);
+
+    // A head page of nothing but unseen receipts, with more behind it,
+    // becomes a full pass so older misses are found.
+    sqlx::query(
+        "UPDATE payments.deposit_history_cursors SET last_head_at = now() - interval '20 minutes'
+         WHERE provider_wallet_id = $1",
+    )
+    .bind(wallet)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let (_, asked) = run(vec![
+        page(1, vec![receive(8, &address)], true),
+        page(2, vec![receive(7, &address)], false),
+    ])
+    .await;
+    assert_eq!(asked, [1, 2]);
+    assert_eq!(hints().await.len(), 8);
+
+    // After downtime (no head scan for over an hour) a full pass runs even
+    // though the page looks familiar.
+    sqlx::query(
+        "UPDATE payments.deposit_history_cursors SET last_head_at = now() - interval '2 hours'
+         WHERE provider_wallet_id = $1",
+    )
+    .bind(wallet)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let (_, asked) = run(vec![
+        page(1, vec![receive(8, &address)], true),
+        page(2, vec![receive(10, &address)], false),
+    ])
+    .await;
+    assert_eq!(asked, [1, 2]);
+    assert_eq!(hints().await.len(), 9);
+
+    // Hints only: nothing was credited.
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("100000000".into(), "0".into())
+    );
+    let deposits: i64 = scalar(&world.pool, "SELECT count(*) FROM payments.deposits").await;
+    assert_eq!(deposits, 0);
+    assert_eq!(world.violations().await, 0);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn polygon_usdt_is_verified_and_activates_like_the_other_routes(pool: PgPool) {
+    // A database registered before DEC-029 holds Polygon USDT UNVERIFIED.
+    for script in &SCRIPTS[..14] {
+        sqlx::raw_sql(script).execute(&pool).await.unwrap();
+    }
+    sqlx::raw_sql(
+        "INSERT INTO wallets.networks(code, name, chain_family, chain_identifier, confirmation_policy_reference,
+             evidence_reference)
+         VALUES ('polygon', 'Polygon PoS', 'EVM', '137', 'DEYPAY-FINALITY-POLYGON-FINALIZED-BLOCK-TAG-V1', 'fixture');
+         INSERT INTO wallets.asset_networks(asset_id, network_id, token_contract, token_decimals, verification_status,
+             evidence_reference)
+         SELECT a.id, n.id, '0xc2132d05d31c914a87c6611c10748aeb04b58e8f', 6, 'UNVERIFIED', 'PoS-bridged USDT'
+         FROM wallets.assets a, wallets.networks n WHERE a.symbol = 'USDT' AND n.code = 'polygon';",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // The registry promotes it once; a rerun changes nothing.
+    for _ in 0..2 {
+        sqlx::raw_sql(SCRIPTS[14]).execute(&pool).await.unwrap();
+    }
+    let routes: Vec<(String, String, String, i16, String)> = sqlx::query_as(
+        "SELECT a.symbol, n.code, m.token_contract, m.token_decimals, m.verification_status
+         FROM wallets.asset_networks m JOIN wallets.assets a ON a.id = m.asset_id
+         JOIN wallets.networks n ON n.id = m.network_id ORDER BY n.code, a.symbol",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(routes.len(), 4);
+    assert!(
+        routes.iter().all(|r| r.3 == 6 && r.4 == "VERIFIED"),
+        "{routes:?}"
+    );
+    assert!(routes.contains(&(
+        "USDT".into(),
+        "polygon".into(),
+        "0xc2132d05d31c914a87c6611c10748aeb04b58e8f".into(),
+        6,
+        "VERIFIED".into()
+    )));
+    let evidence: String = scalar(
+        &pool,
+        "SELECT m.evidence_reference FROM wallets.asset_networks m JOIN wallets.assets a ON a.id = m.asset_id
+         WHERE a.symbol = 'USDT' AND m.token_contract = '0xc2132d05d31c914a87c6611c10748aeb04b58e8f'",
+    )
+    .await;
+    assert!(
+        evidence.contains("DEC-029") && evidence.contains("USDT0"),
+        "{evidence}"
+    );
+
+    // The live catalog entry the owner observed verifies the OnSwitch mapping.
+    sqlx::query("INSERT INTO integrations.provider_environment(environment) VALUES ('production')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let verdicts: Vec<(String, String)> = sqlx::query_as(
+        "SELECT provider_asset_code, status FROM integrations.reconcile_provider_catalog('ONSWITCH', $1, $2)",
+    )
+    .bind(serde_json::json!([
+        {"id": "polygon:usdc", "address": POLYGON_USDC, "decimals": 6, "chain_id": "137", "wallet_supported": true},
+        {"id": "polygon:usdt", "address": "0xc2132d05d31c914a87c6611c10748aeb04b58e8f", "decimals": 6,
+         "chain_id": "137", "wallet_supported": true}
+    ]))
+    .bind(vec![7u8; 32])
+    .fetch_all(&acting_as(&pool, "deypay_provider_worker"))
+    .await
+    .unwrap();
+    assert!(
+        verdicts.contains(&("polygon:usdt".to_owned(), "CATALOG_VERIFIED".to_owned())),
+        "{verdicts:?}"
+    );
+
+    // Normal activation applies to it as to every other route: once its
+    // network is enabled it can be enabled for deposits and withdrawals.
+    sqlx::raw_sql(
+        "UPDATE wallets.networks SET enabled = true, deposits_enabled = true, withdrawals_enabled = true
+         WHERE code = 'polygon';
+         UPDATE wallets.asset_networks m SET status = 'ENABLED', deposit_enabled = true, withdrawal_enabled = true
+         FROM wallets.assets a, wallets.networks n
+         WHERE a.id = m.asset_id AND n.id = m.network_id AND a.symbol = 'USDT' AND n.code = 'polygon';",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let enabled: String = scalar(
+        &pool,
+        "SELECT m.status FROM wallets.asset_networks m JOIN wallets.assets a ON a.id = m.asset_id
+         WHERE a.symbol = 'USDT' AND m.token_contract = '0xc2132d05d31c914a87c6611c10748aeb04b58e8f'",
+    )
+    .await;
+    assert_eq!(enabled, "ENABLED");
 }
