@@ -1,5 +1,26 @@
 # Blockers and release gates
 
+## Batch 2 — NGN payments, conversion and revenue · 2026-12-09 (`feat/deypay-payments-conversion`, PR #44)
+
+- **Open — ambiguous OnSwitch institution codes (DEC-034).**
+  - OnSwitch's directory returns `090567` for OK, Flutterwave and Orokam Microfinance Banks, and `100010` for Teasy International and Teasy Mobile. The production directory (owner, 2026-12-09) and the sandbox directory (acceptance workflow, the same day) are identical.
+  - Both codes are excluded from the bank list and refused for lookup, beneficiaries, quotes, submission and initiation. Every other bank is unaffected.
+  - **To clarify with OnSwitch:**
+    - which institution each code routes to, and whether the duplicates will be corrected;
+    - whether NET MFB (`90675`/`090675`) and Randalpha MFB (`90496`/`090496`), which differ only by a leading zero, are the same institution, and which code DEYPAY should use;
+    - the same for Paga (`100002`/`327`) and Ikire MFB (`090275`/`090279`).
+  - Until then, the duplicate pairs are routed exactly by the code the customer chose.
+- **Open — bank logo coverage.** 11 of 367 directory entries have an approved official logo ([BANK-LOGO-COVERAGE.md](BANK-LOGO-COVERAGE.md)). The rest show the default icon, which blocks nothing.
+  - The major commercial banks (GTBank, Access, Zenith, UBA and others) and OPay and PalmPay refused automated download from their official sites.
+  - Their official assets need to be obtained from each institution's brand page, or supplied by the owner with the source recorded.
+- **Open — production activation.** Nothing is activated. Production needs:
+  - the owner's activation of each product and route, and approved limits;
+  - `payments-v1-configuration.psql` applied by the DBA with an approval reference;
+  - the production revenue wallet and its Solana and Polygon recipient addresses configured under change control, then VERIFIED by the executor. Fee-bearing quotes fail closed until then.
+- **Open — revenue not live-verified.** Corporate revenue collection is implemented and tested against PostgreSQL with provider and chain test doubles only. It is not live-verified until a real production payment has been completed and reconciled.
+- **Open — activity list bank logos.** The unified activity list shows the masked account, not the bank logo, because `customer_activity` carries no bank code. Receipts and every payment step show it.
+- **Resolved — developer-fee collection route.** OnSwitch confirmed there is no accumulated developer-fee balance, so `developer_recipient` is compulsory. DEYPAY never calls `/developer/fees` or `/developer/withdraw` (DEC-030). Batch 1's uncollected `1170` records are preserved and unchanged.
+
 ## Production wallet completion · 2026-12-09 (`feat/deypay-production-wallet-completion`)
 
 - **Resolved: PV001 on undeclared databases.** The worker lanes now stop running jobs and report not ready, with the command to run, until the database's provider environment is declared. Local: `dp provider-env sandbox`. Production: the DBA declaration in [RUNTIME.md](RUNTIME.md). The guard is unchanged.
@@ -14,7 +35,7 @@
 - **Open — internal transfer approval.** The on-chain execution model, fees and activation ceilings in DEC-028 are pending owner confirmation.
 - **Resolved — Polygon USDT (DEC-029).** The owner accepted it for V1; it is registered VERIFIED and activates like the other three routes.
 - **Resolved — history recovery beyond page 1.** Durable paginated checkpoints (DEC-029).
-- **Open — fee collection.** Wallet-operation fees are earned but held uncollected in customer custody (`1170`); no collection route exists. Batch 2 must confirm with OnSwitch how `developer_fee` accumulates without `developer_recipient`, and the status of `/developer/fees` (404 on the owner's live call). This is not an account authorization blocker.
+- **Superseded for Batch 2 payments (DEC-030) — fee collection.** Wallet-operation fees are earned but held uncollected in customer custody (`1170`); no collection route exists. Batch 2 must confirm with OnSwitch how `developer_fee` accumulates without `developer_recipient`, and the status of `/developer/fees` (404 on the owner's live call). This is not an account authorization blocker.
 
 ## Local deployment findings · 2026-12-08
 

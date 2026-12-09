@@ -467,6 +467,12 @@ Use reproducible test balances and transactions.
 
 Use authorized sandbox resources where available.
 
+A recorded provider response may serve as a test fixture when it contains no credentials or customer data and its source and date are recorded. Such a snapshot must never become a runtime source. The OnSwitch Nigerian institution directory of 2026-12-09 (`backend/tests/fixtures/onswitch/institutions-ng-2026-12-09.json`) is one: the adapter, the PostgreSQL payment tests and the frontend logo tests use it to check:
+- the actual response shape;
+- variable-length codes and leading zeros;
+- duplicated codes failing closed (DEC-034);
+- logo coverage.
+
 ## 8.4 Data Isolation
 
 CI must not connect to production customer databases.

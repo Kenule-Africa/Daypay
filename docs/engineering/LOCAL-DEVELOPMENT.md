@@ -283,6 +283,13 @@ Run `dp up` after `init`, `rotate` or `restore` so that the signer reads the new
 
 **Internal transfers and balance sync.** Use the `withdrawals` lane with `WITHDRAWALS_` OnSwitch settings and the `chain` lane with RPC endpoints. Sending to a DEYPAY user also needs an approved `INTERNAL_TRANSFER` fee schedule and a `payments.internal_transfer_activations` row for the route; nothing is seeded. The withdrawal worker records `GET /wallet/{id}/balance` as reconciliation evidence and reads wallet history to recover missed deposit webhooks. The chain lane verifies those receipts and observes custodial balances. See [WALLET-OPERATIONS.md](WALLET-OPERATIONS.md).
 
+**NGN payments and conversion (Batch 2).** These run in the same `withdrawals` lane (bank directory, account lookups, quotes, initiation and status) and `chain` lane (funding transfers and revenue receipts). They need no new settings.
+- **Configuration.** Apply `infrastructure/postgres/payments-v1-configuration.psql` as the database administrator, with an `approval_reference`.
+- **Revenue wallet.** Leave the revenue wallet and recipient identifiers unset locally. Fee-bearing quotes then stay unavailable, while conversion (no fee) and the bank directory work.
+- **Corporate wallet.** Never use a real corporate wallet for local work.
+
+See [WALLET-OPERATIONS.md § 14](WALLET-OPERATIONS.md#14-ngn-payments-conversion-and-revenue-batch-2).
+
 Pool defaults per selected lane are Auth 4, webhooks 2, email 3, provider 3, deposits 2, withdrawals 2, chain 2 and custody 2. Inputs are allowlisted per process. Never substitute the PostgreSQL administrator URL, share signing material across workloads or change an approval row to get a green readiness result. Provider sandbox acceptance, public callback access, wallet provisioning, independent chain evidence and live financial activation are separate gates. [Provider capabilities](PROVIDER-CAPABILITIES.md) · [Wallet operations](WALLET-OPERATIONS.md) · [Open gates](BLOCKERS.md)
 
 

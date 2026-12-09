@@ -193,5 +193,13 @@ A fund-moving sandbox transfer needs the owner's explicit authorization.
 | `developer_fee` and `developer_recipient` | `DOCUMENTED` for on-ramp, off-ramp and swap quote and initiate only | `developer_fee.md`, `api-reference/{onramp,offramp,swap}`. Automatic payout to `developer_recipient` live since 2026-03-10 (`changelog.md`). |
 | Developer fee on wallet transfers | Not documented | `POST /wallet/transfer` has no fee parameter. Wallet-operation fees stay uncollected in customer custody (`1170`). |
 | `GET /developer/fees`, `POST /developer/withdraw` | In the OpenAPI; `GET /developer/fees` returned 404 `{"status":404,"message":"Resource does not exist","data":null}` on the owner's verified live account | Not an onboarding or authorization blocker. To confirm with OnSwitch: whether these endpoints remain after automatic payout. |
-| `developer_fee` without `developer_recipient` | Unconfirmed | Where, or whether, such a fee accumulates must be confirmed before Batch 2 relies on it. |
+| `developer_fee` without `developer_recipient` | Confirmed by OnSwitch, 2026-12-09 | There is no accumulated developer-fee balance, so `developer_recipient` is compulsory with every fee. Fees apply to on-ramp (destination asset) and off-ramp (source asset); swaps take no fee parameters. DEYPAY never calls `/developer/fees` or `/developer/withdraw` (DEC-030). |
+
+## Institution directory and account lookup (Batch 2)
+
+| Item | Status | Evidence |
+|---|---|---|
+| `GET /institution?country=NG&currency=NGN&channel=BANK` | Production answer observed 2026-12-09 (owner, HTTP 200). Sandbox answer identical the same day (acceptance workflow `onswitch_sandbox_institution_directory`). | 367 entries of `{code, name}` with no country field; 364 distinct codes of 3, 5 and 6 characters, kept as strings with leading zeros. Snapshot: `backend/tests/fixtures/onswitch/institutions-ng-2026-12-09.json`. |
+| Directory anomalies | Open with OnSwitch | `090567` (three institutions) and `100010` (two institutions) are duplicated. Four names appear under two codes each, two of them differing only by a leading zero. DEYPAY fails closed on duplicated codes (DEC-034; [BLOCKERS.md](BLOCKERS.md)). |
+| `POST /institution/lookup` | `DOCUMENTED`; implemented behind the withdrawals lane | Account-name verification. The answer must echo the requested account number. Rate-limited per customer by `payments.account_lookup_policy`. |
 

@@ -438,18 +438,62 @@ impl World {
         input: QuoteInput<'_>,
         provider: Onswitch,
     ) -> Result<PaymentQuote, PaymentError> {
-        let request = self
+        let request = match self
             .store
             .request_quote(customer.id, &customer.session, &input)
-            .await?;
+            .await
+        {
+            Err(PaymentError::Unavailable) => panic!(
+                "request_payment_quote failed: {}",
+                self.database_error(
+                    sqlx::query("SELECT withdrawals.request_payment_quote($1, $2, $3, $4, $5, $6, $7, $8, $9)")
+                        .bind(customer.id)
+                        .bind(&customer.session)
+                        .bind(input.kind.as_db())
+                        .bind(input.asset)
+                        .bind(input.network)
+                        .bind(input.to_asset)
+                        .bind(input.amount)
+                        .bind(if input.exact_output { "DESTINATION" } else { "SOURCE" })
+                        .bind(input.beneficiary)
+                )
+                .await
+            ),
+            other => other?,
+        };
         executor(self, provider).run_once(10).await.unwrap();
-        match self
+        let result = match self
             .store
             .quote_result(customer.id, &customer.session, request)
-            .await?
+            .await
         {
+            Err(PaymentError::Unavailable) => panic!(
+                "payment_quote_result failed: {}",
+                self.database_error(
+                    sqlx::query("SELECT * FROM withdrawals.payment_quote_result($1, $2, $3)")
+                        .bind(customer.id)
+                        .bind(&customer.session)
+                        .bind(request)
+                )
+                .await
+            ),
+            other => other?,
+        };
+        match result {
             Pending::Ready(quote) => Ok(quote),
             Pending::Waiting => panic!("the provider lane did not answer"),
+        }
+    }
+
+    /// The database's own message for a call the store reports only as
+    /// unavailable (the store logs SQLSTATEs alone, as messages can echo values).
+    async fn database_error(
+        &self,
+        query: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
+    ) -> String {
+        match query.execute(&acting_as(&self.pool, "deypay_app")).await {
+            Ok(_) => "no error when repeated".into(),
+            Err(error) => format!("{error:?}"),
         }
     }
 

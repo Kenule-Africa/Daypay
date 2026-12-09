@@ -1,5 +1,140 @@
 # Engineering decisions
 
+## Batch 2 — NGN payments, conversion and revenue · 2026-12-09 (DEC-030 – DEC-034)
+
+Migration `202612090002_payments_and_conversion.sql`; code in `deypay-finops::payments`, `deypay-core::payments::orders` and the web app's payment flows.
+
+### DEC-030 — Revenue architecture (owner-approved)
+
+**OnSwitch confirmations, 2026-12-09.**
+- There is no accumulated developer-fee balance, so `developer_recipient` is compulsory whenever a fee is sent.
+- DEYPAY never calls `/developer/fees` or `/developer/withdraw`; no code path references them.
+- Developer fees apply to on-ramp and off-ramp only:
+  - on-ramp fees are paid in the destination crypto asset;
+  - off-ramp fees are paid in the source crypto asset.
+- Swaps take no fee parameters.
+
+**The owner's 13 decisions, as implemented.**
+
+1. **One revenue wallet.** One company OnSwitch revenue wallet per environment (`payments.revenue_wallets`). The DBA configures it under change control; DEYPAY never creates it, and it is never a customer wallet.
+2. **Recipients.** Solana and Polygon recipient addresses for USDC and USDT (`payments.revenue_recipients`, one active per asset route).
+3. **Native fees.** Native developer fees on on-ramp, off-ramp and Pay Anyone (an off-ramp).
+4. **Fee rate.** 50 bps, sent to OnSwitch as `0.5` (percentage). `payments.pricing_policies` stores basis points; the adapter formats the percentage.
+5. **No conversion fee.** The schema enforces `CONVERSION` ⇒ 0 bps, and swap requests carry no fee fields.
+6. **No internal-transfer fee.** Unchanged from Batch 1.
+7. **Execution-cost recovery.** Transparent recovery of the execution cost (DEC-031), never treated as revenue.
+8. **Deposits.** Free.
+9. **Uncollectable fees.** Not activated; Batch 1's `1170` records are preserved.
+10. **Ledger.** The chart is preserved, including `1170`. New use:
+    - `1150` treasury and `1180` pending settlement, per revenue instance `revenue.onswitch.<network>`;
+    - `4120` on-ramp developer-fee revenue;
+    - `4130` off-ramp and Pay Anyone developer-fee revenue.
+11. **Inactive APIs.** No reliance on the inactive developer-fee APIs.
+12. **Admin dashboard.** Batch 5 builds it. Batch 2 provides data and restricted, permission-gated reports only:
+    - `operations.revenue_report` and `operations.reconcile_revenue` under `REVENUE_VIEW`;
+    - no administrative financial endpoint and no public management interface.
+13. **No extra custody infrastructure.**
+
+**Fee lifecycle.**
+- **Quoted and authorized.** The recipient and fee are persisted with the immutable quote.
+- **Fail-closed recipient.** A fee-bearing quote is refused (`PY007`, shown as `SERVICE_UNAVAILABLE`) unless the recipient is configured and the executor has VERIFIED it. Verification means the provider's own report of the revenue wallet lists exactly that address on the route's network.
+- **The provider must disclose the fee.** A quote whose answer does not show the authorized fee and recipient is unusable (`PY010`).
+- **Earned.** When the provider reports the payment completed: Dr `1180` / Cr `4120` or `4130`.
+- **Collected.** Only when a receipt in the revenue wallet, bound to the payment by reference or transaction hash, is confirmed final on chain by the verifier login: Dr `1150` / Cr `1180`.
+- **Receipts.** They never credit a customer, and one receipt settles one fee at most (no double counting).
+
+**Order engine.**
+- **One order engine** (`payments.payment_orders`) serves on-ramp, conversion, off-ramp and Pay Anyone.
+- **Core has no provider credential.** Quotes, bank lookups and directory reads queue in `payments.provider_requests` and are answered by the withdrawals lane. Core waits up to about 12 s, then returns `PROVIDER_TIMEOUT`, so the customer retries.
+- **Funding.** A spending payment is funded by one custodial transfer: a `payments.withdrawals` row linked to the order. The Batch 1 executor and chain verifier execute and settle it. Funding starts only after a confirmed initiation.
+- **No database transaction stays open across a network call.**
+- **Initiation outcomes.**
+  - *Not sent:* retried with backoff; after 5 attempts the order is cancelled `PROVIDER_UNAVAILABLE`.
+  - *Refused:* the order is cancelled and its reservation released.
+  - *Lost answer:* `INITIATION_UNKNOWN`. The order is looked up by its reference and **never sent again**.
+- **On-ramp and conversion output** is credited only through the existing deposit pipeline (chain finality, screening, `CUSTOMER_CREDIT`). An on-ramp debits nothing and needs no authorization token.
+- **Recovery and reconciliation.**
+  - Webhooks, status polling and paged payment-history recovery keep orders current.
+  - `operations.reconcile_revenue` reconciles earned, collected and receipts.
+- **KYC and eligibility** reuse the existing wallet and financial gates.
+
+**API choices** (recorded in [API §27.8](../04-API-SPECIFICATION.md#278-implemented-contract-batch-2-dec-030--pending-owner-review); they differ from the earlier draft §§22–27):
+- `network` is required on every quote.
+- Off-ramp and Pay Anyone pay a saved, verified beneficiary (`beneficiary_id`) rather than raw bank details. A beneficiary comes from a verified lookup in the same session, and Cash Out accepts only a `self` beneficiary (account name matches the customer's own name).
+- On-ramp orders take only `quote_id`.
+- Each product has a `GET` detail route.
+- FX accepts `source_amount` or `destination_amount`.
+- Quotes and orders expose the beneficiary's `bank_code` for presentation.
+- Beneficiaries are DeyPay-owned and sent to OnSwitch inline with each request, never stored at the provider.
+
+### DEC-031 — Execution-cost recovery
+
+- **What is charged.** Every custodial transfer (withdrawal, internal transfer and payment funding) charges `least(actual network cost, quoted maximum)`.
+- **Settlement.** Settlement posts the amount plus the charged cost (plus any service fee), and releases the unused remainder of the reservation (`SETTLEMENT_REMAINDER`).
+- **Records.** `charged_network_fee_minor` and `cost_release_journal_id` record the result.
+- **Not revenue.** Recovered cost is never revenue, and funding transfers carry no service fee.
+- **Customer view.** Receipts and activity show the actual cost charged.
+
+### DEC-032 — V1 configuration
+
+[`infrastructure/postgres/payments-v1-configuration.psql`](../../infrastructure/postgres/payments-v1-configuration.psql) is applied by the DBA with an `approval_reference`. It records:
+- **Pricing.** 50 bps for on-ramp, off-ramp and Pay Anyone; 0 for conversion.
+- **Funding cost.** The `PAYMENT_FUNDING` FIXED network-fee maximum, with no service fee.
+- **Lookup policy.** 5 lookups an hour and 20 a day.
+- **Revenue accounts.** `1150`/`1180` per revenue instance, and `4120`/`4130`.
+- **Revenue wallet and recipients.** Configured only if their identifiers are passed. There is no default address.
+
+Product activations remain separate approvals. **Actual corporate revenue collection is not live-verified** until a real production payment has been completed and reconciled.
+
+### DEC-033 — DeyPay brand and bank logos
+
+- **DeyPay logo.** The supplied `frontend/public/logo1.png` (the "D" mark) and `logo2.png` (full logo) are kept byte-for-byte.
+  - `scripts/brand-assets.mjs` derives `public/brand/deypay-mark.png` and `deypay-logo.png`. It only trims transparent padding and scales down; the tests check that proportions match the artwork.
+  - It also derives `app/icon.png` and `app/apple-icon.png`.
+  - One component (`components/brand/logo.tsx`) serves every placement. The logo is dark purple on transparent, so dark surfaces show it on a light tile; it is never recoloured.
+- **Receipts.** Every receipt (deposit, withdrawal, internal transfer and each Batch 2 payment) uses `ReceiptFrame`:
+  - the full logo in the header;
+  - the unaltered mark as a 5 % opacity watermark layered beneath the details;
+  - a print action. Printing hides the app chrome and keeps the watermark.
+- **Bank logos.**
+  - **Presentation only.** OnSwitch's directory (`GET /api/v1/banks`) decides which institutions exist, with their names and codes.
+  - **Resolution.** `lib/bank-logos.ts` resolves `public/banks/<country>/<code>.<ext>` by the provider's exact code as a string (leading zeros kept, 3- to 6-character and longer codes supported).
+  - **Identity-bound.** A logo shows only when both the code and the institution name the provider returned for it equal the name recorded with the logo. The comparison ignores only Unicode form, case and spacing; there is no fuzzy or partial matching. A code the provider reuses, reassigns or gives to several institutions therefore shows the default icon, never another institution's logo.
+  - **Independent of routing.** Payments are routed by code alone, and a logo is never evidence that an institution or account is verified. A missing logo never blocks anything.
+  - **Manifest.** It records each asset's code, the provider's institution name, source and terms. The tests check every entry against the provider's directory snapshot.
+  - **Fallback.** Any institution without an approved asset, or whose image fails, shows `public/banks/default.svg`, and an inline icon if even that fails.
+  - **Default icon.** Lucide `landmark` (ISC licence), Lucide being the app's existing icon set. Everyicon's licence pages render only with JavaScript and could not be read, which is the brief's stated fallback case.
+  - **Sourcing and coverage** are recorded in [WALLET-OPERATIONS.md § 15](WALLET-OPERATIONS.md#15-bank-logos-and-branding) and [BANK-LOGO-COVERAGE.md](BANK-LOGO-COVERAGE.md).
+- **Account verification in the UI.** The lookup runs automatically once a bank and ten digits are entered:
+  - a change discards any answer still in flight;
+  - a number verified in the form is never looked up again;
+  - the holder name is read-only;
+  - nothing unverified can be saved.
+
+### DEC-034 — Ambiguous provider institution codes fail closed
+
+**Evidence.** The owner retrieved OnSwitch's production directory on 2026-12-09 (`GET /institution?country=NG&currency=NGN&channel=BANK`, HTTP 200). The snapshot is `backend/tests/fixtures/onswitch/institutions-ng-2026-12-09.json`:
+- 367 entries and 364 distinct codes, each entry carrying only `code` and `name` (no country);
+- 359 six-character codes, 6 five-character and 2 three-character codes, many with leading zeros (GTBank is `000013`, not the documentation's `058`);
+- `090567` is returned for OK, Flutterwave and Orokam Microfinance Banks;
+- `100010` is returned for Teasy International and Teasy Mobile;
+- four names appear under two codes each: Ikire MFB (`090275`, `090279`), NET MFB (`90675`, `090675`), Paga (`100002`, `327`) and Randalpha MFB (`90496`, `090496`). Two of those pairs differ only by a leading zero, so codes must never be padded or normalised.
+
+**Decision.**
+- **One row per code.** The directory refresh stores one row per code exactly as issued. It no longer lets the last duplicate silently overwrite the others.
+- **Ambiguous codes.** A code returned with names that differ beyond case and spacing is stored `ambiguous`, with every returned name recorded for operators. DEYPAY never picks one of them.
+- **Fail closed.** `withdrawals.routable_institution` requires a code in the latest directory that is not ambiguous. Every money path checks it:
+  - the bank list;
+  - account lookup;
+  - saving a beneficiary;
+  - quoting and submitting off-ramp and Pay Anyone payments (`PY005`, shown as unavailable);
+  - initiation, which cancels the still-unfunded order as `BANK_UNAVAILABLE` and sends nothing.
+- **Unaffected banks** keep working.
+- **Similar names under different codes** are distinct institutions to the provider. They are routed by code and never merged by name.
+- **Source of truth.** The snapshot is a test fixture only; the runtime directory always comes from the provider.
+
+**Open with OnSwitch.** Which institution each of `090567` and `100010` routes to, and whether duplicate codes will be corrected. Recorded in [BLOCKERS.md](BLOCKERS.md).
+
 ## Batch 1 final corrections · 2026-12-09 (DEC-029)
 
 **Owner decision — Polygon USDT in V1.** DEYPAY V1 supports four stablecoin routes: `solana:usdc`, `solana:usdt`, `polygon:usdc` and `polygon:usdt`. This supersedes the earlier hold on the PoS-bridged Polygon token (DEC-028 and the 2026-12-03 registry note).

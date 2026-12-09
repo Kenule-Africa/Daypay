@@ -1277,7 +1277,8 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT 'READY'::text, q.id, q.challenge_id, withdrawals.utc(q.expires_at), q.operation_type,
            q.source_currency, sn.code, q.source_precision, q.source_amount_minor::text,
            q.destination_currency, dn.code, q.destination_precision, q.destination_amount_minor::text,
-           q.exact_output, q.rate, q.developer_fee_bps, q.developer_fee_minor::text,
+           q.exact_output, q.rate, q.developer_fee_bps,
+           CASE WHEN q.developer_fee_bps > 0 THEN q.developer_fee_minor::text END,
            CASE WHEN q.developer_fee_asset_network_id IS NOT NULL
                 THEN (SELECT a.symbol FROM wallets.asset_networks an JOIN wallets.assets a ON a.id = an.asset_id
                       WHERE an.id = q.developer_fee_asset_network_id) END,
@@ -1572,7 +1573,8 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
                 ELSE lower(o.status) END,
            q.source_currency, sn.code, q.source_precision, q.source_amount_minor::text,
            q.destination_currency, dn.code, q.destination_precision, q.destination_amount_minor::text,
-           o.delivered_amount_minor::text, q.rate, q.developer_fee_bps, q.developer_fee_minor::text,
+           o.delivered_amount_minor::text, q.rate, q.developer_fee_bps,
+           CASE WHEN q.developer_fee_bps > 0 THEN q.developer_fee_minor::text END,
            CASE WHEN q.developer_fee_asset_network_id IS NOT NULL
                 THEN (SELECT a.symbol FROM wallets.asset_networks an JOIN wallets.assets a ON a.id = an.asset_id
                       WHERE an.id = q.developer_fee_asset_network_id) END,

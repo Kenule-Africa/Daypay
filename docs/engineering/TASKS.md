@@ -6,15 +6,15 @@ For backlog items, the roadmap task wording and phase objective describe the wor
 
 ## Canonical status snapshot · 2026-12-03
 
-Verified against the 220 task IDs in the roadmap on the merged `main` baseline `3cccf7af79af06421c5663e1ec9be38903d6c85f`, then updated on 2026-12-04 for branch `feat/deypay-complete-wallet-onswitch` (pending review): IMP-P10-001–012 and IMP-P15-001/003 Backlog → In review; IMP-P9-001/004 Blocked → In review.
+Verified against the 220 task IDs in the roadmap on the merged `main` baseline `3cccf7af79af06421c5663e1ec9be38903d6c85f`, then updated on 2026-12-04 for branch `feat/deypay-complete-wallet-onswitch` (pending review): IMP-P10-001–012 and IMP-P15-001/003 Backlog → In review; IMP-P9-001/004 Blocked → In review. Updated 2026-12-09 for Batch 2 (`feat/deypay-payments-conversion`, PR #44, pending review): IMP-P11-001–010, IMP-P12-001–009, IMP-P13-001–010 and IMP-P14-001–014 Backlog → In review.
 
 | Status | Count |
 |---|---:|
-| Backlog | 92 |
+| Backlog | 49 |
 | Blocked | 7 |
 | Completed | 101 |
 | Deferred — Post-MVP | 1 |
-| In review | 18 |
+| In review | 61 |
 | In testing | 1 |
 | Ready | 0 |
 | In progress | 0 |
@@ -25,6 +25,12 @@ Phase 17 section statuses are tracked separately and are not included in the 220
 The product owner authorized eligible Phase 2 foundation work in parallel on 2026-11-18. GitHub Actions commit `02fda26633b38946f1bb4d15d0ad86cee0a57656` completed the resolved lockfile, backend and frontend verification on 2026-11-18.
 
 ## Active work record
+
+**Batch 2 — NGN payments, conversion and revenue (Claude, `feat/deypay-payments-conversion`, PR #44).**
+- **Scope.** The owner's Batch 2 assignment: on-ramp, USDC↔USDT conversion, Cash Out (off-ramp), Pay Anyone, the bank directory, account verification and beneficiaries; pricing, developer-fee revenue and execution-cost recovery; webhooks, recovery and reconciliation; the matching web journeys; branded receipts, DeyPay logos and bank logos.
+- **Decisions.** DEC-030 to DEC-034.
+- **Not activated.** Nothing is activated, and corporate revenue collection is not live-verified.
+- **Evidence.** [PROGRESS.md](PROGRESS.md).
 
 Codex owns the cross-phase single-deployment refactor on `refactor/deypay-single-deployment`, based on accepted main at `28b6a65` including PR #39. The owner assigned the backend workspace, tests, packaging, deployment configuration, affected specifications and engineering records. Grant ownership covers moving both transaction-proof confirmation routines to Auth. Acceptance requires one backend image and public listener, process and credential isolation, preserved ledger/API/worker behavior, PostgreSQL 16/18 regression coverage and passing exact-revision CI. Existing roadmap IDs, statuses and activation gates continue to apply. [Runtime contract](RUNTIME.md)
 
@@ -381,64 +387,64 @@ Phase 10 status by task (Claude, `feat/deypay-complete-wallet-onswitch`, owner a
 
 | Task ID | Roadmap task | Status |
 |---|---|---|
-| IMP-P11-001 | FX quote domain model. | Backlog |
-| IMP-P11-002 | Quote provider interface. | Backlog |
-| IMP-P11-003 | Quote expiration. | Backlog |
-| IMP-P11-004 | Fee and spread handling. | Backlog |
-| IMP-P11-005 | Conversion authorization. | Backlog |
-| IMP-P11-006 | Source asset reservation. | Backlog |
-| IMP-P11-007 | Conversion execution. | Backlog |
-| IMP-P11-008 | Destination asset accounting. | Backlog |
-| IMP-P11-009 | Failure and recovery handling. | Backlog |
-| IMP-P11-010 | Conversion reconciliation. | Backlog |
+| IMP-P11-001 | FX quote domain model. | In review — Batch 2, PR #44 |
+| IMP-P11-002 | Quote provider interface. | In review — Batch 2, PR #44 |
+| IMP-P11-003 | Quote expiration. | In review — Batch 2, PR #44 |
+| IMP-P11-004 | Fee and spread handling. | In review — Batch 2, PR #44 |
+| IMP-P11-005 | Conversion authorization. | In review — Batch 2, PR #44 |
+| IMP-P11-006 | Source asset reservation. | In review — Batch 2, PR #44 |
+| IMP-P11-007 | Conversion execution. | In review — Batch 2, PR #44 |
+| IMP-P11-008 | Destination asset accounting. | In review — Batch 2, PR #44 |
+| IMP-P11-009 | Failure and recovery handling. | In review — Batch 2, PR #44 |
+| IMP-P11-010 | Conversion reconciliation. | In review — Batch 2, PR #44 |
 
 ## Phase 12 · NGN ON-RAMP (§25)
 
 | Task ID | Roadmap task | Status |
 |---|---|---|
-| IMP-P12-001 | Confirm provider capabilities. | Backlog |
-| IMP-P12-002 | Define funding order model. | Backlog |
-| IMP-P12-003 | Implement funding quote service. | Backlog |
-| IMP-P12-004 | Implement funding instructions. | Backlog |
-| IMP-P12-005 | Implement payment confirmation. | Backlog |
-| IMP-P12-006 | Implement conversion or stablecoin delivery. | Backlog |
-| IMP-P12-007 | Implement customer credit. | Backlog |
-| IMP-P12-008 | Implement funding reconciliation. | Backlog |
-| IMP-P12-009 | Implement exception handling. | Backlog |
+| IMP-P12-001 | Confirm provider capabilities. | In review — Batch 2, PR #44 |
+| IMP-P12-002 | Define funding order model. | In review — Batch 2, PR #44 |
+| IMP-P12-003 | Implement funding quote service. | In review — Batch 2, PR #44 |
+| IMP-P12-004 | Implement funding instructions. | In review — Batch 2, PR #44 |
+| IMP-P12-005 | Implement payment confirmation. | In review — Batch 2, PR #44 |
+| IMP-P12-006 | Implement conversion or stablecoin delivery. | In review — Batch 2, PR #44 |
+| IMP-P12-007 | Implement customer credit. | In review — Batch 2, PR #44 |
+| IMP-P12-008 | Implement funding reconciliation. | In review — Batch 2, PR #44 |
+| IMP-P12-009 | Implement exception handling. | In review — Batch 2, PR #44 |
 
 ## Phase 13 · NGN OFF-RAMP (§26)
 
 | Task ID | Roadmap task | Status |
 |---|---|---|
-| IMP-P13-001 | Bank directory integration. | Backlog |
-| IMP-P13-002 | Account verification. | Backlog |
-| IMP-P13-003 | Beneficiary management. | Backlog |
-| IMP-P13-004 | Off-ramp quotes. | Backlog |
-| IMP-P13-005 | Stablecoin reservation. | Backlog |
-| IMP-P13-006 | Conversion execution. | Backlog |
-| IMP-P13-007 | NGN payout execution. | Backlog |
-| IMP-P13-008 | Payout status tracking. | Backlog |
-| IMP-P13-009 | Failed payout recovery. | Backlog |
-| IMP-P13-010 | Reconciliation. | Backlog |
+| IMP-P13-001 | Bank directory integration. | In review — Batch 2, PR #44 |
+| IMP-P13-002 | Account verification. | In review — Batch 2, PR #44 |
+| IMP-P13-003 | Beneficiary management. | In review — Batch 2, PR #44 |
+| IMP-P13-004 | Off-ramp quotes. | In review — Batch 2, PR #44 |
+| IMP-P13-005 | Stablecoin reservation. | In review — Batch 2, PR #44 |
+| IMP-P13-006 | Conversion execution. | In review — Batch 2, PR #44 |
+| IMP-P13-007 | NGN payout execution. | In review — Batch 2, PR #44 |
+| IMP-P13-008 | Payout status tracking. | In review — Batch 2, PR #44 |
+| IMP-P13-009 | Failed payout recovery. | In review — Batch 2, PR #44 |
+| IMP-P13-010 | Reconciliation. | In review — Batch 2, PR #44 |
 
 ## Phase 14 · PAY ANYONE (§27)
 
 | Task ID | Roadmap task | Status |
 |---|---|---|
-| IMP-P14-001 | Third-party beneficiary model. | Backlog |
-| IMP-P14-002 | Bank account verification. | Backlog |
-| IMP-P14-003 | Recipient confirmation. | Backlog |
-| IMP-P14-004 | Pay Anyone quote service. | Backlog |
-| IMP-P14-005 | Customer authorization. | Backlog |
-| IMP-P14-006 | Stablecoin reservation. | Backlog |
-| IMP-P14-007 | Conversion orchestration. | Backlog |
-| IMP-P14-008 | Bank payout orchestration. | Backlog |
-| IMP-P14-009 | Settlement tracking. | Backlog |
-| IMP-P14-010 | Failed payout recovery. | Backlog |
-| IMP-P14-011 | Refund or reconversion handling. | Backlog |
-| IMP-P14-012 | Receipt generation. | Backlog |
-| IMP-P14-013 | Reconciliation. | Backlog |
-| IMP-P14-014 | End-to-end tests. | Backlog |
+| IMP-P14-001 | Third-party beneficiary model. | In review — Batch 2, PR #44 |
+| IMP-P14-002 | Bank account verification. | In review — Batch 2, PR #44 |
+| IMP-P14-003 | Recipient confirmation. | In review — Batch 2, PR #44 |
+| IMP-P14-004 | Pay Anyone quote service. | In review — Batch 2, PR #44 |
+| IMP-P14-005 | Customer authorization. | In review — Batch 2, PR #44 |
+| IMP-P14-006 | Stablecoin reservation. | In review — Batch 2, PR #44 |
+| IMP-P14-007 | Conversion orchestration. | In review — Batch 2, PR #44 |
+| IMP-P14-008 | Bank payout orchestration. | In review — Batch 2, PR #44 |
+| IMP-P14-009 | Settlement tracking. | In review — Batch 2, PR #44 |
+| IMP-P14-010 | Failed payout recovery. | In review — Batch 2, PR #44 |
+| IMP-P14-011 | Refund or reconversion handling. | In review — Batch 2, PR #44 |
+| IMP-P14-012 | Receipt generation. | In review — Batch 2, PR #44 |
+| IMP-P14-013 | Reconciliation. | In review — Batch 2, PR #44 |
+| IMP-P14-014 | End-to-end tests. | In review — Batch 2, PR #44 |
 
 ## Phase 15 · TRANSACTION HISTORY AND NOTIFICATIONS (§28)
 
