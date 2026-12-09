@@ -43,8 +43,14 @@ enum Arg {
     BigInt(i64),
     Bytes(Vec<u8>),
     Texts(Vec<String>),
+    OptTexts(Option<Vec<String>>),
     Json(Value),
     Bool(bool),
+}
+
+/// The customer-facing meaning of a withdrawal routine's SQLSTATE.
+pub fn withdrawal_error(error: &sqlx::Error) -> WithdrawalError {
+    map_error(error)
 }
 
 fn map_error(error: &sqlx::Error) -> WithdrawalError {
@@ -131,6 +137,7 @@ impl Calls {
                 Arg::BigInt(value) => query.bind(*value),
                 Arg::Bytes(value) => query.bind(value.clone()),
                 Arg::Texts(value) => query.bind(value.clone()),
+                Arg::OptTexts(value) => query.bind(value.clone()),
                 Arg::Json(value) => query.bind(value.clone()),
                 Arg::Bool(value) => query.bind(*value),
             };
@@ -207,6 +214,12 @@ fn withdrawal(row: &PgRow) -> Result<Withdrawal, WithdrawalError> {
         kind: text(row, "kind")?,
         counterparty_username: optional(row, "counterparty_username")?,
     })
+}
+
+/// A quote from the columns `withdrawals.quote_internal_transfer` returns
+/// (also returned by `withdrawals.quote_payment_request`).
+pub fn internal_quote_from_row(row: &PgRow) -> Result<Quote, WithdrawalError> {
+    quote_row(row, "recipient_username")
 }
 
 fn quote_row(row: &PgRow, recipient: &str) -> Result<Quote, WithdrawalError> {
@@ -431,19 +444,27 @@ impl WithdrawalStore for PgWithdrawals {
         customer: Uuid,
         before: Option<(&str, Uuid)>,
         limit: u32,
+        filter: &ActivityFilter,
     ) -> Result<Vec<Activity>, WithdrawalError> {
         let limit = i32::try_from(limit).map_err(|_| WithdrawalError::InvalidRequest)?;
+        let list = |values: &Vec<String>| (!values.is_empty()).then(|| values.clone());
         let rows = self
             .0
             .call(
                 "SELECT activity_id, kind, direction, reference, status, asset, accounting_precision, network_code,
-                        amount_minor, fee_minor, counterparty, transaction_hash, occurred_at_text
-                 FROM withdrawals.customer_activity($1, $2::timestamptz, $3, $4)",
+                        amount_minor, fee_minor, counterparty, transaction_hash, occurred_at_text, bank_code
+                 FROM withdrawals.customer_activity_page($1, $2::timestamptz, $3, $4, $5::text[], $6::text[],
+                                                         $7::date, $8::date, $9)",
                 vec![
                     Arg::Id(Some(customer)),
                     Arg::Text(before.map(|(time, _)| time.to_owned())),
                     Arg::Id(before.map(|(_, id)| id)),
                     Arg::Int(limit),
+                    Arg::OptTexts(list(&filter.kinds)),
+                    Arg::OptTexts(list(&filter.statuses)),
+                    Arg::Text(filter.from.clone()),
+                    Arg::Text(filter.to.clone()),
+                    Arg::Text(filter.search.clone()),
                 ],
             )
             .await?;
@@ -463,6 +484,7 @@ impl WithdrawalStore for PgWithdrawals {
                     counterparty: optional(row, "counterparty")?,
                     transaction_hash: optional(row, "transaction_hash")?,
                     occurred_at: text(row, "occurred_at_text")?,
+                    bank_code: optional(row, "bank_code")?,
                 })
             })
             .collect()
@@ -966,6 +988,9 @@ pub struct WithdrawalWorker {
     /// Batch 2 payments share this lane's login and provider key: quotes,
     /// account checks, initiations, status recovery and the revenue wallet.
     payments: PaymentExecutor<PgPaymentExecution, OnSwitch>,
+    /// Customer notifications are projected from the outbox on this lane's
+    /// login (Batch 4, `withdrawals.project_notifications`).
+    notifications: PgPool,
     batch: u32,
 }
 
@@ -990,6 +1015,7 @@ impl WithdrawalWorker {
         let lease = u32::try_from(config.request_timeout().as_secs()).unwrap_or(60) + 30;
         let provider = OnSwitch::new(&config)?;
         Ok(Some(Self {
+            notifications: pool.clone(),
             payments: PaymentExecutor::new(
                 PgPaymentExecution::new(pool.clone()),
                 OnSwitch::new(&config)?,
@@ -1042,7 +1068,25 @@ impl WithdrawalWorker {
                 "Payment provider calls failed"
             );
         }
-        Ok(report.worked() || payments.worked())
+        // Notifications never hold up financial work: a failure is logged and
+        // the events are projected on a later pass.
+        let projected = match sqlx::query_scalar::<_, i32>("SELECT withdrawals.project_notifications($1)")
+            .bind(i32::try_from(self.batch.clamp(1, 500)).unwrap_or(100))
+            .fetch_one(&self.notifications)
+            .await
+        {
+            Ok(count) => count,
+            Err(error) => {
+                let code = error.as_database_error().and_then(|db| db.code()).map(|c| c.into_owned());
+                tracing::warn!(event = "notification_projection_failure", sqlstate = ?code,
+                    "Notification projection failed");
+                0
+            }
+        };
+        if projected > 0 {
+            tracing::info!(events = projected, "Customer notifications projected");
+        }
+        Ok(report.worked() || payments.worked() || projected > 0)
     }
 }
 

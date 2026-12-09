@@ -167,6 +167,47 @@ pub struct Activity {
     pub counterparty: Option<String>,
     pub transaction_hash: Option<String>,
     pub occurred_at: String,
+    /// The provider's institution code of a bank payment's beneficiary,
+    /// exactly as issued (for its logo only).
+    pub bank_code: Option<String>,
+}
+
+/// Optional activity filters (IMP-P15-002). Kinds and statuses are the API's
+/// values in upper case; dates are `YYYY-MM-DD` in UTC, both inclusive; the
+/// search matches a reference prefix or part of the counterparty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActivityFilter {
+    pub kinds: Vec<String>,
+    pub statuses: Vec<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub search: Option<String>,
+}
+
+impl ActivityFilter {
+    fn valid(&self) -> bool {
+        let code = |value: &String| {
+            (1..=32).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+        };
+        let date = |value: &Option<String>| {
+            value.as_deref().is_none_or(|v| {
+                let b = v.as_bytes();
+                b.len() == 10
+                    && b[4] == b'-'
+                    && b[7] == b'-'
+                    && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+            })
+        };
+        self.kinds.len() <= 12
+            && self.statuses.len() <= 20
+            && self.kinds.iter().all(code)
+            && self.statuses.iter().all(code)
+            && date(&self.from)
+            && date(&self.to)
+            && self.search.as_deref().is_none_or(|v| {
+                (1..=64).contains(&v.chars().count()) && !v.chars().any(char::is_control)
+            })
+    }
 }
 
 impl Activity {
@@ -250,6 +291,7 @@ pub trait WithdrawalStore: Sync {
         customer: Uuid,
         before: Option<(&str, Uuid)>,
         limit: u32,
+        filter: &ActivityFilter,
     ) -> impl Future<Output = Result<Vec<Activity>, WithdrawalError>> + Send;
 }
 
@@ -452,8 +494,9 @@ impl<S: WithdrawalStore> WithdrawalService<S> {
         customer: Uuid,
         before: Option<(&str, Uuid)>,
         limit: u32,
+        filter: &ActivityFilter,
     ) -> Result<Vec<Activity>, WithdrawalError> {
-        if !(1..=MAX_PAGE).contains(&limit) {
+        if !(1..=MAX_PAGE).contains(&limit) || !filter.valid() {
             return Err(WithdrawalError::InvalidRequest);
         }
         if let Some((time, _)) = before
@@ -464,7 +507,7 @@ impl<S: WithdrawalStore> WithdrawalService<S> {
         {
             return Err(WithdrawalError::InvalidRequest);
         }
-        self.store.activity(customer, before, limit).await
+        self.store.activity(customer, before, limit, filter).await
     }
 }
 

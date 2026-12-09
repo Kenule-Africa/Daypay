@@ -874,7 +874,11 @@ async fn a_withdrawal_settles_once_on_final_chain_evidence_and_books_its_fees(po
         .unwrap();
     assert_eq!(again, "COMPLETED");
     assert_eq!(world.platform("4110").await, "60000");
-    let activity = world.service.activity(alice.id, None, 10).await.unwrap();
+    let activity = world
+        .service
+        .activity(alice.id, None, 10, &deypay_finops::withdrawals::service::ActivityFilter::default())
+        .await
+        .unwrap();
     assert_eq!(activity.len(), 1);
     assert_eq!(
         (activity[0].kind.as_str(), activity[0].direction.as_str()),

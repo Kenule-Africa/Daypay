@@ -21,8 +21,8 @@ use deypay_auth::authorization::browser::AuthenticatedCustomer;
 use deypay_auth::sessions::cookies::request_token;
 use deypay_finops::withdrawals::postgres::{PgWithdrawals, generate_proof_token};
 use deypay_finops::withdrawals::service::{
-    Activity, ChainFamily, CustodyStatus, MAX_PAGE, Quote, Withdrawal, WithdrawalError,
-    WithdrawalService,
+    Activity, ActivityFilter, ChainFamily, CustodyStatus, MAX_PAGE, Quote, Withdrawal,
+    WithdrawalError, WithdrawalService,
 };
 use deypay_shared::database::DatabasePool;
 use percent_encoding::percent_decode_str;
@@ -119,7 +119,7 @@ fn not_found() -> Response {
     )
 }
 
-fn failure(problem: WithdrawalError) -> Response {
+pub(crate) fn failure(problem: WithdrawalError) -> Response {
     let unprocessable = StatusCode::UNPROCESSABLE_ENTITY;
     let (status, code, message) = match problem {
         WithdrawalError::InvalidRequest => (unprocessable, "VALIDATION_ERROR", "Invalid request"),
@@ -267,7 +267,7 @@ fn failure(problem: WithdrawalError) -> Response {
 }
 
 /// The validated session cookie's digest. The guard has already accepted it.
-fn session_digest(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn session_digest(headers: &HeaderMap) -> Option<String> {
     request_token(headers)
         .ok()
         .flatten()
@@ -304,7 +304,7 @@ fn quote_json(quote: &Quote) -> Value {
     })
 }
 
-fn internal_quote_json(quote: &Quote) -> Value {
+pub(crate) fn internal_quote_json(quote: &Quote) -> Value {
     json!({
         "quote_id": quote.id.to_string(),
         "challenge_id": quote.challenge.to_string(),
@@ -379,6 +379,7 @@ fn activity_json(item: &Activity) -> Value {
         "counterparty": item.counterparty,
         "transaction_hash": item.transaction_hash,
         "occurred_at": item.occurred_at,
+        "bank_code": item.bank_code,
     })
 }
 
@@ -643,8 +644,23 @@ async fn detail(
 
 /// `limit` (1–100, default 20) and, for the next page, `before` and
 /// `before_id` (the `occurred_at` and `id` of the previous page's last entry).
-fn activity_query(query: Option<&str>) -> Option<(Option<(String, Uuid)>, u32)> {
+type ActivityQuery = (Option<(String, Uuid)>, u32, ActivityFilter);
+
+/// `before`, `before_id`, `limit` and the optional filters `type` and
+/// `status` (comma-separated API values), `from` and `to` (`YYYY-MM-DD`) and
+/// `q` (a reference prefix or part of the counterparty). Each at most once.
+fn activity_query(query: Option<&str>) -> Option<ActivityQuery> {
     let (mut before, mut before_id, mut limit) = (None, None, None);
+    let mut filter = ActivityFilter::default();
+    let (mut kinds, mut statuses) = (false, false);
+    let codes = |value: &str| -> Option<Vec<String>> {
+        let decoded = percent_decode_str(value).decode_utf8().ok()?;
+        let list: Vec<String> = decoded
+            .split(',')
+            .map(|v| v.trim().to_ascii_uppercase())
+            .collect();
+        (!list.is_empty() && list.iter().all(|v| !v.is_empty())).then_some(list)
+    };
     for part in query.unwrap_or("").split('&').filter(|p| !p.is_empty()) {
         match part.split_once('=')? {
             ("before", value) if before.is_none() => {
@@ -654,6 +670,26 @@ fn activity_query(query: Option<&str>) -> Option<(Option<(String, Uuid)>, u32)> 
                 before_id = Some(Uuid::try_parse(value).ok()?)
             }
             ("limit", value) if limit.is_none() => limit = Some(page_limit(value)?),
+            ("type", value) if !kinds => {
+                kinds = true;
+                filter.kinds = codes(value)?;
+            }
+            ("status", value) if !statuses => {
+                statuses = true;
+                filter.statuses = codes(value)?;
+            }
+            ("from", value) if filter.from.is_none() => filter.from = Some(value.to_owned()),
+            ("to", value) if filter.to.is_none() => filter.to = Some(value.to_owned()),
+            ("q", value) if filter.search.is_none() => {
+                let text = percent_decode_str(&value.replace('+', " "))
+                    .decode_utf8()
+                    .ok()?
+                    .trim()
+                    .to_owned();
+                if !text.is_empty() {
+                    filter.search = Some(text);
+                }
+            }
             _ => return None,
         }
     }
@@ -662,7 +698,7 @@ fn activity_query(query: Option<&str>) -> Option<(Option<(String, Uuid)>, u32)> 
         (None, None) => None,
         _ => return None,
     };
-    Some((cursor, limit.unwrap_or(DEFAULT_PAGE)))
+    Some((cursor, limit.unwrap_or(DEFAULT_PAGE), filter))
 }
 
 async fn activity(
@@ -670,11 +706,15 @@ async fn activity(
     customer: AuthenticatedCustomer,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let Some((cursor, limit)) = activity_query(query.as_deref()) else {
+    let Some((cursor, limit, filter)) = activity_query(query.as_deref()) else {
         return invalid();
     };
     let before = cursor.as_ref().map(|(time, id)| (time.as_str(), *id));
-    match api.service.activity(customer.id(), before, limit).await {
+    match api
+        .service
+        .activity(customer.id(), before, limit, &filter)
+        .await
+    {
         Ok(items) => {
             let next = items
                 .last()
@@ -715,10 +755,26 @@ mod tests {
         let time = "2026-12-03T10:00:00.000000Z";
         assert_eq!(
             activity_query(Some(&format!("before={time}&before_id={id}&limit=10"))),
-            Some((Some((time.to_owned(), Uuid::try_parse(id).unwrap())), 10))
+            Some((
+                Some((time.to_owned(), Uuid::try_parse(id).unwrap())),
+                10,
+                ActivityFilter::default()
+            ))
         );
         assert_eq!(activity_query(Some(&format!("before={time}"))), None);
         assert_eq!(activity_query(Some("kind=deposit")), None);
+        let (_, _, filter) = activity_query(Some(
+            "type=onramp,pay_anyone&status=refund_expected&from=2026-12-01&to=2026-12-09&q=DP%2D12",
+        ))
+        .unwrap();
+        assert_eq!(filter.kinds, ["ONRAMP", "PAY_ANYONE"]);
+        assert_eq!(filter.statuses, ["REFUND_EXPECTED"]);
+        assert_eq!(
+            (filter.from.as_deref(), filter.to.as_deref(), filter.search.as_deref()),
+            (Some("2026-12-01"), Some("2026-12-09"), Some("DP-12"))
+        );
+        assert_eq!(activity_query(Some("type=deposit&type=withdrawal")), None);
+        assert_eq!(activity_query(Some("status=")), None);
     }
 
     #[test]
