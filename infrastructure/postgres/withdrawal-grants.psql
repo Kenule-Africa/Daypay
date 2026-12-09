@@ -1,4 +1,4 @@
--- Apply after migrations 202612040001 and 202612040002, withdrawal-roles.psql
+-- Apply after migrations 202612040001, 202612040002 and 202612090002, withdrawal-roles.psql
 -- and the ledger, wallet, payments, provider, deposit and custody scripts
 -- (their roles, then ledger-grants, wallet-grants, payments-grants,
 -- provider-grants, deposit-grants, custody-grants), and again after any later
@@ -36,6 +36,27 @@ GRANT SELECT (transaction_id, sender_user_id, recipient_user_id, asset_id, amoun
     ON payments.internal_transfers TO deypay_withdrawals_owner;
 GRANT SELECT (id, user_id, token_hash, revoked_at, refresh_required, expires_at, absolute_expires_at)
     ON identity.sessions TO deypay_withdrawals_owner;
+-- Payment orders (202612090002): quotes, orders, bank verification,
+-- beneficiaries, provider requests, developer fees and revenue receipts.
+-- Pricing, activations, the lookup policy and the revenue wallet and its
+-- recipients are configured only by the DBA; the owner records only the
+-- provider's verification of the revenue wallet.
+GRANT SELECT, INSERT, UPDATE ON payments.provider_requests, payments.payment_quotes, payments.payment_orders,
+    payments.developer_fees, payments.revenue_receipts, payments.account_lookups, payments.bank_beneficiaries,
+    payments.institutions, payments.payment_history_cursors TO deypay_withdrawals_owner;
+GRANT SELECT, INSERT ON payments.revenue_balance_observations TO deypay_withdrawals_owner;
+-- Refund cases, late provider records and dual-controlled payment
+-- resolutions; a refund's linked deposits are append-only.
+GRANT SELECT, INSERT, UPDATE ON payments.payment_refunds, payments.payment_late_records,
+    payments.payment_resolutions TO deypay_withdrawals_owner;
+GRANT SELECT, INSERT ON payments.payment_refund_deposits TO deypay_withdrawals_owner;
+GRANT SELECT ON payments.pricing_policies, payments.payment_activations, payments.account_lookup_policy,
+    payments.revenue_recipients, payments.revenue_wallets TO deypay_withdrawals_owner;
+GRANT UPDATE (verification_status, reported_addresses, verification_sha256, verified_at, history_checked_at)
+    ON payments.revenue_wallets TO deypay_withdrawals_owner;
+GRANT SELECT (user_id, first_name, last_name) ON customers.profiles TO deypay_withdrawals_owner;
+GRANT SELECT (operation_reference, signature_verified, received_at) ON integrations.webhook_events
+    TO deypay_withdrawals_owner;
 GRANT SELECT (user_id, username, is_active, created_at) ON customers.usernames TO deypay_withdrawals_owner;
 -- Registries, addresses and provider records are read, never written.
 GRANT SELECT (id, symbol, asset_type, enabled, suspended_at, accounting_precision) ON wallets.assets
@@ -49,7 +70,7 @@ GRANT SELECT (id, wallet_profile_id, asset_network_id, provider_id, network_id, 
 GRANT SELECT (id, user_id, asset_id) ON wallets.wallet_profiles TO deypay_withdrawals_owner;
 GRANT SELECT (id, provider_code) ON integrations.providers TO deypay_withdrawals_owner;
 GRANT SELECT ON integrations.provider_assets TO deypay_withdrawals_owner;
-GRANT SELECT (provider_id, provider_network_code, network_id, retired_at) ON integrations.provider_networks
+GRANT SELECT (id, provider_id, provider_network_code, network_id, retired_at) ON integrations.provider_networks
     TO deypay_withdrawals_owner;
 GRANT SELECT (id, customer_id, provider_id, environment, status, external_wallet_id, addresses, completed_at)
     ON custody.provider_wallets TO deypay_withdrawals_owner;
@@ -70,7 +91,9 @@ GRANT EXECUTE ON FUNCTION
     ledger.record_withdrawal_network_cost(text,uuid,text,text,uuid),
     ledger.custodial_transfer_accounts(uuid,text,text),
     ledger.settle_custodial_transfer(uuid,text,text,text,text,text,text),
-    ledger.record_custodial_network_cost(text,uuid,text,text,text,uuid)
+    ledger.record_custodial_network_cost(text,uuid,text,text,text,uuid),
+    ledger.recognize_developer_fee(text,uuid,text,text,text,uuid),
+    ledger.collect_developer_fee(text,uuid,text,text,uuid)
 TO deypay_withdrawals_owner;
 GRANT EXECUTE ON FUNCTION
     wallets.lock_wallet_for_spending(uuid,uuid),
@@ -87,7 +110,9 @@ GRANT EXECUTE ON FUNCTION
     custody.lock_provider_execution(uuid,uuid,uuid)
 TO deypay_withdrawals_owner;
 GRANT EXECUTE ON FUNCTION
-    deposits.request_chain_recovery(uuid,text,text,text,uuid)
+    deposits.request_chain_recovery(uuid,text,text,text,uuid),
+    -- Revenue receipts store chain hashes in the deposit pipeline's form.
+    deposits.canonical_tx_hash(text,text)
 TO deypay_withdrawals_owner;
 GRANT EXECUTE ON FUNCTION
     integrations.declared_environment(),
@@ -141,7 +166,18 @@ GRANT EXECUTE ON FUNCTION
     withdrawals.cancel_withdrawal(uuid,text,uuid),
     withdrawals.customer_withdrawals(uuid,uuid,integer),
     withdrawals.customer_withdrawal(uuid,uuid),
-    withdrawals.customer_activity(uuid,timestamptz,uuid,integer)
+    withdrawals.customer_activity(uuid,timestamptz,uuid,integer),
+    withdrawals.list_institutions(uuid),
+    withdrawals.request_account_lookup(uuid,text,text,text),
+    withdrawals.account_lookup_result(uuid,uuid),
+    withdrawals.create_beneficiary(uuid,text,uuid,text,text),
+    withdrawals.customer_beneficiaries(uuid),
+    withdrawals.update_beneficiary(uuid,text,uuid,text,boolean),
+    withdrawals.request_payment_quote(uuid,text,text,text,text,text,text,text,uuid),
+    withdrawals.payment_quote_result(uuid,text,uuid),
+    withdrawals.submit_payment(uuid,text,text,text,uuid),
+    withdrawals.customer_payment_orders(uuid,text[],uuid,integer),
+    withdrawals.customer_payment_order(uuid,uuid)
 TO deypay_app;
 -- Withdrawal executor: provider submission, lookups and fee estimates.
 GRANT EXECUTE ON FUNCTION
@@ -155,6 +191,25 @@ GRANT EXECUTE ON FUNCTION
     withdrawals.record_network_fee_estimate(uuid,text,bytea),
     withdrawals.provider_balance_targets(integer),
     withdrawals.record_provider_balances(uuid,jsonb,bytea)
+TO deypay_withdrawal_executor;
+-- Payment orders and revenue (202612090002): provider requests (quotes,
+-- account lookups, the bank directory), initiation and status lookups by
+-- DEYPAY reference, payment history recovery and the revenue wallet's
+-- provider records. Nothing here can move funds except through the
+-- withdrawal executor's own submission of a funding transfer.
+GRANT EXECUTE ON FUNCTION
+    withdrawals.provider_request_work(integer,integer),
+    withdrawals.record_provider_answer(uuid,uuid,text,jsonb,bytea),
+    withdrawals.payment_order_work(integer,integer),
+    withdrawals.record_payment_initiation(uuid,uuid,text,jsonb,bytea),
+    withdrawals.record_payment_status(uuid,text,jsonb,bytea),
+    withdrawals.payment_history_target(),
+    withdrawals.record_payment_history_page(integer,text[],boolean,bytea),
+    withdrawals.record_payment_history_failure(integer),
+    withdrawals.revenue_wallet_work(),
+    withdrawals.record_revenue_wallet(uuid,text,jsonb,bytea),
+    withdrawals.record_revenue_balances(uuid,jsonb,bytea),
+    withdrawals.record_revenue_receipts(uuid,jsonb,bytea)
 TO deypay_withdrawal_executor;
 -- Missed incoming transfers (202612090001): the executor reads each provider
 -- wallet's recent history and queues receipts for the chain observer.
@@ -172,13 +227,20 @@ GRANT EXECUTE ON FUNCTION
     withdrawals.chain_work(integer),
     withdrawals.record_chain_result(uuid,text,text,text,text,bytea,timestamptz),
     withdrawals.custody_balance_targets(integer),
-    withdrawals.record_custody_balance(uuid,uuid,text,text,text,bytea,timestamptz)
+    withdrawals.record_custody_balance(uuid,uuid,text,text,text,bytea,timestamptz),
+    withdrawals.revenue_chain_work(integer),
+    withdrawals.record_revenue_chain_result(uuid,text,text,text,text,bytea)
 TO deypay_withdrawal_verifier;
--- Operators, as the operator bound to the session's login.
+-- Operators, as the operator bound to the session's login: held
+-- withdrawals, and held, settling, refunded or late payment orders (each
+-- resolution proposed by one operator with evidence, approved by another).
 GRANT EXECUTE ON FUNCTION
     withdrawals.review_queue(uuid),
     withdrawals.request_resolution(uuid,text,text,text,bytea,text,uuid),
-    withdrawals.decide_resolution(uuid,boolean,uuid)
+    withdrawals.decide_resolution(uuid,boolean,uuid),
+    withdrawals.payment_review_queue(uuid),
+    withdrawals.request_payment_resolution(uuid,text,uuid,uuid,uuid,text,text,bytea,text,uuid),
+    withdrawals.decide_payment_resolution(uuid,boolean,uuid)
 TO deypay_ledger_controller;
 
 DO $$
@@ -194,7 +256,13 @@ DECLARE
         'payments.withdrawal_activations','payments.network_fee_estimates',
         'payments.custody_balance_observations','payments.internal_transfer_activations',
         'payments.provider_balance_observations','payments.provider_balance_syncs',
-        'payments.custody_shortfalls']::regclass[];
+        'payments.custody_shortfalls','payments.pricing_policies','payments.payment_activations',
+        'payments.account_lookup_policy','payments.revenue_wallets','payments.revenue_recipients',
+        'payments.revenue_balance_observations','payments.institutions','payments.account_lookups',
+        'payments.bank_beneficiaries','payments.provider_requests','payments.payment_quotes',
+        'payments.payment_orders','payments.developer_fees','payments.revenue_receipts',
+        'payments.payment_history_cursors','payments.payment_refunds','payments.payment_refund_deposits',
+        'payments.payment_late_records','payments.payment_resolutions']::regclass[];
     runtime text[];
     offending text;
 BEGIN
@@ -233,16 +301,25 @@ BEGIN
     SELECT string_agg(c.oid::regclass::text, ', ') INTO offending FROM pg_class c
     WHERE c.oid IN ('payments.fee_schedules'::regclass, 'payments.withdrawal_limits'::regclass,
                     'payments.withdrawal_activations'::regclass,
-                    'payments.internal_transfer_activations'::regclass)
+                    'payments.internal_transfer_activations'::regclass, 'payments.pricing_policies'::regclass,
+                    'payments.payment_activations'::regclass, 'payments.account_lookup_policy'::regclass,
+                    'payments.revenue_recipients'::regclass)
       AND (has_table_privilege('deypay_withdrawals_owner', c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE')
            OR has_any_column_privilege('deypay_withdrawals_owner', c.oid, 'INSERT,UPDATE'));
     IF offending IS NOT NULL THEN
         RAISE EXCEPTION 'Fees, limits and activations are written only by the DBA: %', offending;
     END IF;
+    IF has_table_privilege('deypay_withdrawals_owner', 'payments.revenue_wallets', 'INSERT,DELETE,TRUNCATE')
+       OR has_column_privilege('deypay_withdrawals_owner', 'payments.revenue_wallets', 'external_wallet_id', 'UPDATE')
+       OR has_column_privilege('deypay_withdrawals_owner', 'payments.revenue_wallets', 'retired_at', 'UPDATE') THEN
+        RAISE EXCEPTION 'The revenue wallet is configured only by the DBA';
+    END IF;
     SELECT string_agg(c.oid::regclass::text, ', ') INTO offending FROM pg_class c
     WHERE c.oid IN ('payments.transaction_status_history'::regclass, 'payments.idempotency_records'::regclass,
                     'payments.network_fee_estimates'::regclass, 'payments.custody_balance_observations'::regclass,
-                    'payments.provider_balance_observations'::regclass)
+                    'payments.provider_balance_observations'::regclass,
+                    'payments.revenue_balance_observations'::regclass,
+                    'payments.payment_refund_deposits'::regclass)
       AND has_table_privilege('deypay_withdrawals_owner', c.oid, 'UPDATE,DELETE,TRUNCATE');
     IF offending IS NOT NULL THEN
         RAISE EXCEPTION 'Withdrawal history and evidence must be append-only: %', offending;
@@ -328,7 +405,9 @@ BEGIN
         WHERE (pg_has_role('deypay_app', r.oid, 'SET')
                AND has_function_privilege(r.oid, 'withdrawals.confirm_withdrawal(uuid,text,uuid,text)', 'EXECUTE'))
            OR (pg_has_role('deypay_auth', r.oid, 'SET')
-               AND has_function_privilege(r.oid, 'withdrawals.submit_withdrawal(uuid,text,text,text,uuid)', 'EXECUTE'))) THEN
+               AND (has_function_privilege(r.oid, 'withdrawals.submit_withdrawal(uuid,text,text,text,uuid)', 'EXECUTE')
+                    OR has_function_privilege(r.oid, 'withdrawals.submit_payment(uuid,text,text,text,uuid)',
+                        'EXECUTE')))) THEN
         RAISE EXCEPTION 'Core and Auth must use separate withdrawals proof and execution privileges';
     END IF;
 
@@ -343,6 +422,31 @@ BEGIN
         ('deypay_app', 'withdrawals.customer_withdrawals(uuid,uuid,integer)'),
         ('deypay_app', 'withdrawals.customer_withdrawal(uuid,uuid)'),
         ('deypay_app', 'withdrawals.customer_activity(uuid,timestamptz,uuid,integer)'),
+        ('deypay_app', 'withdrawals.list_institutions(uuid)'),
+        ('deypay_app', 'withdrawals.request_account_lookup(uuid,text,text,text)'),
+        ('deypay_app', 'withdrawals.account_lookup_result(uuid,uuid)'),
+        ('deypay_app', 'withdrawals.create_beneficiary(uuid,text,uuid,text,text)'),
+        ('deypay_app', 'withdrawals.customer_beneficiaries(uuid)'),
+        ('deypay_app', 'withdrawals.update_beneficiary(uuid,text,uuid,text,boolean)'),
+        ('deypay_app', 'withdrawals.request_payment_quote(uuid,text,text,text,text,text,text,text,uuid)'),
+        ('deypay_app', 'withdrawals.payment_quote_result(uuid,text,uuid)'),
+        ('deypay_app', 'withdrawals.submit_payment(uuid,text,text,text,uuid)'),
+        ('deypay_app', 'withdrawals.customer_payment_orders(uuid,text[],uuid,integer)'),
+        ('deypay_app', 'withdrawals.customer_payment_order(uuid,uuid)'),
+        ('deypay_withdrawal_executor', 'withdrawals.provider_request_work(integer,integer)'),
+        ('deypay_withdrawal_executor', 'withdrawals.record_provider_answer(uuid,uuid,text,jsonb,bytea)'),
+        ('deypay_withdrawal_executor', 'withdrawals.payment_order_work(integer,integer)'),
+        ('deypay_withdrawal_executor', 'withdrawals.record_payment_initiation(uuid,uuid,text,jsonb,bytea)'),
+        ('deypay_withdrawal_executor', 'withdrawals.record_payment_status(uuid,text,jsonb,bytea)'),
+        ('deypay_withdrawal_executor', 'withdrawals.payment_history_target()'),
+        ('deypay_withdrawal_executor', 'withdrawals.record_payment_history_page(integer,text[],boolean,bytea)'),
+        ('deypay_withdrawal_executor', 'withdrawals.record_payment_history_failure(integer)'),
+        ('deypay_withdrawal_executor', 'withdrawals.revenue_wallet_work()'),
+        ('deypay_withdrawal_executor', 'withdrawals.record_revenue_wallet(uuid,text,jsonb,bytea)'),
+        ('deypay_withdrawal_executor', 'withdrawals.record_revenue_balances(uuid,jsonb,bytea)'),
+        ('deypay_withdrawal_executor', 'withdrawals.record_revenue_receipts(uuid,jsonb,bytea)'),
+        ('deypay_withdrawal_verifier', 'withdrawals.revenue_chain_work(integer)'),
+        ('deypay_withdrawal_verifier', 'withdrawals.record_revenue_chain_result(uuid,text,text,text,text,bytea)'),
         ('deypay_withdrawal_executor', 'withdrawals.executor_work(integer)'),
         ('deypay_withdrawal_executor', 'withdrawals.expire_submission(uuid)'),
         ('deypay_withdrawal_executor', 'withdrawals.begin_submission(uuid,text,integer)'),
@@ -360,7 +464,11 @@ BEGIN
          'withdrawals.record_custody_balance(uuid,uuid,text,text,text,bytea,timestamptz)'),
         ('deypay_ledger_controller', 'withdrawals.review_queue(uuid)'),
         ('deypay_ledger_controller', 'withdrawals.request_resolution(uuid,text,text,text,bytea,text,uuid)'),
-        ('deypay_ledger_controller', 'withdrawals.decide_resolution(uuid,boolean,uuid)'))
+        ('deypay_ledger_controller', 'withdrawals.decide_resolution(uuid,boolean,uuid)'),
+        ('deypay_ledger_controller', 'withdrawals.payment_review_queue(uuid)'),
+        ('deypay_ledger_controller',
+         'withdrawals.request_payment_resolution(uuid,text,uuid,uuid,uuid,text,text,bytea,text,uuid)'),
+        ('deypay_ledger_controller', 'withdrawals.decide_payment_resolution(uuid,boolean,uuid)'))
     SELECT string_agg(r.name || ' → ' || p.oid::regprocedure::text, ', ') INTO offending
     FROM pg_proc p CROSS JOIN unnest(runtime) AS r(name)
     WHERE p.pronamespace = 'withdrawals'::regnamespace

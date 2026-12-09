@@ -47,19 +47,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let withdrawals = deypay_core::payments::withdrawals::routes(
         deypay_core::payments::withdrawals::WithdrawalApi::new(pool.clone()),
     );
+    let payments = deypay_core::payments::orders::routes(
+        deypay_core::payments::orders::PaymentApi::new(pool.clone()),
+    );
     let customer_routes = match &auth {
         Some(auth) => auth.protect(
             profiles
                 .merge(wallets)
                 .merge(transfers)
                 .merge(deposits)
-                .merge(withdrawals),
+                .merge(withdrawals)
+                .merge(payments),
         ),
         None => deypay_core::customers::routes::unavailable()
             .merge(deypay_core::wallets::routes::unavailable())
             .merge(deypay_core::transfers::routes::unavailable())
             .merge(deypay_core::wallets::deposits::unavailable())
-            .merge(deypay_core::payments::withdrawals::unavailable()),
+            .merge(deypay_core::payments::withdrawals::unavailable())
+            .merge(deypay_core::payments::orders::unavailable()),
     };
     let app = Router::new()
         .merge(deypay_auth::verification::routes::routes(

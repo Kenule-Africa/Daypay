@@ -9,6 +9,7 @@
 //! The printed summary is the recorded evidence; it contains no key and no
 //! provider payload, only documented identifiers and answer categories.
 use deypay_providers::contracts::operations::{AssetCatalog, Observation, ProviderErrorKind};
+use deypay_providers::contracts::payments::PaymentProvider;
 use deypay_providers::onswitch::{OnSwitch, OnSwitchConfig, ServiceKey};
 
 /// The documented assets DEYPAY plans to support first (`stablecoins.md`).
@@ -128,5 +129,39 @@ async fn onswitch_sandbox_read_only_acceptance() {
     println!("OnSwitch sandbox acceptance evidence:");
     for line in evidence {
         println!("  {line}");
+    }
+}
+
+/// The Nigerian institution directory (GET /institution?country=NG), a
+/// documented read. Codes and names are public directory data; they are
+/// printed so bank-logo assets can be named by the provider's exact codes
+/// (frontend/lib/bank-logos.ts). Codes are strings: leading zeros are kept.
+#[tokio::test]
+#[ignore = "real OnSwitch sandbox: run by the OnSwitch sandbox acceptance workflow"]
+async fn onswitch_sandbox_institution_directory() {
+    let client = sandbox();
+    let directory = client
+        .institutions("NG")
+        .await
+        .expect("GET /institution?country=NG answers the authorized sandbox key")
+        .value;
+    assert!(
+        !directory.is_empty(),
+        "the Nigerian directory lists institutions"
+    );
+    for institution in &directory {
+        assert!(
+            !institution.code.is_empty()
+                && institution.code.chars().all(|c| c.is_ascii_alphanumeric()),
+            "institution code {:?}",
+            institution.code
+        );
+    }
+    println!(
+        "OnSwitch NG institution directory ({} institutions):",
+        directory.len()
+    );
+    for institution in directory {
+        println!("INSTITUTION	{}	{}", institution.code, institution.name);
     }
 }

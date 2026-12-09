@@ -192,6 +192,55 @@ const activityItems = [
 const ACTIVITY_CURSOR = { before: sent.created_at, before_id: sent.id };
 
 let state;
+// Batch 2 NGN payments. The browser drives the real flows; these are the
+// server-rendered reads (saved accounts and receipts) behind them.
+const ownAccount = {
+  id: "5b0f3d1e-2a4c-4b6d-8e9f-0a1b2c3d4e5f", type: "bank", relationship: "self", bank_code: "000013",
+  bank_name: "Guaranty Trust Bank", account_number_masked: "******1234", account_name: "ADA OKAFOR", holder_type: "individual",
+  display_label: null, verified_at: "2026-12-09T09:00:00Z", verification_current: true, created_at: "2026-12-09T09:00:00Z",
+};
+const otherAccount = {
+  ...ownAccount, id: "6c1f4e2f-3b5d-4c7e-9f0a-1b2c3d4e5f60", relationship: "third_party",
+  account_number_masked: "******6789", account_name: "CHIDI OBI",
+};
+const bankOrder = {
+  id: "7d2a5f30-4c6e-4d8f-a01b-2c3d4e5f6071", reference: "DP-7D2A5F304C6E4D8F", type: "bank_payment", status: "processing",
+  source: { currency: "USDC", network: "base-fixture", amount: "10.000000" },
+  destination: { currency: "NGN", network: null, amount: "15000.00" },
+  delivered_amount: null, rate: "1500.00", fee: { rate_bps: 50, amount: "0.050000", currency: "USDC" },
+  execution_cost: "0.200000", actual_execution_cost: null, total_debit: "10.250000",
+  beneficiary: { bank_code: "000013", bank_name: "Guaranty Trust Bank", account_number_masked: "******6789", account_name: "CHIDI OBI" },
+  payment_instructions: null, instructions_expire_at: null, transaction_hash: null, explorer_url: null, credited: null,
+  provider_status: "processing", settlement_status: null, refund: null,
+  failure_code: null, created_at: "2026-12-09T10:00:00.000000Z", completed_at: null, updated_at: "2026-12-09T10:00:00.000000Z",
+};
+// Funded, then failed by the partner: the stablecoin is due back, not yet credited.
+const refundingOrder = {
+  ...bankOrder, id: "9f4c7152-6e80-4fa1-8c23-4e5f60718293", reference: "DP-9F4C71526E804FA1", status: "failed",
+  provider_status: "failed", failure_code: "PROVIDER_FAILED_REFUND_EXPECTED", actual_execution_cost: "0.181067",
+  refund: { status: "expected", expected_amount: "10.000000", credited_amount: "0.000000" },
+  completed_at: "2026-12-09T11:00:00.000000Z",
+};
+// The partner reports a conversion complete; the deposit pipeline has not credited it yet.
+const settlingConversion = {
+  ...bankOrder, id: "a05d8263-7f91-40b2-9d34-5f6071829304", reference: "DP-A05D82637F9140B2", type: "conversion",
+  status: "finalizing", provider_status: "completed", settlement_status: "awaiting_credit", credited: false,
+  destination: { currency: "USDT", network: "base-fixture", amount: "9.990000" }, fee: { rate_bps: 0, amount: null, currency: null },
+  beneficiary: null, transaction_hash: "0x" + "ab".repeat(32),
+};
+const onrampOrder = {
+  ...bankOrder, id: "8e3b6041-5d7f-4e90-b12c-3d4e5f607182", reference: "DP-8E3B60415D7F4E90", type: "onramp",
+  status: "awaiting_payment",
+  source: { currency: "NGN", network: null, amount: "15000.00" },
+  destination: { currency: "USDC", network: "base-fixture", amount: "9.950000" },
+  execution_cost: null, total_debit: null, beneficiary: null, fee: { rate_bps: 50, amount: "0.050000", currency: "USDC" },
+  payment_instructions: {
+    account_number: "0123456789", account_name: "Fixture Collections", bank_name: "Providus Bank", bank_code: "000023",
+    amount_minor: "1500000", currency: "NGN", precision: 2,
+  },
+  instructions_expire_at: "2030-01-01T00:30:00Z", credited: false,
+};
+
 let api;
 let web;
 let origin;
@@ -200,7 +249,7 @@ let output = "";
 function reset() {
   state = {
     transferStatus: null, ready: true, me: 200, legal: 200, wallets: 200, transactions: 200, deposits: 200, activity: 200,
-    send: false, withdraw: false, setup: null, custody: null, seen: [],
+    send: false, withdraw: false, setup: null, custody: null, seen: [], beneficiaries: 200,
   };
 }
 
@@ -285,6 +334,19 @@ before(async () => {
       }
       if (req.url === `/api/v1/transactions/${sent.id}`) return json(res, 200, { data: { ...sent, status: state.transferStatus ?? sent.status } });
       return json(res, 404, { error: { code: "TRANSACTION_NOT_FOUND", message: "Transaction not found", details: {} } });
+    }
+    if (req.url.startsWith("/api/v1/beneficiaries") || req.url.startsWith("/api/v1/payments/bank/")
+        || req.url.startsWith("/api/v1/onramp/") || req.url.startsWith("/api/v1/fx/")) {
+      if (req.headers.cookie !== `${SESSION}=${TOKEN}`) return json(res, 401, { error: { code: "AUTHENTICATION_REQUIRED" } });
+      if (req.url === "/api/v1/beneficiaries") {
+        if (state.beneficiaries !== 200) return json(res, state.beneficiaries, { error: { code: "SERVICE_UNAVAILABLE" } });
+        return json(res, 200, { data: [ownAccount, otherAccount] });
+      }
+      if (req.url === `/api/v1/payments/bank/${bankOrder.id}`) return json(res, 200, { data: bankOrder });
+      if (req.url === `/api/v1/onramp/orders/${onrampOrder.id}`) return json(res, 200, { data: onrampOrder });
+      if (req.url === `/api/v1/payments/bank/${refundingOrder.id}`) return json(res, 200, { data: refundingOrder });
+      if (req.url === `/api/v1/fx/conversions/${settlingConversion.id}`) return json(res, 200, { data: settlingConversion });
+      return json(res, 404, { error: { code: "TRANSACTION_NOT_FOUND", message: "Payment not found", details: {} } });
     }
     switch (req.url) {
       case "/health/ready":
@@ -1230,6 +1292,339 @@ test("registration gates account creation on the password requirements and repor
     assert.equal(sent[1].password, "Naira€9x");
     assert.ok(!("password_confirmation" in sent[1]), "the confirmation never leaves the browser");
     await context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Batch 2: NGN payments, conversion and saved bank accounts
+// ---------------------------------------------------------------------------
+
+/** A signed-in browser whose client-side API calls are answered by `answer` and recorded. */
+async function paymentBrowser(answer) {
+  const browser = await chromium.launch();
+  const context = await browser.newContext();
+  await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+  const page = await context.newPage();
+  const calls = [];
+  await page.route("**/api/v1/**", async route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname + url.search;
+    const call = { path, method: req.method(), key: await req.headerValue("idempotency-key"), body: req.postDataJSON() };
+    calls.push(call);
+    return answer(route, call, calls);
+  });
+  return { browser, page, calls };
+}
+
+const bankQuote = {
+  quote_id: "9f4c7152-6e80-4fa1-b23d-4e5f60718293", challenge_id: "a05d8263-7f91-40b2-834e-5f6071829304",
+  operation_type: "bank_payment", expires_at: "2030-01-01T00:05:00Z", verification_method: "confirmation",
+  terms: {
+    source: bankOrder.source, destination: bankOrder.destination, exact_output: false, rate: "1500.00",
+    fee: bankOrder.fee, provider_fee: "0.000000", execution_cost: "0.200000", total_debit: "10.250000",
+    beneficiary: { id: otherAccount.id, bank_code: "000013", bank_name: "Guaranty Trust Bank", account_number_masked: "******6789", account_name: "CHIDI OBI" },
+  },
+};
+
+test("Pay Anyone confirms the quoted fee and recipient and retries an uncertain payment with its original key", async () => {
+  const proof = "c".repeat(64);
+  const { browser, page, calls } = await paymentBrowser((route, call, all) => {
+    if (call.path === "/api/v1/payments/bank/quotes") return route.fulfill({ status: 201, json: { data: bankQuote } });
+    if (call.path === `/api/v1/withdrawals/authorizations/${bankQuote.challenge_id}/confirm`) {
+      return route.fulfill({ json: { data: { authorization_token: proof, expires_at: "2030-01-01T00:02:00Z" } } });
+    }
+    if (call.path === "/api/v1/payments/bank") {
+      if (all.filter(c => c.path === call.path).length === 1) return route.abort("connectionreset");
+      return route.fulfill({ status: 202, headers: { "Idempotency-Replayed": "true" }, json: { data: bankOrder } });
+    }
+    return route.abort();
+  });
+  try {
+    await page.goto(origin + "/app/pay-anyone");
+    await page.getByRole("radio", { name: /CHIDI OBI/ }).click();
+    await page.getByLabel("Amount of USDC to send").fill("10");
+    await page.getByRole("button", { name: "Review payment" }).click();
+    await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
+    const review = await page.locator("dl").innerText();
+    for (const shown of ["CHIDI OBI", "******6789", "0.05 USDC", "(0.5%)", "10.25 USDC", "15,000.00 NGN", "0.20 USDC"]) {
+      assert.ok(review.includes(shown), shown);
+    }
+    // No approved logo for this code, so the confirmation shows the default bank icon.
+    assert.equal(await page.getByTestId("quote-recipient").locator("[data-bank-logo]").getAttribute("data-bank-logo"), "default");
+    await page.getByRole("button", { name: "Confirm payment" }).click();
+    await page.getByRole("button", { name: "Retry payment" }).waitFor();
+    assert.ok(await page.getByRole("button", { name: "Edit" }).isDisabled());
+    await page.getByRole("button", { name: "Retry payment" }).click();
+    await page.waitForURL(`**/app/orders/bank_payment/${bankOrder.id}`);
+    await page.getByText(bankOrder.reference).waitFor();
+    assert.deepEqual(calls.map(c => [c.method, c.path]), [
+      ["POST", "/api/v1/payments/bank/quotes"],
+      ["POST", `/api/v1/withdrawals/authorizations/${bankQuote.challenge_id}/confirm`],
+      ["POST", "/api/v1/payments/bank"], ["POST", "/api/v1/payments/bank"],
+    ]);
+    assert.deepEqual(calls[0].body, {
+      funding_asset: "USDC", network: "base-fixture", beneficiary_id: otherAccount.id, destination_currency: "NGN",
+      source_amount: "10",
+    });
+    assert.match(calls[2].key, /^[A-Za-z0-9_.:-]{8,128}$/);
+    assert.deepEqual(calls[2].body, { quote_id: bankQuote.quote_id, authorization_token: proof });
+    assert.deepEqual(calls[3], calls[2]);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("Add Money needs no confirmation and shows the exact transfer details", async () => {
+  const quote = {
+    ...bankQuote, operation_type: "onramp", challenge_id: null, verification_method: "none",
+    terms: { ...bankQuote.terms, source: onrampOrder.source, destination: onrampOrder.destination, beneficiary: null,
+      execution_cost: "0.000000", total_debit: "0.000000" },
+  };
+  const { browser, page, calls } = await paymentBrowser((route, call) => {
+    if (call.path === "/api/v1/onramp/quotes") return route.fulfill({ status: 201, json: { data: quote } });
+    if (call.path === "/api/v1/onramp/orders") return route.fulfill({ status: 201, json: { data: onrampOrder } });
+    return route.abort();
+  });
+  try {
+    await page.goto(origin + "/app/add-money");
+    await page.getByLabel("Amount to pay").fill("15000");
+    await page.getByRole("button", { name: "Get a quote" }).click();
+    await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
+    const review = await page.locator("dl").innerText();
+    assert.ok(review.includes("0.05 USDC"));
+    assert.ok(!review.includes("Network cost"), "an on-ramp debits nothing");
+    await page.getByRole("button", { name: "Get payment details" }).click();
+    await page.waitForURL(`**/app/orders/onramp/${onrampOrder.id}`);
+    assert.equal(await page.getByTestId("pay-account").innerText(), "0123456789");
+    assert.match(await page.getByTestId("pay-amount").innerText(), /15,000\.00\s+NGN/);
+    assert.deepEqual(calls.map(c => [c.method, c.path]), [["POST", "/api/v1/onramp/quotes"], ["POST", "/api/v1/onramp/orders"]]);
+    assert.deepEqual(calls[0].body, { source_currency: "NGN", destination_asset: "USDC", network: "base-fixture", source_amount: "15000" });
+    assert.deepEqual(calls[1].body, { quote_id: quote.quote_id });
+    assert.match(calls[1].key, /^[A-Za-z0-9_.:-]{8,128}$/);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a conversion quote is requested without fee fields and shows no DEYPAY fee", async () => {
+  const quote = {
+    ...bankQuote, operation_type: "conversion",
+    terms: { ...bankQuote.terms, beneficiary: null, destination: { currency: "USDT", network: "base-fixture", amount: "4.990000" },
+      source: { currency: "USDC", network: "base-fixture", amount: "5.000000" }, rate: "0.998",
+      fee: { rate_bps: 0, amount: null, currency: null }, total_debit: "5.200000" },
+  };
+  const { browser, page, calls } = await paymentBrowser((route, call) =>
+    call.path === "/api/v1/fx/quotes" ? route.fulfill({ status: 201, json: { data: quote } }) : route.abort());
+  try {
+    await page.goto(origin + "/app/convert");
+    await page.getByLabel("Amount of USDC to convert").fill("5");
+    await page.getByRole("button", { name: "Review conversion" }).click();
+    await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
+    assert.equal(await page.getByTestId("quote-fee").innerText(), "None");
+    assert.deepEqual(calls[0].body, { source_asset: "USDC", destination_asset: "USDT", network: "base-fixture", source_amount: "5" });
+    await page.getByRole("button", { name: "Edit" }).click();
+    await page.getByRole("button", { name: "Review conversion" }).waitFor();
+    assert.equal(calls.length, 1, "nothing is submitted without confirmation");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a bank account is verified as soon as it is complete; a stale answer is never shown", async () => {
+  const lookups = { "0123456789": "b16e9374-8a02-41c3-945f-607182930415", "0123456788": "c27fa485-9b13-42d4-a560-718293041526" };
+  const names = { "0123456789": "STALE NAME", "0123456788": "CHIDI OBI" };
+  let releaseFirst;
+  const firstHeld = new Promise(resolve => { releaseFirst = resolve; });
+  const { browser, page, calls } = await paymentBrowser(async (route, call) => {
+    if (call.path === "/api/v1/banks?country=NG") {
+      return route.fulfill({ json: { data: [{ code: "000013", name: "Guaranty Trust Bank" }, { code: "090267", name: "Kuda Microfinance Bank" }] } });
+    }
+    if (call.path === "/api/v1/banks/resolve-account") {
+      const number = call.body.account_number;
+      if (number === "0123456789") await firstHeld;
+      return route.fulfill({ json: { data: { lookup_id: lookups[number], bank_code: call.body.bank_code, bank_name: "Guaranty Trust Bank",
+        account_number_masked: "******" + number.slice(-4), account_name: names[number], verification_status: "verified" } } }).catch(() => {});
+    }
+    if (call.path === "/api/v1/beneficiaries" && call.method === "POST") {
+      return route.fulfill({ status: 201, json: { data: otherAccount } });
+    }
+    return route.abort();
+  });
+  try {
+    await page.goto(origin + "/app/beneficiaries");
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await page.getByRole("radio", { name: "Guaranty Trust Bank", exact: true }).click();
+    assert.ok(await page.getByRole("button", { name: "Save bank account" }).isDisabled(), "nothing unverified can be saved");
+    await page.getByLabel("Account number").fill("01234x56789");
+    await page.getByTestId("lookup-checking").waitFor();
+    // The customer corrects the number while the first lookup is still out.
+    await page.getByLabel("Account number").fill("0123456788");
+    await page.getByTestId("verified-name").waitFor();
+    releaseFirst();
+    await delay(300);
+    assert.equal(await page.getByTestId("verified-name").innerText(), "CHIDI OBI");
+    assert.ok(!(await page.content()).includes("STALE NAME"));
+    // Going back to a number already verified in this form doesn't look it up again.
+    await page.getByLabel("Account number").fill("012345678");
+    await page.getByLabel("Account number").fill("0123456788");
+    await page.getByTestId("verified-name").waitFor();
+    await page.getByRole("button", { name: "Save bank account" }).click();
+    await page.getByRole("button", { name: "Add", exact: true }).waitFor();
+    const lookupsMade = calls.filter(c => c.path === "/api/v1/banks/resolve-account");
+    assert.deepEqual(lookupsMade.map(c => c.body), [
+      { bank_code: "000013", account_number: "0123456789" }, { bank_code: "000013", account_number: "0123456788" },
+    ]);
+    const saved = calls.find(c => c.path === "/api/v1/beneficiaries");
+    assert.deepEqual(saved.body, { type: "bank", lookup_id: lookups["0123456788"], holder_type: "individual" });
+  } finally {
+    await browser.close();
+  }
+});
+
+test("institution codes keep their leading zeros; a logo needs its code and institution; anything else shows the bank icon", async () => {
+  // Codes and names as OnSwitch issues them. 000017 is Wema Bank's code: under
+  // another institution's name it must not show Wema's logo.
+  const banks = [
+    { code: "000016", name: "First Bank" },
+    { code: "090267", name: "Kuda Microfinance Bank" },
+    { code: "000013", name: "Guaranty Trust Bank" },
+    { code: "000017", name: "Orokam Microfinance Bank" },
+  ];
+  const { browser, page } = await paymentBrowser(route => route.fulfill({ json: { data: banks } }));
+  try {
+    await page.route("**/banks/default.svg", route => route.abort());
+    await page.route("**/banks/ng/090267.png", route => route.abort());
+    await page.goto(origin + "/app/beneficiaries");
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    const option = name => page.getByRole("radiogroup", { name: "Banks" }).getByRole("radio", { name, exact: true }).locator("[data-bank-logo]");
+    await option("First Bank").waitFor();
+    // The approved logo for exactly this code and institution loads.
+    assert.equal(await option("First Bank").getAttribute("data-bank-logo"), "000016");
+    const first = option("First Bank").locator("img");
+    assert.equal(new URL(await first.evaluate(image => image.src)).pathname, "/banks/ng/000016.png");
+    await page.waitForFunction(() => document.querySelector('[data-bank-logo="000016"] img')?.complete);
+    assert.ok(await first.evaluate(image => image.naturalWidth > 0), "the First Bank logo is served");
+    // A logo that fails to load, no approved logo, and a code under another
+    // institution's name all end on the drawn icon; nothing is left broken.
+    for (const name of ["Kuda Microfinance Bank", "Guaranty Trust Bank", "Orokam Microfinance Bank"]) {
+      await option(name).locator("[data-bank-logo-drawn]").waitFor();
+      assert.equal(await option(name).getAttribute("data-bank-logo"), "default", name);
+      assert.equal(await option(name).locator("img").count(), 0, `${name}: no broken image is left on screen`);
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test("cash out offers only the customer's own accounts; an unavailable list sends nothing", async () => {
+  let html = await (await get("/app/cash-out", signedIn)).text();
+  assert.ok(html.includes("ADA OKAFOR"));
+  assert.ok(!html.includes("CHIDI OBI"), "a third party's account is never offered for cash out");
+  html = await (await get("/app/pay-anyone", signedIn)).text();
+  assert.ok(html.includes("ADA OKAFOR") && html.includes("CHIDI OBI"));
+  state.beneficiaries = 503;
+  html = await (await get("/app/cash-out", signedIn)).text();
+  assert.ok(html.includes("load your bank accounts right now"));
+  assert.ok(!html.includes("Review payment"));
+});
+
+test("payment receipts render for their own kind; other kinds and malformed ids are not found", async () => {
+  const response = await get(`/app/orders/bank_payment/${bankOrder.id}`, signedIn);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+  const html = await response.text();
+  for (const shown of [bankOrder.reference, "CHIDI OBI", "0.05", "10.25", "Network cost (at most)"]) {
+    assert.ok(html.includes(shown), shown);
+  }
+  // The branded frame: the official logo in the header and the mark as a faint watermark beneath the details.
+  assert.match(html, /<section[^>]*data-receipt/);
+  assert.match(html, /src="\/brand\/deypay-logo\.png"/);
+  const watermark = /<img[^>]*data-receipt-watermark[^>]*>/.exec(html)?.[0] ?? "";
+  assert.match(watermark, /src="\/brand\/deypay-mark\.png"/);
+  assert.match(watermark, /aria-hidden="true"/);
+  assert.match(watermark, /-z-10/);
+  assert.match(watermark, /opacity-\[0\.05\]/);
+  assert.ok(html.indexOf("data-receipt-watermark") < html.indexOf(bankOrder.reference), "the watermark sits beneath the content");
+  for (const path of [
+    `/app/orders/conversion/${bankOrder.id}`, `/app/orders/withdrawal/${bankOrder.id}`, "/app/orders/bank_payment/not-an-id",
+  ]) {
+    assert.equal((await get(path, signedIn)).status, 404, path);
+  }
+  assert.equal((await get(`/app/orders/bank_payment/${bankOrder.id}`)).status, 307, "a receipt needs a session");
+});
+
+test("receipts keep the partner's status apart and never show success or a refund before the credit", async () => {
+  let html = await (await get(`/app/orders/conversion/${settlingConversion.id}`, signedIn)).text();
+  for (const shown of ["Finalizing", "Awaiting network confirmation", "Payment partner status", "Reported complete"]) {
+    assert.ok(html.includes(shown), shown);
+  }
+  assert.ok(!html.includes("Successful"), "a settling conversion is not successful");
+  html = await (await get(`/app/orders/bank_payment/${refundingOrder.id}`, signedIn)).text();
+  for (const shown of ["Failed", "Refund expected", "Due back", "Returned to your balance", "Taken from your balance"]) {
+    assert.ok(html.includes(shown), shown);
+  }
+  assert.ok(/data-testid="refund"/.test(html));
+  assert.ok(!html.includes("has been returned"), "a funded failure never claims the funds came back");
+  assert.ok(!html.includes(">Refunded<"), "nothing is refunded before the deposit pipeline credits it");
+});
+
+test("the official DeyPay logo assets are served and used across public and account pages", async () => {
+  for (const [path, type] of [
+    ["/brand/deypay-logo.png", "image/png"], ["/brand/deypay-mark.png", "image/png"], ["/logo1.png", "image/png"],
+    ["/logo2.png", "image/png"], ["/banks/default.svg", "image/svg+xml"],
+  ]) {
+    const response = await get(path);
+    assert.equal(response.status, 200, path);
+    assert.match(response.headers.get("content-type") ?? "", new RegExp(type.replace("+", "\\+")), path);
+  }
+  for (const [path, cookie] of [["/", undefined], ["/login", undefined], ["/app", signedIn]]) {
+    const html = await (await get(path, cookie)).text();
+    assert.match(html, /src="\/brand\/deypay-logo\.png"/, path);
+    assert.ok(!/>DEYPAY<\/span>/.test(html), `${path} has no improvised text logo`);
+  }
+  const head = await (await get("/")).text();
+  assert.match(head, /rel="icon"[^>]*href="\/icon\.png/);
+  assert.match(head, /rel="apple-touch-icon"[^>]*href="\/apple-icon\.png/);
+});
+
+test("logos keep their proportions and cause no horizontal overflow on a phone", async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 360, height: 740 }, deviceScaleFactor: 3 });
+    await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+    const page = await context.newPage();
+    for (const path of ["/", "/login", "/app", `/app/orders/bank_payment/${bankOrder.id}`]) {
+      await page.goto(origin + path);
+      const { overflow, offenders } = await page.evaluate(() => ({
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+        // The innermost elements crossing the right edge, to name the cause.
+        offenders: [...document.querySelectorAll("body *")]
+          .filter(element => element.getBoundingClientRect().right > window.innerWidth + 0.5
+            && ![...element.children].some(child => child.getBoundingClientRect().right > window.innerWidth + 0.5))
+          .slice(0, 6)
+          .map(element => `${element.tagName.toLowerCase()}.${String(element.className).slice(0, 80)} "${(element.textContent ?? "").trim().slice(0, 40)}"`)
+          .concat((() => {
+            // Where the width comes from: the widest elements whose parent is narrower.
+            return [...document.querySelectorAll("body *")]
+              .map(element => ({ element, width: element.getBoundingClientRect().width }))
+              .filter(({ element, width }) => width > window.innerWidth && element.parentElement
+                && element.parentElement.getBoundingClientRect().width <= window.innerWidth)
+              .slice(0, 4)
+              .map(({ element, width }) => `WIDE ${element.tagName.toLowerCase()}.${String(element.className).slice(0, 100)} w=${Math.round(width)} min=${getComputedStyle(element).minWidth}`);
+          })()),
+      }));
+      assert.ok(overflow <= 0, `${page.url()} overflows by ${overflow}px: ${offenders.join(" | ")}`);
+      const logos = await page.locator('img[src="/brand/deypay-logo.png"]:visible').evaluateAll(images =>
+        images.map(image => ({ ratio: image.getBoundingClientRect().width / image.getBoundingClientRect().height, loaded: image.complete && image.naturalWidth > 0 })));
+      assert.ok(logos.length > 0, `${path} shows the logo`);
+      for (const logo of logos) {
+        assert.ok(logo.loaded, `${path} logo loaded`);
+        assert.ok(Math.abs(logo.ratio - 904 / 144) < 0.1, `${path} logo ratio ${logo.ratio}`);
+      }
+    }
   } finally {
     await browser.close();
   }

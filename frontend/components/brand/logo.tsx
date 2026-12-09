@@ -1,52 +1,73 @@
+import Image from "next/image";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
+import { BRAND } from "./logo-assets";
 
-/** The DEYPAY mark: a rounded tile holding a "D" whose bowl carries a single point of value. */
-export function LogoMark({ className, inverse = false }: { className?: string; inverse?: boolean }) {
-  return (
-    <svg viewBox="0 0 32 32" aria-hidden className={cn("size-8 shrink-0", className)}>
-      <rect width="32" height="32" rx="9.5" className={inverse ? "fill-white" : "fill-brand-500"} />
-      <path
-        d="M10.5 8.5h4.25a7.5 7.5 0 0 1 0 15H10.5z"
-        fill="none"
-        strokeWidth="3"
-        strokeLinejoin="round"
-        className={inverse ? "stroke-brand-600" : "stroke-white"}
-      />
-      <circle cx="15" cy="16" r="2.1" className={inverse ? "fill-brand-600" : "fill-white"} />
-    </svg>
+// The official DeyPay logo files (public/logo1.png, the mark, and
+// public/logo2.png, the full logo) are served through trimmed, down-scaled
+// derivatives in public/brand built by scripts/brand-assets.mjs. The artwork,
+// colours and proportions are never changed: the logo is dark purple on a
+// transparent background, so on dark surfaces it sits on a light tile instead
+// of being recoloured.
+export { BRAND } from "./logo-assets";
+
+type Surface = "light" | "dark";
+
+const tile = "inline-flex items-center rounded-[0.7rem] bg-paper shadow-soft";
+
+/** The DeyPay mark alone, for tight spaces. Height follows `className` (default 2rem). */
+export function LogoMark({ className, surface = "light", label }: { className?: string; surface?: Surface; label?: string }) {
+  const image = (
+    <Image
+      src={BRAND.mark.src}
+      width={BRAND.mark.width}
+      height={BRAND.mark.height}
+      alt={label ?? ""}
+      aria-hidden={label ? undefined : true}
+      unoptimized
+      priority
+      className={cn("h-8 w-auto shrink-0 select-none", className)}
+      draggable={false}
+    />
   );
+  return surface === "dark" ? <span className={cn(tile, "p-1.5")}>{image}</span> : image;
 }
 
-export function Wordmark({ className }: { className?: string }) {
-  return (
-    <span className={cn("font-display text-[1.15rem] font-semibold tracking-[-0.03em]", className)}>
-      DEYPAY
-    </span>
+/** The full DeyPay logo (mark and name). Height follows `className` (default 1.75rem). */
+export function BrandLogo({ className, surface = "light", label = "DeyPay" }: { className?: string; surface?: Surface; label?: string }) {
+  const image = (
+    <Image
+      src={BRAND.full.src}
+      width={BRAND.full.width}
+      height={BRAND.full.height}
+      alt={label}
+      unoptimized
+      priority
+      className={cn("h-7 w-auto shrink-0 select-none", className)}
+      draggable={false}
+    />
   );
+  return surface === "dark" ? <span className={cn(tile, "px-3 py-2")}>{image}</span> : image;
 }
 
+/** The full logo linking home (or `href`). */
 export function Logo({
   href = "/",
   className,
-  inverse = false,
+  size,
+  surface = "light",
+  label = "DeyPay home",
 }: {
   href?: string;
   className?: string;
-  inverse?: boolean;
+  /** Classes for the image height, e.g. "h-6". */
+  size?: string;
+  surface?: Surface;
+  label?: string;
 }) {
   return (
-    <Link
-      href={href}
-      aria-label="DEYPAY home"
-      className={cn(
-        "inline-flex items-center gap-2.5 rounded-lg",
-        inverse ? "text-white" : "text-ink-900",
-        className,
-      )}
-    >
-      <LogoMark inverse={false} />
-      <Wordmark />
+    <Link href={href} aria-label={label} className={cn("inline-flex shrink-0 items-center rounded-lg", className)}>
+      <BrandLogo surface={surface} className={size} label="" />
     </Link>
   );
 }

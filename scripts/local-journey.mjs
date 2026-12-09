@@ -158,9 +158,12 @@ const customer = newCustomer();
 const { email, password } = customer;
 const changed = `Changed-${randomBytes(4).toString("hex")}2?`;
 
-const pages = await Promise.all(["/login", "/register", "/forgot-password", "/icon.svg"].map(p => call(p)));
-pages.forEach((page, i) => assert.equal(page.status, 200, `page ${i}`));
-ok("frontend pages and favicon are served over HTTPS");
+// Pages, the app icons and the brand and bank assets the built image must carry.
+const served = ["/login", "/register", "/forgot-password", "/icon.png", "/apple-icon.png", "/brand/deypay-logo.png",
+  "/brand/deypay-mark.png", "/banks/default.svg", "/banks/ng/000016.png"];
+const pages = await Promise.all(served.map(p => call(p)));
+pages.forEach((page, i) => assert.equal(page.status, 200, served[i]));
+ok("frontend pages, app icons and brand and bank assets are served over HTTPS");
 
 const legal = await call("/api/v1/legal/documents");
 assert.equal(legal.status, 200);

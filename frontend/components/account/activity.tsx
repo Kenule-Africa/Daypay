@@ -1,4 +1,5 @@
-import { ArrowDownLeft, ArrowRight, ArrowUpRight, ExternalLink, ServerCrash } from "lucide-react";
+import { ReceiptFrame } from "@/components/account/receipt-frame";
+import { ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, ExternalLink, ServerCrash } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { DepositRefresh } from "@/components/account/deposit-refresh";
@@ -81,7 +82,7 @@ function ActivityAmount({ item, className }: { item: ActivityItem; className?: s
 }
 
 function Direction({ item }: { item: ActivityItem }) {
-  const Icon = item.direction === "in" ? ArrowDownLeft : ArrowUpRight;
+  const Icon = item.direction === "in" ? ArrowDownLeft : item.direction === "swap" ? ArrowLeftRight : ArrowUpRight;
   return (
     <span className="relative inline-flex shrink-0">
       <TokenIcon asset={item.asset} className="size-10" />
@@ -102,6 +103,8 @@ function subtitle(item: ActivityItem): string {
   const parts = [when(item.occurred_at)];
   if (item.type === "withdrawal" && item.counterparty) parts.push(`to ${shortValue(item.counterparty)}`);
   if (item.type === "incoming_transfer") parts.push("arriving on the network");
+  if ((item.type === "offramp" || item.type === "pay_anyone") && item.counterparty) parts.push(`to ${item.counterparty}`);
+  if (item.type === "onramp") parts.push("by NGN bank transfer");
   return parts.join(" · ");
 }
 
@@ -315,7 +318,7 @@ export function WithdrawalDetailView({ withdrawal }: { withdrawal: Withdrawal })
     ]);
   }
   return (
-    <section className="rounded-feature bg-surface p-6 shadow-soft sm:p-8">
+    <ReceiptFrame title={withdrawal.type === "internal_transfer" ? "Transfer receipt" : "Withdrawal receipt"}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3.5">
           <TokenOnNetwork asset={withdrawal.asset} network={withdrawal.network} className="size-12" />
@@ -352,6 +355,6 @@ export function WithdrawalDetailView({ withdrawal }: { withdrawal: Withdrawal })
       <p className="mt-4 text-sm text-ink-500">
         Keep the reference for support. DEYPAY never asks for your password or a confirmation code to fix a withdrawal.
       </p>
-    </section>
+    </ReceiptFrame>
   );
 }

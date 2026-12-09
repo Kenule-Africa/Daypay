@@ -1830,6 +1830,112 @@ Third-party bank payments must not be enabled in production until the applicable
 
 ---
 
+## 27.8 Implemented Contract (Batch 2, DEC-030) — pending owner review
+
+This subsection records the routes §§22–27 describe, as built. Where it differs from the sections above, it governs the implementation; the differences are listed in [DECISIONS.md](engineering/DECISIONS.md) (DEC-030).
+
+**Shared rules**
+- **Session.** Every route needs a customer session (the session guard) and closes with `503 SERVICE_UNAVAILABLE` when customer authentication is disabled.
+- **Amounts.** Exact decimal strings: NGN takes 2 decimals; USDC and USDT take 6.
+- **Quote routes** return `201` with:
+
+  ```json
+  {"data": {
+    "quote_id", "challenge_id", "operation_type", "expires_at", "verification_method",
+    "terms": {
+      "source": {"currency", "network", "amount"},
+      "destination": {"currency", "network", "amount"},
+      "exact_output", "rate",
+      "fee": {"rate_bps", "amount", "currency"},
+      "provider_fee", "execution_cost", "total_debit",
+      "beneficiary": {"id", "bank_code", "bank_name", "account_number_masked", "account_name"} | null
+    }
+  }}
+  ```
+
+  - `operation_type` is one of `conversion`, `onramp`, `offramp` or `bank_payment`.
+  - `verification_method` is `confirmation`, or `none` for an on-ramp.
+  - `execution_cost` is the most the funding transfer's network cost can be; the actual cost is charged (DEC-031).
+  - If the provider has not answered within about 12 s, the route returns `503 PROVIDER_TIMEOUT`; repeat the request.
+- **Confirmation.** A quote with a `challenge_id` is confirmed through `POST /api/v1/withdrawals/authorizations/{challenge_id}/confirm` (Auth), which returns `authorization_token`.
+- **Submission routes.**
+  - Required: header `Idempotency-Key` (8–128 of `A–Z a–z 0–9 _ . : -`).
+  - Body: `quote_id` and, except for an on-ramp, `authorization_token`.
+  - They return `202`, or `201` for an on-ramp. A repeat returns the original order with `Idempotency-Replayed: true`.
+- **Order object.**
+
+  ```json
+  {"data": {
+    "id", "reference", "type", "status", "source", "destination", "delivered_amount", "rate",
+    "fee", "execution_cost", "actual_execution_cost", "total_debit",
+    "beneficiary": {"bank_code", "bank_name", "account_number_masked", "account_name"} | null,
+    "payment_instructions", "instructions_expire_at", "transaction_hash", "explorer_url",
+    "credited", "failure_code", "created_at", "completed_at", "updated_at",
+    "provider_status", "settlement_status",
+    "refund": {"status", "expected_amount", "credited_amount"} | null
+  }}
+  ```
+
+  - `status` is one of `pending`, `awaiting_payment`, `processing`, `finalizing`, `under_review`, `completed`, `failed`, `cancelled` or `expired` (DEC-035).
+  - `finalizing`: the provider reports an on-ramp or conversion complete, but the deposit pipeline has not yet credited the delivery. Such an order becomes `completed` only after that credit.
+  - `provider_status` is the provider's own status in lower case (for example `completed`, `failed` or `reversed`), or `null`. It is never DEYPAY's settlement.
+  - `settlement_status` applies to on-ramp and conversion orders the provider has completed:
+    - `awaiting_credit`;
+    - `delayed` (not credited after 24 hours);
+    - `credited`.
+    It is `null` otherwise.
+  - `refund` applies when the order failed or was reversed after DEYPAY funded it.
+    - `status` is one of `expected`, `detected`, `verifying`, `credited`, `partial`, `resolved` or `under_investigation` (overdue or mismatched).
+    - The amounts are exact decimal strings in the source asset. `credited_amount` counts only what the deposit pipeline has credited.
+    - A failed, cancelled or expired spending order that was never funded has `refund: {"status": "not_required", ...}`, with both amounts `null`.
+  - `payment_instructions` appears only while an on-ramp is `awaiting_payment`.
+  - `credited` applies to on-ramp and conversion output; that output is credited by the deposit pipeline only.
+  - `total_debit` becomes the actual amount taken once funding completes.
+- **Detail routes** answer only for an order of their own kind; anything else is `404 TRANSACTION_NOT_FOUND`.
+- **Refusals.**
+
+  | Status | Codes |
+  |---|---|
+  | 422 | `VALIDATION_ERROR`, `INVALID_AMOUNT`, `UNSUPPORTED_ASSET`, `BENEFICIARY_INVALID`, `QUOTE_UNAVAILABLE`, `ACCOUNT_NOT_VERIFIED`, `LIMIT_EXCEEDED`, `INSUFFICIENT_FUNDS` |
+  | 403 | `SERVICE_NOT_ENABLED`, `KYC_REQUIRED`, `ACCOUNT_RESTRICTED`, `AUTHORIZATION_INVALID` |
+  | 409 | `QUOTE_EXPIRED`, `IDEMPOTENCY_CONFLICT`, `WALLET_NOT_READY`, `BALANCE_UNDER_REVIEW` |
+  | 429 | `RATE_LIMITED` |
+  | 503 | `SERVICE_NOT_CONFIGURED`, `SERVICE_UNAVAILABLE` (also returned when the company revenue recipient is not verified), `PROVIDER_UNAVAILABLE`, `PROVIDER_TIMEOUT`, `TRY_AGAIN` |
+
+| Route | Body / query | Notes |
+|---|---|---|
+| `POST /api/v1/fx/quotes` | `source_asset`, `destination_asset`, `network`, one of `source_amount` / `destination_amount` | USDC↔USDT on one network; no DEYPAY fee, no fee fields sent to the provider |
+| `POST /api/v1/fx/conversions` | `quote_id`, `authorization_token` | 202 |
+| `GET /api/v1/fx/conversions/{id}` | — | |
+| `POST /api/v1/onramp/quotes` | `destination_asset`, `network`, optional `source_currency` (`NGN`), one of `source_amount` (NGN) / `destination_amount` | Fee in the destination asset |
+| `POST /api/v1/onramp/orders` | `quote_id` | 201; debits nothing; the bank instructions follow as `awaiting_payment` |
+| `GET /api/v1/onramp/orders/{id}` | — | |
+| `GET /api/v1/banks` | none or `country=NG` | The provider's institution directory `[{code, name}]`; codes are strings |
+| `POST /api/v1/banks/resolve-account` | `bank_code`, 10-digit `account_number` | `{lookup_id, bank_code, bank_name, account_number_masked, account_name, verification_status}`; rate-limited per customer (the DBA records the policy) |
+| `GET`/`POST /api/v1/beneficiaries` | POST: `type` (`bank`), `lookup_id` from this session, optional `holder_type` (`individual`/`business`), `display_label` | `relationship` is `self` when the verified name matches the customer's, otherwise `third_party` |
+| `GET`/`PATCH`/`DELETE /api/v1/beneficiaries/{id}` | PATCH: exactly `display_label` (string or null) | DELETE returns 204 |
+| `POST /api/v1/offramp/quotes` | `source_asset`, `network`, `beneficiary_id` (a `self` beneficiary verified within 30 days), optional `destination_currency` (`NGN`), one of `source_amount` / `receive_amount` | Cash Out; fee in the source asset |
+| `POST /api/v1/offramp/withdrawals` | `quote_id`, `authorization_token` | 202 |
+| `GET /api/v1/offramp/withdrawals/{id}` | — | |
+| `POST /api/v1/payments/bank/quotes` | `funding_asset`, `network`, `beneficiary_id`, optional `destination_currency`, one of `source_amount` / `receive_amount` | Pay Anyone (any verified beneficiary) |
+| `POST /api/v1/payments/bank` | `quote_id`, `authorization_token` | 202 |
+| `GET /api/v1/payments/bank/{id}` | — | |
+
+**Institution codes (DEC-034).**
+- Codes are strings exactly as the provider issues them: 3 to 6 characters today, with leading zeros (GTBank is `000013`, not `058`). They are never padded, truncated or converted to numbers.
+- `GET /api/v1/banks` returns the provider's latest directory, omitting any code the provider returned for more than one institution.
+- For such a code, or one no longer in the directory:
+  - `resolve-account` is refused with `422 VALIDATION_ERROR`;
+  - saving a beneficiary, and quoting or submitting an off-ramp or Pay Anyone payment to an existing one, are refused with `403 SERVICE_NOT_ENABLED`;
+  - an accepted order not yet funded is cancelled before anything is sent.
+- `bank_code` in quotes, orders and beneficiaries is for presentation (logos) only. A logo is never evidence of verification.
+
+**Unified activity.** `GET /api/v1/activity` also lists orders:
+- `type`: `onramp`, `offramp`, `pay_anyone` or `conversion`.
+- `direction`: `in` for an on-ramp, `swap` for a conversion, `out` otherwise.
+- `counterparty`: `NGN bank transfer`, the target stablecoin, or the masked bank account.
+- `status` for an order may also be `finalizing` (provider complete, credit pending), `refund_pending` (a refund is expected and not yet credited) or `refunded` (the refund was credited by the deposit pipeline). `finalizing` and `refund_pending` count as in progress.
+
 # 28. UNIFIED TRANSACTION APIS
 
 ## 28.1 List Transactions

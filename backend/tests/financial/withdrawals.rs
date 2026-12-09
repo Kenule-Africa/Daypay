@@ -340,7 +340,8 @@ impl World {
 
     async fn platform(&self, chart: &str) -> String {
         sqlx::query_scalar(
-            "SELECT b.balance_minor::text FROM ledger.accounts a JOIN ledger.balances b ON b.account_id = a.id
+            "SELECT coalesce(b.balance_minor, 0)::text FROM ledger.accounts a
+             LEFT JOIN ledger.balances b ON b.account_id = a.id
              WHERE a.owner_type = 'PLATFORM' AND a.chart_code = $1",
         )
         .bind(chart)
@@ -819,19 +820,28 @@ async fn a_withdrawal_settles_once_on_final_chain_evidence_and_books_its_fees(po
     assert_eq!(done.stage, "completed");
     assert_eq!(done.transaction_hash.as_deref(), Some(hash(0xab).as_str()));
 
-    // The customer paid amount and fees once. The fees charged are earned
-    // revenue, but their tokens never left Alice's custodial wallet: they
-    // are uncollected DEYPAY assets (1170), apart from customer backing
-    // (1100, exactly Alice's balance). The provider's actual network cost
-    // was paid out of them; nothing reached a DEYPAY treasury.
+    // The customer paid the amount, the service fee and the actual network
+    // cost (0.181067 of the 0.20 quoted maximum) once; the unused 0.018933
+    // returned to them (DEC-031: cost recovery is never revenue). The service
+    // fee is earned revenue whose tokens never left Alice's custodial wallet:
+    // an uncollected DEYPAY asset (1170), apart from customer backing (1100,
+    // exactly Alice's balance). Nothing reached a DEYPAY treasury.
     assert_eq!(
         world.balance(alice.id).await,
-        ("89740000".into(), "0".into())
+        ("89758933".into(), "0".into())
     );
-    assert_eq!(world.platform("1100").await, "89740000");
-    assert_eq!(world.platform("1170").await, "78933");
-    assert_eq!(world.platform("4110").await, "260000");
-    assert_eq!(world.platform("5100").await, "181067");
+    assert_eq!(world.platform("1100").await, "89758933");
+    assert_eq!(world.platform("1170").await, "60000");
+    assert_eq!(world.platform("4110").await, "60000");
+    assert_eq!(world.platform("5100").await, "0");
+    let charged: (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT charged_network_fee_minor::text, actual_network_fee_minor::text FROM payments.withdrawals WHERE id = $1",
+    )
+    .bind(accepted.id)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(charged, (Some("181067".into()), Some("181067".into())));
     // The chain double's 89.818933 is backing plus uncollected fees.
     assert_eq!(world.violations().await, 0);
     let operation: String = scalar(
@@ -863,14 +873,14 @@ async fn a_withdrawal_settles_once_on_final_chain_evidence_and_books_its_fees(po
         .await
         .unwrap();
     assert_eq!(again, "COMPLETED");
-    assert_eq!(world.platform("4110").await, "260000");
+    assert_eq!(world.platform("4110").await, "60000");
     let activity = world.service.activity(alice.id, None, 10).await.unwrap();
     assert_eq!(activity.len(), 1);
     assert_eq!(
         (activity[0].kind.as_str(), activity[0].direction.as_str()),
         ("WITHDRAWAL", "OUT")
     );
-    assert_eq!(activity[0].fee, units(260_000));
+    assert_eq!(activity[0].fee, units(241_067));
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
@@ -2023,9 +2033,11 @@ async fn an_internal_transfer_settles_on_chain_and_only_hints_the_recipient_cred
     );
     assert_eq!(verifier.run_once(10).await.unwrap().settled, 1);
     assert_eq!(world.status(transfer.id).await.0, "COMPLETED");
+    // Alice bore the actual 0.181067 network cost; the rest of the quoted
+    // 0.20 maximum returned to her.
     assert_eq!(
         world.balance(alice.id).await,
-        ("89800000".into(), "0".into())
+        ("89818933".into(), "0".into())
     );
     // Bob is not credited by the settlement: only a recovery hint for the
     // deposit pipeline, which credits on its own chain evidence.
@@ -2060,11 +2072,11 @@ async fn an_internal_transfer_settles_on_chain_and_only_hints_the_recipient_cred
         .await
         .unwrap();
     assert_eq!(listed.kind, "INTERNAL_TRANSFER");
-    // Internal transfer fees are transfer revenue (4100), held uncollected in
-    // Alice's wallet net of the 0.181067 network cost they paid.
-    assert_eq!(world.platform("4100").await, "200000");
-    assert_eq!(world.platform("1170").await, "18933");
-    assert_eq!(world.platform("5100").await, "181067");
+    // No internal transfer service fee in V1, and the recovered network cost
+    // is neither revenue nor an uncollected DEYPAY asset.
+    assert_eq!(world.platform("4100").await, "0");
+    assert_eq!(world.platform("1170").await, "0");
+    assert_eq!(world.platform("5100").await, "0");
     assert_eq!(world.violations().await, 0);
 }
 

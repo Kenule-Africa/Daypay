@@ -1,5 +1,29 @@
 # Engineering progress
 
+## NGN payments, conversion and revenue (Batch 2) · 2026-12-09
+
+Branch `feat/deypay-payments-conversion`, PR #44 (pending owner review). Decisions DEC-030 to DEC-035. Nothing is activated.
+
+| Area | Status | Evidence |
+|---|---|---|
+| Conversion USDC↔USDT (no fee) | Implemented, not activated | PostgreSQL `fee_bearing_payments_need_a_verified_recipient_and_conversions_carry_no_fee`; adapter `fifty_basis_points_are_sent_as_half_a_percent_and_swaps_carry_no_fee`; browser conversion test |
+| NGN on-ramp | Implemented, not activated | `an_onramp_completes_only_once_the_deposit_pipeline_credits_its_delivery`; browser Add Money test |
+| Cash Out and Pay Anyone | Implemented, not activated | `a_bank_payment_funds_the_provider_once_and_earns_then_collects_its_fee`, `a_lost_initiation_is_never_sent_again_and_an_unsent_one_retries`; browser Pay Anyone and Cash Out tests |
+| Bank directory, account verification, beneficiaries | Implemented | Adapter `the_actual_directory_is_read_exactly_as_issued`; browser auto-verification and stale-answer test |
+| Ambiguous provider institution codes (DEC-034) | Fail closed | `a_code_the_provider_gives_two_institutions_is_never_offered_verified_or_paid` (list, lookup, quote, submit, initiation) |
+| Developer-fee revenue (earned → collected) and cost recovery | Implemented; **not live-verified** | Bank-payment test asserts `1180`/`4130` on completion, `1150`/`1180` on a chain-confirmed receipt, and `least(actual, max)` cost |
+| Settlement before completion (DEC-035) | Implemented | `an_onramp_completes_only_once_the_deposit_pipeline_credits_its_delivery` (finalizing, fee once, no credit from the provider, settlement by the pipeline's credit only); browser receipt test keeps partner status apart |
+| Refund lifecycle (DEC-035) | Implemented; refund correlation is operator-evidenced | `a_funded_payment_the_provider_fails_is_refunded_only_on_verified_evidence`, `a_short_refund_is_partial_until_operators_resolve_it_with_evidence` |
+| Uncertain initiation and late records (DEC-035) | Implemented | `a_lost_initiation_is_never_sent_again_and_an_unsent_one_retries`, `an_initiation_interrupted_before_its_answer_is_looked_up_never_resent`, `revenue_binds_only_unambiguous_receipts_and_late_payments_are_recorded` |
+| Ambiguous revenue receipts (DEC-035) | Held for reconciliation | `revenue_binds_only_unambiguous_receipts_and_late_payments_are_recorded` |
+| Roles and grants | Implemented | `runtime_roles_reach_only_their_payment_interface` |
+| Web journeys (Add Money, Convert, Cash Out, Pay Anyone, bank accounts, order receipts) | Implemented | Browser tests in `frontend/tests/web.test.mjs`; unit tests in `frontend/tests/payments.test.mjs` |
+| DeyPay logo, app icons and receipt watermark | Implemented | Browser asset, placement, receipt-watermark and phone-overflow tests; logo-proportion unit test; release journey serves brand and bank assets through the ingress |
+| Bank logos (identity-bound) | 11 of 367 directory entries | `frontend/tests/bank-logos.test.mjs` against the provider snapshot; [BANK-LOGO-COVERAGE.md](BANK-LOGO-COVERAGE.md) |
+| Live corporate revenue collection | Not run | Needs a real production payment, completed and reconciled |
+
+GitHub Actions results for the final commit are recorded in the PR.
+
 ## Production wallet completion (Batch 1) · 2026-12-09
 
 | Area | Status | Evidence |

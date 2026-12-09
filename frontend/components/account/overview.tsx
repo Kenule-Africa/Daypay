@@ -77,7 +77,7 @@ export function Overview() {
   const completed = steps.filter(step => step.done).length;
 
   return (
-    <div className="grid gap-5 lg:gap-6">
+    <div className="grid grid-cols-1 gap-5 lg:gap-6">
       {/* Welcome */}
       <section className="relative isolate overflow-hidden rounded-hero bg-surface p-6 shadow-soft sm:p-9">
         <div aria-hidden className="absolute -right-24 -top-24 -z-10 size-72 rounded-full bg-brand-100 blur-3xl" />
@@ -102,7 +102,7 @@ export function Overview() {
         </div>
       </section>
 
-      <div className="grid gap-5 lg:grid-cols-[1.05fr_0.95fr] lg:gap-6">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1.05fr_0.95fr] lg:gap-6">
         {/* Setup progress */}
         <section className="rounded-feature bg-surface p-5 shadow-soft sm:p-7">
           <div className="flex items-center justify-between gap-3">
@@ -124,7 +124,7 @@ export function Overview() {
               style={{ width: `${(completed / steps.length) * 100}%` }}
             />
           </div>
-          <ul className="mt-5 grid gap-1">
+          <ul className="mt-5 grid grid-cols-1 gap-1">
             {steps.map(({ icon: Icon, title, detail, done, href, unavailable }) => {
               const content = (
                 <>
@@ -187,7 +187,7 @@ export function Overview() {
           >
             View wallets <ArrowRight aria-hidden className="size-4" />
           </Link>
-          <ul className="mt-5 grid gap-1">
+          <ul className="mt-5 grid grid-cols-1 gap-1">
             {upcoming.map(({ icon: Icon, title, text }) => (
               <li key={title} className="flex items-start gap-3.5 rounded-panel p-2.5">
                 <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-white/[0.07] text-brand-300">
@@ -204,7 +204,7 @@ export function Overview() {
       </div>
 
       {/* Shortcuts */}
-      <nav aria-label="Account shortcuts" className="grid gap-3 sm:grid-cols-3">
+      <nav aria-label="Account shortcuts" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         {[
           { href: "/app/profile", title: "Profile", text: "Name, photo and contact details" },
           { href: "/app/preferences", title: "Preferences", text: "Notifications and discovery" },

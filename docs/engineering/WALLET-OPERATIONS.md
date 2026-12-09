@@ -376,3 +376,102 @@ The open items are tracked in [BLOCKERS.md](BLOCKERS.md):
 - Notification delivery is unbuilt: outbox events only.
 - The software KEK carries residual risk.
 - No live transfer has been run.
+- Batch 2 bank logos cover 11 of 367 directory entries; the rest show the default icon ([BANK-LOGO-COVERAGE.md](BANK-LOGO-COVERAGE.md)).
+- Two OnSwitch institution codes are ambiguous and fail closed until OnSwitch clarifies them (DEC-034).
+
+## 14. NGN payments, conversion and revenue (Batch 2)
+
+Decisions: DEC-030 to DEC-035 in [DECISIONS.md](DECISIONS.md). API: [§27.8](../04-API-SPECIFICATION.md#278-implemented-contract-batch-2-dec-030--pending-owner-review). Migration `202612090002_payments_and_conversion.sql`; code in `deypay-finops::payments`, `deypay-core::payments::orders` and the web app's `/app/{add-money,convert,cash-out,pay-anyone,beneficiaries,orders}` pages.
+
+**Lanes.** Core holds no provider credential.
+- Core queues quotes, bank-directory reads and account lookups in `payments.provider_requests`, and waits about 12 s for an answer.
+- The withdrawals lane's payment executor answers those requests and initiates orders. It records status from webhooks, polling and paged payment history, and starts each spending order's funding transfer.
+- The chain lane verifies funding transfers and revenue receipts on chain.
+
+**Configuration.** The DBA applies `infrastructure/postgres/payments-v1-configuration.psql` with an `approval_reference` (DEC-032).
+- It records pricing, the funding cost maximum, the lookup policy and the revenue ledger accounts.
+- It also records the revenue wallet and recipients, but only when their identifiers are passed. Development and CI never create or name a real corporate wallet.
+- Product activation, limits and the production revenue wallet remain separate owner approvals.
+
+**Bank directory (DEC-034).**
+- The directory is refreshed from OnSwitch at most once a day, when a customer first needs it.
+- One row is kept per code, exactly as issued. A code returned for several institutions is stored `ambiguous` with all its names, and is excluded from every money path.
+- To see the current state:
+
+  ```sql
+  SELECT code, name FROM payments.institutions WHERE ambiguous;
+  ```
+
+- If OnSwitch corrects the directory, the next refresh clears the flag without manual changes.
+
+**Revenue.**
+- **Earned.** A completed payment records the fee: Dr `1180` / Cr `4120` or `4130`.
+- **Collected.** Only a chain-confirmed receipt in the revenue wallet, bound to the payment, collects it: Dr `1150` / Cr `1180`.
+- **Reports.** `operations.revenue_report`, `operations.revenue_wallet_position` and `operations.reconcile_revenue` under `REVENUE_VIEW`, with `operations.reconcile_payment_orders` for orders.
+- **Ambiguous receipts.** A receipt that matches more than one payment is `AMBIGUOUS`, binds to none and is reported as `REVENUE_RECEIPT_AMBIGUOUS` (DEC-035).
+- **Not live-verified.** Corporate revenue collection is not live-verified until a real production payment has been completed and reconciled.
+
+**Payment lifecycle (DEC-035).**
+- **Finalizing.**
+  - A provider-completed on-ramp or conversion is `SETTLING` until the deposit pipeline credits its delivery. That deposit is linked in `settlement_deposit_id`, and only then does the order complete.
+  - If no credit arrives, `operations.reconcile_payment_orders` reports `PAYMENT_DELIVERY_NOT_CREDITED`. Check the chain lane and the recovery hints for the provider's hash; never credit by hand.
+- **Refunds.** A funded payment the provider fails or reverses opens a `payments.payment_refunds` case. It becomes `OVERDUE` after 72 h, and every reconciliation run reports it as `PAYMENT_REFUND_OPEN`, `_OVERDUE`, `_PARTIAL` or `_MISMATCHED`.
+- **Linking a refund deposit.**
+  1. Confirm from the provider and the chain that the deposit is the refund.
+  2. Record the evidence and its SHA-256.
+  3. Propose `LINK_REFUND_DEPOSIT` with `withdrawals.request_payment_resolution`.
+  4. A second operator decides it with `withdrawals.decide_payment_resolution`.
+  - The deposit pipeline still does the crediting.
+- **Under review.** An initiation still unresolved after 12 lookups and 2 hours is `UNDER_REVIEW` (`INITIATION_UNRESOLVED`), with its reservation held. It is still looked up hourly.
+  - Resolve it with `NOT_CREATED`, only on provider confirmation, or with `RESUME_LOOKUP`.
+  - Never resend it.
+- **Late records.** A provider record for a cancelled or expired order is kept in `payments.payment_late_records` and reported as `PAYMENT_LATE_PROVIDER_RECORD`. The order is never funded. Close the record with `CLOSE_LATE_RECORD` once handled.
+- **Queue.** `SELECT * FROM withdrawals.payment_review_queue(<operator_id>);` lists everything awaiting an operator.
+
+## 15. Bank logos and branding
+
+**DeyPay logo.**
+- **Originals.** `frontend/public/logo1.png` (the "D" mark) and `logo2.png` (the full logo) are the owner's files, kept byte-for-byte.
+- **Derivatives.** `node frontend/scripts/brand-assets.mjs` regenerates `public/brand/deypay-mark.png`, `public/brand/deypay-logo.png`, `app/icon.png` and `app/apple-icon.png`. It only trims transparent padding and scales down, never recolouring or reshaping.
+- **Placements.** `components/brand/logo.tsx` is the only component that places the logo: `Logo` (linked full logo), `BrandLogo` and `LogoMark`. It sets height only, so proportions hold. On dark surfaces it sits on a light tile, because the artwork is dark purple on transparent.
+- **Used in:**
+  - the landing header, mobile menu and footer;
+  - the legal, status and not-found pages;
+  - the auth shell;
+  - the account sidebar and mobile header;
+  - receipts and the app icons.
+- **Do not** recolour, stretch, crop the artwork, place it on low-contrast backgrounds, or recreate it as text.
+
+**Receipts.**
+- **Frame.** `components/account/receipt-frame.tsx` frames every receipt: deposit, withdrawal, internal transfer, on-ramp, conversion, off-ramp and Pay Anyone.
+- **Header and watermark.** The full logo heads the receipt. The unaltered mark sits beneath the details as a watermark at 5 % opacity (6 % when printed); it is decorative (`aria-hidden`) and never covers text.
+- **Printing.** The print action hides the app chrome.
+- **Bank logo.** Beneficiary rows and on-ramp instructions show the bank logo beside the provider's bank name and masked account.
+- **Data.** Everything on a receipt comes from the API. Nothing is invented.
+
+**Bank logos.**
+- **Resolution.** `frontend/lib/bank-logos.ts` resolves `public/banks/<country>/<code>.<ext>` only when two things match what the provider returned:
+  - the exact institution code, as a string;
+  - the institution name recorded with the asset. Unicode form, case and spacing are ignored; nothing else is.
+- **Fallback.** Anything else shows `public/banks/default.svg` (Lucide `landmark`, ISC). If that fails too, an inline icon is drawn, so a broken image never shows.
+- **Independent of money.** Logos never affect routing, lookup, verification or payment. A missing logo never blocks anything, and a logo is never evidence of verification.
+- **Component.** `components/ui/bank-logo.tsx` renders in a fixed square, so there is no layout shift. It is used in:
+  - the bank picker;
+  - the verification result;
+  - saved accounts;
+  - the Cash Out and Pay Anyone choosers;
+  - the confirmation step;
+  - receipts and on-ramp instructions.
+- **Adding a logo:**
+  1. Take the institution's own logo or site icon from its official website or brand page. Never use unofficial collections, generated art or paid services. Prefer a square SVG, otherwise a transparent PNG of at least 180 px.
+  2. Check that the code and name match the current OnSwitch directory exactly.
+  3. Save the file as `frontend/public/banks/ng/<code>.<ext>`, keeping every leading zero.
+  4. Add a manifest entry with `ext`, `institution` (the provider's name), `source` (the URL) and `terms`.
+  5. Run `node --test frontend/tests/bank-logos.test.mjs`. It checks file presence, unlisted files, SVG safety, and that each manifest name matches the directory snapshot. Refresh the snapshot and [BANK-LOGO-COVERAGE.md](BANK-LOGO-COVERAGE.md) when OnSwitch's directory changes.
+- **Never add a logo for an ambiguous code.**
+
+**Account verification in the UI.**
+- The lookup starts on its own once a bank and ten digits are present, and a changed bank or number starts a new one.
+- An answer for an older entry is discarded, and answers already verified in the same form are reused.
+- The holder name cannot be edited, and nothing unverified can be saved or paid.
+- Cash Out lists only `self` accounts, and Pay Anyone lists all verified accounts.

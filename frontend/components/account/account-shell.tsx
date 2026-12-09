@@ -16,7 +16,7 @@ import * as React from "react";
 import { useAccount } from "@/components/account/account-context";
 import { Avatar } from "@/components/account/avatar";
 import { useSignOut } from "@/components/account/use-sign-out";
-import { LogoMark } from "@/components/brand/logo";
+import { BrandLogo } from "@/components/brand/logo";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { fullName } from "@/lib/account";
@@ -27,8 +27,13 @@ import { cn } from "@/lib/utils";
 const navigation = [
   { href: "/app", label: "Overview", icon: LayoutDashboard },
   { href: "/app/wallets", label: "Wallets", icon: Wallet, also: ["/app/deposits", "/app/withdraw"] },
-  { href: "/app/activity", label: "Activity", icon: History, also: ["/app/withdrawals"] },
-  { href: "/app/payments", label: "Payments", icon: ArrowLeftRight },
+  { href: "/app/activity", label: "Activity", icon: History, also: ["/app/withdrawals", "/app/orders"] },
+  {
+    href: "/app/payments",
+    label: "Payments",
+    icon: ArrowLeftRight,
+    also: ["/app/add-money", "/app/convert", "/app/cash-out", "/app/pay-anyone", "/app/beneficiaries"],
+  },
   { href: "/app/profile", label: "Profile", icon: UserRound },
   { href: "/app/preferences", label: "Preferences", icon: SlidersHorizontal, mobile: false },
   { href: "/app/security", label: "Security", icon: ShieldCheck },
@@ -57,12 +62,11 @@ export function AccountShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   return (
-    <div className="min-h-dvh lg:pl-[18.5rem]">
+    <div className="min-h-dvh lg:pl-[18.5rem] print:pl-0">
       {/* Desktop navigation rail */}
-      <aside className="fixed inset-y-3 left-3 z-30 hidden w-[17rem] flex-col rounded-hero bg-ink-950 p-5 text-paper shadow-pop lg:flex">
-        <Link href="/app" className="flex items-center gap-2.5 rounded-lg px-2 py-1 text-white">
-          <LogoMark />
-          <span className="font-display text-[1.15rem] font-semibold tracking-[-0.03em]">DEYPAY</span>
+      <aside className="fixed inset-y-3 left-3 z-30 hidden w-[17rem] flex-col rounded-hero bg-ink-950 p-5 text-paper shadow-pop lg:flex print:hidden">
+        <Link href="/app" aria-label="DeyPay overview" className="flex w-fit items-center rounded-lg px-1 py-1">
+          <BrandLogo surface="dark" className="h-6" label="" />
         </Link>
         <nav aria-label="Account" className="mt-10">
           <ul className="grid gap-1">
@@ -119,10 +123,9 @@ export function AccountShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       {/* Mobile top bar */}
-      <header className="sticky top-0 z-30 flex items-center justify-between bg-paper/85 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur-xl lg:hidden">
+      <header className="sticky top-0 z-30 flex items-center justify-between bg-paper/85 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur-xl lg:hidden print:hidden">
         <Link href="/app" className="flex items-center gap-2 rounded-lg" aria-label="DEYPAY overview">
-          <LogoMark className="size-7" />
-          <span className="font-display text-base font-semibold tracking-[-0.03em]">DEYPAY</span>
+          <BrandLogo className="h-6" label="" />
         </Link>
         <Link href="/app/profile" aria-label="Your profile" className="rounded-full">
           <Avatar profile={profile} className="size-9 text-xs" />
@@ -136,7 +139,7 @@ export function AccountShell({ children }: { children: React.ReactNode }) {
       {/* Mobile tab bar */}
       <nav
         aria-label="Account"
-        className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 rounded-[1.4rem] bg-ink-950/95 p-1.5 shadow-pop backdrop-blur-xl lg:hidden"
+        className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 rounded-[1.4rem] bg-ink-950/95 p-1.5 shadow-pop backdrop-blur-xl lg:hidden print:hidden"
       >
         <ul className="grid grid-cols-6">
           {navigation.filter(item => item.mobile !== false).map(({ href, label, icon: Icon, also }) => {

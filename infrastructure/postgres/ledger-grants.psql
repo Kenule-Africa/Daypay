@@ -49,6 +49,16 @@ GRANT SELECT (id, code) ON wallets.networks TO deypay_ledger_owner;
 -- Per-customer custody reconciliation (operations.reconcile_customer_custody,
 -- 202612090001): open shortfalls and provider-reported balances, read only.
 GRANT SELECT ON payments.custody_shortfalls, payments.provider_balance_observations TO deypay_ledger_owner;
+-- Payment orders and revenue (202612090002): reconciliation and the
+-- restricted revenue reports read orders, quotes, developer fees, the revenue
+-- wallet and its receipts, and the execution costs of custodial transfers.
+GRANT SELECT (service_fee_minor, network_fee_minor, charged_network_fee_minor, actual_network_fee_minor,
+    recipient_user_id, payment_order_id) ON payments.withdrawals TO deypay_ledger_owner;
+GRANT SELECT (blockchain_tx_hash, asset_network_id) ON payments.deposits TO deypay_ledger_owner;
+GRANT SELECT ON payments.payment_orders, payments.payment_quotes, payments.developer_fees,
+    payments.revenue_wallets, payments.revenue_recipients, payments.revenue_receipts,
+    payments.revenue_balance_observations, payments.payment_refunds, payments.payment_late_records
+    TO deypay_ledger_owner;
 GRANT INSERT (actor_type, actor_id, action, resource_type, resource_id, reason, metadata) ON audit.audit_events
     TO deypay_ledger_owner;
 GRANT INSERT (aggregate_type, aggregate_id, event_type, payload) ON integrations.outbox_events TO deypay_ledger_owner;
@@ -120,7 +130,11 @@ GRANT EXECUTE ON FUNCTION
     operations.reconcile_deposits(uuid,interval),
     operations.reconcile_withdrawals(uuid,interval),
     operations.reconcile_custody_balances(uuid,interval),
-    operations.reconcile_customer_custody(uuid,interval)
+    operations.reconcile_customer_custody(uuid,interval),
+    operations.reconcile_payment_orders(uuid,interval),
+    operations.reconcile_revenue(uuid,interval),
+    operations.revenue_report(uuid,timestamptz,timestamptz),
+    operations.revenue_wallet_position(uuid)
 TO deypay_ledger_controller;
 
 GRANT SELECT ON ALL TABLES IN SCHEMA ledger, operations TO deypay_ledger_reader;
@@ -257,6 +271,10 @@ BEGIN
         ('deypay_ledger_controller', 'operations.reconcile_withdrawals(uuid,interval)'),
         ('deypay_ledger_controller', 'operations.reconcile_custody_balances(uuid,interval)'),
         ('deypay_ledger_controller', 'operations.reconcile_customer_custody(uuid,interval)'),
+        ('deypay_ledger_controller', 'operations.reconcile_payment_orders(uuid,interval)'),
+        ('deypay_ledger_controller', 'operations.reconcile_revenue(uuid,interval)'),
+        ('deypay_ledger_controller', 'operations.revenue_report(uuid,timestamptz,timestamptz)'),
+        ('deypay_ledger_controller', 'operations.revenue_wallet_position(uuid)'),
         -- Wallet functions (wallet-grants.psql): zero-balance account opening,
         -- balance reads, hold/activation state and the operator binding.
         ('deypay_wallet_owner', 'ledger.open_customer_accounts(uuid)'),
@@ -292,7 +310,10 @@ BEGIN
         -- 202612090001: settlement with fees held uncollected in custody (1170).
         ('deypay_withdrawals_owner', 'ledger.custodial_transfer_accounts(uuid,text,text)'),
         ('deypay_withdrawals_owner', 'ledger.settle_custodial_transfer(uuid,text,text,text,text,text,text)'),
-        ('deypay_withdrawals_owner', 'ledger.record_custodial_network_cost(text,uuid,text,text,text,uuid)'))
+        ('deypay_withdrawals_owner', 'ledger.record_custodial_network_cost(text,uuid,text,text,text,uuid)'),
+        -- 202612090002: developer fees earned (1180) and collected (1150).
+        ('deypay_withdrawals_owner', 'ledger.recognize_developer_fee(text,uuid,text,text,text,uuid)'),
+        ('deypay_withdrawals_owner', 'ledger.collect_developer_fee(text,uuid,text,text,uuid)'))
     SELECT string_agg(r.name || ' → ' || p.oid::regprocedure::text, ', ') INTO offending
     FROM pg_proc p CROSS JOIN unnest(runtime) AS r(name)
     WHERE p.pronamespace IN ('ledger'::regnamespace, 'operations'::regnamespace)

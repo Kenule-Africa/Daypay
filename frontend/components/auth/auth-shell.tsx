@@ -1,6 +1,6 @@
 import { Fingerprint, KeyRound, MonitorSmartphone } from "lucide-react";
 import Link from "next/link";
-import { Logo, LogoMark } from "@/components/brand/logo";
+import { BrandLogo, Logo } from "@/components/brand/logo";
 
 const points = [
   { icon: Fingerprint, text: "Your email is verified before you can sign in." },
@@ -15,9 +15,8 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
       <aside className="relative isolate hidden overflow-hidden bg-ink-950 text-paper lg:flex lg:flex-col lg:justify-between lg:p-12 xl:p-16">
         <div aria-hidden className="absolute -left-24 -top-24 -z-10 size-[28rem] animate-breathe rounded-full bg-brand-600/40 blur-[110px]" />
         <div aria-hidden className="absolute -bottom-40 right-0 -z-10 size-[26rem] rounded-full bg-brand-800/40 blur-[110px]" />
-        <Link href="/" className="inline-flex w-fit items-center gap-2.5 rounded-lg text-white">
-          <LogoMark />
-          <span className="font-display text-[1.15rem] font-semibold tracking-[-0.03em]">DEYPAY</span>
+        <Link href="/" aria-label="DeyPay home" className="inline-flex w-fit items-center rounded-lg">
+          <BrandLogo surface="dark" className="h-7" label="" />
         </Link>
         <div className="max-w-md">
           <p className="font-display text-[2.6rem] font-semibold leading-[1.06] text-white xl:text-5xl">

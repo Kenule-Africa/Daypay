@@ -13,7 +13,7 @@ const assurances = [
 export function Hero({ signedIn }: { signedIn: boolean }) {
   return (
     <section className="relative px-4 pb-20 pt-10 sm:px-6 sm:pt-16 lg:pb-28 lg:pt-20">
-      <div className="mx-auto grid max-w-site items-center gap-14 lg:grid-cols-[1.08fr_0.92fr] lg:gap-10">
+      <div className="mx-auto grid max-w-site grid-cols-1 items-center gap-14 lg:grid-cols-[1.08fr_0.92fr] lg:gap-10">
         <div className="max-w-2xl">
           <p className="inline-flex animate-rise items-center gap-2.5 rounded-full bg-surface py-1.5 pl-3 pr-4 text-[0.8125rem] text-ink-600 shadow-soft">
             <span className="text-brand-500">
@@ -24,7 +24,7 @@ export function Hero({ signedIn }: { signedIn: boolean }) {
             </span>
           </p>
           <h1
-            className="mt-7 animate-rise font-display text-[2.75rem] font-semibold leading-[1.02] text-ink-950 [animation-delay:80ms] sm:text-6xl lg:text-[4.6rem]"
+            className="mt-7 animate-rise font-display text-[clamp(2rem,10.5vw,2.75rem)] font-semibold leading-[1.02] text-ink-950 [animation-delay:80ms] sm:text-6xl lg:text-[4.6rem]"
           >
             Digital dollars that work like{" "}
             <span className="relative whitespace-nowrap text-brand-500">
@@ -114,7 +114,7 @@ function MoneyFlow() {
           index="02"
           title="DEYPAY converts"
           detail="A quote to review before you confirm."
-          aside={<LogoMark className="size-9" />}
+          aside={<LogoMark className="h-6" surface="dark" />}
           highlight
         />
         <Connector />

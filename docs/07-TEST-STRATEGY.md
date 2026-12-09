@@ -467,6 +467,12 @@ Use reproducible test balances and transactions.
 
 Use authorized sandbox resources where available.
 
+A recorded provider response may serve as a test fixture when it contains no credentials or customer data and its source and date are recorded. Such a snapshot must never become a runtime source. The OnSwitch Nigerian institution directory of 2026-12-09 (`backend/tests/fixtures/onswitch/institutions-ng-2026-12-09.json`) is one: the adapter, the PostgreSQL payment tests and the frontend logo tests use it to check:
+- the actual response shape;
+- variable-length codes and leading zeros;
+- duplicated codes failing closed (DEC-034);
+- logo coverage.
+
 ## 8.4 Data Isolation
 
 CI must not connect to production customer databases.
@@ -2012,6 +2018,17 @@ Allow future CI improvements, including:
 Every optimization must preserve required acceptance coverage.
 
 ---
+
+# 55. BATCH 2 PAYMENT LIFECYCLE REGRESSION COVERAGE
+
+`backend/tests/financial/payments.rs` runs against disposable PostgreSQL in GitHub Actions. Provider and chain test doubles drive the real order engine (DEC-035):
+
+- **Settlement before completion.** A provider-completed on-ramp stays `finalizing`. The fee is earned once, nothing is credited from the provider's answer, and the order completes only on the deposit pipeline's matching credit.
+- **Refunds.** A funded payment the provider fails keeps its spent reservation. A matching deposit is never linked automatically; it is linked only by a dual-controlled, evidenced resolution and follows the pipeline's credit. Short refunds stay partial until resolved, and overdue refunds are reported in every run.
+- **Uncertain initiation.** It is never resent. After bounded lookups it goes to review, a late record funds the order once, and `NOT_CREATED` cancels and watches for late records.
+- **Revenue.** Ambiguous receipts bind to nothing. Late records for expired orders are recorded and never funded.
+- **Network differences.** Provider hashes are canonicalised by the deposit pipeline's `canonical_tx_hash`. The suite covers upper-case Polygon hashes; Solana's base58 rule is covered by the deposit tests.
+- **Web.** `frontend/tests/payments.test.mjs` and `web.test.mjs` cover the finalizing, refund and partner-status presentation.
 
 # FINAL TESTING PRINCIPLE
 
