@@ -5,7 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
-import { Field, Input, inputClass } from "@/components/ui/field";
+import { BankLogo } from "@/components/ui/bank-logo";
+import { Field, Input } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { NetworkIcon, TokenIcon } from "@/components/ui/token-icon";
@@ -106,7 +107,15 @@ export function QuoteTerms({ quote }: { quote: PaymentQuote }) {
       </Row>
       {terms.beneficiary && (
         <Row label="To bank account" wide testId="quote-recipient">
-          {terms.beneficiary.account_name} · {terms.beneficiary.bank_name} {terms.beneficiary.account_number_masked}
+          <span className="mt-1 flex items-center gap-3">
+            <BankLogo code={terms.beneficiary.bank_code} className="size-9" />
+            <span className="min-w-0">
+              <span className="block truncate">{terms.beneficiary.account_name}</span>
+              <span className="block truncate text-ink-500">
+                {terms.beneficiary.bank_name} {terms.beneficiary.account_number_masked}
+              </span>
+            </span>
+          </span>
         </Row>
       )}
       <Row label="Rate">
@@ -732,24 +741,38 @@ export function BankPayoutFlow({
         </Notice>
       ) : (
         <>
-          <Field label={kind === "offramp" ? "Your bank account" : "Pay to"}>
-            {({ id, describedBy }) => (
-              <select
-                id={id}
-                aria-describedby={describedBy}
-                className={cn(inputClass, "appearance-none")}
-                value={beneficiary}
-                disabled={flow.pending}
-                onChange={event => setBeneficiary(event.target.value)}
-              >
-                {accounts.map(item => (
-                  <option key={item.id} value={item.id}>
-                    {`${beneficiaryLabel(item)} — ${item.account_name}`}
-                  </option>
-                ))}
-              </select>
-            )}
-          </Field>
+          <div>
+            <h2 id="payee-title" className="text-sm font-semibold text-ink-700">
+              {kind === "offramp" ? "Your bank account" : "Pay to"}
+            </h2>
+            <div role="radiogroup" aria-labelledby="payee-title" className="mt-3 grid gap-1.5">
+              {accounts.map(item => {
+                const current = item.id === beneficiary;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={current}
+                    aria-label={`${beneficiaryLabel(item)}, ${item.account_name}`}
+                    disabled={flow.pending}
+                    onClick={() => setBeneficiary(item.id)}
+                    className={cn(
+                      "flex min-h-14 items-center gap-3 rounded-panel px-3 py-2 text-left transition-colors",
+                      current ? "bg-brand-50" : "bg-paper hover:bg-paper-2",
+                    )}
+                  >
+                    <BankLogo code={item.bank_code} className="size-9" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium text-ink-900">{item.account_name}</span>
+                      <span className="block truncate text-sm text-ink-500">{beneficiaryLabel(item)}</span>
+                    </span>
+                    {current && <Check aria-hidden className="size-4 shrink-0 text-brand-600" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
           <Link href={addHref} className="inline-flex w-fit items-center gap-1.5 text-sm font-medium text-brand-600 hover:underline">
             <Plus aria-hidden className="size-4" /> Add another bank account
           </Link>

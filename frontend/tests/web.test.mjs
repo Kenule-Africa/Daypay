@@ -209,7 +209,7 @@ const bankOrder = {
   destination: { currency: "NGN", network: null, amount: "15000.00" },
   delivered_amount: null, rate: "1500.00", fee: { rate_bps: 50, amount: "0.050000", currency: "USDC" },
   execution_cost: "0.200000", actual_execution_cost: null, total_debit: "10.250000",
-  beneficiary: { bank_name: "Fixture Bank", account_number_masked: "******6789", account_name: "CHIDI OBI" },
+  beneficiary: { bank_code: "058", bank_name: "Fixture Bank", account_number_masked: "******6789", account_name: "CHIDI OBI" },
   payment_instructions: null, instructions_expire_at: null, transaction_hash: null, explorer_url: null, credited: null,
   failure_code: null, created_at: "2026-12-09T10:00:00.000000Z", completed_at: null, updated_at: "2026-12-09T10:00:00.000000Z",
 };
@@ -1308,7 +1308,7 @@ const bankQuote = {
   terms: {
     source: bankOrder.source, destination: bankOrder.destination, exact_output: false, rate: "1500.00",
     fee: bankOrder.fee, provider_fee: "0.000000", execution_cost: "0.200000", total_debit: "10.250000",
-    beneficiary: { id: otherAccount.id, bank_name: "Fixture Bank", account_number_masked: "******6789", account_name: "CHIDI OBI" },
+    beneficiary: { id: otherAccount.id, bank_code: "058", bank_name: "Fixture Bank", account_number_masked: "******6789", account_name: "CHIDI OBI" },
   },
 };
 
@@ -1327,7 +1327,7 @@ test("Pay Anyone confirms the quoted fee and recipient and retries an uncertain 
   });
   try {
     await page.goto(origin + "/app/pay-anyone");
-    await page.getByLabel("Pay to").selectOption(otherAccount.id);
+    await page.getByRole("radio", { name: /CHIDI OBI/ }).click();
     await page.getByLabel("Amount of USDC to send").fill("10");
     await page.getByRole("button", { name: "Review payment" }).click();
     await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
@@ -1335,6 +1335,8 @@ test("Pay Anyone confirms the quoted fee and recipient and retries an uncertain 
     for (const shown of ["CHIDI OBI", "******6789", "0.05 USDC", "(0.5%)", "10.25 USDC", "15,000.00 NGN", "0.20 USDC"]) {
       assert.ok(review.includes(shown), shown);
     }
+    // No approved logo for this code, so the confirmation shows the default bank icon.
+    assert.equal(await page.getByTestId("quote-recipient").locator("[data-bank-logo]").getAttribute("data-bank-logo"), "default");
     await page.getByRole("button", { name: "Confirm payment" }).click();
     await page.getByRole("button", { name: "Retry payment" }).waitFor();
     assert.ok(await page.getByRole("button", { name: "Edit" }).isDisabled());
@@ -1414,15 +1416,20 @@ test("a conversion quote is requested without fee fields and shows no DEYPAY fee
   }
 });
 
-test("a bank account is verified before it is saved, and only the verified name is shown", async () => {
-  const lookup = "b16e9374-8a02-41c3-945f-607182930415";
-  const { browser, page, calls } = await paymentBrowser((route, call) => {
+test("a bank account is verified as soon as it is complete; a stale answer is never shown", async () => {
+  const lookups = { "0123456789": "b16e9374-8a02-41c3-945f-607182930415", "0123456788": "c27fa485-9b13-42d4-a560-718293041526" };
+  const names = { "0123456789": "STALE NAME", "0123456788": "CHIDI OBI" };
+  let releaseFirst;
+  const firstHeld = new Promise(resolve => { releaseFirst = resolve; });
+  const { browser, page, calls } = await paymentBrowser(async (route, call) => {
     if (call.path === "/api/v1/banks?country=NG") {
-      return route.fulfill({ json: { data: [{ code: "058", name: "Fixture Bank" }, { code: "011", name: "Second Fixture Bank" }] } });
+      return route.fulfill({ json: { data: [{ code: "058", name: "Fixture Bank" }, { code: "090267", name: "Second Fixture Bank" }] } });
     }
     if (call.path === "/api/v1/banks/resolve-account") {
-      return route.fulfill({ json: { data: { lookup_id: lookup, bank_code: "058", bank_name: "Fixture Bank",
-        account_number_masked: "******6789", account_name: "CHIDI OBI", verification_status: "verified" } } });
+      const number = call.body.account_number;
+      if (number === "0123456789") await firstHeld;
+      return route.fulfill({ json: { data: { lookup_id: lookups[number], bank_code: call.body.bank_code, bank_name: "Fixture Bank",
+        account_number_masked: "******" + number.slice(-4), account_name: names[number], verification_status: "verified" } } }).catch(() => {});
     }
     if (call.path === "/api/v1/beneficiaries" && call.method === "POST") {
       return route.fulfill({ status: 201, json: { data: otherAccount } });
@@ -1432,17 +1439,50 @@ test("a bank account is verified before it is saved, and only the verified name 
   try {
     await page.goto(origin + "/app/beneficiaries");
     await page.getByRole("button", { name: "Add", exact: true }).click();
-    await page.getByLabel("Bank", { exact: true }).selectOption("058");
+    await page.getByRole("radio", { name: "Fixture Bank", exact: true }).click();
+    assert.ok(await page.getByRole("button", { name: "Save bank account" }).isDisabled(), "nothing unverified can be saved");
     await page.getByLabel("Account number").fill("01234x56789");
-    await page.getByRole("button", { name: "Verify account" }).click();
+    await page.getByTestId("lookup-checking").waitFor();
+    // The customer corrects the number while the first lookup is still out.
+    await page.getByLabel("Account number").fill("0123456788");
+    await page.getByTestId("verified-name").waitFor();
+    releaseFirst();
+    await delay(300);
     assert.equal(await page.getByTestId("verified-name").innerText(), "CHIDI OBI");
+    assert.ok(!(await page.content()).includes("STALE NAME"));
+    // Going back to a number already verified in this form doesn't look it up again.
+    await page.getByLabel("Account number").fill("012345678");
+    await page.getByLabel("Account number").fill("0123456788");
+    await page.getByTestId("verified-name").waitFor();
     await page.getByRole("button", { name: "Save bank account" }).click();
     await page.getByRole("button", { name: "Add", exact: true }).waitFor();
-    assert.deepEqual(calls.map(c => [c.method, c.path]), [
-      ["GET", "/api/v1/banks?country=NG"], ["POST", "/api/v1/banks/resolve-account"], ["POST", "/api/v1/beneficiaries"],
+    const lookupsMade = calls.filter(c => c.path === "/api/v1/banks/resolve-account");
+    assert.deepEqual(lookupsMade.map(c => c.body), [
+      { bank_code: "058", account_number: "0123456789" }, { bank_code: "058", account_number: "0123456788" },
     ]);
-    assert.deepEqual(calls[1].body, { bank_code: "058", account_number: "0123456789" });
-    assert.deepEqual(calls[2].body, { type: "bank", lookup_id: lookup, holder_type: "individual" });
+    const saved = calls.find(c => c.path === "/api/v1/beneficiaries");
+    assert.deepEqual(saved.body, { type: "bank", lookup_id: lookups["0123456788"], holder_type: "individual" });
+  } finally {
+    await browser.close();
+  }
+});
+
+test("institution codes keep their leading zeros, and a missing or failing logo shows the bank icon", async () => {
+  const { browser, page } = await paymentBrowser(route =>
+    route.fulfill({ json: { data: [{ code: "058", name: "Fixture Bank" }, { code: "090267", name: "Second Fixture Bank" }] } }));
+  try {
+    await page.route("**/banks/default.svg", route => route.abort());
+    await page.goto(origin + "/app/beneficiaries");
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    const options = page.getByRole("radiogroup", { name: "Banks" }).getByRole("radio");
+    await options.first().waitFor();
+    assert.equal(await options.count(), 2);
+    for (const option of await options.all()) {
+      const logo = option.locator("[data-bank-logo]");
+      assert.equal(await logo.getAttribute("data-bank-logo"), "default");
+      await logo.locator("[data-bank-logo-drawn]").waitFor();
+      assert.equal(await logo.locator("img").count(), 0, "no broken image is left on screen");
+    }
   } finally {
     await browser.close();
   }
@@ -1468,10 +1508,61 @@ test("payment receipts render for their own kind; other kinds and malformed ids 
   for (const shown of [bankOrder.reference, "CHIDI OBI", "0.05", "10.25", "Network cost (at most)"]) {
     assert.ok(html.includes(shown), shown);
   }
+  // The branded frame: the official logo in the header and the mark as a faint watermark beneath the details.
+  assert.match(html, /<section[^>]*data-receipt/);
+  assert.match(html, /src="\/brand\/deypay-logo\.png"/);
+  const watermark = /<img[^>]*data-receipt-watermark[^>]*>/.exec(html)?.[0] ?? "";
+  assert.match(watermark, /src="\/brand\/deypay-mark\.png"/);
+  assert.match(watermark, /aria-hidden="true"/);
+  assert.match(watermark, /-z-10/);
+  assert.match(watermark, /opacity-\[0\.05\]/);
+  assert.ok(html.indexOf("data-receipt-watermark") < html.indexOf(bankOrder.reference), "the watermark sits beneath the content");
   for (const path of [
     `/app/orders/conversion/${bankOrder.id}`, `/app/orders/withdrawal/${bankOrder.id}`, "/app/orders/bank_payment/not-an-id",
   ]) {
     assert.equal((await get(path, signedIn)).status, 404, path);
   }
   assert.equal((await get(`/app/orders/bank_payment/${bankOrder.id}`)).status, 307, "a receipt needs a session");
+});
+
+test("the official DeyPay logo assets are served and used across public and account pages", async () => {
+  for (const [path, type] of [
+    ["/brand/deypay-logo.png", "image/png"], ["/brand/deypay-mark.png", "image/png"], ["/logo1.png", "image/png"],
+    ["/logo2.png", "image/png"], ["/banks/default.svg", "image/svg+xml"],
+  ]) {
+    const response = await get(path);
+    assert.equal(response.status, 200, path);
+    assert.match(response.headers.get("content-type") ?? "", new RegExp(type.replace("+", "\\+")), path);
+  }
+  for (const [path, cookie] of [["/", undefined], ["/login", undefined], ["/app", signedIn]]) {
+    const html = await (await get(path, cookie)).text();
+    assert.match(html, /src="\/brand\/deypay-logo\.png"/, path);
+    assert.ok(!/>DEYPAY<\/span>/.test(html), `${path} has no improvised text logo`);
+  }
+  const head = await (await get("/")).text();
+  assert.match(head, /rel="icon"[^>]*href="\/icon\.png/);
+  assert.match(head, /rel="apple-touch-icon"[^>]*href="\/apple-icon\.png/);
+});
+
+test("logos keep their proportions and cause no horizontal overflow on a phone", async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 360, height: 740 }, deviceScaleFactor: 3 });
+    await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+    const page = await context.newPage();
+    for (const path of ["/", "/login", "/app", `/app/orders/bank_payment/${bankOrder.id}`]) {
+      await page.goto(origin + path);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 0, `${path} overflows by ${overflow}px`);
+      const logos = await page.locator('img[src="/brand/deypay-logo.png"]:visible').evaluateAll(images =>
+        images.map(image => ({ ratio: image.getBoundingClientRect().width / image.getBoundingClientRect().height, loaded: image.complete && image.naturalWidth > 0 })));
+      assert.ok(logos.length > 0, `${path} shows the logo`);
+      for (const logo of logos) {
+        assert.ok(logo.loaded, `${path} logo loaded`);
+        assert.ok(Math.abs(logo.ratio - 904 / 144) < 0.1, `${path} logo ratio ${logo.ratio}`);
+      }
+    }
+  } finally {
+    await browser.close();
+  }
 });

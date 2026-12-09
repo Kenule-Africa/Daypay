@@ -1,3 +1,4 @@
+import { ReceiptFrame } from "@/components/account/receipt-frame";
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, ServerCrash } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
@@ -135,7 +136,7 @@ export function TransactionDetailView({ transaction }: { transaction: Transactio
     ["Completed", transaction.completed_at ? when(transaction.completed_at) : "—"],
   ];
   return (
-    <section className="rounded-feature bg-surface p-6 shadow-soft sm:p-8">
+    <ReceiptFrame title="Payment receipt">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-sm text-ink-500">{headline(transaction)}</p>
@@ -154,6 +155,6 @@ export function TransactionDetailView({ transaction }: { transaction: Transactio
       <p className="mt-4 text-sm text-ink-500">
         Both you and the other customer see this payment under the same reference.
       </p>
-    </section>
+    </ReceiptFrame>
   );
 }

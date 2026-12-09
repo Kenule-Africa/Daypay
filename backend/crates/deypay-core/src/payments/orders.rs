@@ -334,6 +334,7 @@ fn quote_json(quote: &PaymentQuote) -> Value {
             "total_debit": quote.total_debit,
             "beneficiary": quote.beneficiary.map(|id| json!({
                 "id": id.to_string(),
+                "bank_code": quote.bank_code,
                 "bank_name": quote.bank_name,
                 "account_number_masked": quote.account_number_masked,
                 "account_name": quote.account_name,
@@ -361,6 +362,7 @@ fn order_json(order: &PaymentOrder) -> Value {
         "actual_execution_cost": order.actual_execution_cost,
         "total_debit": order.total_debit,
         "beneficiary": order.account_number_masked.as_ref().map(|masked| json!({
+            "bank_code": order.bank_code,
             "bank_name": order.bank_name,
             "account_number_masked": masked,
             "account_name": order.account_name,

@@ -114,7 +114,7 @@ function MoneyFlow() {
           index="02"
           title="DEYPAY converts"
           detail="A quote to review before you confirm."
-          aside={<LogoMark className="size-9" />}
+          aside={<LogoMark className="h-6" surface="dark" />}
           highlight
         />
         <Connector />

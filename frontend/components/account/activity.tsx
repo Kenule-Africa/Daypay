@@ -1,3 +1,4 @@
+import { ReceiptFrame } from "@/components/account/receipt-frame";
 import { ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, ExternalLink, ServerCrash } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
@@ -317,7 +318,7 @@ export function WithdrawalDetailView({ withdrawal }: { withdrawal: Withdrawal })
     ]);
   }
   return (
-    <section className="rounded-feature bg-surface p-6 shadow-soft sm:p-8">
+    <ReceiptFrame title={withdrawal.type === "internal_transfer" ? "Transfer receipt" : "Withdrawal receipt"}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3.5">
           <TokenOnNetwork asset={withdrawal.asset} network={withdrawal.network} className="size-12" />
@@ -354,6 +355,6 @@ export function WithdrawalDetailView({ withdrawal }: { withdrawal: Withdrawal })
       <p className="mt-4 text-sm text-ink-500">
         Keep the reference for support. DEYPAY never asks for your password or a confirmation code to fix a withdrawal.
       </p>
-    </section>
+    </ReceiptFrame>
   );
 }

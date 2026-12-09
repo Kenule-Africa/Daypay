@@ -171,6 +171,8 @@ pub struct PaymentQuote {
     pub total_debit: String,
     pub beneficiary: Option<Uuid>,
     pub bank_name: Option<String>,
+    /// The institution code of the beneficiary's bank, for presentation (logos).
+    pub bank_code: Option<String>,
     pub account_number_masked: Option<String>,
     pub account_name: Option<String>,
     pub verification_method: String,
@@ -233,6 +235,8 @@ pub struct PaymentOrder {
     pub actual_execution_cost: Option<String>,
     pub total_debit: Option<String>,
     pub bank_name: Option<String>,
+    /// The institution code of the beneficiary's bank, for presentation (logos).
+    pub bank_code: Option<String>,
     pub account_number_masked: Option<String>,
     pub account_name: Option<String>,
     pub payment_instructions: Option<Value>,

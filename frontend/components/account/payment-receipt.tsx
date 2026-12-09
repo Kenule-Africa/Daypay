@@ -1,6 +1,8 @@
+import { ReceiptFrame } from "@/components/account/receipt-frame";
 import { ExternalLink, Landmark } from "lucide-react";
 import type { ReactNode } from "react";
 import { DepositRefresh } from "@/components/account/deposit-refresh";
+import { BankLogo } from "@/components/ui/bank-logo";
 import { NetworkIcon, TokenIcon } from "@/components/ui/token-icon";
 import type { PaymentLeg, PaymentOrder } from "@/lib/contracts";
 import { feeRate, isPaymentInProgress, paymentKindName, paymentStage, readInstructions } from "@/lib/payments";
@@ -56,7 +58,10 @@ function Instructions({ order }: { order: PaymentOrder }) {
         </div>
         <div>
           <dt className="text-ink-500">Bank</dt>
-          <dd className="mt-0.5 font-medium text-ink-900">{instructions.bank_name}</dd>
+          <dd className="mt-0.5 flex items-center gap-2 font-medium text-ink-900">
+            <BankLogo code={instructions.bank_code} className="size-7" />
+            {instructions.bank_name}
+          </dd>
         </div>
         <div>
           <dt className="text-ink-500">Account number</dt>
@@ -102,7 +107,15 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
   if (order.beneficiary) {
     rows.push([
       "To bank account",
-      `${order.beneficiary.account_name} · ${order.beneficiary.bank_name} ${order.beneficiary.account_number_masked}`,
+      <span key="bank" className="mt-1 flex items-center gap-3">
+        <BankLogo code={order.beneficiary.bank_code} name={order.beneficiary.bank_name} className="size-9" />
+        <span className="min-w-0">
+          <span className="block">{order.beneficiary.account_name}</span>
+          <span className="block text-ink-500">
+            {order.beneficiary.bank_name} {order.beneficiary.account_number_masked}
+          </span>
+        </span>
+      </span>,
     ]);
   }
   if (network) {
@@ -143,7 +156,7 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
   }
 
   return (
-    <section className="rounded-feature bg-surface p-6 shadow-soft sm:p-8">
+    <ReceiptFrame title={`${paymentKindName[kind]} receipt`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3.5">
           <TokenIcon asset={asset} className="size-12" />
@@ -178,6 +191,6 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
       <p className="mt-4 text-sm text-ink-500">
         Keep the reference for support. DEYPAY never asks for your password or a confirmation code to fix a payment.
       </p>
-    </section>
+    </ReceiptFrame>
   );
 }

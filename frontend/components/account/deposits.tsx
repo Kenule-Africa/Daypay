@@ -1,3 +1,4 @@
+import { ReceiptFrame } from "@/components/account/receipt-frame";
 import { ArrowDownLeft, ArrowRight, Check, Clock, Info, Network, ServerCrash, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
@@ -457,7 +458,7 @@ export function DepositDetailView({ deposit }: { deposit: Deposit }) {
   ];
   if (deposit.memo) rows.splice(6, 0, ["Memo", <span key="memo" className="break-all font-mono">{deposit.memo}</span>]);
   return (
-    <section className="rounded-feature bg-surface p-6 shadow-soft sm:p-8">
+    <ReceiptFrame title="Deposit receipt">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm text-ink-500">{`${deposit.asset} deposit on ${deposit.network_name}`}</p>
@@ -483,6 +484,6 @@ export function DepositDetailView({ deposit }: { deposit: Deposit }) {
       {deposit.stage !== "credited" && (
         <p className="mt-4 text-sm text-ink-500">Only credited deposits are part of your balance.</p>
       )}
-    </section>
+    </ReceiptFrame>
   );
 }

@@ -170,6 +170,7 @@ fn quote(row: &PgRow) -> Result<PaymentQuote, PaymentError> {
         total_debit: amount(row, "total_debit_minor", source_precision)?.unwrap_or_default(),
         beneficiary: get(row, "beneficiary_id")?,
         bank_name: get(row, "bank_name")?,
+        bank_code: get(row, "bank_code")?,
         account_number_masked: get(row, "account_number_masked")?,
         account_name: get(row, "account_name")?,
         verification_method: get(row, "verification_method")?,
@@ -182,7 +183,7 @@ const ORDER_COLUMNS: &str = "order_id, reference, operation_type, status, stage,
     destination_amount_minor, delivered_amount_minor, rate, developer_fee_bps, developer_fee_minor, \
     developer_fee_currency, execution_cost_minor, actual_execution_cost_minor, total_debit_minor, bank_name, \
     account_number_masked, account_name, payment_instructions, instructions_expire_at, transaction_hash, \
-    explorer_url, credited, failure_code, created_at, completed_at, updated_at";
+    explorer_url, credited, failure_code, created_at, completed_at, updated_at, bank_code";
 
 fn order(row: &PgRow, replayed: bool) -> Result<PaymentOrder, PaymentError> {
     let kind: String = get(row, "operation_type")?;
@@ -206,6 +207,7 @@ fn order(row: &PgRow, replayed: bool) -> Result<PaymentOrder, PaymentError> {
         actual_execution_cost: amount(row, "actual_execution_cost_minor", source_precision)?,
         total_debit: amount(row, "total_debit_minor", source_precision)?,
         bank_name: get(row, "bank_name")?,
+        bank_code: get(row, "bank_code")?,
         account_number_masked: get(row, "account_number_masked")?,
         account_name: get(row, "account_name")?,
         payment_instructions: get(row, "payment_instructions")?,

@@ -411,7 +411,13 @@ export type PaymentQuote = {
     /** The most the network cost of funding the payment can be; the actual cost is charged. */
     execution_cost: string;
     total_debit: string;
-    beneficiary: { id: string; bank_name: string; account_number_masked: string; account_name: string } | null;
+    beneficiary: {
+      id: string;
+      bank_code: string | null;
+      bank_name: string;
+      account_number_masked: string;
+      account_name: string;
+    } | null;
   };
 };
 
@@ -448,7 +454,7 @@ export type PaymentOrder = {
   execution_cost: string | null;
   actual_execution_cost: string | null;
   total_debit: string | null;
-  beneficiary: { bank_name: string; account_number_masked: string; account_name: string } | null;
+  beneficiary: { bank_code: string | null; bank_name: string; account_number_masked: string; account_name: string } | null;
   payment_instructions: PaymentInstructions | null;
   instructions_expire_at: string | null;
   transaction_hash: string | null;

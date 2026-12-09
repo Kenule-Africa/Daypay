@@ -1,38 +1,111 @@
 "use client";
 
-import { BadgeCheck, Landmark, Pencil, Plus, Trash2 } from "lucide-react";
+import { BadgeCheck, Pencil, Plus, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
-import { Field, Input, inputClass } from "@/components/ui/field";
+import { BankLogo } from "@/components/ui/bank-logo";
+import { Field, Input } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { request, type ApiFailure } from "@/lib/api";
 import type { Bank, Beneficiary, VerifiedAccount } from "@/lib/contracts";
-import { beneficiaryLabel, paymentFailure, validAccountNumber } from "@/lib/payments";
+import { accountLookupKey, beneficiaryLabel, paymentFailure, validAccountNumber } from "@/lib/payments";
 import { cn } from "@/lib/utils";
 
 const failure = (result: ApiFailure) => paymentFailure(result.code, result.status);
 const MAX_LABEL = 64;
+const SHOWN_BANKS = 60;
+
+/** The bank list with logos; the provider's directory decides what is listed. */
+function BankPicker({
+  banks,
+  value,
+  onChange,
+  invalid,
+}: {
+  banks: Bank[];
+  value: string;
+  onChange: (code: string) => void;
+  invalid: boolean;
+}) {
+  const [filter, setFilter] = React.useState("");
+  const term = filter.trim().toLowerCase();
+  const matches = term ? banks.filter(bank => bank.name.toLowerCase().includes(term)) : banks;
+  const shown = matches.slice(0, SHOWN_BANKS);
+  const chosen = banks.find(bank => bank.code === value);
+  return (
+    <div className="grid gap-2">
+      <Field label="Bank" error={invalid ? "Choose the bank." : undefined}>
+        {({ id, describedBy, invalid: bad }) => (
+          <Input
+            id={id}
+            aria-describedby={describedBy}
+            invalid={bad}
+            autoComplete="off"
+            placeholder={chosen ? chosen.name : "Search banks"}
+            value={filter}
+            onChange={e => setFilter(e.target.value)}
+          />
+        )}
+      </Field>
+      <div role="radiogroup" aria-label="Banks" className="grid max-h-64 gap-0.5 overflow-y-auto rounded-panel bg-paper p-1">
+        {shown.length === 0 ? (
+          <p className="p-3 text-sm text-ink-500">No bank matches “{filter.trim()}”.</p>
+        ) : (
+          shown.map(bank => (
+            <button
+              key={bank.code}
+              type="button"
+              role="radio"
+              aria-checked={bank.code === value}
+              onClick={() => onChange(bank.code)}
+              className={cn(
+                "flex min-h-12 items-center gap-3 rounded-control px-2.5 py-1.5 text-left text-[0.9375rem] transition-colors",
+                bank.code === value ? "bg-brand-50 font-semibold text-ink-950" : "text-ink-800 hover:bg-surface",
+              )}
+            >
+              <BankLogo code={bank.code} className="size-8" />
+              <span className="min-w-0 flex-1 truncate">{bank.name}</span>
+            </button>
+          ))
+        )}
+        {matches.length > shown.length && (
+          <p className="px-3 py-2 text-xs text-ink-500">Keep typing to narrow {matches.length} banks.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+type Lookup =
+  | { state: "idle" }
+  | { state: "checking"; key: string }
+  | { state: "verified"; key: string; account: VerifiedAccount }
+  | { state: "failed"; key: string; message: string };
 
 /**
  * Verify a Nigerian bank account with DEYPAY's payment partner, then save it.
- * Only the verified holder name and a masked number are ever shown; lookups
- * are limited per customer to prevent account enumeration.
+ * The lookup runs by itself once a bank and a 10-digit number are entered; a
+ * change to either starts a new lookup and discards any answer still on its
+ * way. Only the verified holder name is shown, and it can't be edited. Lookups
+ * are limited per customer to prevent account enumeration, so a number already
+ * verified in this form is never looked up twice.
  */
 function AddAccount({ onSaved, onCancel }: { onSaved: (item: Beneficiary) => void; onCancel?: () => void }) {
   const [banks, setBanks] = React.useState<Bank[] | null>(null);
   const [banksError, setBanksError] = React.useState<string | null>(null);
-  const [filter, setFilter] = React.useState("");
   const [bankCode, setBankCode] = React.useState("");
   const [number, setNumber] = React.useState("");
-  const [account, setAccount] = React.useState<VerifiedAccount | null>(null);
+  const [lookup, setLookup] = React.useState<Lookup>({ state: "idle" });
+  const [attempt, setAttempt] = React.useState(0);
   const [holder, setHolder] = React.useState<"individual" | "business">("individual");
   const [label, setLabel] = React.useState("");
   const [pending, setPending] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const [problem, setProblem] = React.useState<string>();
+  const [touched, setTouched] = React.useState(false);
+  const verified = React.useRef(new Map<string, VerifiedAccount>());
 
   const loadBanks = React.useCallback(async () => {
     setBanksError(null);
@@ -45,28 +118,43 @@ function AddAccount({ onSaved, onCancel }: { onSaved: (item: Beneficiary) => voi
     void loadBanks();
   }, [loadBanks]);
 
-  const shown = React.useMemo(() => {
-    const term = filter.trim().toLowerCase();
-    return (banks ?? []).filter(bank => !term || bank.name.toLowerCase().includes(term));
-  }, [banks, filter]);
-
-  async function verify(event: React.FormEvent) {
-    event.preventDefault();
-    setError(null);
-    if (!bankCode) return setProblem("Choose the bank.");
-    if (!validAccountNumber(number)) return setProblem("Enter the 10-digit account number.");
-    setProblem(undefined);
-    setPending(true);
-    const result = await request<VerifiedAccount>("/api/v1/banks/resolve-account", {
+  const key = accountLookupKey(bankCode, number);
+  React.useEffect(() => {
+    if (!key) {
+      setLookup({ state: "idle" });
+      return;
+    }
+    const known = verified.current.get(key);
+    if (known) {
+      setLookup({ state: "verified", key, account: known });
+      return;
+    }
+    const controller = new AbortController();
+    setLookup({ state: "checking", key });
+    const [code, account] = key.split(":");
+    request<VerifiedAccount>("/api/v1/banks/resolve-account", {
       method: "POST",
-      json: { bank_code: bankCode, account_number: number.trim() },
-    });
-    setPending(false);
-    if (!result.ok) return setError(failure(result));
-    setAccount(result.data);
-  }
+      json: { bank_code: code, account_number: account },
+      signal: controller.signal,
+    })
+      .then(result => {
+        if (controller.signal.aborted) return;
+        if (result.ok) {
+          verified.current.set(key, result.data);
+          setLookup({ state: "verified", key, account: result.data });
+        } else {
+          setLookup({ state: "failed", key, message: failure(result) });
+        }
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [key, attempt]);
 
-  async function save() {
+  const account = lookup.state === "verified" && lookup.key === key ? lookup.account : null;
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    setTouched(true);
     if (!account) return;
     setError(null);
     setPending(true);
@@ -80,57 +168,8 @@ function AddAccount({ onSaved, onCancel }: { onSaved: (item: Beneficiary) => voi
     onSaved(result.data);
   }
 
-  if (account) {
-    return (
-      <div className="grid gap-5">
-        <div className="flex items-start gap-3 rounded-panel bg-positive-soft p-4 text-positive">
-          <BadgeCheck aria-hidden className="mt-0.5 size-5 shrink-0" />
-          <div className="min-w-0">
-            <p className="font-semibold" data-testid="verified-name">
-              {account.account_name}
-            </p>
-            <p className="text-sm">
-              {account.bank_name} {account.account_number_masked}
-            </p>
-          </div>
-        </div>
-        <div role="radiogroup" aria-label="Account holder" className="grid grid-cols-2 gap-1 rounded-panel bg-paper-2 p-1">
-          {(["individual", "business"] as const).map(kind => (
-            <button
-              key={kind}
-              type="button"
-              role="radio"
-              aria-checked={holder === kind}
-              onClick={() => setHolder(kind)}
-              className={cn(
-                "min-h-10 rounded-control text-sm font-semibold transition-colors",
-                holder === kind ? "bg-surface text-ink-950 shadow-soft" : "text-ink-600 hover:text-ink-900",
-              )}
-            >
-              {kind === "individual" ? "Person" : "Business"}
-            </button>
-          ))}
-        </div>
-        <Field label="Label (optional)" hint="Only you see this, for example “Rent” or “Mum”.">
-          {({ id, describedBy }) => (
-            <Input id={id} aria-describedby={describedBy} maxLength={MAX_LABEL} value={label} onChange={e => setLabel(e.target.value)} />
-          )}
-        </Field>
-        {error && <Notice tone="error">{error}</Notice>}
-        <div className="flex flex-col gap-3 sm:flex-row">
-          <Button type="button" onClick={save} disabled={pending} className="w-full sm:w-auto">
-            {pending ? <Spinner /> : null} Save bank account
-          </Button>
-          <Button type="button" variant="quiet" onClick={() => setAccount(null)} disabled={pending} className="w-full sm:w-auto">
-            Not this account
-          </Button>
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <form onSubmit={verify} noValidate className="grid gap-5">
+    <form onSubmit={save} noValidate className="grid gap-5">
       {banksError ? (
         <Notice tone="error">
           {banksError}{" "}
@@ -143,32 +182,12 @@ function AddAccount({ onSaved, onCancel }: { onSaved: (item: Beneficiary) => voi
           <Spinner /> Loading banks…
         </p>
       ) : (
-        <>
-          <Field label="Find your bank">
-            {({ id }) => <Input id={id} value={filter} placeholder="Search banks" onChange={e => setFilter(e.target.value)} />}
-          </Field>
-          <Field label="Bank" error={!bankCode ? problem : undefined}>
-            {({ id, describedBy, invalid }) => (
-              <select
-                id={id}
-                aria-describedby={describedBy}
-                aria-invalid={invalid}
-                className={cn(inputClass, "appearance-none")}
-                value={bankCode}
-                onChange={e => setBankCode(e.target.value)}
-              >
-                <option value="">Choose a bank</option>
-                {shown.map(bank => (
-                  <option key={bank.code} value={bank.code}>
-                    {bank.name}
-                  </option>
-                ))}
-              </select>
-            )}
-          </Field>
-        </>
+        <BankPicker banks={banks} value={bankCode} onChange={setBankCode} invalid={touched && !bankCode} />
       )}
-      <Field label="Account number" error={bankCode ? problem : undefined}>
+      <Field
+        label="Account number"
+        error={touched && bankCode && !validAccountNumber(number) ? "Enter the 10-digit account number." : undefined}
+      >
         {({ id, describedBy, invalid }) => (
           <Input
             id={id}
@@ -178,17 +197,72 @@ function AddAccount({ onSaved, onCancel }: { onSaved: (item: Beneficiary) => voi
             autoComplete="off"
             maxLength={10}
             value={number}
-            onChange={e => setNumber(e.target.value.replace(/\D/g, ""))}
+            onChange={e => setNumber(e.target.value.replace(/\D/g, "").slice(0, 10))}
           />
         )}
       </Field>
+      <div aria-live="polite" className="min-h-[3.5rem]">
+        {lookup.state === "checking" && lookup.key === key && (
+          <p className="flex items-center gap-2 rounded-panel bg-paper p-4 text-sm text-ink-600" data-testid="lookup-checking">
+            <Spinner /> Confirming the account name with the bank…
+          </p>
+        )}
+        {account && (
+          <div className="flex items-center gap-3 rounded-panel bg-positive-soft p-3.5 text-positive">
+            <BankLogo code={account.bank_code} />
+            <div className="min-w-0 flex-1">
+              <p className="flex items-center gap-1.5 font-semibold" data-testid="verified-name">
+                {account.account_name}
+              </p>
+              <p className="truncate text-sm">
+                {account.bank_name} {account.account_number_masked}
+              </p>
+            </div>
+            <BadgeCheck aria-label="Verified" className="size-5 shrink-0" />
+          </div>
+        )}
+        {lookup.state === "failed" && lookup.key === key && (
+          <Notice tone="error">
+            {lookup.message}{" "}
+            <button type="button" className="font-medium underline" onClick={() => setAttempt(n => n + 1)}>
+              Check again
+            </button>
+          </Notice>
+        )}
+      </div>
+      {account && (
+        <>
+          <div role="radiogroup" aria-label="Account holder" className="grid grid-cols-2 gap-1 rounded-panel bg-paper-2 p-1">
+            {(["individual", "business"] as const).map(kind => (
+              <button
+                key={kind}
+                type="button"
+                role="radio"
+                aria-checked={holder === kind}
+                onClick={() => setHolder(kind)}
+                className={cn(
+                  "min-h-10 rounded-control text-sm font-semibold transition-colors",
+                  holder === kind ? "bg-surface text-ink-950 shadow-soft" : "text-ink-600 hover:text-ink-900",
+                )}
+              >
+                {kind === "individual" ? "Person" : "Business"}
+              </button>
+            ))}
+          </div>
+          <Field label="Label (optional)" hint="Only you see this, for example “Rent” or “Mum”.">
+            {({ id, describedBy }) => (
+              <Input id={id} aria-describedby={describedBy} maxLength={MAX_LABEL} value={label} onChange={e => setLabel(e.target.value)} />
+            )}
+          </Field>
+        </>
+      )}
       {error && <Notice tone="error">{error}</Notice>}
       <div className="flex flex-col gap-3 sm:flex-row">
-        <Button type="submit" disabled={pending || !banks} className="w-full sm:w-auto">
-          {pending ? <Spinner /> : null} Verify account
+        <Button type="submit" disabled={pending || !account} className="w-full sm:w-auto">
+          {pending ? <Spinner /> : null} Save bank account
         </Button>
         {onCancel && (
-          <Button type="button" variant="quiet" onClick={onCancel} className="w-full sm:w-auto">
+          <Button type="button" variant="quiet" onClick={onCancel} disabled={pending} className="w-full sm:w-auto">
             Cancel
           </Button>
         )}
@@ -231,9 +305,7 @@ function AccountRow({ item, onChanged, onRemoved }: { item: Beneficiary; onChang
   return (
     <li className="grid gap-3 rounded-panel p-3 sm:p-4">
       <div className="flex items-start gap-3">
-        <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-paper-2 text-ink-700">
-          <Landmark aria-hidden className="size-5" />
-        </span>
+        <BankLogo code={item.bank_code} />
         <div className="min-w-0 flex-1">
           <p className="truncate font-medium text-ink-900">{beneficiaryLabel(item)}</p>
           <p className="truncate text-sm text-ink-500">

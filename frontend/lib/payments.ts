@@ -30,6 +30,16 @@ export function validAccountNumber(value: string): boolean {
   return /^\d{10}$/.test(value.trim());
 }
 
+/**
+ * The identity of one account lookup, or null until a bank is chosen and the
+ * number has exactly ten digits. A change to either gives a new key, so an
+ * answer for an earlier key is never shown.
+ */
+export function accountLookupKey(bankCode: string, accountNumber: string): string | null {
+  if (!/^[0-9A-Za-z]{1,20}$/.test(bankCode) || !validAccountNumber(accountNumber)) return null;
+  return `${bankCode}:${accountNumber.trim()}`;
+}
+
 /** "1234567" at precision 2 → "12345.67"; null for anything that isn't whole minor units. */
 export function fromMinor(minor: string, precision: number): string | null {
   if (!/^(0|[1-9]\d*)$/.test(minor) || !Number.isInteger(precision) || precision < 0 || precision > 18) return null;

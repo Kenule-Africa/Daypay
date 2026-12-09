@@ -1245,7 +1245,7 @@ RETURNS TABLE(state text, quote_id uuid, challenge_id uuid, expires_at text, ope
     destination_amount_minor text, exact_output boolean, rate text, developer_fee_bps integer,
     developer_fee_minor text, developer_fee_currency text, provider_fee_minor text, execution_cost_minor text,
     total_debit_minor text, beneficiary_id uuid, bank_name text, account_number_masked text, account_name text,
-    verification_method text)
+    verification_method text, bank_code text)
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT 'READY'::text, q.id, q.challenge_id, withdrawals.utc(q.expires_at), q.operation_type,
            q.source_currency, sn.code, q.source_precision, q.source_amount_minor::text,
@@ -1257,7 +1257,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
            q.provider_fee_minor::text, q.execution_cost_minor::text, q.total_debit_minor::text, q.beneficiary_id,
            b.bank_name, CASE WHEN b.id IS NOT NULL THEN withdrawals.masked_account(b.account_number) END,
            b.account_name,
-           CASE WHEN q.challenge_id IS NOT NULL THEN 'CONFIRMATION' ELSE 'NONE' END
+           CASE WHEN q.challenge_id IS NOT NULL THEN 'CONFIRMATION' ELSE 'NONE' END, b.bank_code
     FROM payments.payment_quotes q
     LEFT JOIN wallets.asset_networks san ON san.id = q.source_asset_network_id
     LEFT JOIN wallets.networks sn ON sn.id = san.network_id
@@ -1277,7 +1277,7 @@ RETURNS TABLE(state text, quote_id uuid, challenge_id uuid, expires_at text, ope
     destination_amount_minor text, exact_output boolean, rate text, developer_fee_bps integer,
     developer_fee_minor text, developer_fee_currency text, provider_fee_minor text, execution_cost_minor text,
     total_debit_minor text, beneficiary_id uuid, bank_name text, account_number_masked text, account_name text,
-    verification_method text)
+    verification_method text, bank_code text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '10s' AS $$
 #variable_conflict use_column
 DECLARE
@@ -1325,7 +1325,7 @@ BEGIN
         RETURN QUERY SELECT 'PENDING'::text, NULL::uuid, NULL::uuid, NULL::text, v_request.terms ->> 'kind',
             NULL::text, NULL::text, NULL::smallint, NULL::text, NULL::text, NULL::text, NULL::smallint, NULL::text,
             NULL::boolean, NULL::text, NULL::integer, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text,
-            NULL::uuid, NULL::text, NULL::text, NULL::text, NULL::text;
+            NULL::uuid, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text;
         RETURN;
     END IF;
     IF v_request.status = 'REJECTED' THEN
@@ -1534,7 +1534,8 @@ RETURNS TABLE(order_id uuid, reference text, operation_type text, status text, s
     developer_fee_minor text, developer_fee_currency text, execution_cost_minor text,
     actual_execution_cost_minor text, total_debit_minor text, bank_name text, account_number_masked text,
     account_name text, payment_instructions jsonb, instructions_expire_at text, transaction_hash text,
-    explorer_url text, credited boolean, failure_code text, created_at text, completed_at text, updated_at text)
+    explorer_url text, credited boolean, failure_code text, created_at text, completed_at text, updated_at text,
+    bank_code text)
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT o.id, t.public_reference, o.operation_type, o.status,
            CASE WHEN o.status IN ('ACCEPTED','INITIATING') THEN 'pending'
@@ -1563,7 +1564,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
                SELECT 1 FROM payments.deposits d WHERE d.user_id = o.user_id AND d.blockchain_tx_hash = o.provider_hash
                  AND d.asset_network_id = q.destination_asset_network_id AND d.status = 'CREDITED') END,
            CASE WHEN o.status IN ('FAILED','CANCELLED','EXPIRED') THEN o.status_reason END,
-           withdrawals.utc(o.created_at), withdrawals.utc(o.completed_at), withdrawals.utc(o.updated_at)
+           withdrawals.utc(o.created_at), withdrawals.utc(o.completed_at), withdrawals.utc(o.updated_at), b.bank_code
     FROM payments.payment_orders o
     JOIN payments.transactions t ON t.id = o.transaction_id
     JOIN payments.payment_quotes q ON q.id = o.quote_id
@@ -1584,7 +1585,8 @@ RETURNS TABLE(order_id uuid, reference text, operation_type text, status text, s
     developer_fee_minor text, developer_fee_currency text, execution_cost_minor text,
     actual_execution_cost_minor text, total_debit_minor text, bank_name text, account_number_masked text,
     account_name text, payment_instructions jsonb, instructions_expire_at text, transaction_hash text,
-    explorer_url text, credited boolean, failure_code text, created_at text, completed_at text, updated_at text)
+    explorer_url text, credited boolean, failure_code text, created_at text, completed_at text, updated_at text,
+    bank_code text)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 #variable_conflict use_column
 DECLARE
@@ -1620,7 +1622,8 @@ RETURNS TABLE(order_id uuid, reference text, operation_type text, status text, s
     developer_fee_minor text, developer_fee_currency text, execution_cost_minor text,
     actual_execution_cost_minor text, total_debit_minor text, bank_name text, account_number_masked text,
     account_name text, payment_instructions jsonb, instructions_expire_at text, transaction_hash text,
-    explorer_url text, credited boolean, failure_code text, created_at text, completed_at text, updated_at text)
+    explorer_url text, credited boolean, failure_code text, created_at text, completed_at text, updated_at text,
+    bank_code text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT v.* FROM withdrawals.order_view(p_customer) v WHERE p_customer IS NOT NULL AND v.order_id = p_order;
 $$;
@@ -1643,7 +1646,8 @@ RETURNS TABLE(replayed boolean, order_id uuid, reference text, operation_type te
     developer_fee_minor text, developer_fee_currency text, execution_cost_minor text,
     actual_execution_cost_minor text, total_debit_minor text, bank_name text, account_number_masked text,
     account_name text, payment_instructions jsonb, instructions_expire_at text, transaction_hash text,
-    explorer_url text, credited boolean, failure_code text, created_at text, completed_at text, updated_at text)
+    explorer_url text, credited boolean, failure_code text, created_at text, completed_at text, updated_at text,
+    bank_code text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '10s' AS $$
 #variable_conflict use_column
 DECLARE
