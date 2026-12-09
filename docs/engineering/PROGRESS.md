@@ -1,5 +1,20 @@
 # Engineering progress
 
+## Production wallet completion (Batch 1) · 2026-12-09
+
+| Area | Status | Evidence |
+|---|---|---|
+| PV001 readiness (no guard bypass) | Implemented | `prerequisites.rs` unit tests; PostgreSQL test `workers_read_the_declared_environment_instead_of_failing` |
+| Live-acceptance mode | Removed by owner direction (DEC-028) | No acceptance tables, settings, scripts or tests remain |
+| Internal transfers on chain via OnSwitch | Implemented, not activated | `an_internal_transfer_settles_on_chain_and_only_hints_the_recipient_credit`, `internal_transfers_refuse_self_uncustodied_and_unactivated_routes`, Core route tests, browser Send test |
+| Custody shortfall gate and custody status | Implemented | `an_open_custody_shortfall_holds_spending_until_it_is_resolved`; browser custody-notice test |
+| Provider balance sync and missed-webhook recovery | Implemented, not activated | FinOps unit tests (balance digest, history receipts, recovery) |
+| Software KEK commands, `provider-env`, `financial-status` | Implemented | `bash -n`; supervisor KEK-lines unit test |
+| Token logos in the deployed frontend, no credit line | Fixed | Browser logo test (decoded PNG, `/tokens/*.png`, no "CoinGecko" text); release CI serves each logo as `image/png` through the ingress |
+| Sandbox or live fund movement | Not run | Needs owner authorization; sandbox transfers never reach the chain |
+
+GitHub Actions results for the final commit are recorded in the PR.
+
 ## PR #42 corrections · 2026-12-08
 
 | Area | Status | Evidence |

@@ -506,7 +506,7 @@ BEGIN
     WHERE pw.customer_id = p_recipient AND pw.environment = v_environment AND pw.status = 'CREATED'
       AND pw.provider_id = v_sender.provider_id
     ORDER BY pw.completed_at LIMIT 1;
-    IF NOT FOUND THEN
+    IF NOT FOUND OR withdrawals.username(p_recipient) IS NULL THEN
         RAISE EXCEPTION 'the recipient cannot receive this asset yet' USING ERRCODE = 'WD026';
     END IF;
 

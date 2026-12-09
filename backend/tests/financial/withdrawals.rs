@@ -1843,6 +1843,19 @@ async fn an_internal_transfer_settles_on_chain_and_only_hints_the_recipient_cred
     .unwrap();
     let alice = world.customer(1, 100_000_000, true).await;
     let bob = world.customer(2, 0, true).await;
+    // A recipient is addressed by an active username; without one, refused.
+    assert!(matches!(
+        world
+            .service
+            .quote_internal(alice.id, &alice.session, bob.id, "USDC", None, "10")
+            .await,
+        Err(WithdrawalError::RecipientUnavailable)
+    ));
+    sqlx::query("INSERT INTO customers.usernames(user_id, username) VALUES ($1, 'bobmensah')")
+        .bind(bob.id)
+        .execute(&world.pool)
+        .await
+        .unwrap();
     // Bob's verified deposit address is his custodial wallet's Polygon address.
     let bob_address = format!("0x{:040x}", 0x000A_11CE_u128 * 1000 + 2);
     sqlx::query(
@@ -1909,6 +1922,8 @@ async fn an_internal_transfer_settles_on_chain_and_only_hints_the_recipient_cred
         .unwrap()
         .withdrawal;
     assert_eq!(transfer.kind, "INTERNAL_TRANSFER");
+    assert_eq!(quoted.recipient, "bobmensah");
+    assert_eq!(transfer.counterparty_username.as_deref(), Some("bobmensah"));
     assert_eq!(transfer.total, units(10_200_000));
     assert_eq!(
         world.balance(alice.id).await,
