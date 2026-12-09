@@ -26,6 +26,10 @@ GRANT SELECT (user_id, username, normalized_username, is_active) ON customers.us
 GRANT SELECT (user_id, first_name, last_name) ON customers.profiles TO deypay_payments_owner;
 GRANT SELECT (user_id, active) ON compliance.account_restrictions TO deypay_payments_owner;
 GRANT SELECT (id, symbol, accounting_precision) ON wallets.assets TO deypay_payments_owner;
+-- 202612090002: a customer address never becomes a company revenue address
+-- (payments.refuse_revenue_address, a trigger on wallets.wallet_addresses).
+GRANT SELECT (asset_network_id, address) ON payments.revenue_recipients TO deypay_payments_owner;
+GRANT SELECT (id, network_id) ON wallets.asset_networks TO deypay_payments_owner;
 GRANT INSERT (actor_type, actor_id, action, resource_type, resource_id, metadata) ON audit.audit_events
     TO deypay_payments_owner;
 GRANT INSERT (aggregate_type, aggregate_id, event_type, payload) ON integrations.outbox_events

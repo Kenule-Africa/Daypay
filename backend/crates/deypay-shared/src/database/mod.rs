@@ -47,6 +47,7 @@ pub async fn customer_login_ready(pool: &PgPool) -> bool {
            AND has_function_privilege('customers.username_available(text)','EXECUTE')
            AND has_function_privilege('deposits.customer_deposits(uuid,uuid,integer)','EXECUTE')
            AND has_function_privilege('withdrawals.customer_withdrawals(uuid,uuid,integer)','EXECUTE')
+           AND has_function_privilege('withdrawals.customer_payment_orders(uuid,text[],uuid,integer)','EXECUTE')
            AND EXISTS (SELECT FROM pg_roles WHERE rolname = current_user AND NOT
               (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls))
            AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname <> current_user AND pg_has_role(oid,'MEMBER'))
@@ -118,6 +119,18 @@ impl WorkloadAccess {
                     "deposits.history_targets(integer,integer)",
                     "deposits.record_history_page(uuid,integer,jsonb,boolean,bytea,integer)",
                     "deposits.record_history_failure(uuid,integer)",
+                    "withdrawals.provider_request_work(integer,integer)",
+                    "withdrawals.record_provider_answer(uuid,uuid,text,jsonb,bytea)",
+                    "withdrawals.payment_order_work(integer,integer)",
+                    "withdrawals.record_payment_initiation(uuid,uuid,text,jsonb,bytea)",
+                    "withdrawals.record_payment_status(uuid,text,jsonb,bytea)",
+                    "withdrawals.payment_history_target()",
+                    "withdrawals.record_payment_history_page(integer,text[],boolean,bytea)",
+                    "withdrawals.record_payment_history_failure(integer)",
+                    "withdrawals.revenue_wallet_work()",
+                    "withdrawals.record_revenue_wallet(uuid,text,jsonb,bytea)",
+                    "withdrawals.record_revenue_balances(uuid,jsonb,bytea)",
+                    "withdrawals.record_revenue_receipts(uuid,jsonb,bytea)",
                     "integrations.environment_status()",
                 ],
             ),
@@ -131,6 +144,8 @@ impl WorkloadAccess {
                     "withdrawals.record_chain_result(uuid,text,text,text,text,bytea,timestamptz)",
                     "withdrawals.custody_balance_targets(integer)",
                     "withdrawals.record_custody_balance(uuid,uuid,text,text,text,bytea,timestamptz)",
+                    "withdrawals.revenue_chain_work(integer)",
+                    "withdrawals.record_revenue_chain_result(uuid,text,text,text,text,bytea)",
                     "deposits.recovery_work(integer)",
                     "deposits.finish_recovery(uuid,text)",
                     "integrations.environment_status()",

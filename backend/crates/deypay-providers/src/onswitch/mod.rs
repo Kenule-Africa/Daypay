@@ -1531,3 +1531,4 @@ mod tests {
 }
 
 pub mod http;
+pub mod payments;
