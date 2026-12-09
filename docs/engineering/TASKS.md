@@ -387,64 +387,64 @@ Phase 10 status by task (Claude, `feat/deypay-complete-wallet-onswitch`, owner a
 
 | Task ID | Roadmap task | Status |
 |---|---|---|
-| IMP-P11-001 | FX quote domain model. | In review — Batch 2, PR #44 |
-| IMP-P11-002 | Quote provider interface. | In review — Batch 2, PR #44 |
-| IMP-P11-003 | Quote expiration. | In review — Batch 2, PR #44 |
-| IMP-P11-004 | Fee and spread handling. | In review — Batch 2, PR #44 |
-| IMP-P11-005 | Conversion authorization. | In review — Batch 2, PR #44 |
-| IMP-P11-006 | Source asset reservation. | In review — Batch 2, PR #44 |
-| IMP-P11-007 | Conversion execution. | In review — Batch 2, PR #44 |
-| IMP-P11-008 | Destination asset accounting. | In review — Batch 2, PR #44 |
-| IMP-P11-009 | Failure and recovery handling. | In review — Batch 2, PR #44 |
-| IMP-P11-010 | Conversion reconciliation. | In review — Batch 2, PR #44 |
+| IMP-P11-001 | FX quote domain model. | In review |
+| IMP-P11-002 | Quote provider interface. | In review |
+| IMP-P11-003 | Quote expiration. | In review |
+| IMP-P11-004 | Fee and spread handling. | In review |
+| IMP-P11-005 | Conversion authorization. | In review |
+| IMP-P11-006 | Source asset reservation. | In review |
+| IMP-P11-007 | Conversion execution. | In review |
+| IMP-P11-008 | Destination asset accounting. | In review |
+| IMP-P11-009 | Failure and recovery handling. | In review |
+| IMP-P11-010 | Conversion reconciliation. | In review |
 
 ## Phase 12 · NGN ON-RAMP (§25)
 
 | Task ID | Roadmap task | Status |
 |---|---|---|
-| IMP-P12-001 | Confirm provider capabilities. | In review — Batch 2, PR #44 |
-| IMP-P12-002 | Define funding order model. | In review — Batch 2, PR #44 |
-| IMP-P12-003 | Implement funding quote service. | In review — Batch 2, PR #44 |
-| IMP-P12-004 | Implement funding instructions. | In review — Batch 2, PR #44 |
-| IMP-P12-005 | Implement payment confirmation. | In review — Batch 2, PR #44 |
-| IMP-P12-006 | Implement conversion or stablecoin delivery. | In review — Batch 2, PR #44 |
-| IMP-P12-007 | Implement customer credit. | In review — Batch 2, PR #44 |
-| IMP-P12-008 | Implement funding reconciliation. | In review — Batch 2, PR #44 |
-| IMP-P12-009 | Implement exception handling. | In review — Batch 2, PR #44 |
+| IMP-P12-001 | Confirm provider capabilities. | In review |
+| IMP-P12-002 | Define funding order model. | In review |
+| IMP-P12-003 | Implement funding quote service. | In review |
+| IMP-P12-004 | Implement funding instructions. | In review |
+| IMP-P12-005 | Implement payment confirmation. | In review |
+| IMP-P12-006 | Implement conversion or stablecoin delivery. | In review |
+| IMP-P12-007 | Implement customer credit. | In review |
+| IMP-P12-008 | Implement funding reconciliation. | In review |
+| IMP-P12-009 | Implement exception handling. | In review |
 
 ## Phase 13 · NGN OFF-RAMP (§26)
 
 | Task ID | Roadmap task | Status |
 |---|---|---|
-| IMP-P13-001 | Bank directory integration. | In review — Batch 2, PR #44 |
-| IMP-P13-002 | Account verification. | In review — Batch 2, PR #44 |
-| IMP-P13-003 | Beneficiary management. | In review — Batch 2, PR #44 |
-| IMP-P13-004 | Off-ramp quotes. | In review — Batch 2, PR #44 |
-| IMP-P13-005 | Stablecoin reservation. | In review — Batch 2, PR #44 |
-| IMP-P13-006 | Conversion execution. | In review — Batch 2, PR #44 |
-| IMP-P13-007 | NGN payout execution. | In review — Batch 2, PR #44 |
-| IMP-P13-008 | Payout status tracking. | In review — Batch 2, PR #44 |
-| IMP-P13-009 | Failed payout recovery. | In review — Batch 2, PR #44 |
-| IMP-P13-010 | Reconciliation. | In review — Batch 2, PR #44 |
+| IMP-P13-001 | Bank directory integration. | In review |
+| IMP-P13-002 | Account verification. | In review |
+| IMP-P13-003 | Beneficiary management. | In review |
+| IMP-P13-004 | Off-ramp quotes. | In review |
+| IMP-P13-005 | Stablecoin reservation. | In review |
+| IMP-P13-006 | Conversion execution. | In review |
+| IMP-P13-007 | NGN payout execution. | In review |
+| IMP-P13-008 | Payout status tracking. | In review |
+| IMP-P13-009 | Failed payout recovery. | In review |
+| IMP-P13-010 | Reconciliation. | In review |
 
 ## Phase 14 · PAY ANYONE (§27)
 
 | Task ID | Roadmap task | Status |
 |---|---|---|
-| IMP-P14-001 | Third-party beneficiary model. | In review — Batch 2, PR #44 |
-| IMP-P14-002 | Bank account verification. | In review — Batch 2, PR #44 |
-| IMP-P14-003 | Recipient confirmation. | In review — Batch 2, PR #44 |
-| IMP-P14-004 | Pay Anyone quote service. | In review — Batch 2, PR #44 |
-| IMP-P14-005 | Customer authorization. | In review — Batch 2, PR #44 |
-| IMP-P14-006 | Stablecoin reservation. | In review — Batch 2, PR #44 |
-| IMP-P14-007 | Conversion orchestration. | In review — Batch 2, PR #44 |
-| IMP-P14-008 | Bank payout orchestration. | In review — Batch 2, PR #44 |
-| IMP-P14-009 | Settlement tracking. | In review — Batch 2, PR #44 |
-| IMP-P14-010 | Failed payout recovery. | In review — Batch 2, PR #44 |
-| IMP-P14-011 | Refund or reconversion handling. | In review — Batch 2, PR #44 |
-| IMP-P14-012 | Receipt generation. | In review — Batch 2, PR #44 |
-| IMP-P14-013 | Reconciliation. | In review — Batch 2, PR #44 |
-| IMP-P14-014 | End-to-end tests. | In review — Batch 2, PR #44 |
+| IMP-P14-001 | Third-party beneficiary model. | In review |
+| IMP-P14-002 | Bank account verification. | In review |
+| IMP-P14-003 | Recipient confirmation. | In review |
+| IMP-P14-004 | Pay Anyone quote service. | In review |
+| IMP-P14-005 | Customer authorization. | In review |
+| IMP-P14-006 | Stablecoin reservation. | In review |
+| IMP-P14-007 | Conversion orchestration. | In review |
+| IMP-P14-008 | Bank payout orchestration. | In review |
+| IMP-P14-009 | Settlement tracking. | In review |
+| IMP-P14-010 | Failed payout recovery. | In review |
+| IMP-P14-011 | Refund or reconversion handling. | In review |
+| IMP-P14-012 | Receipt generation. | In review |
+| IMP-P14-013 | Reconciliation. | In review |
+| IMP-P14-014 | End-to-end tests. | In review |
 
 ## Phase 15 · TRANSACTION HISTORY AND NOTIFICATIONS (§28)
 

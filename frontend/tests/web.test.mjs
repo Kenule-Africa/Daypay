@@ -1573,7 +1573,16 @@ test("logos keep their proportions and cause no horizontal overflow on a phone",
           .filter(element => element.getBoundingClientRect().right > window.innerWidth + 0.5
             && ![...element.children].some(child => child.getBoundingClientRect().right > window.innerWidth + 0.5))
           .slice(0, 6)
-          .map(element => `${element.tagName.toLowerCase()}.${String(element.className).slice(0, 80)} "${(element.textContent ?? "").trim().slice(0, 40)}"`),
+          .map(element => `${element.tagName.toLowerCase()}.${String(element.className).slice(0, 80)} "${(element.textContent ?? "").trim().slice(0, 40)}"`)
+          .concat((() => {
+            // Where the width comes from: the widest elements whose parent is narrower.
+            return [...document.querySelectorAll("body *")]
+              .map(element => ({ element, width: element.getBoundingClientRect().width }))
+              .filter(({ element, width }) => width > window.innerWidth && element.parentElement
+                && element.parentElement.getBoundingClientRect().width <= window.innerWidth)
+              .slice(0, 4)
+              .map(({ element, width }) => `WIDE ${element.tagName.toLowerCase()}.${String(element.className).slice(0, 100)} w=${Math.round(width)} min=${getComputedStyle(element).minWidth}`);
+          })()),
       }));
       assert.ok(overflow <= 0, `${page.url()} overflows by ${overflow}px: ${offenders.join(" | ")}`);
       const logos = await page.locator('img[src="/brand/deypay-logo.png"]:visible').evaluateAll(images =>
