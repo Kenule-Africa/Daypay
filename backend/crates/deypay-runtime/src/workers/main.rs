@@ -1,4 +1,5 @@
 //! Process entry point for durable background work.
+mod prerequisites;
 mod scheduler;
 
 use deypay_auth::recovery::delivery::RecoveryWorker;
@@ -6,9 +7,11 @@ use deypay_auth::verification::delivery::VerificationWorker;
 use deypay_finops::deposits::postgres::DepositWorker;
 use deypay_finops::execution::provider_jobs::ProviderWorker;
 use deypay_finops::withdrawals::postgres::{ChainWorker, WithdrawalWorker};
+use deypay_providers::onswitch::OnSwitchConfig;
 use deypay_shared::config::Settings;
 use deypay_shared::database::{self, WorkloadAccess};
 use deypay_shared::telemetry::{init_logging, shutdown_signal};
+use prerequisites::{Expectation, Gate};
 use std::{error::Error, sync::Arc, time::Duration};
 use tokio::{sync::watch, task::JoinSet};
 
@@ -98,6 +101,29 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let shutdown = shutdown_signal()?;
     let (stop, stopping) = watch::channel(false);
     let mut tasks = JoinSet::new();
+    let health = Arc::new(scheduler::Health::default());
+    // Financial lanes wait (not ready, claiming nothing) until the database's
+    // provider environment is declared and matches their key.
+    let gate: Option<Arc<Gate>> = match mode {
+        Mode::Idle | Mode::Email => None,
+        Mode::Provider | Mode::Deposits | Mode::Withdrawals | Mode::Chain => {
+            let key = match mode {
+                Mode::Provider | Mode::Withdrawals => {
+                    OnSwitchConfig::from_env(settings.environment)?
+                }
+                _ => None,
+            };
+            let expected = Expectation {
+                provider: key.as_ref().map(|c| c.environment().as_str()),
+                live_acceptance: key.as_ref().is_some_and(OnSwitchConfig::live_acceptance),
+            };
+            let (gate, watcher) =
+                prerequisites::start(lane_name(mode), pool.clone(), expected, stopping.clone())
+                    .await;
+            tasks.spawn(watcher);
+            Some(gate)
+        }
+    };
     if let Some(address) = std::env::var_os("WORKER_HEALTH_BIND_ADDR")
         .or_else(|| std::env::var_os("DEYPAY_INTERNAL_SOCKET").map(|_| "127.0.0.1:0".into()))
     {
@@ -106,9 +132,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .and_then(|v| v.parse().ok())
             .ok_or("Invalid WORKER_HEALTH_BIND_ADDR")?;
         let probe_pool = pool.clone();
+        let (probe_gate, probe_health) = (gate.clone(), health.clone());
         let probes = deypay_shared::telemetry::http::probes(move || {
             let probe_pool = probe_pool.clone();
-            async move { ready(access, &probe_pool).await }
+            let open = probe_gate.as_ref().is_none_or(|gate| gate.is_open());
+            let healthy = probe_health.healthy();
+            async move { open && healthy && ready(access, &probe_pool).await }
         });
         let mut stopping = stopping.clone();
         tasks.spawn(async move {
@@ -130,37 +159,49 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if let Some(worker) = verification {
         let pool = pool.clone();
         let stop = stopping.clone();
+        let failures = health.lane();
         tasks.spawn(async move {
-            scheduler::run("verification", stop, idle, || worker.tick(&pool)).await
+            scheduler::run("verification", stop, idle, failures, || worker.tick(&pool)).await
         });
     }
     if let Some(worker) = recovery {
         let pool = pool.clone();
         let stop = stopping.clone();
-        tasks.spawn(
-            async move { scheduler::run("recovery", stop, idle, || worker.tick(&pool)).await },
-        );
+        let failures = health.lane();
+        tasks.spawn(async move {
+            scheduler::run("recovery", stop, idle, failures, || worker.tick(&pool)).await
+        });
     }
+    let gate = gate.unwrap_or_else(|| Arc::new(Gate::open()));
     if let Some(worker) = providers {
         let worker = Arc::new(worker);
         for _ in 0..concurrency {
-            let worker = worker.clone();
+            let (worker, gate) = (worker.clone(), gate.clone());
             let stop = stopping.clone();
-            tasks.spawn(
-                async move { scheduler::run("provider", stop, idle, || worker.tick()).await },
-            );
+            let failures = health.lane();
+            tasks.spawn(async move {
+                scheduler::run("provider", stop, idle, failures, || gate.run(worker.tick())).await
+            });
         }
     }
     if let Some(worker) = deposits {
         let stop = stopping.clone();
-        tasks.spawn(
-            async move { scheduler::run("deposit_credit", stop, idle, || worker.tick()).await },
-        );
+        let (gate, failures) = (gate.clone(), health.lane());
+        tasks.spawn(async move {
+            scheduler::run("deposit_credit", stop, idle, failures, || {
+                gate.run(worker.tick())
+            })
+            .await
+        });
     }
     if let Some(worker) = withdrawals {
         let stop = stopping.clone();
+        let (gate, failures) = (gate.clone(), health.lane());
         tasks.spawn(async move {
-            scheduler::run("withdrawal_execution", stop, idle, || worker.tick()).await
+            scheduler::run("withdrawal_execution", stop, idle, failures, || {
+                gate.run(worker.tick())
+            })
+            .await
         });
     }
     if let Some(worker) = chain {
@@ -169,8 +210,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
             tracing::error!(error, "Chain source refused");
             return Err("Worker startup failed".into());
         }
+        let (gate, failures) = (gate.clone(), health.lane());
         tasks.spawn(async move {
-            scheduler::run("chain_observer", stopping, idle, || worker.tick()).await
+            scheduler::run("chain_observer", stopping, idle, failures, || {
+                gate.run(worker.tick())
+            })
+            .await
         });
     }
     if mode == Mode::Idle {
@@ -187,6 +232,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
     result?;
     tracing::info!("Worker stopped");
     Ok(())
+}
+
+fn lane_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Idle => "idle",
+        Mode::Email => "email",
+        Mode::Provider => "provider",
+        Mode::Deposits => "deposits",
+        Mode::Withdrawals => "withdrawals",
+        Mode::Chain => "chain",
+    }
 }
 
 async fn ready(access: Option<WorkloadAccess>, pool: &database::DatabasePool) -> bool {

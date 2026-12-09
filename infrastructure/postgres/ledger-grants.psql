@@ -46,6 +46,9 @@ GRANT SELECT (id, provider_code) ON integrations.providers TO deypay_ledger_owne
 GRANT SELECT (id, asset_id, network_id, status, token_decimals) ON wallets.asset_networks TO deypay_ledger_owner;
 GRANT SELECT (accounting_precision) ON wallets.assets TO deypay_ledger_owner;
 GRANT SELECT (id, code) ON wallets.networks TO deypay_ledger_owner;
+-- Per-customer custody reconciliation (operations.reconcile_customer_custody,
+-- 202612090001): open shortfalls and provider-reported balances, read only.
+GRANT SELECT ON payments.custody_shortfalls, payments.provider_balance_observations TO deypay_ledger_owner;
 GRANT INSERT (actor_type, actor_id, action, resource_type, resource_id, reason, metadata) ON audit.audit_events
     TO deypay_ledger_owner;
 GRANT INSERT (aggregate_type, aggregate_id, event_type, payload) ON integrations.outbox_events TO deypay_ledger_owner;
@@ -116,7 +119,8 @@ GRANT EXECUTE ON FUNCTION
     operations.update_case(uuid,text,uuid,text,text,uuid),
     operations.reconcile_deposits(uuid,interval),
     operations.reconcile_withdrawals(uuid,interval),
-    operations.reconcile_custody_balances(uuid,interval)
+    operations.reconcile_custody_balances(uuid,interval),
+    operations.reconcile_customer_custody(uuid,interval)
 TO deypay_ledger_controller;
 
 GRANT SELECT ON ALL TABLES IN SCHEMA ledger, operations TO deypay_ledger_reader;
@@ -252,6 +256,7 @@ BEGIN
         ('deypay_ledger_controller', 'operations.reconcile_deposits(uuid,interval)'),
         ('deypay_ledger_controller', 'operations.reconcile_withdrawals(uuid,interval)'),
         ('deypay_ledger_controller', 'operations.reconcile_custody_balances(uuid,interval)'),
+        ('deypay_ledger_controller', 'operations.reconcile_customer_custody(uuid,interval)'),
         -- Wallet functions (wallet-grants.psql): zero-balance account opening,
         -- balance reads, hold/activation state and the operator binding.
         ('deypay_wallet_owner', 'ledger.open_customer_accounts(uuid)'),

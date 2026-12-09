@@ -21,7 +21,8 @@ use deypay_auth::authorization::browser::AuthenticatedCustomer;
 use deypay_auth::sessions::cookies::request_token;
 use deypay_finops::withdrawals::postgres::{PgWithdrawals, generate_proof_token};
 use deypay_finops::withdrawals::service::{
-    Activity, ChainFamily, MAX_PAGE, Quote, Withdrawal, WithdrawalError, WithdrawalService,
+    Activity, ChainFamily, CustodyStatus, MAX_PAGE, Quote, Withdrawal, WithdrawalError,
+    WithdrawalService,
 };
 use deypay_shared::database::DatabasePool;
 use percent_encoding::percent_decode_str;
@@ -34,6 +35,10 @@ const WITHDRAWALS: &str = "/api/v1/withdrawals";
 const WITHDRAWAL: &str = "/api/v1/withdrawals/{withdrawal_id}";
 const CANCEL: &str = "/api/v1/withdrawals/{withdrawal_id}/cancel";
 const ACTIVITY: &str = "/api/v1/activity";
+/// On-chain internal transfer quotes (provider-backed, DEC-028). Confirmed
+/// and submitted through the withdrawal endpoints, like any custodial send.
+const INTERNAL_QUOTES: &str = "/api/v1/transfers/internal/quotes";
+const CUSTODY_STATUS: &str = "/api/v1/wallets/custody-status";
 const IDEMPOTENCY_KEY: &str = "idempotency-key";
 const DEFAULT_PAGE: u32 = 20;
 
@@ -59,6 +64,8 @@ pub fn routes(api: Arc<WithdrawalApi>) -> Router {
         .route(WITHDRAWAL, get(detail))
         .route(CANCEL, post(cancel))
         .route(ACTIVITY, get(activity))
+        .route(INTERNAL_QUOTES, post(quote_internal))
+        .route(CUSTODY_STATUS, get(custody_status))
         .with_state(api)
 }
 
@@ -70,11 +77,19 @@ pub fn confirmation(api: Arc<WithdrawalApi>) -> axum::routing::MethodRouter {
 /// Mounted instead of [`routes`] when customer authentication is disabled.
 pub fn unavailable() -> Router {
     let closed = any(|| async { unavailable_response() });
-    [QUOTES, WITHDRAWALS, WITHDRAWAL, CANCEL, ACTIVITY]
-        .into_iter()
-        .fold(Router::new(), |router, path| {
-            router.route(path, closed.clone())
-        })
+    [
+        QUOTES,
+        WITHDRAWALS,
+        WITHDRAWAL,
+        CANCEL,
+        ACTIVITY,
+        INTERNAL_QUOTES,
+        CUSTODY_STATUS,
+    ]
+    .into_iter()
+    .fold(Router::new(), |router, path| {
+        router.route(path, closed.clone())
+    })
 }
 
 fn unavailable_response() -> Response {
@@ -194,6 +209,36 @@ fn failure(problem: WithdrawalError) -> Response {
             "WALLET_NOT_READY",
             "Request a deposit address first to set up your custodial wallet",
         ),
+        WithdrawalError::InsufficientCustody => (
+            unprocessable,
+            "INSUFFICIENT_FUNDS",
+            "No single network holds enough of your balance for this amount and its fees; try a smaller amount",
+        ),
+        WithdrawalError::BalancesSyncing => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "BALANCES_SYNCING",
+            "Your balances are being synchronized with the network; try again shortly",
+        ),
+        WithdrawalError::CustodyReview => (
+            StatusCode::CONFLICT,
+            "BALANCE_UNDER_REVIEW",
+            "This balance is under review; sending is paused until it is resolved",
+        ),
+        WithdrawalError::LiveAcceptanceScope => (
+            StatusCode::FORBIDDEN,
+            "NOT_PERMITTED",
+            "This operation is not permitted for this account",
+        ),
+        WithdrawalError::RecipientUnavailable => (
+            unprocessable,
+            "RECIPIENT_UNAVAILABLE",
+            "This recipient cannot receive this asset yet",
+        ),
+        WithdrawalError::SelfTransfer => (
+            unprocessable,
+            "SELF_TRANSFER_NOT_PERMITTED",
+            "You cannot send to yourself",
+        ),
         WithdrawalError::SessionInvalid => (
             StatusCode::UNAUTHORIZED,
             "SESSION_INVALID",
@@ -264,11 +309,46 @@ fn quote_json(quote: &Quote) -> Value {
     })
 }
 
+fn internal_quote_json(quote: &Quote) -> Value {
+    json!({
+        "quote_id": quote.id.to_string(),
+        "challenge_id": quote.challenge.to_string(),
+        "operation_type": "internal_transfer",
+        "expires_at": quote.expires_at,
+        "verification_method": quote.verification_method.to_ascii_lowercase(),
+        "terms": {
+            "asset": quote.asset,
+            "network": quote.network,
+            "network_name": quote.network_name,
+            "chain_family": family(quote.chain_family),
+            "recipient_username": quote.recipient,
+            "amount": quote.format(quote.amount),
+            "network_fee": quote.format(quote.network_fee),
+            "service_fee": quote.format(quote.service_fee),
+            "total": quote.format(quote.total),
+            "receive": quote.format(quote.receive),
+            "available": quote.format(quote.available),
+        },
+    })
+}
+
+fn custody_json(item: &CustodyStatus) -> Value {
+    json!({
+        "asset": item.asset,
+        "network": item.network,
+        "observed_at": item.observed_at,
+        "synchronized": item.synchronized,
+        "under_review": item.under_review,
+    })
+}
+
 fn withdrawal_json(item: &Withdrawal) -> Value {
+    let internal = item.kind == "INTERNAL_TRANSFER";
     json!({
         "id": item.id.to_string(),
         "reference": item.reference,
-        "type": "withdrawal",
+        "type": if internal { "internal_transfer" } else { "withdrawal" },
+        "recipient_username": item.counterparty_username,
         "stage": item.stage,
         "asset": item.asset,
         "network": item.network,
@@ -342,6 +422,64 @@ async fn quote(State(api): Api, customer: AuthenticatedCustomer, req: Request) -
         .await
     {
         Ok(quote) => json_response(StatusCode::CREATED, json!({"data": quote_json(&quote)})),
+        Err(problem) => failure(problem),
+    }
+}
+
+/// Body: `recipient_id` (from `/api/v1/recipients/resolve`), `asset`,
+/// `amount` (decimal string) and optional `network` (omitted: the cheapest
+/// route the sender's custodial holdings cover). Returns 201 with the binding
+/// terms (route and actual fees) and the confirmation challenge; confirm at
+/// `/api/v1/withdrawals/authorizations/{challenge_id}/confirm` and submit
+/// with `POST /api/v1/withdrawals` exactly as for a withdrawal.
+async fn quote_internal(
+    State(api): Api,
+    customer: AuthenticatedCustomer,
+    req: Request,
+) -> Response {
+    let Some(session) = session_digest(req.headers()) else {
+        return failure(WithdrawalError::SessionInvalid);
+    };
+    let Some(fields) = json_object(req).await else {
+        return invalid();
+    };
+    if !only_fields(&fields, &["recipient_id", "asset", "network", "amount"]) {
+        return invalid();
+    }
+    let text = |name: &str| fields.get(name).and_then(Value::as_str);
+    let network = match fields.get("network") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(network)) => Some(network.as_str()),
+        Some(_) => return invalid(),
+    };
+    let (Some(recipient), Some(asset), Some(amount)) = (
+        text("recipient_id").and_then(|id| Uuid::try_parse(id).ok()),
+        text("asset"),
+        text("amount"),
+    ) else {
+        return invalid();
+    };
+    match api
+        .service
+        .quote_internal(customer.id(), &session, recipient, asset, network, amount)
+        .await
+    {
+        Ok(quote) => json_response(
+            StatusCode::CREATED,
+            json!({"data": internal_quote_json(&quote)}),
+        ),
+        Err(problem) => failure(problem),
+    }
+}
+
+/// Per network: when the custodial balance was last observed on chain and
+/// whether sending is paused for review. Never a balance.
+async fn custody_status(State(api): Api, customer: AuthenticatedCustomer) -> Response {
+    match api.service.custody_status(customer.id()).await {
+        Ok(items) => {
+            let data: Vec<Value> = items.iter().map(custody_json).collect();
+            json_response(StatusCode::OK, json!({"data": data}))
+        }
         Err(problem) => failure(problem),
     }
 }
@@ -614,11 +752,22 @@ mod tests {
             submitted_at: None,
             completed_at: None,
             updated_at: "2026-12-03T10:00:00.000000Z".into(),
+            kind: "WITHDRAWAL".into(),
+            counterparty_username: None,
         };
         let shown = withdrawal_json(&item);
         assert_eq!(shown["total"], "10.250000");
         assert_eq!(shown["stage"], "under_review");
+        assert_eq!(shown["type"], "withdrawal");
         assert!(shown.get("status").is_none());
         assert!(shown.get("status_reason").is_none());
+        let internal = Withdrawal {
+            kind: "INTERNAL_TRANSFER".into(),
+            counterparty_username: Some("ada".into()),
+            ..item
+        };
+        let shown = withdrawal_json(&internal);
+        assert_eq!(shown["type"], "internal_transfer");
+        assert_eq!(shown["recipient_username"], "ada");
     }
 }

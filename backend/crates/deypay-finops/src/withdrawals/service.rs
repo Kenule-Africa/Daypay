@@ -54,6 +54,18 @@ pub enum WithdrawalError {
     NotCancellable,
     NotFound,
     NoCustodialWallet,
+    /// The custodial balance on every possible route is below the total.
+    InsufficientCustody,
+    /// Custodial balances have not been observed recently; retry shortly.
+    BalancesSyncing,
+    /// An open custody shortfall holds this balance for review.
+    CustodyReview,
+    /// Outside the owner-declared live-acceptance scope.
+    LiveAcceptanceScope,
+    /// The recipient cannot receive this asset yet.
+    RecipientUnavailable,
+    /// A transfer to oneself.
+    SelfTransfer,
     SessionInvalid,
     /// Concurrent work on the same records; the request may be retried.
     Busy,
@@ -118,6 +130,11 @@ pub struct Withdrawal {
     pub submitted_at: Option<String>,
     pub completed_at: Option<String>,
     pub updated_at: String,
+    /// WITHDRAWAL (to an external address) or INTERNAL_TRANSFER (on chain to
+    /// another DeyPay customer's custodial address).
+    pub kind: String,
+    /// The recipient's username for an internal transfer.
+    pub counterparty_username: Option<String>,
 }
 
 impl Withdrawal {
@@ -136,7 +153,9 @@ pub struct Accepted {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Activity {
     pub id: Uuid,
-    /// DEPOSIT, WITHDRAWAL or INTERNAL_TRANSFER.
+    /// DEPOSIT, INTERNAL_RECEIPT, WITHDRAWAL, INTERNAL_TRANSFER,
+    /// INCOMING_TRANSFER (an internal transfer to this customer, before its
+    /// on-chain receipt is credited) or LEDGER_TRANSFER (legacy, ledger-only).
     pub kind: String,
     /// IN or OUT.
     pub direction: String,
@@ -158,6 +177,17 @@ impl Activity {
     }
 }
 
+/// Whether the customer's custodial balance on one network is synchronized
+/// with the chain and whether a shortfall holds it for review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustodyStatus {
+    pub asset: String,
+    pub network: String,
+    pub observed_at: Option<String>,
+    pub synchronized: bool,
+    pub under_review: bool,
+}
+
 /// The customer's withdrawal records. Every call takes the authenticated
 /// customer and, where a session binding applies, the session cookie digest.
 pub trait WithdrawalStore: Sync {
@@ -170,6 +200,21 @@ pub trait WithdrawalStore: Sync {
         recipient: &str,
         amount: MinorUnits,
     ) -> impl Future<Output = Result<Quote, WithdrawalError>> + Send;
+    /// An internal transfer quote: `network` None lets the database choose
+    /// the cheapest route the sender's custodial holdings cover.
+    fn quote_internal(
+        &self,
+        customer: Uuid,
+        session: &str,
+        recipient: Uuid,
+        asset: &str,
+        network: Option<&str>,
+        amount: MinorUnits,
+    ) -> impl Future<Output = Result<Quote, WithdrawalError>> + Send;
+    fn custody_status(
+        &self,
+        customer: Uuid,
+    ) -> impl Future<Output = Result<Vec<CustodyStatus>, WithdrawalError>> + Send;
     fn confirm(
         &self,
         customer: Uuid,
@@ -235,6 +280,14 @@ fn valid_token(token: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+fn valid_network(network: &str) -> bool {
+    !network.is_empty()
+        && network.len() <= 32
+        && network
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 fn valid_key(key: &str) -> bool {
     (8..=128).contains(&key.len())
         && key
@@ -266,11 +319,7 @@ impl<S: WithdrawalStore> WithdrawalService<S> {
         if units.is_zero() {
             return Err(WithdrawalError::InvalidAmount);
         }
-        let network_ok = !network.is_empty()
-            && network.len() <= 32
-            && network
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        let network_ok = valid_network(network);
         let recipient = recipient.trim();
         let recipient_ok = !recipient.is_empty()
             && recipient.len() <= 128
@@ -284,6 +333,43 @@ impl<S: WithdrawalStore> WithdrawalService<S> {
         self.store
             .quote(customer, session, asset, network, recipient, units)
             .await
+    }
+
+    /// An on-chain internal transfer to another DeyPay customer: the same
+    /// amount rules as a withdrawal; the database resolves the recipient's
+    /// custodial address, the route and the actual fees.
+    pub async fn quote_internal(
+        &self,
+        customer: Uuid,
+        session: &str,
+        recipient: Uuid,
+        asset: &str,
+        network: Option<&str>,
+        amount: &str,
+    ) -> Result<Quote, WithdrawalError> {
+        let precision = approved_precision(asset)
+            .filter(|_| matches!(asset, "USDC" | "USDT"))
+            .ok_or(WithdrawalError::UnsupportedRoute)?;
+        let units = parse_decimal(amount, precision).map_err(|_| WithdrawalError::InvalidAmount)?;
+        if units.is_zero() {
+            return Err(WithdrawalError::InvalidAmount);
+        }
+        if network.is_some_and(|network| !valid_network(network)) {
+            return Err(WithdrawalError::UnsupportedRoute);
+        }
+        if recipient == customer {
+            return Err(WithdrawalError::SelfTransfer);
+        }
+        self.store
+            .quote_internal(customer, session, recipient, asset, network, units)
+            .await
+    }
+
+    pub async fn custody_status(
+        &self,
+        customer: Uuid,
+    ) -> Result<Vec<CustodyStatus>, WithdrawalError> {
+        self.store.custody_status(customer).await
     }
 
     /// IMP-P10-005: the customer confirms the displayed terms; the token is
@@ -551,6 +637,37 @@ pub trait ExecutionStore: Sync {
         evidence: [u8; 32],
     ) -> impl Future<Output = Result<String, WithdrawalError>> + Send;
     fn fee_targets(&self) -> impl Future<Output = Result<Vec<FeeTarget>, WithdrawalError>> + Send;
+    /// Provider wallets due a balance read: `(provider wallet, external id)`.
+    fn provider_balance_targets(
+        &self,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<(Uuid, String)>, WithdrawalError>> + Send;
+    /// Records the provider's reported balances (never the ledger's).
+    fn record_provider_balances(
+        &self,
+        provider_wallet: Uuid,
+        entries: &[(String, String)],
+        evidence: [u8; 32],
+    ) -> impl Future<Output = Result<u32, WithdrawalError>> + Send;
+    /// Provider wallets due a history scan for missed incoming transfers.
+    fn history_targets(
+        &self,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<(Uuid, String)>, WithdrawalError>> + Send;
+    /// Queues one reported incoming transfer for independent chain inspection.
+    fn record_history_receipt(
+        &self,
+        provider_wallet: Uuid,
+        asset_code: &str,
+        transaction_hash: &str,
+        receiver: Option<&str>,
+    ) -> impl Future<Output = Result<String, WithdrawalError>> + Send;
+    fn record_history_scan(
+        &self,
+        provider_wallet: Uuid,
+        receipts: u32,
+        evidence: [u8; 32],
+    ) -> impl Future<Output = Result<(), WithdrawalError>> + Send;
     fn record_fee_estimate(
         &self,
         asset_network: Uuid,
@@ -568,12 +685,21 @@ pub struct ExecutionReport {
     pub looked_up: u32,
     pub reconciled: u32,
     pub estimates: u32,
+    pub balances: u32,
+    pub scans: u32,
     pub provider_errors: u32,
 }
 
 impl ExecutionReport {
     pub fn worked(&self) -> bool {
-        self.submitted + self.looked_up + self.reconciled + self.held + self.estimates > 0
+        self.submitted
+            + self.looked_up
+            + self.reconciled
+            + self.held
+            + self.estimates
+            + self.balances
+            + self.scans
+            > 0
     }
 }
 
@@ -705,7 +831,63 @@ impl<S: ExecutionStore, P: TransferProvider> WithdrawalExecutor<S, P> {
                 Err(_) => report.provider_errors += 1,
             }
         }
+        self.sync_balances(limit, &mut report).await?;
+        self.scan_history(limit, &mut report).await?;
         Ok(report)
+    }
+
+    /// Reads each due wallet's balance from the provider. The observation is
+    /// compared with chain and ledger by the database; it never changes the
+    /// ledger.
+    async fn sync_balances(
+        &self,
+        limit: u32,
+        report: &mut ExecutionReport,
+    ) -> Result<(), WithdrawalError> {
+        for (provider_wallet, wallet) in self.store.provider_balance_targets(limit).await? {
+            match self.provider.balance(&wallet).await {
+                Ok(entries) => {
+                    let evidence = balance_digest(provider_wallet, &entries);
+                    self.store
+                        .record_provider_balances(provider_wallet, &entries, evidence)
+                        .await?;
+                    report.balances += 1;
+                }
+                Err(_) => report.provider_errors += 1,
+            }
+        }
+        Ok(())
+    }
+
+    /// Missed-webhook recovery: the newest page of each due wallet's history.
+    /// A reported receipt is only a hint; the chain lane decides whether a
+    /// transfer exists, and only the deposit pipeline credits.
+    async fn scan_history(
+        &self,
+        limit: u32,
+        report: &mut ExecutionReport,
+    ) -> Result<(), WithdrawalError> {
+        for (provider_wallet, wallet) in self.store.history_targets(limit).await? {
+            let answer = match self.provider.history(&wallet, 1).await {
+                Ok(answer) => answer,
+                Err(_) => {
+                    report.provider_errors += 1;
+                    continue;
+                }
+            };
+            let mut receipts = 0;
+            for (asset, hash, receiver) in history_receipts(&answer.value.0) {
+                self.store
+                    .record_history_receipt(provider_wallet, asset, hash, receiver)
+                    .await?;
+                receipts += 1;
+            }
+            self.store
+                .record_history_scan(provider_wallet, receipts, answer.sha256)
+                .await?;
+            report.scans += 1;
+        }
+        Ok(())
     }
 
     async fn submit(
@@ -881,6 +1063,36 @@ impl<S: ExecutionStore, P: TransferProvider> WithdrawalExecutor<S, P> {
         report.reconciled += 1;
         Ok(())
     }
+}
+
+/// The incoming transfers worth a chain inspection: reported as received,
+/// not reported failed, with an asset and a transaction hash.
+pub fn history_receipts(
+    history: &[ProviderTransfer],
+) -> impl Iterator<Item = (&str, &str, Option<&str>)> {
+    history
+        .iter()
+        .filter(|t| t.kind.as_deref() == Some("receive") && t.status.as_deref() != Some("failed"))
+        .filter_map(|t| {
+            Some((
+                t.asset.as_deref()?,
+                t.transaction_hash.as_deref()?,
+                t.receiver.as_deref(),
+            ))
+        })
+}
+
+/// The balance endpoint is read through a parsed breakdown, so the evidence
+/// is the digest of exactly what was recorded, bound to the wallet.
+fn balance_digest(provider_wallet: Uuid, entries: &[(String, String)]) -> [u8; 32] {
+    let mut text = format!("deypay/provider-balance/v1/{provider_wallet}");
+    for (asset, amount) in entries {
+        text.push('\n');
+        text.push_str(asset);
+        text.push('=');
+        text.push_str(amount);
+    }
+    sha256(text.as_bytes())
 }
 
 fn sha2_concat_start() -> Vec<u8> {
@@ -1383,5 +1595,40 @@ mod tests {
         assert!(valid_key("withdrawal-0001"));
         assert!(!valid_key("short"));
         assert!(!valid_key("has space here"));
+    }
+
+    #[test]
+    fn only_reported_receipts_with_a_hash_become_recovery_hints() {
+        let entry = |kind: &str, status: &str, hash: Option<&str>| ProviderTransfer {
+            kind: Some(kind.into()),
+            status: Some(status.into()),
+            asset: Some("usdc_polygon".into()),
+            transaction_hash: hash.map(Into::into),
+            receiver: Some("0x7e5f4552091a69125d5dfcb7b8c2659029395bdf".into()),
+            ..ProviderTransfer::default()
+        };
+        let history = [
+            entry("receive", "successful", Some("0xaa")),
+            entry("receive", "processing", Some("0xbb")),
+            entry("receive", "failed", Some("0xcc")),
+            entry("receive", "successful", None),
+            entry("send", "successful", Some("0xdd")),
+        ];
+        let hints: Vec<_> = history_receipts(&history)
+            .map(|(_, hash, _)| hash)
+            .collect();
+        assert_eq!(hints, ["0xaa", "0xbb"]);
+    }
+
+    #[test]
+    fn balance_evidence_is_bound_to_the_wallet_and_the_amounts() {
+        let entries = vec![("usdc_polygon".to_owned(), "1.5".to_owned())];
+        let a = balance_digest(Uuid::nil(), &entries);
+        assert_eq!(a, balance_digest(Uuid::nil(), &entries));
+        assert_ne!(a, balance_digest(Uuid::from_u128(1), &entries));
+        assert_ne!(
+            a,
+            balance_digest(Uuid::nil(), &[("usdc_polygon".into(), "1.50".into())])
+        );
     }
 }

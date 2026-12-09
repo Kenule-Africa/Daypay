@@ -79,6 +79,8 @@ impl WorkloadAccess {
                 vec!["deypay_provider_webhooks"],
                 vec![
                     "integrations.record_provider_webhook(text,text,text,text,text,text,text,text,jsonb)",
+                    "integrations.environment_status()",
+                    "integrations.live_acceptance_state()",
                 ],
             ),
             Self::Provider => (
@@ -90,6 +92,8 @@ impl WorkloadAccess {
                     "integrations.record_provider_status_check(uuid,uuid,text,text,text,bytea,integer)",
                     "integrations.expire_provider_submissions(integer)",
                     "integrations.reconcile_provider_catalog(text,jsonb,bytea)",
+                    "integrations.environment_status()",
+                    "integrations.live_acceptance_state()",
                 ],
             ),
             Self::Deposits => (
@@ -97,6 +101,8 @@ impl WorkloadAccess {
                 vec![
                     "deposits.credit_work(integer)",
                     "deposits.credit_deposit(uuid)",
+                    "integrations.environment_status()",
+                    "integrations.live_acceptance_state()",
                 ],
             ),
             Self::Withdrawals => (
@@ -110,6 +116,13 @@ impl WorkloadAccess {
                     "withdrawals.record_reconciliation(uuid,text[],bytea)",
                     "withdrawals.fee_estimate_targets()",
                     "withdrawals.record_network_fee_estimate(uuid,text,bytea)",
+                    "withdrawals.provider_balance_targets(integer)",
+                    "withdrawals.record_provider_balances(uuid,jsonb,bytea)",
+                    "deposits.history_targets(integer,integer)",
+                    "deposits.record_history_receipt(uuid,text,text,text)",
+                    "deposits.record_history_scan(uuid,integer,bytea)",
+                    "integrations.environment_status()",
+                    "integrations.live_acceptance_state()",
                 ],
             ),
             Self::Chain => (
@@ -122,6 +135,10 @@ impl WorkloadAccess {
                     "withdrawals.record_chain_result(uuid,text,text,text,text,bytea,timestamptz)",
                     "withdrawals.custody_balance_targets(integer)",
                     "withdrawals.record_custody_balance(uuid,uuid,text,text,text,bytea,timestamptz)",
+                    "deposits.recovery_work(integer)",
+                    "deposits.finish_recovery(uuid,text)",
+                    "integrations.environment_status()",
+                    "integrations.live_acceptance_state()",
                 ],
             ),
             Self::Email {

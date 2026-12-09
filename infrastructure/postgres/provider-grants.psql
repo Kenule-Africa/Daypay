@@ -12,6 +12,8 @@
 BEGIN;
 GRANT USAGE ON SCHEMA integrations TO deypay_provider_owner;
 GRANT SELECT ON integrations.provider_environment, integrations.provider_capabilities TO deypay_provider_owner;
+-- The live-acceptance scope (202612090001) is written by the DBA only.
+GRANT SELECT ON integrations.live_acceptance, integrations.live_acceptance_accounts TO deypay_provider_owner;
 GRANT SELECT (id, provider_code, enabled, lifecycle_status) ON integrations.providers TO deypay_provider_owner;
 GRANT SELECT, INSERT, UPDATE ON integrations.provider_operations, integrations.webhook_events, integrations.jobs
     TO deypay_provider_owner;
@@ -57,6 +59,10 @@ ALTER FUNCTION integrations.record_provider_status_check(uuid,uuid,text,text,tex
     OWNER TO deypay_provider_owner;
 ALTER FUNCTION integrations.guard_provider_asset() OWNER TO deypay_provider_owner;
 ALTER FUNCTION integrations.reconcile_provider_catalog(text,jsonb,bytea) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.environment_status() OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.live_acceptance_blocker(uuid,numeric) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.live_acceptance_state() OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.require_production_for_live_acceptance() OWNER TO deypay_provider_owner;
 REVOKE CREATE ON SCHEMA integrations FROM deypay_provider_owner;
 
 GRANT USAGE ON SCHEMA integrations TO deypay_provider_webhooks, deypay_provider_worker;
@@ -70,6 +76,12 @@ GRANT EXECUTE ON FUNCTION
     integrations.expire_provider_submissions(integer),
     integrations.reconcile_provider_catalog(text,jsonb,bytea)
 TO deypay_provider_worker;
+-- Readiness probes of the financial workers: the declared provider
+-- environment (NULL when undeclared, never PV001) and the live-acceptance
+-- scope. The deposit and withdrawal scripts grant them to their workers; the
+-- wallet, withdrawal and custody owners use the scope inside their functions.
+GRANT EXECUTE ON FUNCTION integrations.environment_status(), integrations.live_acceptance_state()
+TO deypay_provider_worker, deypay_provider_webhooks;
 
 DO $$
 DECLARE
@@ -99,7 +111,11 @@ DECLARE
         'integrations.provider_status_target(uuid,uuid)',
         'integrations.record_provider_status_check(uuid,uuid,text,text,text,bytea,integer)',
         'integrations.guard_provider_asset()',
-        'integrations.reconcile_provider_catalog(text,jsonb,bytea)']::regprocedure[];
+        'integrations.reconcile_provider_catalog(text,jsonb,bytea)',
+        'integrations.environment_status()',
+        'integrations.live_acceptance_blocker(uuid,numeric)',
+        'integrations.live_acceptance_state()',
+        'integrations.require_production_for_live_acceptance()']::regprocedure[];
     v_routine_oids oid[];
     v_runtime text[];
     v_offending text;
@@ -211,6 +227,18 @@ BEGIN
         ('deypay_provider_worker',
          'integrations.record_provider_status_check(uuid,uuid,text,text,text,bytea,integer)'::regprocedure),
         ('deypay_provider_worker', 'integrations.expire_provider_submissions(integer)'::regprocedure),
+        ('deypay_provider_worker', 'integrations.environment_status()'::regprocedure),
+        ('deypay_provider_worker', 'integrations.live_acceptance_state()'::regprocedure),
+        ('deypay_provider_webhooks', 'integrations.environment_status()'::regprocedure),
+        ('deypay_provider_webhooks', 'integrations.live_acceptance_state()'::regprocedure),
+        ('deypay_deposit_processor', 'integrations.environment_status()'::regprocedure),
+        ('deypay_deposit_processor', 'integrations.live_acceptance_state()'::regprocedure),
+        ('deypay_deposit_observer', 'integrations.environment_status()'::regprocedure),
+        ('deypay_deposit_observer', 'integrations.live_acceptance_state()'::regprocedure),
+        ('deypay_withdrawal_executor', 'integrations.environment_status()'::regprocedure),
+        ('deypay_withdrawal_executor', 'integrations.live_acceptance_state()'::regprocedure),
+        ('deypay_withdrawal_verifier', 'integrations.environment_status()'::regprocedure),
+        ('deypay_withdrawal_verifier', 'integrations.live_acceptance_state()'::regprocedure),
         ('deypay_provider_worker', 'integrations.reconcile_provider_catalog(text,jsonb,bytea)'::regprocedure))
     SELECT string_agg(r.name || ' → ' || p.oid::regprocedure::text, ', ') INTO v_offending
     FROM pg_proc p CROSS JOIN unnest(v_runtime) AS r(name)

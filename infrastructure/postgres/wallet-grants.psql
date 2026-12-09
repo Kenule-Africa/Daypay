@@ -11,6 +11,9 @@
 -- database administrator.
 BEGIN;
 GRANT USAGE ON SCHEMA wallets, identity, compliance, audit, integrations, ledger TO deypay_wallet_owner;
+-- Custodial wallets are created only inside a live-acceptance scope's
+-- accounts when one exists (202612090001).
+GRANT EXECUTE ON FUNCTION integrations.live_acceptance_blocker(uuid,numeric) TO deypay_wallet_owner;
 GRANT SELECT ON wallets.assets, wallets.networks, wallets.asset_networks TO deypay_wallet_owner;
 GRANT SELECT, INSERT, UPDATE ON wallets.wallet_profiles, wallets.wallet_addresses,
     wallets.wallet_provisioning_requests TO deypay_wallet_owner;
@@ -189,6 +192,8 @@ BEGIN
         ('deypay_withdrawals_owner', 'wallets.lock_wallet_for_spending(uuid,uuid)'),
         ('deypay_withdrawals_owner', 'wallets.canonical_address(text,text)'),
         ('deypay_withdrawals_owner', 'wallets.base58_byte_length(text)'),
+        -- Internal transfers (202612090001): the recipient's locked receiving rule.
+        ('deypay_withdrawals_owner', 'wallets.lock_receive_blocker(uuid,uuid)'),
         -- Deposits (deposit-grants.psql): the locked receiving rule and address forms.
         ('deypay_deposits_owner', 'wallets.lock_receive_blocker(uuid,uuid)'),
         ('deypay_deposits_owner', 'wallets.canonical_address(text,text)'),
