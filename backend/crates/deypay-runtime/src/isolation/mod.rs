@@ -361,8 +361,7 @@ pub fn command(
 }
 /// One KEK version per line, from a newline- or comma-separated set.
 pub fn kek_lines(value: &str) -> String {
-    value.replace(',', "
-")
+    value.replace(',', "\n")
 }
 
 /// The private outbox serves only the email workload on a workstation or in tests.
@@ -398,15 +397,12 @@ mod tests {
 
     #[test]
     fn a_comma_separated_kek_set_becomes_one_version_per_line() {
-        assert_eq!(kek_lines("kek-1=aa,kek-2=bb"), "kek-1=aa
-kek-2=bb");
-        assert_eq!(kek_lines("kek-1=aa
-kek-2=bb"), "kek-1=aa
-kek-2=bb");
+        assert_eq!(kek_lines("kek-1=aa,kek-2=bb"), "kek-1=aa\nkek-2=bb");
+        assert_eq!(kek_lines("kek-1=aa\nkek-2=bb"), "kek-1=aa\nkek-2=bb");
     }
 
     #[test]
-        fn local_outbox_is_refused_outside_the_local_email_workload() {
+    fn local_outbox_is_refused_outside_the_local_email_workload() {
         let outbox = BTreeMap::from([("EMAIL_PROVIDER".to_owned(), "outbox".to_owned())]);
         let resend = BTreeMap::from([("EMAIL_PROVIDER".to_owned(), "resend".to_owned())]);
         assert_eq!(local_outbox(lane("email"), &outbox, "local"), Ok(true));

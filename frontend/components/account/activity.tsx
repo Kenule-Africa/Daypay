@@ -101,6 +101,7 @@ function Direction({ item }: { item: ActivityItem }) {
 function subtitle(item: ActivityItem): string {
   const parts = [when(item.occurred_at)];
   if (item.type === "withdrawal" && item.counterparty) parts.push(`to ${shortValue(item.counterparty)}`);
+  if (item.type === "incoming_transfer") parts.push("arriving on the network");
   return parts.join(" · ");
 }
 
@@ -140,22 +141,32 @@ export function ActivityList({
           <ul className="grid grid-cols-1 lg:hidden">
             {items.map(item => {
               const status = activityStatusText(item.status);
+              const href = activityHref(item);
+              const content = (
+                <>
+                  <Direction item={item} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium text-ink-900">{activityTitle(item)}</span>
+                    <span className="block truncate text-sm text-ink-500">{subtitle(item)}</span>
+                  </span>
+                  <span className="flex shrink-0 flex-col items-end gap-1">
+                    <ActivityAmount item={item} className="text-sm font-medium" />
+                    <Pill {...status} />
+                  </span>
+                </>
+              );
               return (
                 <li key={`${item.type}:${item.id}`}>
-                  <Link
-                    href={activityHref(item)}
-                    className="flex items-center gap-3.5 rounded-panel p-3 transition-colors duration-200 hover:bg-paper sm:p-4"
-                  >
-                    <Direction item={item} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium text-ink-900">{activityTitle(item)}</span>
-                      <span className="block truncate text-sm text-ink-500">{subtitle(item)}</span>
-                    </span>
-                    <span className="flex shrink-0 flex-col items-end gap-1">
-                      <ActivityAmount item={item} className="text-sm font-medium" />
-                      <Pill {...status} />
-                    </span>
-                  </Link>
+                  {href ? (
+                    <Link
+                      href={href}
+                      className="flex items-center gap-3.5 rounded-panel p-3 transition-colors duration-200 hover:bg-paper sm:p-4"
+                    >
+                      {content}
+                    </Link>
+                  ) : (
+                    <div className="flex items-center gap-3.5 rounded-panel p-3 sm:p-4">{content}</div>
+                  )}
                 </li>
               );
             })}
@@ -204,12 +215,14 @@ export function ActivityList({
                     </td>
                     <td className="px-4 py-3 font-mono text-xs text-ink-600">{item.reference}</td>
                     <td className="px-4 py-3 text-right">
-                      <Link
-                        href={activityHref(item)}
-                        className="inline-flex items-center gap-1 font-medium text-brand-600 hover:underline"
-                      >
-                        Details <ArrowRight aria-hidden className="size-4" />
-                      </Link>
+                      {activityHref(item) && (
+                        <Link
+                          href={activityHref(item)!}
+                          className="inline-flex items-center gap-1 font-medium text-brand-600 hover:underline"
+                        >
+                          Details <ArrowRight aria-hidden className="size-4" />
+                        </Link>
+                      )}
                     </td>
                   </tr>
                 );
@@ -273,7 +286,9 @@ export function WithdrawalDetailView({ withdrawal }: { withdrawal: Withdrawal })
         {withdrawal.network_name}
       </span>,
     ],
-    ["To address", <span key="to" className="break-all font-mono text-[0.8125rem]">{withdrawal.destination_address}</span>],
+    withdrawal.type === "internal_transfer"
+      ? ["To", `@${withdrawal.recipient_username ?? "a DEYPAY user"}`]
+      : ["To address", <span key="to" className="break-all font-mono text-[0.8125rem]">{withdrawal.destination_address}</span>],
     ["Amount sent", money(withdrawal.amount, withdrawal.asset)],
     ["Network fee", money(withdrawal.network_fee, withdrawal.asset)],
     ["DEYPAY fee", money(withdrawal.service_fee, withdrawal.asset)],
@@ -306,7 +321,7 @@ export function WithdrawalDetailView({ withdrawal }: { withdrawal: Withdrawal })
         <div className="flex min-w-0 items-center gap-3.5">
           <TokenOnNetwork asset={withdrawal.asset} network={withdrawal.network} className="size-12" />
           <div className="min-w-0">
-            <h1 className="text-sm font-normal text-ink-500">{`${withdrawal.asset} withdrawal on ${withdrawal.network_name}`}</h1>
+            <h1 className="text-sm font-normal text-ink-500">{`${withdrawal.asset} ${withdrawal.type === "internal_transfer" ? "transfer" : "withdrawal"} on ${withdrawal.network_name}`}</h1>
             <p className="mt-0.5 font-display text-3xl font-semibold tabular-nums text-ink-950">
               −{displayAmount(withdrawal.amount) ?? withdrawal.amount}{" "}
               <span className="text-[0.6em] font-medium text-ink-500">{withdrawal.asset}</span>

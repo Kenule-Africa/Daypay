@@ -8,6 +8,7 @@ import { cache } from "react";
 import type {
   ActivityCursor,
   ActivityItem,
+  CustodyStatus,
   Deposit,
   Preferences,
   Profile,
@@ -213,6 +214,19 @@ export async function loadWithdrawal(id: string): Promise<WithdrawalState> {
   if (result?.status !== 200) return { state: "unavailable" };
   const data = (result.body as { data?: Withdrawal }).data;
   return data?.id ? { state: "ok", withdrawal: data } : { state: "unavailable" };
+}
+
+/**
+ * Whether each custodial balance has been read from the chain recently and
+ * whether a shortfall holds it for review. Never a balance; an unreadable
+ * answer is reported as unavailable, not as synchronized.
+ */
+export async function loadCustodyStatus(): Promise<{ state: "ok"; items: CustodyStatus[] } | { state: "unavailable" }> {
+  const result = await customerRead("/api/v1/wallets/custody-status");
+  if (result === "expired") leaveExpired("/app/payments/send");
+  if (result?.status !== 200) return { state: "unavailable" };
+  const data = (result.body as { data?: CustodyStatus[] }).data;
+  return Array.isArray(data) ? { state: "ok", items: data } : { state: "unavailable" };
 }
 
 /**
