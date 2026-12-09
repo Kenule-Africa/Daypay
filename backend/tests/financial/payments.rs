@@ -2758,7 +2758,7 @@ async fn runtime_roles_reach_only_their_payment_interface(pool: PgPool) {
         // customer API or the provider lane.
         (
             "deypay_app",
-            "SELECT withdrawals.request_payment_resolution(NULL, 'NOT_CREATED', NULL, NULL, NULL, NULL, 'x', '\x00'::bytea, 'x', NULL)",
+            "SELECT withdrawals.request_payment_resolution(NULL, 'NOT_CREATED', NULL, NULL, NULL, NULL, 'x', decode('00', 'hex'), 'x', NULL)",
         ),
         (
             "deypay_withdrawal_executor",
