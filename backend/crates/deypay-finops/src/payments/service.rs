@@ -58,6 +58,8 @@ pub enum PaymentError {
     LimitExceeded,
     InsufficientFunds,
     NoCustodialWallet,
+    /// An open custody shortfall holds this balance for review.
+    CustodyReview,
     SessionInvalid,
     Busy,
     Unavailable,
@@ -88,6 +90,7 @@ impl PaymentError {
             Some("WD014" | "LE014") => Self::LimitExceeded,
             Some("WD016" | "LE002") => Self::InsufficientFunds,
             Some("WD021") => Self::NoCustodialWallet,
+            Some("WD024") => Self::CustodyReview,
             Some("TR015") => Self::SessionInvalid,
             Some("55P03" | "40P01" | "40001" | "23505") => Self::Busy,
             _ => Self::Unavailable,
@@ -355,7 +358,10 @@ fn label_ok(label: Option<&str>) -> bool {
 }
 
 fn key_ok(key: &str) -> bool {
-    (16..=128).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic())
+    (8..=128).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
 }
 
 fn code_ok(code: &str) -> bool {

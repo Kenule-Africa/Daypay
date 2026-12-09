@@ -253,6 +253,11 @@ fn failure(problem: PaymentError) -> Response {
             "WALLET_NOT_READY",
             "Request a deposit address first to set up your custodial wallet",
         ),
+        PaymentError::CustodyReview => (
+            StatusCode::CONFLICT,
+            "BALANCE_UNDER_REVIEW",
+            "This balance is under review; payments are paused until it is resolved",
+        ),
         PaymentError::SessionInvalid => (
             StatusCode::UNAUTHORIZED,
             "SESSION_INVALID",

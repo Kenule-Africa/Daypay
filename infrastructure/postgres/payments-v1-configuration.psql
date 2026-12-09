@@ -1,0 +1,104 @@
+-- Batch 2 V1 payment configuration (DEC-032). Run by the database
+-- administrator under change control, never by routine backend startup:
+--
+--   psql -X -v ON_ERROR_STOP=1 -v approval_reference='CHG-…' \
+--        [-v funding_network_fee_minor=200000] \
+--        [-v revenue_wallet_id=<24 hex> -v revenue_polygon_address=0x… \
+--         -v revenue_solana_address=…] \
+--        -f infrastructure/postgres/payments-v1-configuration.psql
+--
+-- It records the approved V1 pricing (0.5 % = 50 bps on on-ramp, off-ramp and
+-- Pay Anyone; no conversion fee), the funding-transfer execution cost (a
+-- quoted maximum, charged at the actual cost, never revenue; no service fee),
+-- the account-lookup policy and the revenue ledger accounts. It configures
+-- the company revenue wallet only when its identifiers are supplied: there
+-- is no default address, and nothing here creates a wallet. Activations of
+-- each product per route stay a separate, explicit approval.
+--
+-- Idempotent: a rerun adds nothing that is already current.
+\set ON_ERROR_STOP 1
+\if :{?approval_reference}
+\else
+    \echo 'approval_reference is required'
+    \quit 3
+\endif
+\if :{?funding_network_fee_minor}
+\else
+    \set funding_network_fee_minor 200000
+\endif
+
+BEGIN;
+
+INSERT INTO payments.pricing_policies(operation_type, developer_fee_bps, approval_reference)
+SELECT v.kind, v.bps, :'approval_reference'
+FROM (VALUES ('ONRAMP', 50), ('OFFRAMP', 50), ('PAY_ANYONE', 50), ('CONVERSION', 0)) v(kind, bps)
+WHERE NOT EXISTS (SELECT 1 FROM payments.pricing_policies p
+                  WHERE p.operation_type = v.kind AND p.retired_at IS NULL);
+
+INSERT INTO payments.fee_schedules(operation_type, asset_id, network_fee_mode, network_fee_fixed_minor,
+    approval_reference)
+SELECT 'PAYMENT_FUNDING', a.id, 'FIXED', :'funding_network_fee_minor'::numeric, :'approval_reference'
+FROM wallets.assets a
+WHERE a.symbol IN ('USDC','USDT')
+  AND NOT EXISTS (SELECT 1 FROM payments.fee_schedules f WHERE f.operation_type = 'PAYMENT_FUNDING'
+                  AND f.asset_id = a.id AND f.retired_at IS NULL);
+
+INSERT INTO payments.account_lookup_policy(window_seconds, lookups_per_window, lookups_per_day, approval_reference)
+VALUES (3600, 5, 20, :'approval_reference')
+ON CONFLICT (id) DO NOTHING;
+
+-- Revenue accounts: 1150 treasury and 1180 pending settlement per revenue
+-- instance (revenue.onswitch.<network>), 4120 on-ramp and 4130 bank-payment
+-- developer fee revenue.
+INSERT INTO ledger.accounts(chart_code, account_type, normal_balance, negative_allowed, asset_id, owner_type,
+    instance_key)
+SELECT c.code, c.account_type, c.normal_balance, c.negative_allowed, a.id, 'PLATFORM', i.instance
+FROM ledger.chart_accounts c
+CROSS JOIN wallets.assets a
+CROSS JOIN LATERAL (
+    SELECT 'revenue.onswitch.' || n.code AS instance FROM wallets.networks n WHERE c.code IN ('1150','1180')
+      AND n.code IN ('polygon','solana')
+    UNION ALL SELECT 'primary' WHERE c.code IN ('4120','4130')) i
+WHERE c.code IN ('1150','1180','4120','4130') AND a.symbol IN ('USDC','USDT')
+  AND NOT EXISTS (SELECT 1 FROM ledger.accounts x WHERE x.owner_type = 'PLATFORM' AND x.chart_code = c.code
+                  AND x.asset_id = a.id AND x.instance_key = i.instance);
+
+COMMIT;
+
+\if :{?revenue_wallet_id}
+BEGIN;
+-- The company's existing OnSwitch revenue wallet of the declared
+-- environment. The executor verifies it against the provider before any
+-- fee-bearing quote may name it.
+INSERT INTO payments.revenue_wallets(provider_id, environment, external_wallet_id, approval_reference)
+SELECT p.id, e.environment, :'revenue_wallet_id', :'approval_reference'
+FROM integrations.providers p, integrations.provider_environment e
+WHERE p.provider_code = 'ONSWITCH'
+  AND NOT EXISTS (SELECT 1 FROM payments.revenue_wallets w WHERE w.provider_id = p.id
+                  AND w.environment = e.environment AND w.retired_at IS NULL);
+\if :{?revenue_polygon_address}
+INSERT INTO payments.revenue_recipients(revenue_wallet_id, asset_network_id, address, approval_reference)
+SELECT w.id, m.id, :'revenue_polygon_address', :'approval_reference'
+FROM payments.revenue_wallets w
+JOIN wallets.asset_networks m ON true
+JOIN wallets.assets a ON a.id = m.asset_id
+JOIN wallets.networks n ON n.id = m.network_id
+WHERE w.external_wallet_id = :'revenue_wallet_id' AND w.retired_at IS NULL
+  AND a.symbol IN ('USDC','USDT') AND n.code = 'polygon' AND m.verification_status = 'VERIFIED'
+  AND NOT EXISTS (SELECT 1 FROM payments.revenue_recipients r WHERE r.asset_network_id = m.id
+                  AND r.retired_at IS NULL);
+\endif
+\if :{?revenue_solana_address}
+INSERT INTO payments.revenue_recipients(revenue_wallet_id, asset_network_id, address, approval_reference)
+SELECT w.id, m.id, :'revenue_solana_address', :'approval_reference'
+FROM payments.revenue_wallets w
+JOIN wallets.asset_networks m ON true
+JOIN wallets.assets a ON a.id = m.asset_id
+JOIN wallets.networks n ON n.id = m.network_id
+WHERE w.external_wallet_id = :'revenue_wallet_id' AND w.retired_at IS NULL
+  AND a.symbol IN ('USDC','USDT') AND n.code = 'solana' AND m.verification_status = 'VERIFIED'
+  AND NOT EXISTS (SELECT 1 FROM payments.revenue_recipients r WHERE r.asset_network_id = m.id
+                  AND r.retired_at IS NULL);
+\endif
+COMMIT;
+\endif

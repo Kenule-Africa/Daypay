@@ -96,6 +96,11 @@ path = "../../tests/financial/transfers.rs"
 required-features = ["postgres-tests"]
 
 [[test]]
+name = "payments"
+path = "../../tests/financial/payments.rs"
+required-features = ["postgres-tests"]
+
+[[test]]
 name = "wallets"
 path = "../../tests/financial/wallets.rs"
 required-features = ["postgres-tests"]
