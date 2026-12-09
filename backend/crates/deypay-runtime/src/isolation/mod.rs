@@ -336,6 +336,14 @@ pub fn command(
             use std::io::Write;
             use std::os::unix::fs::OpenOptionsExt;
             let value = env::var(source).map_err(|_| "Missing protected workload secret")?;
+            // Line-oriented env files cannot hold the KEK set's lines; its
+            // versions may be comma-separated instead (no reference or key
+            // contains a comma).
+            let value = if key == "CUSTODY_KEK_FILE" {
+                kek_lines(&value)
+            } else {
+                value
+            };
             let dest = Path::new(ROOT).join(format!("{}-{key}", lane.name));
             if dest.exists() {
                 fs::remove_file(&dest).map_err(|_| "Cannot replace protected file")?;
@@ -355,6 +363,12 @@ pub fn command(
     }
     Ok(c)
 }
+/// One KEK version per line, from a newline- or comma-separated set.
+pub fn kek_lines(value: &str) -> String {
+    value.replace(',', "
+")
+}
+
 /// The private outbox serves only the email workload on a workstation or in tests.
 pub fn local_outbox(
     lane: &Lane,
@@ -387,7 +401,16 @@ mod tests {
     }
 
     #[test]
-    fn local_outbox_is_refused_outside_the_local_email_workload() {
+    fn a_comma_separated_kek_set_becomes_one_version_per_line() {
+        assert_eq!(kek_lines("kek-1=aa,kek-2=bb"), "kek-1=aa
+kek-2=bb");
+        assert_eq!(kek_lines("kek-1=aa
+kek-2=bb"), "kek-1=aa
+kek-2=bb");
+    }
+
+    #[test]
+        fn local_outbox_is_refused_outside_the_local_email_workload() {
         let outbox = BTreeMap::from([("EMAIL_PROVIDER".to_owned(), "outbox".to_owned())]);
         let resend = BTreeMap::from([("EMAIL_PROVIDER".to_owned(), "resend".to_owned())]);
         assert_eq!(local_outbox(lane("email"), &outbox, "local"), Ok(true));

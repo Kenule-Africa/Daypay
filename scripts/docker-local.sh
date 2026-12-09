@@ -394,10 +394,201 @@ mail() {
         *) fail "Expected mail list, mail show ID|latest or mail delete ID";;
     esac
 }
+# --- Financial activation (idempotent; every refusal changes nothing) -------
+# The default project and configuration belong to the ordinary local stack.
+isolated() { [[ $project != deypay-docker && $config != "$HOME/.deypay/docker" ]]; }
+declared_env() { admin -At -c "SELECT coalesce((SELECT environment FROM integrations.provider_environment), '')"; }
+# Declares this database's provider environment once. A declaration is
+# permanent: a different one is refused, never changed. The ordinary local
+# stack is sandbox only; production is declared only by live-acceptance init
+# in a separate, isolated project.
+provider_env() {
+    local want=${1:-} have
+    compose up -d --wait --wait-timeout 90 postgres >/dev/null
+    have=$(declared_env)
+    if [[ -z $want ]]; then echo "Provider environment: ${have:-undeclared}"; return; fi
+    [[ $want = sandbox || $want = production ]] || fail "Expected provider-env sandbox|production"
+    if [[ $have = "$want" ]]; then echo "Provider environment already declared: $have."; return; fi
+    [[ -z $have ]] || fail "This database is declared $have; a declaration is never changed. Nothing was changed."
+    if [[ $want = production ]]; then
+        fail "A local database is declared production only by 'live-acceptance init' in an isolated project. Nothing was changed."
+    fi
+    [[ $(env_get APP_ENV) = local ]] || fail "provider-env sandbox requires APP_ENV=local. Nothing was changed."
+    admin -c "INSERT INTO integrations.provider_environment(environment) VALUES ('sandbox')"
+    echo "Declared this database's provider environment: sandbox (permanent)."
+}
+# Read-only: what each financial prerequisite currently is. Never prints a secret.
+financial_status() {
+    compose up -d --wait --wait-timeout 90 postgres >/dev/null
+    local lane value
+    echo "Compose project: $project ($(isolated && echo isolated || echo ordinary local stack))"
+    echo "Provider environment: $(declared_env | sed 's/^$/undeclared (run: dp provider-env sandbox)/')"
+    admin -At <<'SQL'
+SELECT 'Live acceptance: ' || coalesce((SELECT CASE WHEN ended_at IS NULL THEN 'ACTIVE' ELSE 'ENDED' END
+    || ' (approval ' || approval_reference || ', ceiling ' || (max_operation_minor / 1000000)::text || ' per operation, '
+    || (SELECT count(*) FROM integrations.live_acceptance_accounts WHERE removed_at IS NULL) || ' account(s))'
+    FROM integrations.live_acceptance), 'none');
+SELECT 'Root key: ' || key_reference || ' ' || status FROM custody.root_keys ORDER BY registered_at;
+SELECT 'Open custody shortfalls: ' || count(*) FROM payments.custody_shortfalls WHERE resolved_at IS NULL;
+SELECT 'Pending deposit recovery hints: ' || count(*) FROM payments.deposit_recovery_hints WHERE resolved_at IS NULL;
+SQL
+    echo "Lanes: $(env_get DEYPAY_LANES)"
+    for lane in WEBHOOKS PROVIDER WITHDRAWALS CUSTODY; do
+        value=$(env_get "${lane}_ONSWITCH_ENVIRONMENT")
+        [[ -z $value ]] || echo "${lane,,}: ONSWITCH_ENVIRONMENT=$value live_acceptance=$(env_get "${lane}_ONSWITCH_LIVE_ACCEPTANCE")"
+    done
+    [[ -n $(env_get CUSTODY_KEK) ]] && echo "Custody KEK set: present (value not shown)" || echo "Custody KEK set: absent (run: dp custody-kek init APPROVAL)"
+}
+kek_versions() { printf '%s' "$1" | tr ',' '\n' | sed '/^$/d'; }
+kek_valid_set() {
+    local line
+    while IFS= read -r line; do
+        [[ $line =~ ^[a-z0-9][a-z0-9._-]{0,63}=[0-9a-f]{64}$ && ${line#*=} != $(printf '0%.0s' {1..64}) ]] || return 1
+    done < <(kek_versions "$1")
+    [[ $(kek_versions "$1" | cut -d= -f1 | sort | uniq -d) = "" && -n $1 ]]
+}
+new_kek_ref() {
+    local base n=1; base="kek-$(date -u +%Y%m%d)"
+    while kek_versions "$1" | cut -d= -f1 | grep -qx "$base-$n"; do n=$((n + 1)); done
+    printf '%s-%s' "$base" "$n"
+}
+registered_refs() { admin -At -c "SELECT key_reference FROM custody.root_keys WHERE protector = 'SOFTWARE_KEK_AES256GCM' AND status <> 'RETIRED' ORDER BY 1"; }
+active_ref() { admin -At -c "SELECT key_reference FROM custody.root_keys WHERE status = 'ACTIVE'"; }
+# Software KEK custody (AES-256-GCM, WALLET-OPERATIONS.md §3). The key set is
+# generated here, saved to the private runtime.env before the database refers
+# to it, and handed by the supervisor only to the signer (mode 0400).
+custody_kek() {
+    local action=${1:-} arg=${2:-} set ref have missing line
+    compose up -d --wait --wait-timeout 90 postgres >/dev/null
+    set=$(env_get CUSTODY_KEK)
+    [[ -z $set ]] || kek_valid_set "$set" || fail "CUSTODY_KEK in runtime.env is malformed. Restore it from your backup. Nothing was changed."
+    case "$action" in
+        init)
+            [[ $arg && ${#arg} -le 256 && $arg != *[[:cntrl:]]* ]] || fail "Expected custody-kek init APPROVAL_REFERENCE"
+            have=$(active_ref)
+            if [[ -z $set ]]; then
+                [[ -z $have ]] || fail "The database already has active root key $have, but runtime.env holds no key set. Run custody-kek restore FILE. Nothing was changed."
+                ref=$(new_kek_ref "")
+                set="$ref=$(openssl rand -hex 32 | tr -d '\r\n')"
+                kek_valid_set "$set" || fail "Key generation failed. Nothing was changed."
+                env_set "CUSTODY_KEK=$set" CUSTODY_CUSTODY_KEY_PROTECTOR=SOFTWARE_KEK_AES256GCM
+            fi
+            if [[ -z $have ]]; then
+                ref=$(kek_versions "$set" | tail -n 1 | cut -d= -f1)
+                admin -v ref="$ref" -v approval="$arg" <<'SQL'
+INSERT INTO custody.root_keys(protector, key_reference, approval_reference)
+VALUES ('SOFTWARE_KEK_AES256GCM', :'ref', :'approval');
+SQL
+                have=$ref
+            fi
+            kek_versions "$set" | cut -d= -f1 | grep -qx "$have" \
+                || fail "Active root key $have is not in runtime.env's key set. Run custody-kek restore FILE."
+            env_set CUSTODY_CUSTODY_KEY_PROTECTOR=SOFTWARE_KEK_AES256GCM
+            echo "Custody KEK ready: active root key $have. Back it up now: dp custody-kek backup FILE";;
+        rotate)
+            [[ $arg && ${#arg} -le 256 && $arg != *[[:cntrl:]]* ]] || fail "Expected custody-kek rotate APPROVAL_REFERENCE"
+            [[ $set ]] || fail "No key set to rotate; run custody-kek init first."
+            have=$(active_ref)
+            [[ $have ]] && kek_versions "$set" | cut -d= -f1 | grep -qx "$have" || fail "The active root key is not in runtime.env's key set. Nothing was changed."
+            ref=$(new_kek_ref "$set")
+            set="$set,$ref=$(openssl rand -hex 32 | tr -d '\r\n')"
+            kek_valid_set "$set" || fail "Key generation failed. Nothing was changed."
+            # Saved first: the database never names a key the host does not hold.
+            env_set "CUSTODY_KEK=$set"
+            admin -v ref="$ref" -v approval="$arg" -v old="$have" <<'SQL'
+BEGIN;
+UPDATE custody.root_keys SET status = 'DECRYPT_ONLY' WHERE key_reference = :'old' AND status = 'ACTIVE';
+INSERT INTO custody.root_keys(protector, key_reference, approval_reference)
+VALUES ('SOFTWARE_KEK_AES256GCM', :'ref', :'approval');
+COMMIT;
+SQL
+            echo "Rotated: $ref is active, $have is decrypt-only. Restart the signer (dp up), back up the new set, then run the approved rewrap through custody dual control (CUSTODY.md §5) before retiring $have.";;
+        backup)
+            [[ $arg ]] || fail "Expected custody-kek backup NEW_FILE"
+            [[ $set ]] || fail "No key set to back up."
+            ( set -C; umask 077; kek_versions "$set" > "$arg" ) || fail "Refusing to overwrite $arg."
+            echo "Wrote the key set ($(kek_versions "$set" | wc -l | tr -d ' ') version(s)) to $arg. Store it offline with restricted access; losing every copy makes wrapped keys unrecoverable.";;
+        restore)
+            [[ -s $arg ]] || fail "Expected custody-kek restore FILE"
+            line=$(tr -d '\r' < "$arg" | sed '/^#/d;/^$/d' | paste -sd, -)
+            kek_valid_set "$line" || fail "The backup is malformed. Nothing was changed."
+            [[ -z $set || $set = "$line" ]] || fail "runtime.env already holds a different key set. Nothing was changed."
+            missing=$(comm -23 <(registered_refs) <(kek_versions "$line" | cut -d= -f1 | sort))
+            [[ -z $missing ]] || fail "The backup lacks registered root key(s): $missing. Nothing was changed."
+            env_set "CUSTODY_KEK=$line" CUSTODY_CUSTODY_KEY_PROTECTOR=SOFTWARE_KEK_AES256GCM
+            echo "Restored the key set into runtime.env. Apply with dp up.";;
+        *) fail "Expected custody-kek init APPROVAL | rotate APPROVAL | backup NEW_FILE | restore FILE";;
+    esac
+}
+# Owner-authorized live acceptance in a separate, isolated project and
+# configuration (DEYPAY_DOCKER_PROJECT and DEYPAY_DOCKER_CONFIG), never the
+# ordinary local stack: production-declared database, company accounts only,
+# one ceiling per operation. The scope can be ended but never widened.
+live_acceptance() {
+    local action=${1:-} a=${2:-} b=${3:-} have
+    isolated || fail "Live acceptance needs its own project and configuration: set DEYPAY_DOCKER_PROJECT and DEYPAY_DOCKER_CONFIG to new values, then dp init. Nothing was changed."
+    [[ $(env_get APP_ENV) = local ]] || fail "Expected APP_ENV=local in the isolated configuration."
+    compose up -d --wait --wait-timeout 90 postgres >/dev/null
+    case "$action" in
+        init)
+            [[ $a && ${#a} -le 256 && $a != *[[:cntrl:]]* ]] && [[ $b =~ ^[0-9]{1,9}(\.[0-9]{1,6})?$ && ! $b =~ ^0+(\.0*)?$ ]] \
+                || fail "Expected live-acceptance init APPROVAL_REFERENCE CEILING (for example 5.00 per operation)"
+            have=$(declared_env)
+            [[ -z $have || $have = production ]] || fail "This database is declared $have; use a new isolated project. Nothing was changed."
+            admin -v approval="$a" -v ceiling="$b" <<'SQL'
+BEGIN;
+INSERT INTO integrations.provider_environment(environment)
+SELECT 'production' WHERE NOT EXISTS (SELECT FROM integrations.provider_environment);
+SELECT (approval_reference IS DISTINCT FROM :'approval' OR max_operation_minor <> (:'ceiling')::numeric * 1000000) AS differs
+FROM integrations.live_acceptance \gset
+\if :{?differs}
+\if :differs
+DO $$ BEGIN RAISE EXCEPTION 'A different live-acceptance scope is already recorded; it cannot be changed. Nothing was changed.'; END $$;
+\endif
+\endif
+INSERT INTO integrations.live_acceptance(approval_reference, max_operation_minor)
+SELECT :'approval', (:'ceiling')::numeric * 1000000 WHERE NOT EXISTS (SELECT FROM integrations.live_acceptance);
+COMMIT;
+SQL
+            env_set WEBHOOKS_ONSWITCH_LIVE_ACCEPTANCE=true PROVIDER_ONSWITCH_LIVE_ACCEPTANCE=true \
+                WITHDRAWALS_ONSWITCH_LIVE_ACCEPTANCE=true CUSTODY_ONSWITCH_LIVE_ACCEPTANCE=true
+            echo "Live-acceptance scope recorded. Add company accounts with: dp live-acceptance allow EMAIL";;
+        allow|remove)
+            [[ $a =~ ^[^[:space:]@]+@[^[:space:]@]+$ ]] || fail "Expected live-acceptance $action EMAIL"
+            admin -v email="${a,,}" -v action="$action" <<'SQL'
+BEGIN;
+SELECT id AS uid FROM identity.users WHERE email = :'email' \gset
+\if :{?uid}
+\else
+DO $$ BEGIN RAISE EXCEPTION 'No account with that email in this database. Nothing was changed.'; END $$;
+\endif
+SELECT EXISTS (SELECT FROM integrations.live_acceptance WHERE ended_at IS NULL) AS active \gset
+\if :active
+\else
+DO $$ BEGIN RAISE EXCEPTION 'No active live-acceptance scope (run live-acceptance init). Nothing was changed.'; END $$;
+\endif
+INSERT INTO integrations.live_acceptance_accounts(user_id, approval_reference)
+SELECT :'uid', l.approval_reference FROM integrations.live_acceptance l
+WHERE :'action' = 'allow' AND l.ended_at IS NULL
+  AND NOT EXISTS (SELECT FROM integrations.live_acceptance_accounts a WHERE a.user_id = :'uid');
+UPDATE integrations.live_acceptance_accounts SET removed_at = clock_timestamp(), removed_by = session_user
+WHERE :'action' = 'remove' AND user_id = :'uid' AND removed_at IS NULL;
+SELECT CASE WHEN removed_at IS NULL THEN 'Account is in the live-acceptance scope.' ELSE 'Account is not in the live-acceptance scope.' END
+FROM integrations.live_acceptance_accounts WHERE user_id = :'uid';
+COMMIT;
+SQL
+            ;;
+        end)
+            admin -c "UPDATE integrations.live_acceptance SET ended_at = clock_timestamp(), ended_by = session_user WHERE ended_at IS NULL"
+            echo "Live acceptance ended: no further custodial wallet, withdrawal or transfer is accepted in this database.";;
+        status) financial_status;;
+        *) fail "Expected live-acceptance init APPROVAL CEILING | allow EMAIL | remove EMAIL | end | status";;
+    esac
+}
 cmd=${1:-}; shift || true
 case "$cmd" in
     init) init; exit;;
-    '') fail "Expected init, pull, up, local-auth, mail, down, health, logs, stats, migrate, lane-db, backup or restore";;
+    '') fail "Expected init, pull, up, local-auth, mail, down, health, logs, stats, migrate, lane-db, provider-env, financial-status, custody-kek, live-acceptance, backup or restore";;
 esac
 require_local_engine
 [[ -f $config/runtime.env ]] || fail "Run init first"
@@ -418,6 +609,10 @@ case "$cmd" in
     stats) ids=$(compose ps -q); [[ -n $ids ]] || fail "Stack is stopped"; docker stats --no-stream $ids;;
     migrate) verify_image "$DEYPAY_API_IMAGE" "$API_ID" "$API_MANIFEST_ID"; migrate;;
     lane-db) lane_db "${1:?Expected a lane name}";;
+    provider-env) provider_env "$@";;
+    financial-status) financial_status;;
+    custody-kek) custody_kek "$@";;
+    live-acceptance) live_acceptance "$@";;
     backup) out=${1:?Expected a new private dump file}
         ( set -C; pg pg_dump --format=custom > "$out" ) || fail "Backup did not complete; keep the previous verified backup."
         echo "Backup written; verify it by restoring to a fresh database.";;
