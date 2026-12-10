@@ -3068,6 +3068,18 @@ async fn internal_route(world: &World, bob: &Customer) -> String {
     bob_address
 }
 
+/// Observes every custodial balance, as the verification lane does, so a
+/// customer created mid-test has a recent balance to spend from.
+async fn observe_balances(world: &World) {
+    WithdrawalVerifier::new(
+        world.verification.clone(),
+        vec![Chain(Mutex::new(ChainReport::Failed), "100000000")],
+    )
+    .run_once(10)
+    .await
+    .unwrap();
+}
+
 type RequestQuote = (Uuid, Uuid, String);
 
 async fn quote_request(
@@ -3525,6 +3537,7 @@ async fn payment_request_submissions_are_guarded_at_the_financial_boundary(pool:
     let repeat = "Tok3n_guard_repeated_0000000000000000000003";
     let request = create(repeat).await.unwrap();
     let dave = world.customer(4, 100_000_000, true).await;
+    observe_balances(&world).await;
     let quote = quote_request(&world, &dave, repeat, None).await.unwrap();
     let token = confirm_quote(&world, &dave, quote.1).await;
     let (one, two) = tokio::join!(
@@ -3567,6 +3580,7 @@ async fn payment_request_submissions_are_guarded_at_the_financial_boundary(pool:
     let replaced = "Tok3n_guard_superseded_00000000000000000004";
     let request = create(replaced).await.unwrap();
     let erin = world.customer(5, 100_000_000, true).await;
+    observe_balances(&world).await;
     let old = quote_request(&world, &erin, replaced, None).await.unwrap();
     let old_token = confirm_quote(&world, &erin, old.1).await;
     sqlx::query("UPDATE payments.withdrawal_quotes SET expires_at = now() - interval '1 second' WHERE id = $1")
