@@ -278,7 +278,7 @@ impl EmailDelivery for Flaky {
             match seen.len() {
                 1 => Delivery::RateLimited(35),
                 2 => Delivery::Transient,
-                _ => Delivery::Accepted(Some(Uuid::from_u128(7))),
+                _ => Delivery::Accepted(Some(Uuid::from_u128(7).to_string())),
             }
         })
     }

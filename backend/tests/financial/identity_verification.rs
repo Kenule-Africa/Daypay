@@ -6,6 +6,20 @@ use super::*;
 
 const WORKFLOW: &str = "9ff0bbcd-3a0b-4cdc-92c8-c0657ed265d5";
 
+/// A fresh identifier without uuid's `v4` feature: unique within a run.
+fn fresh_id() -> Uuid {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let id = (nanos << 32) ^ u128::from(NEXT.fetch_add(1, Ordering::Relaxed));
+    uuid::Builder::from_u128(id)
+        .with_version(uuid::Version::Random)
+        .into_uuid()
+}
+
 async fn enable_kyc(world: &World) {
     sqlx::query("INSERT INTO compliance.identity_verification_settings(enabled, environment) VALUES (true, 'sandbox')")
         .execute(&world.pool)
@@ -14,7 +28,7 @@ async fn enable_kyc(world: &World) {
 }
 
 async fn applicant(world: &World, first: &str, last: &str) -> Uuid {
-    let id = Uuid::new_v4();
+    let id = fresh_id();
     sqlx::query(
         "INSERT INTO identity.users(id, email, email_verified_at, status) VALUES ($1, $2, now(), 'CONTACT_VERIFIED')",
     )
@@ -69,7 +83,7 @@ async fn start_session(world: &World, verification: Uuid) -> Uuid {
     let work = claim(world).await;
     let (id, lease, action) = work.iter().find(|w| w.0 == verification).unwrap().clone();
     assert_eq!(action, "CREATE");
-    let session = Uuid::new_v4();
+    let session = fresh_id();
     let status: String = sqlx::query_scalar(
         "SELECT kyc.record_session($1, $2, $3, $4, 'https://verify.didit.me/session/test', now() + interval '7 days')",
     )
@@ -184,7 +198,7 @@ async fn identity_verification_is_decided_only_by_a_fetched_decision(pool: PgPoo
     // Webhooks only ask for a fresh check, once per event.
     assert_eq!(notice(&world, session, "evt-1").await, "QUEUED");
     assert_eq!(notice(&world, session, "evt-1").await, "DUPLICATE");
-    assert_eq!(notice(&world, Uuid::new_v4(), "evt-2").await, "UNKNOWN");
+    assert_eq!(notice(&world, fresh_id(), "evt-2").await, "UNKNOWN");
     assert_eq!(account_status(&world, ada).await, "CONTACT_VERIFIED");
 
     // Didit says Approved but a check failed: additional review, no access.

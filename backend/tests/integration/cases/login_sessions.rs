@@ -510,7 +510,14 @@ async fn stale_password_check_and_concurrent_revocation_fail_closed(
     let token = SessionToken::generate().unwrap();
     assert!(matches!(
         store
-            .issue(checked, "ada@example.test", &token.digest(), None)
+            .issue(
+                checked,
+                "ada@example.test",
+                &token.digest(),
+                None,
+                false,
+                None
+            )
             .await,
         Err(CredentialError::Rejected)
     ));
