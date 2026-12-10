@@ -245,7 +245,7 @@ async fn sign_in_needs_a_fresh_second_factor_and_failures_lock_the_account(pool:
     assert!(acting(&gateway, &next, "SELECT admin.me()").await.is_ok());
 
     // A recovery code completes one sign-in only.
-    let recovery = Sha256::digest("ops@example.test-recovery-0").to_vec();
+    let recovery = Sha256::digest("Ops@Example.test-recovery-0").to_vec();
     let mut remaining = Vec::new();
     for _ in 0..2 {
         let pending = open(&gateway, admin.id).await.unwrap();
