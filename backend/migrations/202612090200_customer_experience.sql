@@ -1144,8 +1144,9 @@ $$;
 -- Payment requests (DEC-038)
 ---------------------------------------------------------------------------
 -- A request's state, derived from its payments: PAID once a linked internal
--- transfer completed; PROCESSING while a linked quote is still usable or its
--- transfer is under way; otherwise CANCELLED, EXPIRED or OPEN.
+-- transfer completed; PROCESSING while its transfer is under way (even past
+-- expiry, as a payment submitted in time still settles) or, before expiry,
+-- while a linked quote is still usable; otherwise CANCELLED, EXPIRED or OPEN.
 CREATE FUNCTION withdrawals.payment_request_state(p_request uuid)
 RETURNS TABLE(status text, transaction_id uuid, live_quote uuid, live_payer uuid, live_submitted boolean)
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
@@ -1165,6 +1166,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
                        LEFT JOIN payments.withdrawals w ON w.quote_id = l.quote_id
                        WHERE l.request_id = r.id
                          AND ((w.id IS NULL AND q.used_at IS NULL AND q.expires_at > clock_timestamp()
+                               AND r.expires_at > clock_timestamp()
                                AND EXISTS (SELECT 1 FROM identity.verification_challenges c
                                            WHERE c.id = q.challenge_id AND c.revoked_at IS NULL))
                               OR (w.id IS NOT NULL AND w.status NOT IN ('COMPLETED','FAILED','CANCELLED')))

@@ -1,7 +1,7 @@
 //! Dedicated credential and session-control listener with its own deployment identity.
-//! Route POST login, refresh, logout, forgot-password and reset-password, GET sessions
-//! and DELETE sessions/{session_id} under /api/v1/auth directly here at the trusted
-//! HTTPS ingress.
+//! Route POST login, refresh, logout, forgot-password, reset-password and password,
+//! GET sessions and activity, and DELETE sessions/{session_id} under /api/v1/auth
+//! directly here at the trusted HTTPS ingress.
 use deypay_auth::authorization::browser::VerifierAuth;
 use deypay_core::{payments::withdrawals, transfers::routes as transfers};
 use deypay_shared::config::{Settings, api_bind};
@@ -24,10 +24,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let recovery = deypay_auth::authorization::browser::recovery::RecoverySettings::from_env(
         settings.environment,
     )?;
+    let security = deypay_auth::authorization::browser::security::SecuritySettings::from_env(
+        settings.environment,
+    )?;
     let addr = api_bind(std::env::var("API_BIND_ADDR").ok().as_deref())?;
     let routes = auth
         .routes()
         .merge(auth.recovery_routes(recovery))
+        .merge(auth.security_routes(security))
         .merge(confirmations)
         .merge(deypay_shared::telemetry::http::probes(move || {
             let auth = auth.clone();

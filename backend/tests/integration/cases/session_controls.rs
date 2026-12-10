@@ -178,8 +178,11 @@ async fn lists_only_owned_active_metadata_and_revokes_current_or_other(
             .iter()
             .find(|v| v["session_id"] == id.to_string())
             .unwrap();
-        assert_eq!(record.as_object().unwrap().len(), 4);
+        assert_eq!(record.as_object().unwrap().len(), 7);
         assert_eq!(record["is_current"], current);
+        assert_eq!(record["remembered"], false);
+        assert!(record["last_active_at"].as_str().unwrap().ends_with('Z'));
+        assert!(record.get("device").is_some());
         let created = record["created_at"].as_str().unwrap();
         let expires = record["expires_at"].as_str().unwrap();
         assert!(created.ends_with('Z') && expires.ends_with('Z'));

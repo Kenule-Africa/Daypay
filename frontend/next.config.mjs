@@ -37,7 +37,7 @@ function developmentRewrites() {
   if (!api) return [];
   const auth = process.env.DEYPAY_DEV_AUTH_URL;
   const verifier = ["auth/login", "auth/refresh", "auth/logout", "auth/forgot-password", "auth/reset-password",
-    "auth/sessions", "auth/sessions/:id", "transaction-authorizations/:id/confirm", "withdrawals/authorizations/:id/confirm"];
+    "auth/password", "auth/activity", "auth/sessions", "auth/sessions/:id", "transaction-authorizations/:id/confirm", "withdrawals/authorizations/:id/confirm"];
   return [...(auth ? verifier.map(path => ({ source: "/api/v1/" + path, destination: auth + "/api/v1/" + path })) : []),
     { source: "/api/:path*", destination: api + "/api/:path*" }];
 }

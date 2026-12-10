@@ -61,6 +61,59 @@ pub fn session_cookie(token: &SessionToken) -> HeaderValue {
     value
 }
 
+/// A remembered session's cookie (DEC-040): the browser keeps it for
+/// `max_age` seconds, bounded by the session's own absolute deadline, which
+/// PostgreSQL enforces regardless of the cookie.
+pub fn persistent_session_cookie(token: &SessionToken, max_age: i64) -> HeaderValue {
+    let mut value = HeaderValue::from_str(&format!(
+        "{COOKIE}={}; {COOKIE_ATTRIBUTES}; Max-Age={}",
+        token.cookie_value().as_str(),
+        max_age.clamp(1, 31_536_000)
+    ))
+    .expect("session token uses lowercase hex");
+    value.set_sensitive(true);
+    value
+}
+
+/// A coarse description of the browser for the customer's own session list,
+/// such as "Chrome on Windows". It is self-reported by the browser, so it is
+/// never used as security evidence and never names a version or build.
+pub fn device_label(headers: &HeaderMap) -> Option<String> {
+    let agent = headers.get(header::USER_AGENT)?.to_str().ok()?;
+    let has = |needle: &str| agent.contains(needle);
+    let browser = if has("Edg/") {
+        "Edge"
+    } else if has("OPR/") || has("Opera") {
+        "Opera"
+    } else if has("Firefox/") || has("FxiOS/") {
+        "Firefox"
+    } else if has("SamsungBrowser/") {
+        "Samsung Internet"
+    } else if has("Chrome/") || has("CriOS/") {
+        "Chrome"
+    } else if has("Safari/") {
+        "Safari"
+    } else {
+        "Browser"
+    };
+    let system = if has("iPhone") || has("iPad") || has("iPod") {
+        "iOS"
+    } else if has("Android") {
+        "Android"
+    } else if has("Windows") {
+        "Windows"
+    } else if has("Mac OS X") || has("Macintosh") {
+        "macOS"
+    } else if has("CrOS") {
+        "ChromeOS"
+    } else if has("Linux") {
+        "Linux"
+    } else {
+        return Some(browser.to_owned());
+    };
+    Some(format!("{browser} on {system}"))
+}
+
 pub fn expired_session_cookie() -> HeaderValue {
     let mut value = HeaderValue::from_str(&format!("{COOKIE}=; {COOKIE_ATTRIBUTES}; Max-Age=0"))
         .expect("static cookie attributes");
@@ -103,6 +156,40 @@ mod tests {
         ] {
             assert!(BrowserOrigin::parse(invalid).is_none());
         }
+    }
+
+    #[test]
+    fn device_labels_are_coarse_and_persistent_cookies_carry_a_bounded_lifetime() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(device_label(&headers), None);
+        for (agent, label) in [
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+                "Chrome on Windows",
+            ),
+            (
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+                "Safari on iOS",
+            ),
+            (
+                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36 EdgA/120 Edg/120",
+                "Edge on Android",
+            ),
+            ("curl/8.0", "Browser"),
+        ] {
+            headers.insert(header::USER_AGENT, HeaderValue::from_static(agent));
+            assert_eq!(device_label(&headers).as_deref(), Some(label));
+        }
+        let token = SessionToken::generate().unwrap();
+        let cookie = persistent_session_cookie(&token, 2_592_000);
+        assert!(cookie.is_sensitive());
+        assert!(cookie.to_str().unwrap().ends_with("; Max-Age=2592000"));
+        assert!(
+            persistent_session_cookie(&token, 0)
+                .to_str()
+                .unwrap()
+                .ends_with("; Max-Age=1")
+        );
     }
 
     #[test]

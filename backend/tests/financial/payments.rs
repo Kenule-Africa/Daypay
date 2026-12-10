@@ -1008,7 +1008,11 @@ impl World {
                 source: amount("15000", "NGN"),
                 destination: amount("9.95", "USDC"),
                 fee: None,
-                developer_fee: Some(fee_line("0.05")),
+                developer_fee: Some(if network == "solana" {
+                    solana_fee_line("0.05")
+                } else {
+                    fee_line("0.05")
+                }),
             })),
             ..Onswitch::default()
         };
@@ -1361,6 +1365,23 @@ fn fee_line(value: &str) -> FeeLine {
         currency: "USDC".into(),
         network: None,
         recipient: Some(REVENUE_ADDRESS.into()),
+    }
+}
+
+/// The developer fee as stated on a Solana route: paid to the Solana revenue
+/// recipient (a Polygon recipient there is refused as undisclosed).
+fn solana_fee_line(value: &str) -> FeeLine {
+    FeeLine {
+        recipient: Some(REVENUE_SOLANA.into()),
+        ..fee_line(value)
+    }
+}
+
+/// An on-ramp record on the Solana route.
+fn solana_onramp_record(status: &str, hash: Option<String>) -> PaymentRecord {
+    PaymentRecord {
+        developer_fee: Some(solana_fee_line("0.05")),
+        ..onramp_record(status, hash)
     }
 }
 
@@ -2034,7 +2055,7 @@ async fn a_solana_onramp_completes_only_once_its_delivery_is_credited(pool: PgPo
         .unwrap()
         .id;
     let provider = Onswitch {
-        initiation: Mutex::new(Some(Ok(onramp_record("AWAITING_DEPOSIT", None)))),
+        initiation: Mutex::new(Some(Ok(solana_onramp_record("AWAITING_DEPOSIT", None)))),
         ..Onswitch::default()
     };
     let initiated = provider.initiated.clone();
@@ -2044,7 +2065,10 @@ async fn a_solana_onramp_completes_only_once_its_delivery_is_credited(pool: PgPo
 
     // The provider reports completion: finalizing, never credited from its answer.
     let provider = Onswitch {
-        status: Mutex::new(Some(onramp_record("COMPLETED", Some(SIGNATURE.into())))),
+        status: Mutex::new(Some(solana_onramp_record(
+            "COMPLETED",
+            Some(SIGNATURE.into()),
+        ))),
         ..Onswitch::default()
     };
     world.only_due(order).await;

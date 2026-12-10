@@ -2713,9 +2713,10 @@ async fn notification_events_are_discovered_durably_and_projected_once(pool: PgP
     assert_eq!(project(&world).await, 1);
     assert_eq!(count().await.unwrap(), 7);
 
-    // An event that cannot be decided (its case is locked past the
-    // projector's lock timeout) backs off without holding up another event,
-    // and after its fifth failure is parked for operators.
+    // An event that cannot be decided (another transaction holds an
+    // uncommitted notification for it past the projector's lock timeout)
+    // backs off without holding up another event, and after its fifth
+    // failure is parked for operators.
     let blocked = support_reply_event(&world, case, "0 seconds").await;
     let other: Uuid = sqlx::query_scalar(
         "INSERT INTO integrations.outbox_events(aggregate_type, aggregate_id, event_type, payload)
@@ -2734,10 +2735,16 @@ async fn notification_events_are_discovered_durably_and_projected_once(pool: PgP
     };
     for round in 1..=5 {
         let mut lock = world.pool.begin().await.unwrap();
-        sqlx::query("LOCK TABLE support.cases IN ACCESS EXCLUSIVE MODE")
-            .execute(&mut *lock)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO notifications.notifications(user_id, source_event_id, kind, category, required, tone,
+                 title, body, template_id, template_data, occurred_at)
+             VALUES ($1, $2, 'SUPPORT_REPLY', 'SUPPORT', false, 'neutral', 'held', 'held', 'support', '{}', now())",
+        )
+        .bind(alice.id)
+        .bind(blocked)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
         sqlx::query(
             "UPDATE notifications.pending_events SET available_at = now() WHERE event_id = $1",
         )

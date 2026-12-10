@@ -54,7 +54,10 @@ impl<R: SessionControls + SessionStore + 'static, V: CredentialVerifier + Send +
                             "session_id": s.session_id.to_string(),
                             "is_current": s.is_current,
                             "created_at": s.created_at,
-                            "expires_at": s.expires_at
+                            "expires_at": s.expires_at,
+                            "last_active_at": s.last_active_at,
+                            "remembered": s.remembered,
+                            "device": s.device
                         })
                     })
                     .collect();
