@@ -110,6 +110,18 @@ async fn brevo_wire_contract_and_outcomes() {
             "HTTP/1.1 302 Found\r\nLocation: http://elsewhere.test/\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
             Delivery::Permanent,
         ),
+        (
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 68\r\nConnection: close\r\n\r\n{\"code\":\"duplicate_parameter\",\"message\":\"duplicate idempotency key\"}",
+            Delivery::Duplicate,
+        ),
+        (
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 28\r\nConnection: close\r\n\r\n{\"code\":\"duplicate_request\"}",
+            Delivery::Duplicate,
+        ),
+        (
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 66\r\nConnection: close\r\n\r\n{\"code\":\"invalid_parameter\",\"message\":\"Request already processed\"}",
+            Delivery::Duplicate,
+        ),
     ] {
         let (address, server) = serve(answer);
         let result = adapter(address)
@@ -130,7 +142,54 @@ async fn brevo_wire_contract_and_outcomes() {
             body["headers"]["X-Deypay-Message"],
             "notification/00000000-0000-0000-0000-000000000007"
         );
+        assert_eq!(
+            body["headers"]["idempotencyKey"],
+            "00000000-0000-0000-0000-000000000007"
+        );
     }
+}
+
+/// A retry after a lost answer repeats the delivery's key, so Brevo can refuse
+/// it as a duplicate; that answer is never read as acceptance. A different
+/// delivery carries a different key.
+#[tokio::test]
+async fn a_retry_repeats_the_key_and_a_duplicate_answer_is_not_acceptance() {
+    let brevo_key = |body: &Value| {
+        body["headers"]["idempotencyKey"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let mut keys = Vec::new();
+    for (id, answer, outcome) in [
+        (
+            9,
+            "HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+            Delivery::Uncertain,
+        ),
+        (
+            9,
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 68\r\nConnection: close\r\n\r\n{\"code\":\"duplicate_parameter\",\"message\":\"Request already processed\"}",
+            Delivery::Duplicate,
+        ),
+        (
+            10,
+            "HTTP/1.1 201 Created\r\nContent-Length: 21\r\nConnection: close\r\n\r\n{\"messageId\":\"<c@d>\"}",
+            Delivery::Accepted(Some("<c@d>".into())),
+        ),
+    ] {
+        let (address, server) = serve(answer);
+        let result = adapter(address)
+            .send(Uuid::from_u128(id), &message(Stream::Security))
+            .await;
+        assert_eq!(result, outcome);
+        keys.push(brevo_key(&server.join().unwrap().1));
+    }
+    assert_eq!(keys[0], Uuid::from_u128(9).to_string());
+    assert_eq!(keys[0], keys[1]);
+    assert_ne!(keys[1], keys[2]);
+    let brevo = adapter("127.0.0.1:9".parse().unwrap());
+    assert_eq!(brevo.idempotency_seconds(), IDEMPOTENCY_SECONDS);
 }
 
 #[tokio::test]

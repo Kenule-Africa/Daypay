@@ -5,7 +5,9 @@
 use crate::identity::registration::valid_email;
 use crate::verification::delivery::email_delivery;
 use crate::verification::proof::EmailProof;
-use deypay_providers::resend::{Delivery, EmailDelivery, password_reset_message};
+use deypay_providers::resend::{
+    DUPLICATE_HOLD_SECONDS, Delivery, EmailDelivery, password_reset_message,
+};
 use deypay_shared::config::Environment;
 use deypay_shared::config::email::{number, scope};
 use hmac::{Hmac, Mac};
@@ -159,6 +161,11 @@ impl RecoveryWorker {
                 // The link is deterministic per message, so a second copy
                 // after a lost answer carries the same single-use link.
                 Delivery::Transient | Delivery::Uncertain => ("TRANSIENT", backoff, None),
+                // An earlier attempt with this message's key reached the
+                // provider (not proof of acceptance). Resending inside its key
+                // retention would only be refused again, so wait it out; a
+                // link that expires meanwhile is not resent.
+                Delivery::Duplicate => ("TRANSIENT", backoff.max(DUPLICATE_HOLD_SECONDS), None),
                 Delivery::RateLimited(secs) => {
                     ("RATE_LIMITED", backoff.max(secs.min(86400) as i64), None)
                 }

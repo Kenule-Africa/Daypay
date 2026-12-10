@@ -94,15 +94,17 @@ CREATE TABLE notifications.email_deliveries (
     -- PENDING queued (or waiting to retry after a temporary failure), SENDING
     -- leased to a worker, ACCEPTED by the provider, DELIVERED or BOUNCED as the
     -- provider later reports, FAILED permanently or after the last attempt,
-    -- UNCERTAIN when the provider's answer was lost (never resent for an
-    -- optional email), SKIPPED by preference, EXPIRED before it could be sent.
+    -- UNCERTAIN when the provider's answer was lost and the email cannot be
+    -- resent under its idempotency key (an optional email is then never
+    -- resent), or when the provider reported the key as already processed;
+    -- SKIPPED by preference, EXPIRED before it could be sent.
     status text NOT NULL CHECK (status IN ('PENDING','SENDING','ACCEPTED','DELIVERED','BOUNCED','FAILED',
         'UNCERTAIN','SKIPPED','EXPIRED')),
     skip_reason text CHECK (skip_reason IN ('PREFERENCE','NO_VERIFIED_EMAIL','ACCOUNT_CLOSED')),
     failure_reason text CHECK (failure_reason IN ('PERMANENT','EXHAUSTED','HARD_BOUNCE','BLOCKED','INVALID_ADDRESS',
-        'COMPLAINT','LEASE_EXPIRED','NO_ANSWER')),
+        'COMPLAINT','LEASE_EXPIRED','NO_ANSWER','ALREADY_PROCESSED')),
     last_outcome text CHECK (last_outcome IN ('ACCEPTED','TRANSIENT','RATE_LIMITED','PERMANENT','NO_ANSWER',
-        'LEASE_EXPIRED')),
+        'LEASE_EXPIRED','DUPLICATE')),
     attempts integer NOT NULL DEFAULT 0,
     max_attempts integer NOT NULL DEFAULT 6 CHECK (max_attempts BETWEEN 1 AND 8),
     available_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -115,6 +117,15 @@ CREATE TABLE notifications.email_deliveries (
     accepted_at timestamptz,
     delivered_at timestamptz,
     bounced_at timestamptz,
+    -- Every attempt sends the delivery's id as the provider's idempotency key.
+    -- idempotent_until is when the provider's guarantee that a resend with
+    -- that key sends nothing new stops being relied on; it is fixed at the
+    -- first attempt and equals first_attempt_at when there is no guarantee.
+    first_attempt_at timestamptz,
+    idempotent_until timestamptz,
+    CHECK ((attempts = 0) = (first_attempt_at IS NULL)),
+    CHECK ((first_attempt_at IS NULL) = (idempotent_until IS NULL)),
+    CHECK (idempotent_until >= first_attempt_at),
     CHECK (attempts BETWEEN 0 AND max_attempts),
     CHECK ((status = 'SENDING') = (lease_token IS NOT NULL) AND (status = 'SENDING') = (locked_until IS NOT NULL)),
     CHECK ((status = 'SKIPPED') = (skip_reason IS NOT NULL)),
@@ -948,26 +959,43 @@ $$;
 
 -- Email deadlines and abandoned leases. A delivery past its deadline expires.
 -- A lease that ran out means the worker stopped mid-send and the provider may
--- or may not have accepted the email: a required email is offered again while
--- attempts remain; an optional one is recorded as UNCERTAIN and never resent,
--- so a customer is not sent the same optional email twice. A delivery whose
--- attempts are spent fails as EXHAUSTED. Nothing here can exceed max_attempts.
+-- or may not have accepted the email. While its idempotency window is open it
+-- is offered again (no sooner than its backoff allows, no later than 30
+-- seconds before the window closes), because a resend under the same key
+-- cannot produce a second email. Once the window has closed an optional email
+-- is recorded as UNCERTAIN and never resent, and an optional email still
+-- waiting to retry an unanswered attempt is closed the same way; a required
+-- email is still offered while attempts remain (at least once, accepting a
+-- possible second copy). A delivery whose attempts are spent fails as
+-- EXHAUSTED, or is UNCERTAIN if optional. Nothing here exceeds max_attempts.
 CREATE FUNCTION withdrawals.settle_notification_emails() RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     UPDATE notifications.email_deliveries d SET status = 'EXPIRED', updated_at = clock_timestamp()
     WHERE d.status = 'PENDING' AND d.expires_at <= clock_timestamp();
     UPDATE notifications.email_deliveries d
-    SET status = CASE WHEN NOT d.required THEN 'UNCERTAIN'
+    SET status = 'UNCERTAIN', failure_reason = d.last_outcome, updated_at = clock_timestamp()
+    WHERE d.status = 'PENDING' AND NOT d.required AND d.last_outcome IN ('NO_ANSWER','LEASE_EXPIRED')
+      AND d.idempotent_until <= clock_timestamp();
+    UPDATE notifications.email_deliveries d
+    SET status = CASE WHEN NOT d.required AND (NOT w.window_open OR d.attempts >= d.max_attempts) THEN 'UNCERTAIN'
                       WHEN d.attempts >= d.max_attempts THEN 'FAILED'
-                      WHEN d.expires_at <= clock_timestamp() THEN 'EXPIRED'
+                      WHEN d.expires_at <= w.due THEN 'EXPIRED'
                       ELSE 'PENDING' END,
-        failure_reason = CASE WHEN NOT d.required THEN 'LEASE_EXPIRED'
+        failure_reason = CASE WHEN NOT d.required AND (NOT w.window_open OR d.attempts >= d.max_attempts)
+                                   THEN 'LEASE_EXPIRED'
                               WHEN d.attempts >= d.max_attempts THEN 'EXHAUSTED' END,
         last_outcome = 'LEASE_EXPIRED', lease_token = NULL, locked_until = NULL,
-        available_at = clock_timestamp() + make_interval(secs => least(900, 30 * (1 << least(d.attempts, 5)))),
-        updated_at = clock_timestamp()
-    WHERE d.status = 'SENDING' AND d.locked_until <= clock_timestamp();
+        available_at = w.due, updated_at = clock_timestamp()
+    FROM (SELECT x.id, x.idempotent_until - interval '30 seconds' > clock_timestamp() AS window_open,
+                 CASE WHEN x.idempotent_until - interval '30 seconds' > clock_timestamp()
+                      THEN least(clock_timestamp() + make_interval(secs => least(900, 30 * (1 << least(x.attempts, 5)))),
+                                 x.idempotent_until - interval '30 seconds')
+                      ELSE clock_timestamp() + make_interval(secs => least(900, 30 * (1 << least(x.attempts, 5))))
+                 END AS due
+          FROM notifications.email_deliveries x
+          WHERE x.status = 'SENDING' AND x.locked_until <= clock_timestamp()) w
+    WHERE d.id = w.id;
 END;
 $$;
 
@@ -976,8 +1004,11 @@ $$;
 ---------------------------------------------------------------------------
 -- Claims due deliveries. Preferences are evaluated again: an optional email
 -- switched off after it was queued is skipped. The address is the customer's
--- current verified email.
-CREATE FUNCTION withdrawals.claim_notification_emails(p_limit integer, p_lease_seconds integer)
+-- current verified email. p_idempotency_seconds is how long the worker's
+-- provider guarantees that a resend with the delivery's id as its key sends
+-- nothing new (0 for none); it fixes the delivery's window at its first claim.
+CREATE FUNCTION withdrawals.claim_notification_emails(p_limit integer, p_lease_seconds integer,
+    p_idempotency_seconds integer DEFAULT 0)
 RETURNS TABLE(delivery_id uuid, lease uuid, email text, template_id text, template_data jsonb, category text,
     required boolean, attempt integer)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -986,9 +1017,11 @@ DECLARE
     v_row record;
     v_blocker text;
     v_lease uuid;
+    v_now timestamptz;
 BEGIN
     IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 50 OR p_lease_seconds IS NULL
-       OR p_lease_seconds NOT BETWEEN 30 AND 900 THEN
+       OR p_lease_seconds NOT BETWEEN 30 AND 900 OR p_idempotency_seconds IS NULL
+       OR p_idempotency_seconds NOT BETWEEN 0 AND 1800 THEN
         RAISE EXCEPTION 'invalid claim' USING ERRCODE = 'NT400';
     END IF;
     PERFORM withdrawals.settle_notification_emails();
@@ -996,6 +1029,8 @@ BEGIN
         SELECT d.id, d.user_id, d.category, d.required, d.attempts FROM notifications.email_deliveries d
         WHERE d.status = 'PENDING' AND d.available_at <= clock_timestamp() AND d.expires_at > clock_timestamp()
           AND d.attempts < d.max_attempts
+          AND (d.required OR d.last_outcome IS NULL OR d.last_outcome NOT IN ('NO_ANSWER','LEASE_EXPIRED')
+               OR d.idempotent_until > clock_timestamp())
         ORDER BY d.available_at, d.id
         LIMIT p_limit
         FOR UPDATE SKIP LOCKED
@@ -1008,8 +1043,11 @@ BEGIN
             CONTINUE;
         END IF;
         v_lease := gen_random_uuid();
+        v_now := clock_timestamp();
         UPDATE notifications.email_deliveries d SET status = 'SENDING', lease_token = v_lease,
             locked_until = clock_timestamp() + make_interval(secs => p_lease_seconds), attempts = d.attempts + 1,
+            first_attempt_at = coalesce(d.first_attempt_at, v_now),
+            idempotent_until = coalesce(d.idempotent_until, v_now + make_interval(secs => p_idempotency_seconds)),
             updated_at = clock_timestamp()
         WHERE d.id = v_row.id;
         RETURN QUERY
@@ -1030,9 +1068,15 @@ $$;
 --   TRANSIENT, RATE_LIMITED  retry after p_retry_seconds while attempts
 --              remain, otherwise FAILED (EXHAUSTED).
 --   PERMANENT  the provider refused it: FAILED.
---   NO_ANSWER  the request may have reached the provider: an optional email
---              becomes UNCERTAIN and is not resent; a required one is retried
---              while attempts remain.
+--   NO_ANSWER  the request may have reached the provider. While the
+--              delivery's idempotency window is open it is retried under the
+--              same key, due no later than 30 seconds before the window closes.
+--              Outside it an optional email becomes UNCERTAIN and is not
+--              resent; a required one is retried while attempts remain.
+--   DUPLICATE  the provider refused the key as already processed: an earlier
+--              attempt reached it, but neither acceptance nor delivery is
+--              confirmed. UNCERTAIN (ALREADY_PROCESSED); never resent, even
+--              when required, since a resend would be a second copy.
 CREATE FUNCTION withdrawals.finish_notification_email(p_delivery uuid, p_lease uuid, p_outcome text,
     p_provider_reference text, p_retry_seconds integer) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -1040,8 +1084,11 @@ DECLARE
     v_delivery notifications.email_deliveries%ROWTYPE;
     v_status text;
     v_reason text;
+    v_open boolean;
+    v_due timestamptz;
 BEGIN
-    IF p_outcome IS NULL OR p_outcome NOT IN ('ACCEPTED','TRANSIENT','RATE_LIMITED','PERMANENT','NO_ANSWER')
+    IF p_outcome IS NULL
+       OR p_outcome NOT IN ('ACCEPTED','TRANSIENT','RATE_LIMITED','PERMANENT','NO_ANSWER','DUPLICATE')
        OR (p_outcome = 'ACCEPTED' AND (p_provider_reference IS NULL OR p_provider_reference !~ '^[!-~]{1,200}$'))
        OR (p_outcome IN ('TRANSIENT','RATE_LIMITED','NO_ANSWER')
            AND (p_retry_seconds IS NULL OR p_retry_seconds NOT BETWEEN 1 AND 86400)) THEN
@@ -1051,15 +1098,23 @@ BEGIN
     IF NOT FOUND OR v_delivery.status <> 'SENDING' OR v_delivery.lease_token IS DISTINCT FROM p_lease THEN
         RAISE EXCEPTION 'the lease is no longer held' USING ERRCODE = 'NT409';
     END IF;
+    v_open := v_delivery.idempotent_until - interval '30 seconds' > clock_timestamp();
+    v_due := clock_timestamp() + make_interval(secs => coalesce(p_retry_seconds, 0));
+    IF p_outcome = 'NO_ANSWER' AND v_open THEN
+        v_due := least(v_due, v_delivery.idempotent_until - interval '30 seconds');
+    END IF;
     IF p_outcome = 'ACCEPTED' THEN
         v_status := 'ACCEPTED';
     ELSIF p_outcome = 'PERMANENT' THEN
         v_status := 'FAILED'; v_reason := 'PERMANENT';
-    ELSIF p_outcome = 'NO_ANSWER' AND NOT v_delivery.required THEN
+    ELSIF p_outcome = 'DUPLICATE' THEN
+        v_status := 'UNCERTAIN'; v_reason := 'ALREADY_PROCESSED';
+    ELSIF p_outcome = 'NO_ANSWER' AND NOT v_delivery.required
+          AND (NOT v_open OR v_delivery.attempts >= v_delivery.max_attempts) THEN
         v_status := 'UNCERTAIN'; v_reason := 'NO_ANSWER';
     ELSIF v_delivery.attempts >= v_delivery.max_attempts THEN
         v_status := 'FAILED'; v_reason := 'EXHAUSTED';
-    ELSIF v_delivery.expires_at <= clock_timestamp() + make_interval(secs => p_retry_seconds) THEN
+    ELSIF v_delivery.expires_at <= v_due THEN
         v_status := 'EXPIRED';
     ELSE
         v_status := 'PENDING';
@@ -1068,9 +1123,7 @@ BEGIN
         last_outcome = p_outcome, lease_token = NULL, locked_until = NULL,
         provider_reference = CASE WHEN v_status = 'ACCEPTED' THEN p_provider_reference END,
         accepted_at = CASE WHEN v_status = 'ACCEPTED' THEN clock_timestamp() END,
-        available_at = CASE WHEN v_status = 'PENDING'
-                            THEN clock_timestamp() + make_interval(secs => p_retry_seconds)
-                            ELSE d.available_at END,
+        available_at = CASE WHEN v_status = 'PENDING' THEN v_due ELSE d.available_at END,
         updated_at = clock_timestamp()
     WHERE d.id = p_delivery;
     RETURN v_status;

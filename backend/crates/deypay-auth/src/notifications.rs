@@ -81,10 +81,11 @@ impl NotificationMailer {
     pub async fn tick(&self, pool: &PgPool) -> sqlx::Result<bool> {
         let claims = sqlx::query_as::<_, Claim>(
             "SELECT delivery_id, lease, email, template_id, template_data, category, attempt
-             FROM withdrawals.claim_notification_emails($1,$2)",
+             FROM withdrawals.claim_notification_emails($1,$2,$3)",
         )
         .bind(self.batch)
         .bind(self.lease)
+        .bind(self.delivery.idempotency_seconds())
         .fetch_all(pool)
         .await?;
         let claimed = !claims.is_empty();
@@ -153,6 +154,9 @@ impl NotificationMailer {
                 Some(backoff.max(seconds.min(86_400) as i32)),
             ),
             Delivery::Uncertain => ("NO_ANSWER", None, Some(backoff)),
+            // An earlier attempt with this delivery's key reached the
+            // provider. Not proof of acceptance, and never resent.
+            Delivery::Duplicate => ("DUPLICATE", None, None),
         }
     }
 }

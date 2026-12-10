@@ -98,8 +98,11 @@ DEYPAY · Kenule Africa"
 
 /// What a send attempt established. `Accepted` carries the provider's message
 /// reference when it gave one; acceptance is not delivery. `Uncertain` means
-/// the request may have reached a provider that offers no idempotency, so a
-/// retry could send the email twice.
+/// the request may have reached the provider, so a retry outside the
+/// provider's idempotency window could send the email twice. `Duplicate`
+/// means the provider refused the request because one with the same
+/// idempotency key was already processed: an earlier attempt reached it, but
+/// neither acceptance nor delivery of that attempt is confirmed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Delivery {
     Accepted(Option<String>),
@@ -107,10 +110,26 @@ pub enum Delivery {
     RateLimited(u64),
     Permanent,
     Uncertain,
+    Duplicate,
 }
+
+/// How long a link email waits after a duplicate-request answer before it may
+/// be offered again: longer than any provider's documented key retention
+/// (Brevo documents 15 and 30 minutes), so a retry is not refused again.
+pub const DUPLICATE_HOLD_SECONDS: i64 = 1800;
+
 pub type SendResult<'a> = Pin<Box<dyn Future<Output = Delivery> + Send + 'a>>;
 pub trait EmailDelivery: Send + Sync {
+    /// Sends one email. `id` is stable for every attempt of one delivery and
+    /// is never reused for different content.
     fn send<'a>(&'a self, id: Uuid, message: &'a Message) -> SendResult<'a>;
+
+    /// Seconds after an email's first attempt during which a resend with the
+    /// same `id` is guaranteed not to produce a second email. Zero when the
+    /// adapter relies on no such guarantee.
+    fn idempotency_seconds(&self) -> i32 {
+        0
+    }
 }
 
 // This adapter makes no external calls. The bounded in-memory inbox is inspectable by local tests.

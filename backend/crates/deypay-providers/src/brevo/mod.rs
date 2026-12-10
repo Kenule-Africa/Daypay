@@ -4,14 +4,24 @@
 //! header. A `201` answer carries `messageId`, the reference later delivery
 //! reports name. Acceptance is not delivery.
 //!
-//! Brevo documents no idempotency key for this endpoint. A request whose
-//! answer was lost (timeout, a dropped connection after sending, a `500` or
-//! `504`, an answer without `messageId`) is therefore [`Delivery::Uncertain`]:
-//! the caller decides whether a second copy is acceptable. A request refused
-//! before it could reach Brevo (connection refused, `502`, `503`) is
-//! [`Delivery::Transient`]. Missing credits or a refused credential are
-//! operational faults that an operator can fix, so they are retried within the
-//! bounded attempts rather than recorded as a permanent refusal of the email.
+//! Every request carries the delivery's stable UUID as Brevo's idempotency key
+//! (`"headers": {"idempotencyKey": "<uuid>"}` in the JSON body). Brevo keeps a
+//! key for 15 minutes by one page of its documentation and 30 by another;
+//! DeyPay relies on [`IDEMPOTENCY_SECONDS`] (12 minutes) counted from the first
+//! attempt. A request repeating a key Brevo has already processed is refused
+//! with `400` and code `duplicate_parameter` (`duplicate_request` and "already
+//! processed" are read the same way): that is [`Delivery::Duplicate`], which
+//! proves an earlier attempt reached Brevo but not that it was accepted or
+//! delivered, so it is never recorded as acceptance.
+//!
+//! A request whose answer was lost (timeout, a dropped connection after
+//! sending, a `500` or `504`, an answer without `messageId`) is
+//! [`Delivery::Uncertain`]: the caller may resend it with the same key inside
+//! the window and must decide outside it whether a second copy is acceptable.
+//! A request refused before it could reach Brevo (connection refused, `502`,
+//! `503`) is [`Delivery::Transient`]. Missing credits or a refused credential
+//! are operational faults that an operator can fix, so they are retried within
+//! the bounded attempts rather than recorded as a permanent refusal.
 //!
 //! Delivery reports arrive as webhooks authenticated by a shared token in the
 //! `X-DeyPay-Webhook-Token` header (the public proxy removes `Authorization`).
@@ -25,6 +35,11 @@ use zeroize::Zeroizing;
 pub const WEBHOOK_TOKEN_HEADER: &str = "x-deypay-webhook-token";
 const ENDPOINT: &str = "https://api.brevo.com/v3/smtp/email";
 const MAX_BODY: usize = 16_384;
+/// The idempotency window DeyPay relies on: well inside the shorter of the
+/// two retention periods Brevo documents (15 minutes), leaving room for a
+/// request sent at the end of the window to reach Brevo.
+pub const IDEMPOTENCY_SECONDS: i32 = 720;
+const _: () = assert!(IDEMPOTENCY_SECONDS > 0 && IDEMPOTENCY_SECONDS < 15 * 60);
 
 pub struct Brevo {
     client: Client,
@@ -126,7 +141,10 @@ impl Brevo {
             "htmlContent": message.html,
             "textContent": message.text,
             "tags": [message.kind],
-            "headers": {"X-Deypay-Message": format!("{}/{id}", message.kind)},
+            "headers": {
+                "idempotencyKey": id.to_string(),
+                "X-Deypay-Message": format!("{}/{id}", message.kind),
+            },
         })
     }
 
@@ -185,9 +203,13 @@ impl Brevo {
             };
         }
         if status == StatusCode::BAD_REQUEST {
+            let already_processed = body["message"]
+                .as_str()
+                .is_some_and(|m| m.to_ascii_lowercase().contains("already processed"));
             return match body["code"].as_str().unwrap_or("") {
                 "unauthorized" | "permission_denied" | "not_enough_credits" => Delivery::Transient,
-                "duplicate_request" => Delivery::Uncertain,
+                "duplicate_parameter" | "duplicate_request" => Delivery::Duplicate,
+                _ if already_processed => Delivery::Duplicate,
                 _ => Delivery::Permanent,
             };
         }
@@ -198,6 +220,10 @@ impl Brevo {
 impl EmailDelivery for Brevo {
     fn send<'a>(&'a self, id: Uuid, message: &'a Message) -> SendResult<'a> {
         Box::pin(self.deliver(id, message))
+    }
+
+    fn idempotency_seconds(&self) -> i32 {
+        IDEMPOTENCY_SECONDS
     }
 }
 

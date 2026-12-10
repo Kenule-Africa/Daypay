@@ -221,7 +221,7 @@ TO deypay_app;
 -- the email provider's outcome; the withdrawal executor projects them.
 GRANT USAGE ON SCHEMA withdrawals TO deypay_notification_mailer;
 GRANT EXECUTE ON FUNCTION
-    withdrawals.claim_notification_emails(integer,integer),
+    withdrawals.claim_notification_emails(integer,integer,integer),
     withdrawals.finish_notification_email(uuid,uuid,text,text,integer)
 TO deypay_notification_mailer;
 GRANT EXECUTE ON FUNCTION withdrawals.project_notifications(integer) TO deypay_withdrawal_executor;
@@ -537,7 +537,7 @@ BEGIN
         ('deypay_ledger_controller', 'withdrawals.support_respond(uuid,uuid,text,boolean,text)'),
         ('deypay_withdrawal_executor', 'withdrawals.project_notifications(integer)'),
         ('deypay_provider_webhooks', 'withdrawals.record_email_event(text,text,timestamptz)'),
-        ('deypay_notification_mailer', 'withdrawals.claim_notification_emails(integer,integer)'),
+        ('deypay_notification_mailer', 'withdrawals.claim_notification_emails(integer,integer,integer)'),
         ('deypay_notification_mailer', 'withdrawals.finish_notification_email(uuid,uuid,text,text,integer)'),
         ('deypay_app', 'withdrawals.customer_activity_page(uuid,timestamptz,uuid,integer,text[],text[],date,date,text)'),
         ('deypay_app', 'withdrawals.notification_preferences(uuid)'),

@@ -178,7 +178,7 @@ impl WorkloadAccess {
                 if notifications {
                     roles.push("deypay_notification_mailer");
                     functions.extend([
-                        "withdrawals.claim_notification_emails(integer,integer)",
+                        "withdrawals.claim_notification_emails(integer,integer,integer)",
                         "withdrawals.finish_notification_email(uuid,uuid,text,text,integer)",
                     ]);
                 }

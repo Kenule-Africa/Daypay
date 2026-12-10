@@ -192,7 +192,7 @@ Recorded from each provider's public API reference, read for the endpoints used 
 
 | Provider | Capability | Status | Evidence and restrictions |
 |---|---|---|---|
-| Brevo | Transactional email | Documented; not live-verified | `POST https://api.brevo.com/v3/smtp/email` with `api-key`; 201 returns `messageId`. No idempotency key: an unanswered request is `UNCERTAIN`, never resent blindly. 429 carries `x-sib-ratelimit-reset` |
+| Brevo | Transactional email | Documented; not live-verified | `POST https://api.brevo.com/v3/smtp/email` with `api-key`; 201 returns `messageId`. Idempotency key in the body (`"headers": {"idempotencyKey": "<UUID>"}`), retained 15 or 30 minutes by Brevo's own pages; a repeat is refused with `400 duplicate_parameter`. Whether the original `messageId` comes back, and whether non-template sends are covered, is undocumented. DeyPay relies on 12 minutes, and treats a duplicate answer as uncertain, never as acceptance (DEC-041 §6). 429 carries `x-sib-ratelimit-reset` |
 | Brevo | Delivery webhooks | Documented; not live-verified | Events `delivered`, `hard_bounce`, `soft_bounce`, `blocked`, `spam`, `invalid_email`, `deferred`, … keyed by `message-id`. Authenticated with a custom header token |
 | Brevo | Senders | **Blocked** | `security@deypay.app`, `notifications@deypay.app` not yet verified |
 | Didit | Hosted verification session | Documented; not live-verified | `POST https://verification.didit.me/v3/session/` (`x-api-key`; `workflow_id`, `vendor_data`, `callback`) returns `session_id`, `url` |

@@ -869,3 +869,350 @@ async fn review_cannot_approve_evidence_from_another_session_or_workflow(pool: P
     assert_eq!(fetched["workflow_matches"], false);
     assert_eq!(fetched["vendor_data_matches"], true);
 }
+
+/// A provider double for the notification mailer: answers from a script and
+/// records the idempotency id of every request. Nothing reaches Brevo.
+struct ScriptedEmail {
+    answers: Mutex<Vec<deypay_providers::resend::Delivery>>,
+    seen: Mutex<Vec<Uuid>>,
+}
+
+impl deypay_providers::resend::EmailDelivery for ScriptedEmail {
+    fn send<'a>(
+        &'a self,
+        id: Uuid,
+        _message: &'a deypay_providers::resend::Message,
+    ) -> deypay_providers::resend::SendResult<'a> {
+        Box::pin(async move {
+            self.seen.lock().unwrap().push(id);
+            self.answers.lock().unwrap().remove(0)
+        })
+    }
+
+    fn idempotency_seconds(&self) -> i32 {
+        deypay_providers::brevo::IDEMPOTENCY_SECONDS
+    }
+}
+
+/// Queues `count` support-reply emails for a fresh customer, oldest first.
+async fn queued_emails(world: &World, n: u8, count: usize) -> Vec<Uuid> {
+    let customer = world.customer(n, 0, false).await;
+    let case: Uuid = sqlx::query_scalar(
+        "SELECT case_id FROM withdrawals.create_support_case($1, $2, 'GENERAL', 'Help please',
+             'Some details about my question.', NULL)",
+    )
+    .bind(customer.id)
+    .bind(format!("mail-idempotency-{n}"))
+    .fetch_one(&acting_as(&world.pool, "deypay_app"))
+    .await
+    .unwrap();
+    for _ in 0..count {
+        support_reply_event(world, case, "0 seconds").await;
+    }
+    project(world).await;
+    sqlx::query_scalar(
+        "SELECT id FROM notifications.email_deliveries WHERE user_id = $1 ORDER BY created_at, id",
+    )
+    .bind(customer.id)
+    .fetch_all(&world.pool)
+    .await
+    .unwrap()
+}
+
+/// Brevo deduplicates a repeated idempotency key for a limited time. Inside
+/// that window an unanswered or abandoned attempt is resent under the same
+/// key; outside it an optional email is left UNCERTAIN, and a duplicate-request
+/// answer is recorded as UNCERTAIN, never as acceptance, and never resent.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn notification_email_resends_only_under_the_provider_idempotency_key(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    let mailer = acting_as(&world.pool, "deypay_notification_mailer");
+    let deliveries = queued_emails(&world, 41, 2).await;
+    assert_eq!(deliveries.len(), 2);
+    let (optional, required) = (deliveries[0], deliveries[1]);
+    sqlx::query(
+        "UPDATE notifications.email_deliveries SET required = (id = $1) WHERE id = ANY($2)",
+    )
+    .bind(required)
+    .bind(&deliveries)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let state = |delivery: Uuid| {
+        sqlx::query_as::<_, (String, Option<String>, Option<String>, i32, bool, bool)>(
+            "SELECT status, failure_reason, last_outcome, attempts,
+                    available_at <= idempotent_until - interval '30 seconds',
+                    idempotent_until - first_attempt_at = interval '720 seconds'
+             FROM notifications.email_deliveries WHERE id = $1",
+        )
+        .bind(delivery)
+        .fetch_one(&world.pool)
+    };
+    let due = |delivery: Uuid| {
+        sqlx::query(
+            "UPDATE notifications.email_deliveries SET available_at = CASE WHEN id = $1 THEN now()
+                 ELSE now() + interval '1 day' END WHERE status = 'PENDING'",
+        )
+        .bind(delivery)
+        .execute(&world.pool)
+    };
+    let claim = || {
+        sqlx::query_as::<_, (Uuid, Uuid)>(
+            "SELECT delivery_id, lease FROM withdrawals.claim_notification_emails(10, 60, 720)",
+        )
+        .fetch_all(&mailer)
+    };
+    let finish = |delivery: Uuid, lease: Uuid, outcome: &'static str| {
+        sqlx::query_scalar::<_, String>(
+            "SELECT withdrawals.finish_notification_email($1, $2, $3, NULL,
+                 CASE WHEN $3 = 'DUPLICATE' THEN NULL ELSE 600 END)",
+        )
+        .bind(delivery)
+        .bind(lease)
+        .bind(outcome)
+        .fetch_one(&mailer)
+    };
+    let close_window = |delivery: Uuid| {
+        sqlx::query(
+            "UPDATE notifications.email_deliveries SET first_attempt_at = now() - interval '20 minutes',
+                 idempotent_until = now() - interval '8 minutes' WHERE id = $1",
+        )
+        .bind(delivery)
+        .execute(&world.pool)
+    };
+
+    // The window is bounded and fixed at the first attempt.
+    for window in [-1, 1801] {
+        assert_eq!(
+            code_of(
+                sqlx::query("SELECT * FROM withdrawals.claim_notification_emails(10, 60, $1)")
+                    .bind(window)
+                    .fetch_all(&mailer)
+                    .await
+            )
+            .as_deref(),
+            Some("NT400")
+        );
+    }
+
+    // Optional email, no answer: resent under its key, due before the window
+    // closes even though the worker asked for a ten-minute backoff.
+    due(optional).await.unwrap();
+    let claimed = claim().await.unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(
+        finish(optional, claimed[0].1, "NO_ANSWER").await.unwrap(),
+        "PENDING"
+    );
+    let (status, reason, outcome, attempts, early, window) = state(optional).await.unwrap();
+    assert_eq!(
+        (status.as_str(), reason, outcome.as_deref(), attempts),
+        ("PENDING", None, Some("NO_ANSWER"), 1)
+    );
+    assert!(early && window);
+
+    // Its worker then dies mid-send: inside the window it is offered again.
+    due(optional).await.unwrap();
+    let claimed = claim().await.unwrap();
+    assert_eq!(claimed.iter().map(|c| c.0).collect::<Vec<_>>(), [optional]);
+    sqlx::query("UPDATE notifications.email_deliveries SET locked_until = now() - interval '1 second' WHERE id = $1")
+        .bind(optional)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    assert!(claim().await.unwrap().is_empty());
+    let (status, _, outcome, attempts, early, window) = state(optional).await.unwrap();
+    assert_eq!(
+        (status.as_str(), outcome.as_deref(), attempts),
+        ("PENDING", Some("LEASE_EXPIRED"), 2)
+    );
+    assert!(early && window, "the first attempt fixed the window");
+
+    // Once the window has closed the key no longer protects it: an optional
+    // email is never resent and is recorded as UNCERTAIN.
+    close_window(optional).await.unwrap();
+    due(optional).await.unwrap();
+    assert!(claim().await.unwrap().is_empty());
+    let (status, reason, ..) = state(optional).await.unwrap();
+    assert_eq!(
+        (status.as_str(), reason.as_deref()),
+        ("UNCERTAIN", Some("LEASE_EXPIRED"))
+    );
+
+    // A required email outside the window is still sent at least once more;
+    // a duplicate-request answer is not acceptance and ends its retries.
+    due(required).await.unwrap();
+    let claimed = claim().await.unwrap();
+    assert_eq!(claimed.iter().map(|c| c.0).collect::<Vec<_>>(), [required]);
+    assert_eq!(
+        finish(required, claimed[0].1, "NO_ANSWER").await.unwrap(),
+        "PENDING"
+    );
+    close_window(required).await.unwrap();
+    due(required).await.unwrap();
+    let claimed = claim().await.unwrap();
+    assert_eq!(claimed.iter().map(|c| c.0).collect::<Vec<_>>(), [required]);
+    assert_eq!(
+        finish(required, claimed[0].1, "DUPLICATE").await.unwrap(),
+        "UNCERTAIN"
+    );
+    let accepted: (String, Option<String>, Option<String>, bool) = sqlx::query_as(
+        "SELECT status, failure_reason, last_outcome, provider_reference IS NULL AND accepted_at IS NULL
+         FROM notifications.email_deliveries WHERE id = $1",
+    )
+    .bind(required)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        accepted,
+        (
+            "UNCERTAIN".into(),
+            Some("ALREADY_PROCESSED".into()),
+            Some("DUPLICATE".into()),
+            true
+        )
+    );
+    sqlx::query(
+        "UPDATE notifications.email_deliveries SET available_at = now() - interval '1 day'",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    assert!(claim().await.unwrap().is_empty());
+}
+
+/// The real notification mailer against a scripted provider: the lost answer
+/// and the retry carry the same idempotency id, and the provider's
+/// duplicate-request answer stops further sends without recording acceptance.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn mailer_resends_with_a_stable_key_and_stops_at_a_duplicate_answer(pool: PgPool) {
+    use deypay_providers::resend::Delivery as Sent;
+    let world = setup(pool).await;
+    world.configure().await;
+    let deliveries = queued_emails(&world, 42, 1).await;
+    let delivery = deliveries[0];
+    let provider = std::sync::Arc::new(ScriptedEmail {
+        answers: Mutex::new(vec![Sent::Uncertain, Sent::Duplicate]),
+        seen: Mutex::new(Vec::new()),
+    });
+    let mailer = deypay_auth::notifications::NotificationMailer::sandbox(
+        provider.clone(),
+        deypay_shared::notifications::AppOrigin::parse("https://deypay.app", false).unwrap(),
+    );
+    let lane = acting_as(&world.pool, "deypay_notification_mailer");
+    let row = || {
+        sqlx::query_as::<_, (String, Option<String>, i32, Option<String>)>(
+            "SELECT status, failure_reason, attempts, provider_reference
+             FROM notifications.email_deliveries WHERE id = $1",
+        )
+        .bind(delivery)
+        .fetch_one(&world.pool)
+    };
+    let release = || {
+        sqlx::query("UPDATE notifications.email_deliveries SET available_at = now() WHERE status = 'PENDING'")
+            .execute(&world.pool)
+    };
+
+    assert!(mailer.tick(&lane).await.unwrap());
+    assert_eq!(row().await.unwrap(), ("PENDING".into(), None, 1, None));
+    release().await.unwrap();
+    assert!(mailer.tick(&lane).await.unwrap());
+    assert_eq!(
+        row().await.unwrap(),
+        (
+            "UNCERTAIN".into(),
+            Some("ALREADY_PROCESSED".into()),
+            2,
+            None
+        )
+    );
+    release().await.unwrap();
+    assert!(!mailer.tick(&lane).await.unwrap());
+    assert_eq!(*provider.seen.lock().unwrap(), [delivery, delivery]);
+}
+
+/// One-time verification (owner policy): an approved identity never expires
+/// and is never renewed. Time passing, a late Didit "Expired" or "Declined"
+/// notice and a new request change nothing, the worker never looks at it
+/// again, and no verification outcome can move the account back.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn an_approved_identity_does_not_expire_or_need_renewal(pool: PgPool) {
+    let world = setup(pool).await;
+    enable_kyc(&world).await;
+    let ada = applicant(&world, "Ada", "Okafor").await;
+    let (verification, _) = request(&world, ada).await;
+    let session = start_session(&world, verification).await;
+    let workflow = Uuid::parse_str(WORKFLOW).unwrap();
+    let approved = ["Approved", "Approved", "Approved"];
+    assert_eq!(
+        decide_as(
+            &world,
+            verification,
+            workflow,
+            &verification.to_string(),
+            approved
+        )
+        .await,
+        "APPROVED"
+    );
+    assert_eq!(account_status(&world, ada).await, "KYC_APPROVED");
+
+    // Years later: nothing is due, and late provider notices are final.
+    sqlx::query(
+        "UPDATE compliance.identity_verifications SET next_check_at = now() - interval '3 years',
+             url_expires_at = now() - interval '3 years' WHERE id = $1",
+    )
+    .bind(verification)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    assert!(claim(&world).await.iter().all(|w| w.0 != verification));
+    for (event, status) in [("late-expired", "Expired"), ("late-declined", "Declined")] {
+        let answer: String = sqlx::query_scalar("SELECT kyc.record_webhook($1, $2, $3)")
+            .bind(session)
+            .bind(event)
+            .bind(status)
+            .fetch_one(&acting_as(&world.pool, "deypay_provider_webhooks"))
+            .await
+            .unwrap();
+        assert_eq!(answer, "FINAL");
+    }
+    assert!(claim(&world).await.iter().all(|w| w.0 != verification));
+
+    // No new verification can be started, and the customer is told so.
+    assert_eq!(
+        code_of(
+            sqlx::query("SELECT * FROM kyc.request_verification($1)")
+                .bind(ada)
+                .fetch_one(&acting_as(&world.pool, "deypay_app"))
+                .await
+        )
+        .as_deref(),
+        Some("KY409")
+    );
+    let (state, _, can_start) = customer_state(&world, ada).await;
+    assert_eq!((state.as_str(), can_start), ("APPROVED", false));
+
+    // No verification outcome moves an approved account back.
+    for target in ["KYC_REQUIRED", "KYC_PENDING"] {
+        sqlx::query("SELECT kyc.apply_status($1, $2)")
+            .bind(ada)
+            .bind(target)
+            .execute(&world.pool)
+            .await
+            .unwrap();
+    }
+    assert_eq!(account_status(&world, ada).await, "KYC_APPROVED");
+    let row: (String, i64) = sqlx::query_as(
+        "SELECT v.status, (SELECT count(*) FROM compliance.identity_verifications w WHERE w.user_id = $2)
+         FROM compliance.identity_verifications v WHERE v.id = $1",
+    )
+    .bind(verification)
+    .bind(ada)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(row, ("APPROVED".into(), 1));
+}
