@@ -1,0 +1,139 @@
+-- Apply after migration 202612090302, compliance-roles.psql and the ledger and
+-- withdrawal scripts, and again after any later identity verification
+-- migration, as a DBA or a migration administrator that may SET ROLE to
+-- deypay_compliance_owner. The verification at the end aborts the whole
+-- transaction if any rule below does not hold.
+--
+-- Core queues verification requests and reads the customer's own state. The
+-- KYC worker creates Didit sessions and records the decisions it fetches. The
+-- webhook listener only marks a session due for a fresh check. Operators view
+-- the review queue and decide with two people. The activation setting is
+-- written only by the database administrator.
+BEGIN;
+GRANT USAGE ON SCHEMA kyc, compliance, identity, customers, integrations, audit, ledger TO deypay_compliance_owner;
+GRANT SELECT, INSERT, UPDATE ON compliance.identity_verifications TO deypay_compliance_owner;
+GRANT SELECT, INSERT ON compliance.identity_verification_events TO deypay_compliance_owner;
+GRANT SELECT ON compliance.identity_verification_settings TO deypay_compliance_owner;
+GRANT SELECT (id, email_verified_at, status, created_at, updated_at) ON identity.users TO deypay_compliance_owner;
+-- Only the onboarding statuses, inside kyc.apply_status.
+GRANT UPDATE (status, updated_at) ON identity.users TO deypay_compliance_owner;
+GRANT SELECT (user_id, first_name, last_name) ON customers.profiles TO deypay_compliance_owner;
+GRANT INSERT (aggregate_type, aggregate_id, event_type, payload) ON integrations.outbox_events
+    TO deypay_compliance_owner;
+GRANT INSERT (actor_type, actor_id, action, resource_type, resource_id, reason, metadata) ON audit.audit_events
+    TO deypay_compliance_owner;
+GRANT EXECUTE ON FUNCTION ledger.authenticated_operator(uuid,text) TO deypay_compliance_owner;
+
+GRANT CREATE ON SCHEMA kyc TO deypay_compliance_owner;
+DO $$
+DECLARE
+    routine regprocedure;
+BEGIN
+    FOR routine IN SELECT p.oid::regprocedure FROM pg_proc p WHERE p.pronamespace = 'kyc'::regnamespace LOOP
+        EXECUTE format('ALTER FUNCTION %s OWNER TO deypay_compliance_owner', routine);
+    END LOOP;
+END $$;
+REVOKE CREATE ON SCHEMA kyc FROM deypay_compliance_owner;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA kyc FROM PUBLIC;
+
+GRANT USAGE ON SCHEMA kyc TO deypay_app, deypay_kyc_worker, deypay_provider_webhooks, deypay_ledger_controller;
+GRANT EXECUTE ON FUNCTION
+    kyc.customer_status(uuid),
+    kyc.request_verification(uuid),
+    kyc.customer_returned(uuid)
+TO deypay_app;
+GRANT EXECUTE ON FUNCTION
+    kyc.work(text,integer,integer),
+    kyc.record_session(uuid,uuid,uuid,uuid,text,timestamptz),
+    kyc.record_failure(uuid,uuid,text,integer),
+    kyc.record_decision(uuid,uuid,uuid,text,text,text,text,text,boolean)
+TO deypay_kyc_worker;
+GRANT EXECUTE ON FUNCTION kyc.record_webhook(uuid,text,text) TO deypay_provider_webhooks;
+GRANT EXECUTE ON FUNCTION
+    kyc.review_queue(uuid),
+    kyc.review_verification(uuid,uuid,text,text)
+TO deypay_ledger_controller;
+
+DO $$
+DECLARE
+    staging_admin oid;
+    candidates CONSTANT text[] := ARRAY['deypay_app','deypay_auth','deypay_wallet_provisioner',
+        'deypay_ledger_poster','deypay_ledger_evidence','deypay_ledger_controller','deypay_ledger_reader',
+        'deypay_provider_worker','deypay_provider_webhooks','deypay_deposit_processor','deypay_deposit_observer',
+        'deypay_custody_signer','deypay_custody_controller','deypay_withdrawal_executor',
+        'deypay_withdrawal_verifier','deypay_notification_mailer','deypay_kyc_worker'];
+    runtime text[];
+    offending text;
+BEGIN
+    IF current_database() = 'deypay_staging' AND session_user = 'deypay_staging_user'
+       AND current_user = session_user AND to_regprocedure('pg_temp.checked_staging_admin()') IS NOT NULL THEN
+        SELECT current_user::regrole INTO staging_admin WHERE pg_temp.checked_staging_admin() = current_user::regrole;
+    END IF;
+    runtime := ARRAY(SELECT c.name FROM unnest(candidates) AS c(name) WHERE EXISTS (SELECT FROM pg_roles WHERE rolname = c.name));
+
+    -- No runtime role reads or writes the verification tables directly.
+    SELECT string_agg(r.name || ' → ' || c.oid::regclass::text, ', ') INTO offending
+    FROM pg_class c CROSS JOIN unnest(runtime) AS r(name)
+    WHERE c.oid IN ('compliance.identity_verifications'::regclass, 'compliance.identity_verification_events'::regclass,
+                    'compliance.identity_verification_settings'::regclass)
+      AND (has_table_privilege(r.name, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+           OR has_any_column_privilege(r.name, c.oid, 'SELECT,INSERT,UPDATE,REFERENCES'));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Runtime roles must reach identity verification only through kyc functions: %', offending;
+    END IF;
+
+    -- The owner never writes the activation setting, and the KYC worker is no
+    -- other runtime role and is never the customer API's.
+    IF has_table_privilege('deypay_compliance_owner', 'compliance.identity_verification_settings',
+                           'INSERT,UPDATE,DELETE,TRUNCATE') THEN
+        RAISE EXCEPTION 'The compliance owner must not change the activation setting';
+    END IF;
+    SELECT string_agg(r.rolname, ', ') INTO offending FROM pg_roles r
+    WHERE NOT r.rolsuper AND r.oid IS DISTINCT FROM staging_admin
+      AND ((pg_has_role(r.oid, 'deypay_compliance_owner', 'MEMBER') AND r.rolname <> 'deypay_compliance_owner'
+            AND r.rolcanlogin)
+           OR (pg_has_role(r.oid, 'deypay_kyc_worker', 'MEMBER') AND r.rolname <> 'deypay_kyc_worker'
+               AND (r.rolname IN ('deypay_app','deypay_auth')
+                    OR EXISTS (SELECT FROM unnest(runtime) o(name)
+                               WHERE o.name NOT IN ('deypay_kyc_worker') AND pg_has_role(r.oid, o.name, 'MEMBER')))));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Compliance roles must stay separate from logins and other runtime roles: %', offending;
+    END IF;
+
+    IF EXISTS (SELECT FROM pg_proc p WHERE p.pronamespace = 'kyc'::regnamespace
+               AND p.proowner <> 'deypay_compliance_owner'::regrole) THEN
+        RAISE EXCEPTION 'Every kyc function must be owned by deypay_compliance_owner';
+    END IF;
+
+    -- Every runtime role executes exactly its kyc interface.
+    WITH allowed(role_name, routine) AS (VALUES
+        ('deypay_app', 'kyc.customer_status(uuid)'),
+        ('deypay_app', 'kyc.request_verification(uuid)'),
+        ('deypay_app', 'kyc.customer_returned(uuid)'),
+        ('deypay_kyc_worker', 'kyc.work(text,integer,integer)'),
+        ('deypay_kyc_worker', 'kyc.record_session(uuid,uuid,uuid,uuid,text,timestamptz)'),
+        ('deypay_kyc_worker', 'kyc.record_failure(uuid,uuid,text,integer)'),
+        ('deypay_kyc_worker', 'kyc.record_decision(uuid,uuid,uuid,text,text,text,text,text,boolean)'),
+        ('deypay_provider_webhooks', 'kyc.record_webhook(uuid,text,text)'),
+        ('deypay_ledger_controller', 'kyc.review_queue(uuid)'),
+        ('deypay_ledger_controller', 'kyc.review_verification(uuid,uuid,text,text)'))
+    SELECT string_agg(r.name || ' → ' || p.oid::regprocedure::text, ', ') INTO offending
+    FROM pg_proc p CROSS JOIN unnest(runtime) AS r(name)
+    WHERE p.pronamespace = 'kyc'::regnamespace
+      AND has_function_privilege(r.name, p.oid, 'EXECUTE')
+      AND NOT EXISTS (SELECT FROM allowed a WHERE a.role_name = r.name AND a.routine::regprocedure::oid = p.oid);
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Roles may execute only their kyc interface: %', offending;
+    END IF;
+    -- The KYC worker reaches no function outside its interface.
+    SELECT string_agg(p.oid::regprocedure::text, ', ') INTO offending
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname IN ('ledger','operations','wallets','payments','custody','deposits','withdrawals','integrations',
+                        'identity')
+      AND p.prosecdef AND has_function_privilege('deypay_kyc_worker', p.oid, 'EXECUTE')
+      AND has_schema_privilege('deypay_kyc_worker', n.oid, 'USAGE');
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'The KYC worker may execute only its kyc interface: %', offending;
+    END IF;
+END $$;
+COMMIT;

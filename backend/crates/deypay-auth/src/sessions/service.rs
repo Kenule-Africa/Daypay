@@ -61,12 +61,16 @@ pub trait LoginStore: Send + Sync {
         &self,
         customer: Option<Uuid>,
     ) -> impl Future<Output = Result<(), CredentialError>> + Send;
+    /// `remember` asks for a persistent session when the release allows it;
+    /// `device` is a coarse, self-reported label (never security evidence).
     fn issue(
         &self,
         credential: CheckedCredential,
         email: &str,
         digest: &str,
         previous: Option<&str>,
+        remember: bool,
+        device: Option<&str>,
     ) -> impl Future<Output = Result<(), CredentialError>> + Send;
 }
 
@@ -107,6 +111,10 @@ pub trait SessionStore: Send + Sync {
 pub struct SessionIdentity {
     pub customer_id: Uuid,
     pub account_status: String,
+    /// A remembered session (DEC-040); its cookie outlives the browser.
+    pub persistent: bool,
+    /// Seconds until the session's absolute deadline, when known.
+    pub remaining_seconds: Option<i64>,
 }
 
 /// Public management metadata. The session ID is an identifier, never a credential.
@@ -115,6 +123,59 @@ pub struct ActiveSession {
     pub is_current: bool,
     pub created_at: String,
     pub expires_at: String,
+    pub last_active_at: String,
+    pub remembered: bool,
+    pub device: Option<String>,
+}
+
+/// One entry of the account's own security history (no secrets, no address).
+pub struct SecurityActivity {
+    pub occurred_at: String,
+    pub activity: String,
+    pub detail: Option<String>,
+    pub device: Option<String>,
+    pub is_current: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasswordChange {
+    Changed,
+    /// The current password was wrong (and counted).
+    Rejected,
+    /// Too many wrong current passwords recently.
+    Limited,
+    /// The password changed concurrently; nothing was written.
+    Stale,
+    Invalid,
+}
+
+/// Outcome of a password change with the caller's session lifetime.
+pub struct PasswordChangeResult {
+    pub outcome: PasswordChange,
+    pub persistent: bool,
+    pub remaining_seconds: Option<i64>,
+}
+
+/// Verifier-only account security capabilities (DEC-040). Each resolves the
+/// account from the presented session digest inside PostgreSQL.
+pub trait AccountSecurity: Send + Sync {
+    /// The session owner's stored credential, to verify a current password.
+    fn session_credential(
+        &self,
+        digest: &str,
+    ) -> impl Future<Output = Result<Option<LoginCredential>, CredentialError>> + Send;
+    /// `credential` is the fingerprint of the checked hash and the new hash;
+    /// None records a wrong current password. None when the session is not live.
+    fn change_password(
+        &self,
+        digest: &str,
+        replacement: &str,
+        credential: Option<(&str, &str)>,
+    ) -> impl Future<Output = Result<Option<PasswordChangeResult>, CredentialError>> + Send;
+    fn security_activity(
+        &self,
+        digest: &str,
+    ) -> impl Future<Output = Result<Option<Vec<SecurityActivity>>, CredentialError>> + Send;
 }
 
 pub enum RevokedSession {
@@ -139,6 +200,7 @@ pub trait SessionControls: Send + Sync {
     ) -> impl Future<Output = Result<RevokedSession, CredentialError>> + Send;
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn login(
     store: &impl LoginStore,
     verifier: &impl CredentialVerifier,
@@ -146,6 +208,8 @@ pub async fn login(
     password: &str,
     digest: &str,
     previous_digest: Option<&str>,
+    remember: bool,
+    device: Option<&str>,
 ) -> Result<(), CredentialError> {
     let candidate = store.credential(email).await?;
     let customer = candidate.as_ref().map(|candidate| candidate.customer_id);
@@ -156,5 +220,7 @@ pub async fn login(
         }
         result => result?,
     };
-    store.issue(checked, email, digest, previous_digest).await
+    store
+        .issue(checked, email, digest, previous_digest, remember, device)
+        .await
 }

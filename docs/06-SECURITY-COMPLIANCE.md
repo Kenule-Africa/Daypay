@@ -1179,6 +1179,13 @@ Appropriate HTTP security headers must be configured.
 
 Security requirements must be represented in OpenAPI contracts.
 
+## SEC-API-011 — Customer experience surfaces (Batch 4, DEC-036–039)
+
+- **Notifications.** Projected only after re-checking the authoritative record; never derived from provider or client claims. Each customer reads only their own. Email bodies omit amounts and details when the customer opts out of details; links are restricted to the configured HTTPS origin and `/app/` paths. Marketing is off by default and needs recorded consent.
+- **Payment requests.** Tokens are 256-bit random, base64url, single use. The public view shows only the requester's username, asset, amount, description and status. Paying requires a normal session, Auth confirmation and an idempotency key; a request adds no money path, fee, limit or eligibility rule. Token pages send `Referrer-Policy: no-referrer` and `Cache-Control: no-store`; post-login redirects accept only the exact `/pay/<token>` shape.
+- **QR scanning.** Decoding happens on the device; nothing is uploaded. Codes are classified, never executed: only same-origin payment links and usernames are treated as internal, and the customer still reviews and confirms. External addresses are shown, not paid. Camera access is granted only to `/app/scan` (`Permissions-Policy: camera=(self)`); pictures are limited to 8 MB.
+- **Support.** Text only, no uploads. Cases are owned, idempotent, rate-limited (10 a day, 10 unresolved, 20 replies an hour) and append-only. Operator access needs `SUPPORT_CASE_VIEW`/`SUPPORT_CASE_RESPOND` through the bound operator login and is audited. No support function can move money.
+
 ---
 
 # 26. PWA AND BROWSER SECURITY
@@ -1319,6 +1326,13 @@ KYC retention must follow applicable legal requirements.
 ## SEC-KYC-008 — Data Protection Review
 
 KYC processing must be included in the organization's privacy and data protection assessment.
+
+## SEC-KYC-009 — Implemented Identity Verification Controls (Batch 3, DEC-042)
+
+- Documents and selfies go only to Didit's hosted page. DEYPAY stores the session ID, the per-check outcomes (ID document, liveness, face match), a name-match flag and the provider status. It stores no images, document numbers or dates of birth, which satisfies SEC-KYC-002, -005 and -006 by not receiving uploads.
+- Only the KYC worker login (`deypay_kyc_worker`) holds the Didit API key. Only the compliance owner can move an account between onboarding statuses.
+- A browser redirect or webhook never decides a result. Approval needs a decision fetched from Didit with all three checks approved, matching workflow and `vendor_data`, and a matching name. Anything uncertain goes to two-person manual review with an audit trail (SEC-KYC-003, -004).
+- Webhooks are HMAC-SHA256 authenticated with a 300-second freshness window, and each event is recorded once.
 
 ---
 
@@ -1707,6 +1721,14 @@ Log retention must follow approved legal and operational policies.
 ## SEC-LOG-008 — Monitoring Access
 
 Monitoring systems must use restricted access.
+
+## SEC-LOG-009 — Token Redaction at the Reverse Proxy (mandatory before production, Batch 6)
+
+Bearer-like values in URLs must never be written to access logs. Before go-live, the production reverse proxy (`deypay.app`) must redact the `/pay/<token>` path segment, the `/verify-email` and `/reset-password` link material, Didit `?verification=` return values, and webhook authentication headers (`X-DeyPay-Webhook-Token`, `X-Signature*`). Application logs follow the same rule.
+
+## SEC-LOG-010 — Security Notifications (DEC-041)
+
+Sign-ins, password changes and resets, reset-link lockouts and session endings are published as `identity.security` events in the same transaction and notify the customer in-app and by email. Email outcomes never change the security event. Delivery reports must be authenticated and can only move a delivery forward; a bounce is final.
 
 ---
 

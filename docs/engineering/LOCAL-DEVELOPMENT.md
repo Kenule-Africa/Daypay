@@ -220,6 +220,12 @@ notepad.exe "$(cygpath -aw "$DEYPAY_DOCKER_CONFIG/runtime.env")"
 
 Optional tuning, each with a lane prefix: `CORE_EMAIL_RESEND_COOLDOWN_SECONDS`, `CORE_EMAIL_RESEND_LIMIT_PER_HOUR`, `CORE_EMAIL_VERIFY_MAX_GUESSES`, `AUTH_PASSWORD_RESET_COOLDOWN_SECONDS`, `AUTH_PASSWORD_RESET_LIMIT_PER_HOUR`, `EMAIL_EMAIL_VERIFY_TTL_SECONDS`, `EMAIL_PASSWORD_RESET_TTL_SECONDS` and `EMAIL_WORKER_POLL_MS`. Leave them unset to keep the defaults.
 
+### Email delivery and identity verification (Batch 3)
+
+Locally, email stays on the `outbox` provider: nothing reaches Brevo and no credit is used. Brevo (`EMAIL_EMAIL_PROVIDER=brevo`) and the notification mailer need the owner's API key and verified senders; see [RUNTIME](RUNTIME.md#batch-3-settings-dec-040--dec-042). Do not send real email from a workstation without the owner's authorization.
+
+Identity verification needs the `kyc` lane (`dp lane-db kyc`), the Didit **sandbox** workflow `9ff0bbcd-3a0b-4cdc-92c8-c0657ed265d5`, the owner's sandbox API key, and the webhook secret in the webhooks lane. An administrator then enables `compliance.identity_verification_settings` for `sandbox`. Without these, `/app/verification` shows "Not available yet" and financial features stay closed.
+
 ### FinOps and OnSwitch sandbox
 
 Core does not need a provider key. FinOps webhook intake and outbound jobs are independently enabled. DEYPAY has two environments: this local deployment, which uses OnSwitch **sandbox** credentials, and production, which uses live credentials (DEC-028). There is no acceptance mode.
@@ -282,6 +288,8 @@ The remaining workloads require separate decisions. Use the named `lane-db` comm
 Run `dp up` after `init`, `rotate` or `restore` so that the signer reads the new set. Key values are never printed.
 
 **Internal transfers and balance sync.** Use the `withdrawals` lane with `WITHDRAWALS_` OnSwitch settings and the `chain` lane with RPC endpoints. Sending to a DEYPAY user also needs an approved `INTERNAL_TRANSFER` fee schedule and a `payments.internal_transfer_activations` row for the route; nothing is seeded. The withdrawal worker records `GET /wallet/{id}/balance` as reconciliation evidence and reads wallet history to recover missed deposit webhooks. The chain lane verifies those receipts and observes custodial balances. See [WALLET-OPERATIONS.md](WALLET-OPERATIONS.md).
+
+**Customer experience (Batch 4).** Notifications are projected by the `withdrawals` lane and appear in the app without email. To render email links locally, set `NOTIFICATION_APP_BASE_URL=http://localhost:3000` (loopback HTTP is accepted only in `local`). Payment links open at `/pay/<token>`; the scanner at `/app/scan` needs a browser that grants camera access to localhost or a picture.
 
 **NGN payments and conversion (Batch 2).** These run in the same `withdrawals` lane (bank directory, account lookups, quotes, initiation and status) and `chain` lane (funding transfers and revenue receipts). They need no new settings.
 - **Configuration.** Apply `infrastructure/postgres/payments-v1-configuration.psql` as the database administrator, with an `approval_reference`.

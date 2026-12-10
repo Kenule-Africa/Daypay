@@ -5,7 +5,7 @@ set -eu
 psql_admin() { psql -X --set=ON_ERROR_STOP=1 "$@"; }
 case "${1:-}" in
     roles)
-        for module in auth ledger wallet payments provider custody deposit withdrawal; do
+        for module in auth ledger wallet payments provider custody deposit withdrawal compliance; do
             psql_admin -f "infrastructure/postgres/$module-roles.psql"
         done ;;
     migrate)
@@ -13,7 +13,7 @@ case "${1:-}" in
         sqlx migrate run --source backend/migrations
         sqlx migrate info --source backend/migrations ;;
     grants)
-        for module in phase-two registration profile email-verification-api username-availability public-admission auth ledger wallet payments provider custody deposit withdrawal; do
+        for module in phase-two registration profile email-verification-api username-availability public-admission auth ledger wallet payments provider custody deposit withdrawal compliance; do
             if [ "${PGDATABASE:-}" = deypay_staging ] && [ "${PGUSER:-}" = deypay_staging_user ]; then
                 psql_admin -f infrastructure/postgres/staging-admin.psql -f "infrastructure/postgres/$module-grants.psql"
             else
@@ -26,7 +26,7 @@ case "${1:-}" in
         psql_admin -f infrastructure/postgres/stablecoin-registry.psql ;;
     email-grants)
         : "${EMAIL_WORKER_LOGIN:?Supply the dedicated email login}"
-        for module in email-verification password-recovery; do
+        for module in email-verification password-recovery notification-mailer; do
             psql_admin --single-transaction -v worker_role="$EMAIL_WORKER_LOGIN" -f "infrastructure/postgres/$module-worker-grants.psql"
         done ;;
     *) echo 'Usage: database.sh roles|migrate|grants|registry|email-grants' >&2; exit 64 ;;

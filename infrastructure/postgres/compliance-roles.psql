@@ -1,0 +1,29 @@
+-- Cluster administrator prerequisite for migration 202612090302 (Batch 3
+-- identity verification). Creates the NOLOGIN compliance roles. Safe to rerun.
+--   deypay_compliance_owner  owns the kyc schema's functions; granted to no
+--                            login. The only module owner that writes
+--                            identity verification records or moves an
+--                            account between the onboarding statuses.
+--   deypay_kyc_worker        the KYC worker login: creates Didit sessions and
+--                            records the decisions it fetches. It holds
+--                            DIDIT_API_KEY and nothing else: never a financial,
+--                            provider, custody or customer API role.
+DO $$
+DECLARE
+    wanted text;
+BEGIN
+    FOREACH wanted IN ARRAY ARRAY['deypay_compliance_owner','deypay_kyc_worker'] LOOP
+        IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = wanted) THEN
+            BEGIN
+                EXECUTE format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', wanted);
+            EXCEPTION WHEN duplicate_object OR unique_violation THEN
+                NULL; -- created concurrently
+            END;
+        END IF;
+    END LOOP;
+    IF EXISTS (SELECT FROM pg_catalog.pg_roles
+               WHERE rolname IN ('deypay_compliance_owner','deypay_kyc_worker')
+                 AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolcanlogin)) THEN
+        RAISE EXCEPTION 'Unsafe pre-existing compliance role';
+    END IF;
+END $$;

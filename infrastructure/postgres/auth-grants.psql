@@ -66,6 +66,10 @@ GRANT INSERT (actor_type,actor_id,action,resource_type,resource_id,reason) ON au
 -- credential and outbox rows only through these two internal definers.
 GRANT EXECUTE ON FUNCTION identity.enqueue_password_reset(uuid,text[],integer,integer),
     identity.redeem_password_reset(uuid,text,text,integer,text[]) TO deypay_auth_owner;
+-- Account security (202612090300): the password change and login activity
+-- reach the credential and audit history only through these two helpers.
+GRANT EXECUTE ON FUNCTION identity.change_password_credential(uuid,text,text),
+    identity.security_activity(uuid,uuid) TO deypay_auth_owner;
 GRANT CREATE ON SCHEMA identity TO deypay_auth_owner;
 ALTER TABLE identity.auth_policy OWNER TO deypay_auth_owner;
 ALTER TABLE identity.auth_window OWNER TO deypay_auth_owner;
@@ -83,11 +87,15 @@ REVOKE CREATE ON SCHEMA identity FROM deypay_auth_owner;
 GRANT USAGE ON SCHEMA identity TO deypay_auth, deypay_app;
 GRANT EXECUTE ON FUNCTION identity.auth_ready(uuid), identity.auth_configuration(uuid,text,text),
     identity.auth_admit(uuid,text), identity.auth_credential(uuid,text,bigint,bytea),
-    identity.auth_reject(uuid,uuid,bigint,bytea), identity.auth_issue(uuid,uuid,text,text,text,text,bigint,bytea),
+    identity.auth_reject(uuid,uuid,bigint,bytea),
+    identity.auth_issue(uuid,uuid,text,text,text,text,boolean,text,bigint,bytea),
     identity.auth_validate(uuid,text,text,bigint,bytea), identity.auth_logout(uuid,text,bigint,bytea),
     identity.auth_list_sessions(uuid,text,bigint,bytea), identity.auth_revoke_session(uuid,text,uuid,bigint,bytea),
     identity.auth_request_reset(uuid,text,integer,integer,bigint,bytea),
-    identity.auth_reset_password(uuid,uuid,text,text,integer,bigint,bytea) TO deypay_auth;
+    identity.auth_reset_password(uuid,uuid,text,text,integer,bigint,bytea),
+    identity.auth_session_credential(uuid,text,bigint,bytea),
+    identity.auth_change_password(uuid,text,text,text,text,bigint,bytea),
+    identity.auth_security_activity(uuid,text,bigint,bytea) TO deypay_auth;
 -- The verifier's recovery endpoints charge the IMP-P3-012 public admission
 -- budgets (forgot_password, reset_password) before any lookup.
 GRANT EXECUTE ON FUNCTION identity.admit_public_request(text,text) TO deypay_auth;

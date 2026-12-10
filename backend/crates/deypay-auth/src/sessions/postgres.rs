@@ -9,6 +9,7 @@ use zeroize::Zeroizing;
 
 mod controls;
 pub mod recovery;
+mod security;
 
 /// A 256-bit bearer secret. Its only wire representation is a browser cookie.
 /// Database operations take the digest. This type deliberately omits Debug and Serialize.
@@ -53,6 +54,8 @@ pub struct AuthPolicy {
     pub origin: String,
     pub lifetime: SessionLifetime,
     pub hash_costs: [u32; 4],
+    /// The release's remember-me window in seconds; None keeps it off.
+    pub remember_seconds: Option<i32>,
 }
 impl PgSessions {
     pub fn new(pool: PgPool, release: Uuid, key: Zeroizing<[u8; 32]>) -> Self {
@@ -133,8 +136,13 @@ impl PgSessions {
                 .filter(|v| *v > 0)
                 .ok_or(bad)
         };
+        let remember_seconds: Option<i32> = row.try_get("remember_seconds").map_err(|_| bad)?;
+        if remember_seconds.is_some_and(|seconds| seconds < lifetime.absolute_seconds()) {
+            return Err(bad);
+        }
         Ok(AuthPolicy {
             origin: row.try_get("origin").map_err(|_| bad)?,
+            remember_seconds,
             lifetime,
             hash_costs: [
                 cost("memory_kib")?,
@@ -204,6 +212,8 @@ impl SessionStore for PgSessionReader {
         Ok(row.map(|(customer_id, account_status)| SessionIdentity {
             customer_id,
             account_status,
+            persistent: false,
+            remaining_seconds: None,
         }))
     }
 }
@@ -264,9 +274,12 @@ impl LoginStore for PgSessions {
         email: &str,
         new_digest: &str,
         previous: Option<&str>,
+        remember: bool,
+        device: Option<&str>,
     ) -> Result<(), CredentialError> {
         let record = checked.snapshot();
         let fingerprint = digest(&record.password_hash);
+        let remembered = if remember { "true" } else { "false" };
         let (at, tag) = self.proof(
             "issue",
             &[
@@ -275,16 +288,20 @@ impl LoginStore for PgSessions {
                 &fingerprint,
                 new_digest,
                 previous.unwrap_or(""),
+                remembered,
+                device.unwrap_or(""),
             ],
         );
         let issued: bool =
-            sqlx::query_scalar("SELECT identity.auth_issue($1,$2,$3,$4,$5,$6,$7,$8)")
+            sqlx::query_scalar("SELECT identity.auth_issue($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
                 .bind(self.release)
                 .bind(record.customer_id)
                 .bind(email)
                 .bind(fingerprint)
                 .bind(new_digest)
                 .bind(previous)
+                .bind(remember)
+                .bind(device)
                 .bind(at)
                 .bind(tag)
                 .fetch_one(&self.pool)
@@ -313,8 +330,10 @@ impl SessionStore for PgSessions {
         replacement: Option<&str>,
     ) -> Result<Option<SessionIdentity>, CredentialError> {
         let (at, tag) = self.proof("validate", &[current, replacement.unwrap_or("")]);
-        let row: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT customer_id,account_status FROM identity.auth_validate($1,$2,$3,$4,$5)",
+        let row: Option<(Uuid, String, bool, i64)> = sqlx::query_as(
+            "SELECT customer_id,account_status,persistent,
+                greatest(0,floor(extract(epoch FROM absolute_expires_at-clock_timestamp())))::bigint
+             FROM identity.auth_validate($1,$2,$3,$4,$5)",
         )
         .bind(self.release)
         .bind(current)
@@ -324,10 +343,14 @@ impl SessionStore for PgSessions {
         .fetch_optional(&self.pool)
         .await
         .map_err(session_error)?;
-        Ok(row.map(|(customer_id, account_status)| SessionIdentity {
-            customer_id,
-            account_status,
-        }))
+        Ok(row.map(
+            |(customer_id, account_status, persistent, remaining)| SessionIdentity {
+                customer_id,
+                account_status,
+                persistent,
+                remaining_seconds: Some(remaining),
+            },
+        ))
     }
 }
 

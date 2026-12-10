@@ -1,3 +1,4 @@
+import { orderReceipt } from "@/lib/receipts";
 import { ReceiptFrame } from "@/components/account/receipt-frame";
 import { ExternalLink, Landmark } from "lucide-react";
 import type { ReactNode } from "react";
@@ -205,7 +206,7 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
   }
 
   return (
-    <ReceiptFrame title={`${paymentKindName[kind]} receipt`}>
+    <ReceiptFrame title={`${paymentKindName[kind]} receipt`} state={orderReceipt(order)} reference={order.reference}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3.5">
           <TokenIcon asset={asset} className="size-12" />

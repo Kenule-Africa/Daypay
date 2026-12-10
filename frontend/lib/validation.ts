@@ -112,8 +112,11 @@ export function validName(input: string): boolean {
   );
 }
 
-/** Only internal account paths are accepted as post-sign-in destinations. */
+/**
+ * Only internal account paths, and a payment link's page, are accepted as
+ * post-sign-in destinations.
+ */
 export function safeNextPath(input: string | null | undefined): string {
   if (!input) return "/app";
-  return /^\/app(\/[a-z-]+)?$/.test(input) ? input : "/app";
+  return /^\/app(\/[a-z-]+)?$/.test(input) || /^\/pay\/[A-Za-z0-9_-]{43}$/.test(input) ? input : "/app";
 }

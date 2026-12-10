@@ -710,6 +710,7 @@ Wallet provisioning follows the approved wallet lifecycle.
 - Logout.
 - Revocation.
 - Protected API access.
+- Remember-me sessions, password change and login activity (Batch 3: `remembered_sessions_outlive_the_browser_and_rotate_after_idling`, `a_password_change_needs_the_current_password_and_ends_every_other_session`, `login_activity_lists_the_accounts_own_events_without_secrets`).
 - Username availability.
 - Rate limiting.
 - Account restrictions.
@@ -765,6 +766,8 @@ Verify:
 - Expired.
 
 Test restrictions, provider responses, authorized review, audits and resubmission.
+
+**Implemented coverage (Batch 3, DEC-042).** `identity_verification_is_decided_only_by_a_fetched_decision` (PostgreSQL): queue, session creation, a return and webhooks that decide nothing, duplicate and unknown events, approval only with three approved checks and a matching name and session, contradictory and mismatched results to review, a declined retry, a lost lease and disabled-state refusal. `manual_review_needs_two_operators_and_restarts_respect_the_daily_limit`: maker and checker, no self-confirmation, no approval of a failed check, expiry and abandonment restarts, and the daily limit. `kyc_roles_reach_only_their_interfaces`: least privilege for the compliance owner, the KYC worker and the webhook login. `review_cannot_approve_evidence_from_another_session_or_workflow`: two authorized operators cannot approve evidence from another verification's session or another workflow (`KY424`), or a missing check (`KY422`); the table refuses a forced approval; decline works and both decisions audit their evidence. `an_approved_identity_does_not_expire_or_need_renewal`: one-time verification (DEC-043). `deypay-providers::didit` unit tests: v3 decision arrays, name matching, both signature schemes, a stale timestamp and malformed bodies. The customer states map to `not_started`, `in_progress`, `submitted`, `pending_review`, `additional_review`, `approved`, `unsuccessful`, `expired` and `unavailable`.
 
 KYC verification implementation follows the approved deferred schedule.
 
@@ -1095,6 +1098,13 @@ Test:
 12. Provider-status disagreement.
 
 Webhook receipt alone must not establish verified settlement.
+
+Batch 3 webhooks: Brevo delivery reports (token, unknown message ID, forward-only states, final bounce) are covered by `security_notices_are_emailed_and_delivery_reports_are_final` and the `brevo` parser tests.
+
+Brevo idempotency (DEC-041 §6), against a local mock server and a scripted provider only (no real email):
+- `a_retry_repeats_the_key_and_a_duplicate_answer_is_not_acceptance`: the key is the delivery UUID, repeated on a retry, and `duplicate_parameter` is `Duplicate`, not `Accepted`.
+- `notification_email_resends_only_under_the_provider_idempotency_key`: in-window resend after no answer or an abandoned lease, retry due before the window closes, optional email `UNCERTAIN` outside it, required email retried once more, and `DUPLICATE` final as `UNCERTAIN`/`ALREADY_PROCESSED`.
+- `mailer_resends_with_a_stable_key_and_stops_at_a_duplicate_answer`: the real mailer sends the same key twice and stops. Didit notices (both signatures, a stale timestamp, duplicates, an unknown session) are covered by the `didit` unit tests and the identity verification PostgreSQL test. Email providers are exercised only against local mock servers; no real email is sent.
 
 ---
 
@@ -2029,6 +2039,19 @@ Every optimization must preserve required acceptance coverage.
 - **Revenue.** Ambiguous receipts bind to nothing. Late records for expired orders are recorded and never funded.
 - **Network differences.** Provider hashes are canonicalised by the deposit pipeline's `canonical_tx_hash`. The suite covers upper-case Polygon hashes; Solana's base58 rule is covered by the deposit tests.
 - **Web.** `frontend/tests/payments.test.mjs` and `web.test.mjs` cover the finalizing, refund and partner-status presentation.
+
+# 56. BATCH 4 CUSTOMER EXPERIENCE REGRESSION COVERAGE
+
+The Batch 4 PostgreSQL tests live in `backend/tests/financial/withdrawals.rs` (same binary, same disposable database setup) and run in GitHub Actions:
+
+- **Notifications.** `notifications_follow_settled_records_and_are_delivered_once`: an event before settlement is stale; settlement yields exactly one notification; the mailer claims, renders and finishes once, and a stale lease is refused (`NT409`); ownership (`NT404`), immutability and activity filters.
+- **Preferences.** `notification_preferences_gate_optional_email_and_marketing_needs_consent`.
+- **Payment requests.** `a_payment_request_is_paid_once_by_an_ordinary_confirmed_transfer`: username required, public view, Auth confirmation, one payment at a time, re-quote revocation, `PAID` only after chain settlement, single use, cancellation and expiry.
+- **Support.** `support_cases_are_owned_rate_limited_audited_and_never_move_money`: ledger journals are unchanged by every support operation.
+- **Roles.** `experience_roles_reach_only_their_interfaces`.
+- **Refund states.** `backend/tests/financial/payments.rs` asserts `REFUND_EXPECTED` and `REFUND_OVERDUE`.
+- **Renderer and tokens.** Unit tests in `deypay-shared::notifications` (escaping, origin rules, detail gating) and `deypay-core::experience` (token shape, decimals, pages).
+- **Web.** `frontend/tests/experience.test.mjs`: filters, statuses, proof-only receipts, notification links, payment-link tokens, scan classification and support limits.
 
 # FINAL TESTING PRINCIPLE
 

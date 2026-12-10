@@ -9,6 +9,9 @@
 --                               evidence of a withdrawal's transfer (which
 --                               settles it) and custody balances; holds no
 --                               provider key
+--   deypay_notification_mailer  the shared email worker (Batch 3): claims
+--                               customer notification emails and records the
+--                               email provider's outcome; nothing else
 -- Grant each runtime role only to its own dedicated login. Never grant either
 -- to the customer API login (deypay_app), never both to one login, never to an
 -- operator (deypay_ledger_controller) login and never with a ledger poster or
@@ -18,7 +21,7 @@ DECLARE
     wanted text;
 BEGIN
     FOREACH wanted IN ARRAY ARRAY['deypay_withdrawals_owner','deypay_withdrawal_executor',
-                                  'deypay_withdrawal_verifier'] LOOP
+                                  'deypay_withdrawal_verifier','deypay_notification_mailer'] LOOP
         IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = wanted) THEN
             BEGIN
                 EXECUTE format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', wanted);
@@ -28,7 +31,8 @@ BEGIN
         END IF;
     END LOOP;
     IF EXISTS (SELECT FROM pg_catalog.pg_roles
-               WHERE rolname IN ('deypay_withdrawals_owner','deypay_withdrawal_executor','deypay_withdrawal_verifier')
+               WHERE rolname IN ('deypay_withdrawals_owner','deypay_withdrawal_executor','deypay_withdrawal_verifier',
+                                 'deypay_notification_mailer')
                  AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolcanlogin)) THEN
         RAISE EXCEPTION 'Unsafe pre-existing withdrawal role';
     END IF;

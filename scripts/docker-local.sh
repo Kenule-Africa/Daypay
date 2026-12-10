@@ -143,7 +143,7 @@ migrate() {
     # Do not install over another volume's identities or change an existing password.
     bootstrap
     local module network
-    for module in auth ledger wallet payments provider custody deposit withdrawal; do
+    for module in auth ledger wallet payments provider custody deposit withdrawal compliance; do
         admin < "infrastructure/postgres/$module-roles.psql"
     done
     network=$(docker network ls -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.network=database")
@@ -152,7 +152,7 @@ migrate() {
         docker run --rm -i --read-only --cap-drop ALL --security-opt no-new-privileges --user 10120:10120 \
             --network "$network" --mount "type=bind,source=$(hostpath "$config/ca.crt"),target=/opt/deypay/ca.crt,readonly" \
             --entrypoint /usr/local/bin/deypay-migrate "$DEYPAY_API_IMAGE"
-    for module in phase-two registration profile email-verification-api username-availability public-admission auth ledger wallet payments provider custody deposit withdrawal; do
+    for module in phase-two registration profile email-verification-api username-availability public-admission auth ledger wallet payments provider custody deposit withdrawal compliance; do
         admin < "infrastructure/postgres/$module-grants.psql"
     done
     admin < infrastructure/postgres/stablecoin-registry.psql
@@ -169,7 +169,8 @@ lane_db() {
         withdrawals) login=docker_withdrawals; role=deypay_withdrawal_executor;;
         chain) login=docker_chain; role=deypay_deposit_observer;;
         custody) login=docker_custody; role=deypay_custody_signer;;
-        *) fail "Expected auth, email, webhooks, provider, deposits, withdrawals, chain or custody";;
+        kyc) login=docker_kyc; role=deypay_kyc_worker;;
+        *) fail "Expected auth, email, webhooks, provider, deposits, withdrawals, chain, custody or kyc";;
     esac
     if [[ ! -f $config/logins/$lane ]]; then (set -C; new_password > "$config/logins/$lane"); fi
     secret=$(cat "$config/logins/$lane"); [[ $secret =~ ^[0-9a-f]{64}$ ]] || fail "Invalid private login file"
@@ -189,7 +190,7 @@ SQL
         echo "COMMIT;"
     } | admin --set=login="$login"
     if [[ $lane = email ]]; then
-        for role in email-verification password-recovery; do admin -v worker_role="$login" < "infrastructure/postgres/$role-worker-grants.psql"; done
+        for role in email-verification password-recovery notification-mailer; do admin -v worker_role="$login" < "infrastructure/postgres/$role-worker-grants.psql"; done
     fi
     key=${lane^^}_DATABASE_URL
     if ! grep -q "^$key=" "$config/runtime.env"; then

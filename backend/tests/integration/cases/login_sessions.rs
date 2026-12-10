@@ -23,6 +23,8 @@ const PW: &str = "Sandbox1!password";
 const LOGIN: &str = "/api/v1/auth/login";
 const REFRESH: &str = "/api/v1/auth/refresh";
 
+#[path = "account_security.rs"]
+mod account_security;
 #[path = "session_controls.rs"]
 mod session_controls;
 
@@ -46,9 +48,9 @@ pub(super) async fn auth_fixture(pool: &PgPool, total: i32, per_id: i32) -> sqlx
     .execute(pool)
     .await?;
     sqlx::query("INSERT INTO identity.auth_policy(id,enabled,environment,origin,security_ref,product_ref,audit_ref,signing_key,allowed_states,
-        idle_seconds,absolute_seconds,total_limit,identifier_limit,memory_kib,passes,lanes,slots,assertion_seconds)
+        idle_seconds,absolute_seconds,total_limit,identifier_limit,memory_kib,passes,lanes,slots,assertion_seconds,remember_seconds)
         VALUES ($1,true,'test',$2,'fixture-security','fixture-product','fixture-audit',decode(repeat('37',32),'hex'),
-        ARRAY['CONTACT_VERIFIED','KYC_REQUIRED','KYC_PENDING','KYC_APPROVED'],120,600,$3,$4,32,2,1,1,30)")
+        ARRAY['CONTACT_VERIFIED','KYC_REQUIRED','KYC_PENDING','KYC_APPROVED'],120,600,$3,$4,32,2,1,1,30,1200)")
         .bind(RELEASE.parse::<Uuid>().unwrap()).bind(ORIGIN).bind(total).bind(per_id).execute(pool).await?;
     Ok(())
 }
@@ -508,7 +510,14 @@ async fn stale_password_check_and_concurrent_revocation_fail_closed(
     let token = SessionToken::generate().unwrap();
     assert!(matches!(
         store
-            .issue(checked, "ada@example.test", &token.digest(), None)
+            .issue(
+                checked,
+                "ada@example.test",
+                &token.digest(),
+                None,
+                false,
+                None
+            )
             .await,
         Err(CredentialError::Rejected)
     ));
@@ -706,7 +715,7 @@ async fn auth_roles_cannot_substitute_customer_records_for_verifier_authorizatio
     .await?;
     let generated = SessionToken::generate().unwrap();
     let issue = sqlx::query_scalar::<_, bool>(
-        "SELECT identity.auth_issue($1,$2,$3,$4,$5,NULL,
+        "SELECT identity.auth_issue($1,$2,$3,$4,$5,NULL,false,NULL,
         floor(extract(epoch FROM clock_timestamp()))::bigint,$6)",
     )
     .bind(release)
@@ -738,7 +747,7 @@ async fn auth_roles_cannot_substitute_customer_records_for_verifier_authorizatio
         assert!(!has_access);
     }
     assert!(sqlx::query_scalar::<_,bool>("SELECT NOT has_function_privilege('deypay_app',
-        'identity.auth_issue(uuid,uuid,text,text,text,text,bigint,bytea)','EXECUTE') AND
+        'identity.auth_issue(uuid,uuid,text,text,text,text,boolean,text,bigint,bytea)','EXECUTE') AND
         to_regprocedure('identity.issue_sandbox_session(uuid,text,text,text,text,integer,integer)') IS NULL")
         .fetch_one(&pool).await?);
     let mut ordinary = pool.begin().await?;
@@ -770,13 +779,13 @@ async fn issuance_proofs_expire_and_only_one_replica_can_consume_them(
     let sign = |purpose: &'static str, at: i64| {
         sqlx::query_scalar::<_,Vec<u8>>(
         "SELECT auth_crypto.hmac(convert_to(array_to_string(ARRAY['deypay-auth-v1',$2,id::text,$3::bigint::text,
-         $4::uuid::text,identity.auth_hex('ada@example.test'),$5,$6,''],chr(10)),'UTF8'),signing_key,'sha256')
+         $4::uuid::text,identity.auth_hex('ada@example.test'),$5,$6,'','false',''],chr(10)),'UTF8'),signing_key,'sha256')
          FROM identity.auth_policy WHERE id=$1")
         .bind(release).bind(purpose).bind(at).bind(id).bind(fingerprint.clone()).bind(token.clone()).fetch_one(&pool)
     };
     let issue = |at: i64, tag: Vec<u8>, customer: Uuid| {
         sqlx::query_scalar::<_, bool>(
-            "SELECT identity.auth_issue($1,$2,'ada@example.test',$3,$4,NULL,$5,$6)",
+            "SELECT identity.auth_issue($1,$2,'ada@example.test',$3,$4,NULL,false,NULL,$5,$6)",
         )
         .bind(release)
         .bind(customer)

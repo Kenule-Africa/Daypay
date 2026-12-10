@@ -1,5 +1,48 @@
 # Engineering progress
 
+## Account security, email delivery and identity verification (Batch 3) · 2026-12-10
+
+Branch `feat/deypay-customer-experience`, PR #45 (pending owner review), with the Batch 4 corrections. Decisions DEC-040 to DEC-043. Migrations `202612090300`–`202612090302`. No real email is sent and no Didit session is created: both providers lack owner-supplied credentials.
+
+| Area | Status | Evidence |
+|---|---|---|
+| Remember-me sessions (opt-in, 30-day absolute, rotation after idling) | Implemented | `remembered_sessions_outlive_the_browser_and_rotate_after_idling` |
+| Password change (current password, stale-hash guard, other sessions revoked, 5 failures in 15 min pause) | Implemented | `a_password_change_needs_the_current_password_and_ends_every_other_session` |
+| Login activity without addresses, tokens or hashes | Implemented | `login_activity_lists_the_accounts_own_events_without_secrets` |
+| Security page (sessions with device and remember badge, password change, activity), sign-in "Keep me signed in" | Implemented | Frontend type check and lint; CI `frontend` job |
+| Brevo adapter (sender per stream, stable `idempotencyKey`, duplicate answers never acceptance, rate-limit reset) | Implemented; **not live** | `deypay-providers::brevo` mock-server tests, including `a_retry_repeats_the_key_and_a_duplicate_answer_is_not_acceptance` |
+| Notification mailer (claim, lease, finish; resend only under the idempotency key inside its window; `UNCERTAIN` outside it or on a duplicate answer) in the email lane | Implemented; idle until configured | `security_notices_are_emailed_and_delivery_reports_are_final`, `notification_email_resends_only_under_the_provider_idempotency_key`, `mailer_resends_with_a_stable_key_and_stops_at_a_duplicate_answer` |
+| Brevo delivery reports (token-authenticated, immutable, `BOUNCED` final) | Implemented | Same test; webhook parser unit tests |
+| Security notifications (sign-in, password change/reset, lockout, session end) | Implemented | Same test |
+| Didit adapter (session, decision, v3 arrays, name match, signed webhooks) | Implemented; **not live** | `deypay-providers::didit` unit tests |
+| Verification lifecycle (queue, worker, decision only from a fetched result, manual review, retries, session expiry, events once) | Implemented | `identity_verification_is_decided_only_by_a_fetched_decision`, `manual_review_needs_two_operators_and_restarts_respect_the_daily_limit` |
+| Manual review bound to correlated evidence (no approval of another session's or workflow's evidence, `KY424`; no failed or missing check, `KY422`; evidence audited) | Implemented | `review_cannot_approve_evidence_from_another_session_or_workflow` |
+| One-time verification (approved identity never expires, is never re-checked or restarted, never moved back) | Implemented (DEC-043) | `an_approved_identity_does_not_expire_or_need_renewal` |
+| Compliance owner and KYC worker least privilege | Implemented | `kyc_roles_reach_only_their_interfaces`; staging bootstrap regression (17 edges, 9 owners, 34 migrations) |
+| Dashboard-first verification UI (first-visit prompt, reminders, restricted-operation invitations, every state) | Implemented | Frontend type check and lint; CI `frontend` job |
+
+GitHub Actions results for the final commit are recorded in the PR.
+
+## Customer experience, notifications, payment utilities and support (Batch 4) · 2026-12-10
+
+Branch `feat/deypay-customer-experience`, PR #45 (pending owner review). Decisions DEC-036 to DEC-039. Migration `202612090200_customer_experience.sql`. Nothing sends email, and no money moves outside the existing confirmed transfer path.
+
+| Area | Status | Evidence |
+|---|---|---|
+| Activity search, type/status/date filters, bank codes, distinct refund states | Implemented | PostgreSQL `notifications_follow_settled_records_and_are_delivered_once` (filter assertions), `payments.rs` refund-state assertions (`REFUND_EXPECTED`, `REFUND_OVERDUE`); `frontend/tests/experience.test.mjs` filter and status tests |
+| Receipts: view, download, print, share; unsuccessful records never presented as proof | Implemented | `experience.test.mjs` "only final successful records are proof of payment" |
+| Notification projection from the outbox (re-checks the authoritative record; deduplicated per event and user) | Implemented | `notifications_follow_settled_records_and_are_delivered_once` (stale event before settlement, exactly one notification after) |
+| Email queue and Batch 3 mailer contract (claim, lease, finish; no synchronous email) | Implemented; **delivery not wired in this branch** | Same test: claim, render, finish, stale-lease `NT409`; renderer unit tests in `deypay-shared::notifications` |
+| In-app notifications, unread badge, read/read-all, ownership | Implemented | Same test (`NT404` for another customer's notification, immutability) |
+| Preferences; marketing off by default and consent-bound | Implemented | `notification_preferences_gate_optional_email_and_marketing_needs_consent` |
+| Payment requests and links (opaque 43-character tokens, single use, ordinary confirmed transfer, idempotency) | Implemented | `a_payment_request_is_paid_once_by_an_ordinary_confirmed_transfer` (`PR003`, public view, `PR002`, re-quote revocation, `PAID` only after chain settlement, `PR001`, cancel, expiry); token unit tests |
+| QR receive and scan (internal vs external codes, same-origin only, no auto-execution, on-device decoding) | Implemented | `experience.test.mjs` scan classification and payment-link tests |
+| Support cases (owned, rate-limited, audited, never move money; Batch 5 operator functions) | Implemented | `support_cases_are_owned_rate_limited_audited_and_never_move_money` |
+| Roles and grants (`deypay_notification_mailer`, projector on the withdrawals lane, operator support functions) | Implemented | `experience_roles_reach_only_their_interfaces`; staging bootstrap regression updated to 16 edges |
+| Bank logos | Unchanged (11 of 367); `090567`/`100010` still blocked | [BANK-LOGO-COVERAGE.md](BANK-LOGO-COVERAGE.md) |
+
+GitHub Actions results for the final commit are recorded in the PR.
+
 ## NGN payments, conversion and revenue (Batch 2) · 2026-12-09
 
 Branch `feat/deypay-payments-conversion`, PR #44 (pending owner review). Decisions DEC-030 to DEC-035. Nothing is activated.

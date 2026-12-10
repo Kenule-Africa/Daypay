@@ -3,9 +3,14 @@
 //! webhook verification key, and its database login holds only
 //! deypay_provider_webhooks. Route POST /api/v1/webhooks/{provider} here at the
 //! trusted HTTPS ingress, never to the customer API.
+use axum::Router;
 use deypay_finops::execution::provider_jobs::PgWebhookInbox;
+use deypay_finops::webhooks::didit as verification_notices;
+use deypay_finops::webhooks::email as email_reports;
 use deypay_finops::webhooks::routes as provider_webhooks;
+use deypay_providers::brevo::BrevoWebhooks;
 use deypay_providers::contracts::operations::{WebhookAuthenticator, WebhookIntake};
+use deypay_providers::didit::DiditWebhooks;
 use deypay_providers::onswitch::{OnSwitchConfig, OnSwitchWebhooks};
 use deypay_shared::config::{Settings, api_bind};
 use deypay_shared::database;
@@ -20,24 +25,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let settings = Settings::from_env()?;
     init_logging(&settings.log_level)?;
-    let config = OnSwitchConfig::from_env(settings.environment)?
-        .ok_or("ONSWITCH_ENABLED must be true for the provider webhook listener")?;
+    // Each provider's webhook secret is optional on its own; the listener
+    // serves only the providers configured here and refuses to start with none.
+    let config = OnSwitchConfig::from_env(settings.environment)?;
+    let brevo = BrevoWebhooks::from_env()?;
+    let didit = DiditWebhooks::from_env()?;
+    if config.is_none() && brevo.is_none() && didit.is_none() {
+        return Err("No provider webhook is configured for the webhook listener".into());
+    }
     let pool = database::pool(&settings)?;
     let access = database::WorkloadAccess::Webhooks;
     if !access.ready(&pool).await {
         return Err("Webhook database permissions or connectivity unavailable".into());
     }
-    let inbox = PgWebhookInbox::new(pool.clone(), config.environment());
-    let authenticators: Vec<Arc<dyn WebhookAuthenticator>> =
-        vec![Arc::new(OnSwitchWebhooks::new(config))];
-    let intake = Arc::new(WebhookIntake::new(authenticators, inbox));
+    let mut app = Router::new();
+    if let Some(config) = config {
+        let inbox = PgWebhookInbox::new(pool.clone(), config.environment());
+        let authenticators: Vec<Arc<dyn WebhookAuthenticator>> =
+            vec![Arc::new(OnSwitchWebhooks::new(config))];
+        let intake = Arc::new(WebhookIntake::new(authenticators, inbox));
+        app = app.merge(provider_webhooks::routes(intake));
+    }
+    if let Some(brevo) = brevo {
+        app = app.merge(email_reports::routes(brevo, pool.clone()));
+    }
+    if let Some(didit) = didit {
+        app = app.merge(verification_notices::routes(didit, pool.clone()));
+    }
     let ready = pool.clone();
-    let app = provider_webhooks::routes(intake).merge(deypay_shared::telemetry::http::probes(
-        move || {
-            let pool = ready.clone();
-            async move { access.ready(&pool).await }
-        },
-    ));
+    let app = app.merge(deypay_shared::telemetry::http::probes(move || {
+        let pool = ready.clone();
+        async move { access.ready(&pool).await }
+    }));
     let address = api_bind(std::env::var("API_BIND_ADDR").ok().as_deref())?;
     let shutdown = shutdown_signal()?;
     deypay_shared::telemetry::http::listen(address, app, shutdown, settings.shutdown_grace).await?;

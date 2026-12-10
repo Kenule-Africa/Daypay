@@ -287,7 +287,7 @@ export function paymentFailure(code: string, status = 0): string {
     case "RATE_LIMITED":
       return "Too many attempts. Wait a little, then try again.";
     case "KYC_REQUIRED":
-      return "Identity verification is needed before you can use this service.";
+      return "Identity verification is needed before you can use this service. Verify your identity from Verification in your account.";
     case "ACCOUNT_RESTRICTED":
       return "Your account can't make payments right now. Contact support for help.";
     case "LIMIT_EXCEEDED":

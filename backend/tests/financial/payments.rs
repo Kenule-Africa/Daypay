@@ -49,6 +49,10 @@ const SCRIPTS: [&str; 15] = [
 static TOKENS: AtomicU64 = AtomicU64::new(0x9000_0000);
 const POLYGON_USDC: &str = "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359";
 const POLYGON_USDT: &str = "0xc2132d05d31c914a87c6611c10748aeb04b58e8f";
+const SOLANA_USDC: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+/// The revenue wallet's Solana address and a customer's Solana address.
+const REVENUE_SOLANA: &str = "So11111111111111111111111111111111111111112";
+const CUSTOMER_SOLANA: &str = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
 /// The company revenue wallet (a fixture id, never a real wallet) and its
 /// Polygon address.
 const REVENUE_WALLET: &str = "aaaaaaaaaaaaaaaaaaaaaaaa";
@@ -297,6 +301,11 @@ impl World {
     /// A KYC-approved customer with a live session, a created custodial
     /// wallet, active Polygon USDC and USDT addresses, and `funds` USDC.
     async fn customer(&self, tag: u8, funds: u128) -> Customer {
+        self.customer_with(tag, funds, None).await
+    }
+
+    /// As [`World::customer`], with an active Solana USDC address too.
+    async fn customer_with(&self, tag: u8, funds: u128, solana: Option<&str>) -> Customer {
         let id = Uuid::from_u128(0x0BA7_0000 + u128::from(tag));
         let session = format!("{tag:02x}").repeat(32);
         let address = format!("0x{:040x}", 0x00B0_B000_u128 * 1000 + u128::from(tag));
@@ -365,7 +374,10 @@ impl World {
         .bind(id)
         .bind(lease)
         .bind(format!("{:024x}", 0x77d4_0000_u128 + u128::from(tag)))
-        .bind(json!({"POLYGON": address}))
+        .bind(match solana {
+            Some(solana) => json!({"POLYGON": address, "SOLANA": solana}),
+            None => json!({"POLYGON": address}),
+        })
         .bind(vec![tag; 32])
         .execute(&self.pool)
         .await
@@ -387,12 +399,32 @@ impl World {
         .execute(&self.pool)
         .await
         .unwrap();
+        if let Some(solana) = solana {
+            sqlx::query(
+                "INSERT INTO wallets.wallet_addresses(wallet_profile_id, asset_id, asset_network_id, network_id,
+                     provider_id, address, external_wallet_reference, status)
+                 SELECT w.id, w.asset_id, an.id, an.network_id, p.id, $2, 'wallet-sol-' || $3, 'PENDING_VERIFICATION'
+                 FROM wallets.wallet_profiles w
+                 JOIN wallets.asset_networks an ON an.asset_id = w.asset_id
+                 JOIN wallets.networks n ON n.id = an.network_id
+                 CROSS JOIN integrations.providers p
+                 WHERE w.user_id = $1 AND w.asset_symbol = 'USDC' AND n.code = 'solana'
+                   AND p.provider_code = 'ONSWITCH'",
+            )
+            .bind(id)
+            .bind(solana)
+            .bind(i32::from(tag))
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        }
         sqlx::query(
             "UPDATE wallets.wallet_addresses SET status = 'ACTIVE', verification_status = 'VERIFIED', verified_at = now(),
                  activated_at = now(), evidence_reference = 'TEST-FIXTURE', evidence_sha256 = sha256('fixture'::bytea)
-             WHERE address = $1",
+             WHERE address = $1 OR address = $2",
         )
         .bind(&address)
+        .bind(solana)
         .execute(&self.pool)
         .await
         .unwrap();
@@ -891,8 +923,84 @@ impl World {
         order
     }
 
+    /// Solana USDC as a second payment route: the network, its catalog
+    /// entry, the OnSwitch custody and revenue ledger instances, the on-ramp
+    /// activation and a revenue recipient the provider reports.
+    async fn enable_solana(&self) {
+        sqlx::raw_sql(&format!(
+            "UPDATE wallets.networks SET enabled = true, deposits_enabled = true, withdrawals_enabled = true
+             WHERE code = 'solana';
+             UPDATE wallets.asset_networks m SET status = 'ENABLED', deposit_enabled = true, withdrawal_enabled = true
+             FROM wallets.assets a, wallets.networks n
+             WHERE a.id = m.asset_id AND n.id = m.network_id AND a.symbol = 'USDC' AND n.code = 'solana';
+             INSERT INTO ledger.accounts(chart_code, account_type, normal_balance, negative_allowed, asset_id,
+                 owner_type, instance_key)
+             SELECT c.code, c.account_type, c.normal_balance, c.negative_allowed, a.id, 'PLATFORM', v.instance
+             FROM ledger.chart_accounts c, wallets.assets a,
+                  (VALUES ('1100','onswitch.solana'), ('1110','onswitch.solana'), ('1170','onswitch.solana'),
+                          ('1150','revenue.onswitch.solana'), ('1180','revenue.onswitch.solana')) v(code, instance)
+             WHERE c.code = v.code AND a.symbol = 'USDC'
+               AND (c.asset_symbols IS NULL OR a.symbol = ANY (c.asset_symbols));
+             INSERT INTO integrations.provider_capabilities(provider_id, service, asset_id, network_id, environment,
+                 available, verification_level, evidence_reference)
+             SELECT p.id, 'WALLET_TRANSFER', a.id, n.id, 'sandbox', true, 'DOCUMENTED', 'TEST-FIXTURE'
+             FROM integrations.providers p, wallets.assets a, wallets.networks n
+             WHERE p.provider_code = 'ONSWITCH' AND a.symbol = 'USDC' AND n.code = 'solana';
+             INSERT INTO payments.payment_activations(operation_type, asset_network_id, max_operation_minor,
+                 approval_reference)
+             SELECT 'ONRAMP', m.id, 1000000000, 'TEST-FIXTURE' FROM wallets.asset_networks m
+             JOIN wallets.assets a ON a.id = m.asset_id JOIN wallets.networks n ON n.id = m.network_id
+             WHERE a.symbol = 'USDC' AND n.code = 'solana';
+             INSERT INTO payments.revenue_recipients(revenue_wallet_id, asset_network_id, address, approval_reference)
+             SELECT w.id, m.id, '{REVENUE_SOLANA}', 'TEST-FIXTURE' FROM payments.revenue_wallets w,
+                 wallets.asset_networks m JOIN wallets.assets a ON a.id = m.asset_id
+                 JOIN wallets.networks n ON n.id = m.network_id
+             WHERE a.symbol = 'USDC' AND n.code = 'solana';"
+        ))
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        let verdicts: Vec<(String, String)> = sqlx::query_as(
+            "SELECT provider_asset_code, status FROM integrations.reconcile_provider_catalog('ONSWITCH', $1, $2)",
+        )
+        .bind(json!([
+            {"id": "polygon:usdc", "address": POLYGON_USDC, "decimals": 6, "chain_id": "137", "wallet_supported": true},
+            {"id": "polygon:usdt", "address": POLYGON_USDT, "decimals": 6, "chain_id": "137", "wallet_supported": true},
+            {"id": "solana:usdc", "address": SOLANA_USDC, "decimals": 6, "chain_id": "10000", "wallet_supported": true}
+        ]))
+        .bind(vec![8u8; 32])
+        .fetch_all(&acting_as(&self.pool, "deypay_provider_worker"))
+        .await
+        .unwrap();
+        assert!(
+            verdicts.contains(&("solana:usdc".to_owned(), "CATALOG_VERIFIED".to_owned())),
+            "{verdicts:?}"
+        );
+    }
+
+    /// A finalized Solana USDC transfer (an SPL instruction) to `recipient`.
+    async fn solana_deposit(&self, signature: &str, recipient: &str, base_units: &str) -> Uuid {
+        let (deposit, disposition): (Option<Uuid>, String) = sqlx::query_as(
+            "SELECT deposit_id, disposition FROM deposits.record_chain_transfer('solana', $1, 'ix:2.1', $2, $3,
+                 NULL, $4, '250000000', 40, true, 'rpc:solana:transaction:fixture', $5, now())",
+        )
+        .bind(signature)
+        .bind(SOLANA_USDC)
+        .bind(recipient)
+        .bind(base_units)
+        .bind(vec![0x45u8; 32])
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        deposit.unwrap_or_else(|| panic!("no deposit recorded for {signature}: {disposition}"))
+    }
+
     /// A 15,000 NGN on-ramp quote for 9.95 USDC with the 0.05 fee.
     async fn onramp_quote(&self, customer: &Customer) -> PaymentQuote {
+        self.onramp_quote_on(customer, "polygon").await
+    }
+
+    async fn onramp_quote_on(&self, customer: &Customer, network: &str) -> PaymentQuote {
         let provider = Onswitch {
             quote: Mutex::new(Some(Quote {
                 rate: "1500".into(),
@@ -900,7 +1008,11 @@ impl World {
                 source: amount("15000", "NGN"),
                 destination: amount("9.95", "USDC"),
                 fee: None,
-                developer_fee: Some(fee_line("0.05")),
+                developer_fee: Some(if network == "solana" {
+                    solana_fee_line("0.05")
+                } else {
+                    fee_line("0.05")
+                }),
             })),
             ..Onswitch::default()
         };
@@ -909,7 +1021,7 @@ impl World {
             QuoteInput {
                 kind: PaymentKind::Onramp,
                 asset: "USDC",
-                network: "polygon",
+                network,
                 to_asset: None,
                 amount: "15000",
                 exact_output: false,
@@ -1059,7 +1171,10 @@ impl PaymentProvider for Onswitch {
         Ok(evidenced(
             WalletRecord {
                 id: wallet.into(),
-                addresses: vec![("POLYGON".into(), REVENUE_ADDRESS.into())],
+                addresses: vec![
+                    ("POLYGON".into(), REVENUE_ADDRESS.into()),
+                    ("SOLANA".into(), REVENUE_SOLANA.into()),
+                ],
             },
             0x17,
         ))
@@ -1250,6 +1365,23 @@ fn fee_line(value: &str) -> FeeLine {
         currency: "USDC".into(),
         network: None,
         recipient: Some(REVENUE_ADDRESS.into()),
+    }
+}
+
+/// The developer fee as stated on a Solana route: paid to the Solana revenue
+/// recipient (a Polygon recipient there is refused as undisclosed).
+fn solana_fee_line(value: &str) -> FeeLine {
+    FeeLine {
+        recipient: Some(REVENUE_SOLANA.into()),
+        ..fee_line(value)
+    }
+}
+
+/// An on-ramp record on the Solana route.
+fn solana_onramp_record(status: &str, hash: Option<String>) -> PaymentRecord {
+    PaymentRecord {
+        developer_fee: Some(solana_fee_line("0.05")),
+        ..onramp_record(status, hash)
     }
 }
 
@@ -1898,6 +2030,112 @@ async fn an_onramp_completes_only_once_the_deposit_pipeline_credits_its_delivery
     assert_eq!(world.violations().await, 0);
 }
 
+/// Batch 2's corrected settlement lifecycle on Solana: the provider's
+/// completion (a base58 signature, case preserved) only finalizes the
+/// order; it completes once the deposit pipeline credits that signature's
+/// SPL transfer to the customer's Solana address.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_solana_onramp_completes_only_once_its_delivery_is_credited(pool: PgPool) {
+    const SIGNATURE: &str =
+        "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.enable_solana().await;
+    world.verify_revenue().await;
+    let operators = world.operators().await;
+    let alice = world.customer_with(1, 0, Some(CUSTOMER_SOLANA)).await;
+    let quote = world.onramp_quote_on(&alice, "solana").await;
+    assert_eq!(quote.destination.amount, "9.950000");
+    assert_eq!(quote.fee.as_deref(), Some("0.050000"));
+    let order = match world
+        .service
+        .submit(alice.id, &alice.session, "onramp-sol-1", None, quote.id)
+        .await
+    {
+        Ok(order) => order.id,
+        Err(PaymentError::Unavailable) => panic!(
+            "submit_payment failed: {}",
+            world
+                .database_error(
+                    sqlx::query("SELECT withdrawals.submit_payment($1, $2, $3, $4, $5)")
+                        .bind(alice.id)
+                        .bind(&alice.session)
+                        .bind("onramp-sol-1")
+                        .bind(None::<&str>)
+                        .bind(quote.id)
+                )
+                .await
+        ),
+        Err(other) => panic!("submit failed: {other:?}"),
+    };
+    let provider = Onswitch {
+        initiation: Mutex::new(Some(Ok(solana_onramp_record("AWAITING_DEPOSIT", None)))),
+        ..Onswitch::default()
+    };
+    let initiated = provider.initiated.clone();
+    executor(&world, provider).run_once(10).await.unwrap();
+    assert_eq!(initiated.lock().unwrap().len(), 1);
+    assert_eq!(world.order_status(order).await.0, "AWAITING_PAYMENT");
+
+    // The provider reports completion: finalizing, never credited from its answer.
+    let provider = Onswitch {
+        status: Mutex::new(Some(PaymentRecord {
+            explorer_url: Some(format!("https://solscan.io/tx/{SIGNATURE}")),
+            ..solana_onramp_record("COMPLETED", Some(SIGNATURE.into()))
+        })),
+        ..Onswitch::default()
+    };
+    world.only_due(order).await;
+    executor(&world, provider).run_once(10).await.unwrap();
+    assert_eq!(
+        world.order_status(order).await,
+        ("SETTLING".into(), Some("AWAITING_DELIVERY_CREDIT".into()))
+    );
+    assert_eq!(world.balance(alice.id).await, ("0".into(), "0".into()));
+    let hints: Vec<(String, String)> = sqlx::query_as(
+        "SELECT tx_hash, source FROM payments.deposit_recovery_hints WHERE recipient_address = $1",
+    )
+    .bind(CUSTOMER_SOLANA)
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(hints, [(SIGNATURE.to_owned(), "PAYMENT_ORDER".to_owned())]);
+    assert_eq!(world.events(order, "PAYMENT_COMPLETED").await, 0);
+
+    // A transfer under a different signature never completes the order.
+    let other = world
+        .solana_deposit(
+            "4VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW",
+            CUSTOMER_SOLANA,
+            "9950000",
+        )
+        .await;
+    world.credit(other, &operators).await;
+    assert_eq!(world.order_status(order).await.0, "SETTLING");
+
+    // The signature's SPL transfer is recorded, then credited: only now complete.
+    let delivery = world
+        .solana_deposit(SIGNATURE, CUSTOMER_SOLANA, "9950000")
+        .await;
+    assert_eq!(world.deposit_status(delivery).await, "SCREENING");
+    assert_eq!(world.order_status(order).await.0, "SETTLING");
+    world.credit(delivery, &operators).await;
+    assert_eq!(
+        world.order_status(order).await,
+        ("COMPLETED".into(), Some("DELIVERY_CREDITED".into()))
+    );
+    assert_eq!(world.events(order, "PAYMENT_COMPLETED").await, 1);
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("19900000".into(), "0".into())
+    );
+    // A repeated completion changes nothing.
+    assert_eq!(world.observe(order, "COMPLETED").await, "COMPLETED");
+    assert_eq!(world.events(order, "PAYMENT_COMPLETED").await, 1);
+    assert_eq!(world.violations().await, 0);
+}
+
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn a_lost_initiation_is_never_sent_again_and_an_unsent_one_retries(pool: PgPool) {
     let world = setup(pool).await;
@@ -2336,7 +2574,7 @@ async fn a_funded_payment_the_provider_fails_is_refunded_only_on_verified_eviden
     );
     assert_eq!(
         world.activity_status(alice.id, order).await,
-        "REFUND_PENDING"
+        "REFUND_EXPECTED"
     );
 
     // A transfer of exactly that amount reaches the refund address: the
@@ -2366,6 +2604,10 @@ async fn a_funded_payment_the_provider_fails_is_refunded_only_on_verified_eviden
         .await
         .unwrap();
     assert_eq!(world.refund(order).await.1, "OVERDUE");
+    assert_eq!(
+        world.activity_status(alice.id, order).await,
+        "REFUND_OVERDUE"
+    );
     assert_eq!(world.events(refund, "PAYMENT_REFUND_OVERDUE").await, 1);
     let shown = world.service.order(alice.id, order).await.unwrap();
     assert_eq!(

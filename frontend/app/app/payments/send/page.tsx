@@ -6,15 +6,17 @@ import { SendTransfer } from "@/components/account/send-transfer";
 import { WalletsUnavailable } from "@/components/account/wallets";
 import { Notice } from "@/components/ui/notice";
 import { loadCustodyStatus, loadWallets, requireCustomer } from "@/lib/server/session";
+import { normalizeHandle } from "@/lib/transfers";
 
 export const metadata: Metadata = { title: "Send" };
 
-export default async function SendPage({ searchParams }: { searchParams: Promise<{ asset?: string | string[] }> }) {
+export default async function SendPage({ searchParams }: { searchParams: Promise<{ asset?: string | string[]; to?: string | string[] }> }) {
   await requireCustomer("/app/payments/send");
   const [wallets, custody] = await Promise.all([loadWallets(), loadCustodyStatus()]);
   const review = custody.state === "ok" ? custody.items.filter(item => item.under_review).map(item => item.asset) : [];
   const syncing = custody.state === "ok" && custody.items.some(item => !item.synchronized);
-  const { asset } = await searchParams;
+  const { asset, to } = await searchParams;
+  const initialUsername = typeof to === "string" ? (normalizeHandle(to) ?? undefined) : undefined;
   const sendable = wallets.state === "ok" ? wallets.wallets.filter(wallet => wallet.capabilities.send && wallet.balance) : [];
   const canStart = asset === undefined ? sendable.length > 0 : sendable.some(wallet => wallet.asset === asset);
   return (
@@ -44,7 +46,11 @@ export default async function SendPage({ searchParams }: { searchParams: Promise
       {wallets.state !== "ok" ? (
         <WalletsUnavailable />
       ) : canStart ? (
-        <SendTransfer wallets={sendable} initialAsset={typeof asset === "string" ? asset : undefined} />
+        <SendTransfer
+          wallets={sendable}
+          initialAsset={typeof asset === "string" ? asset : undefined}
+          initialUsername={initialUsername}
+        />
       ) : (
         <Notice tone="info" title="Sending isn't open yet">
           Sending money on DEYPAY opens once your account and wallet are eligible and DEYPAY has completed its

@@ -19,10 +19,13 @@ impl SessionControls for PgSessions {
 
     async fn list_sessions(&self, digest: &str) -> Result<Vec<ActiveSession>, CredentialError> {
         let (issued, tag) = self.proof("list_sessions", &[digest]);
-        let rows: Vec<(Uuid, bool, String, String)> = sqlx::query_as(
+        type Row = (Uuid, bool, String, String, String, bool, Option<String>);
+        let rows: Vec<Row> = sqlx::query_as(
             r#"SELECT session_id,is_current,
                 to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-                to_char(expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+                to_char(expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+                to_char(last_active_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+                persistent,device
                 FROM identity.auth_list_sessions($1,$2,$3,$4)"#,
         )
         .bind(self.release)
@@ -32,17 +35,30 @@ impl SessionControls for PgSessions {
         .fetch_all(&self.pool)
         .await
         .map_err(super::session_error)?;
-        if !rows.iter().any(|(_, current, _, _)| *current) {
+        if !rows.iter().any(|row| row.1) {
             return Err(CredentialError::Rejected);
         }
         Ok(rows
             .into_iter()
             .map(
-                |(session_id, is_current, created_at, expires_at)| ActiveSession {
+                |(
                     session_id,
                     is_current,
                     created_at,
                     expires_at,
+                    last_active_at,
+                    remembered,
+                    device,
+                )| {
+                    ActiveSession {
+                        session_id,
+                        is_current,
+                        created_at,
+                        expires_at,
+                        last_active_at,
+                        remembered,
+                        device,
+                    }
                 },
             )
             .collect())

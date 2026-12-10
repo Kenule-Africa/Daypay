@@ -53,6 +53,21 @@ export type Session = {
   is_current: boolean;
   created_at: string;
   expires_at: string;
+  /** Latest request on this session. */
+  last_active_at?: string;
+  /** Signed in with "Keep me signed in". */
+  remembered?: boolean;
+  /** Browser and system, as recorded at sign-in ("Chrome on Windows"). */
+  device?: string | null;
+};
+
+/** GET /api/v1/auth/activity: the last 90 days of sign-in and security events. */
+export type SecurityEvent = {
+  occurred_at: string;
+  activity: "sign_in" | "sign_in_failed" | "password_changed" | "password_change_failed" | "password_reset" | "session_ended" | "other";
+  detail: "signed_out" | "revoked" | "password_changed" | "password_reset" | "account_changed" | "ended" | null;
+  device: string | null;
+  is_current: boolean;
 };
 
 export type LegalDocument = {
@@ -359,9 +374,102 @@ export type ActivityItem = {
   counterparty: string | null;
   transaction_hash: string | null;
   occurred_at: string;
+  /** The recipient bank's institution code for bank payments and cash-outs, exactly as stored. */
+  bank_code?: string | null;
 };
 
 export type ActivityCursor = { before: string; before_id: string };
+
+// In-app notifications (GET /api/v1/notifications). Built only from durable
+// transaction and support events; never a promise of an outcome.
+export type NotificationTone = "positive" | "neutral" | "caution" | "danger";
+
+export type AppNotification = {
+  id: string;
+  type: string;
+  category: "payment_activity" | "status_update" | "refund" | "support";
+  tone: NotificationTone;
+  title: string;
+  body: string;
+  /** An in-app path under /app, or null. */
+  link: string | null;
+  reference: string | null;
+  required: boolean;
+  email_status: string | null;
+  created_at: string;
+  read_at: string | null;
+};
+
+export type NotificationPreferences = {
+  payment_activity: boolean;
+  receipts: boolean;
+  status_updates: boolean;
+  market_updates: boolean;
+  product_news: boolean;
+  /** The account-wide email switch from Preferences. */
+  email_notifications: boolean;
+  marketing_consent: boolean;
+  marketing_effective: { market_updates: boolean; product_news: boolean };
+  updated_at: string | null;
+};
+
+// Payment requests and links (/api/v1/payment-links). Paid only by an
+// ordinary confirmed internal transfer; the status is derived from it.
+export type PaymentRequestStatus = "open" | "processing" | "paid" | "cancelled" | "expired";
+
+export type PaymentRequest = {
+  id: string;
+  token: string;
+  path: string;
+  asset: "USDC" | "USDT";
+  amount: string | null;
+  description: string | null;
+  status: PaymentRequestStatus;
+  transaction_reference: string | null;
+  expires_at: string;
+  created_at: string;
+  requester: { username: string | null };
+};
+
+/** What anyone holding a link sees (GET /api/v1/public/payment-links/{token}). */
+export type PublicPaymentRequest = {
+  requester: { username: string | null };
+  asset: "USDC" | "USDT";
+  amount: string | null;
+  description: string | null;
+  status: "open" | "paid" | "cancelled" | "expired";
+  expires_at: string;
+};
+
+// Support cases (/api/v1/support/tickets).
+export type SupportCategory =
+  | "deposit_not_received"
+  | "withdrawal_problem"
+  | "bank_payment_problem"
+  | "conversion_problem"
+  | "pending_transaction"
+  | "failed_transaction"
+  | "refund_not_received"
+  | "incorrect_payment_details"
+  | "account_security"
+  | "general";
+
+export type SupportStatus = "open" | "in_progress" | "awaiting_customer" | "resolved" | "closed";
+
+export type SupportMessage = { id: string; author: "customer" | "support"; body: string; created_at: string };
+
+export type SupportCase = {
+  id: string;
+  reference: string;
+  category: SupportCategory;
+  subject: string;
+  status: SupportStatus;
+  priority: "normal" | "high";
+  transaction_reference: string | null;
+  created_at: string;
+  updated_at: string;
+  messages?: SupportMessage[];
+};
 
 // Automatic wallet onboarding (GET /api/v1/wallets/setup). Every stage comes
 // from persisted provisioning state; the interface never infers progress

@@ -1,4 +1,4 @@
-import { ArrowLeftRight, Banknote, Landmark, PlusCircle, Send, UserRoundCheck } from "lucide-react";
+import { ArrowLeftRight, Banknote, HandCoins, Landmark, PlusCircle, QrCode, ScanLine, Send, UserRoundCheck } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PageHeader } from "@/components/account/page-header";
@@ -9,6 +9,9 @@ export const metadata: Metadata = { title: "Payments" };
 
 const actions = [
   { href: "/app/payments/send", label: "Send to a DEYPAY user", icon: Send },
+  { href: "/app/requests/new", label: "Request money", icon: HandCoins },
+  { href: "/app/receive", label: "Receive with QR", icon: QrCode },
+  { href: "/app/scan", label: "Scan a QR code", icon: ScanLine },
   { href: "/app/add-money", label: "Add money", icon: PlusCircle },
   { href: "/app/convert", label: "Convert", icon: ArrowLeftRight },
   { href: "/app/cash-out", label: "Cash out", icon: Banknote },
@@ -28,7 +31,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
         description="Pay DEYPAY users instantly, add money from your bank, convert between stablecoins and pay naira to any Nigerian bank account."
       />
       <nav aria-label="Payment options" className="mb-6">
-        <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
+        <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
           {actions.map(({ href, label, icon: Icon }) => (
             <li key={href}>
               <Link

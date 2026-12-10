@@ -2,9 +2,12 @@
 
 import {
   ArrowLeftRight,
+  HandCoins,
   History,
   LayoutDashboard,
+  LifeBuoy,
   LogOut,
+  ScanFace,
   ShieldCheck,
   SlidersHorizontal,
   UserRound,
@@ -15,6 +18,8 @@ import { usePathname } from "next/navigation";
 import * as React from "react";
 import { useAccount } from "@/components/account/account-context";
 import { Avatar } from "@/components/account/avatar";
+import { KycReminder } from "@/components/account/kyc-prompts";
+import { NotificationBell } from "@/components/account/notifications";
 import { useSignOut } from "@/components/account/use-sign-out";
 import { BrandLogo } from "@/components/brand/logo";
 import { Notice } from "@/components/ui/notice";
@@ -34,9 +39,12 @@ const navigation = [
     icon: ArrowLeftRight,
     also: ["/app/add-money", "/app/convert", "/app/cash-out", "/app/pay-anyone", "/app/beneficiaries"],
   },
+  { href: "/app/requests", label: "Requests", icon: HandCoins, mobile: false, also: ["/pay"] },
   { href: "/app/profile", label: "Profile", icon: UserRound },
   { href: "/app/preferences", label: "Preferences", icon: SlidersHorizontal, mobile: false },
+  { href: "/app/verification", label: "Verification", icon: ScanFace, mobile: false },
   { href: "/app/security", label: "Security", icon: ShieldCheck },
+  { href: "/app/support", label: "Support", icon: LifeBuoy, mobile: false },
 ];
 
 const within = (pathname: string, base: string) => pathname === base || pathname.startsWith(`${base}/`);
@@ -46,7 +54,7 @@ function isActive(pathname: string, item: { href: string; also?: string[] }) {
   return within(pathname, item.href) || (item.also ?? []).some(base => within(pathname, base));
 }
 
-export function AccountShell({ children }: { children: React.ReactNode }) {
+export function AccountShell({ children, unread }: { children: React.ReactNode; unread: number | null }) {
   const pathname = usePathname();
   const { profile } = useAccount();
   const { signOut, pending, error } = useSignOut();
@@ -65,10 +73,13 @@ export function AccountShell({ children }: { children: React.ReactNode }) {
     <div className="min-h-dvh lg:pl-[18.5rem] print:pl-0">
       {/* Desktop navigation rail */}
       <aside className="fixed inset-y-3 left-3 z-30 hidden w-[17rem] flex-col rounded-hero bg-ink-950 p-5 text-paper shadow-pop lg:flex print:hidden">
-        <Link href="/app" aria-label="DeyPay overview" className="flex w-fit items-center rounded-lg px-1 py-1">
-          <BrandLogo surface="dark" className="h-6" label="" />
-        </Link>
-        <nav aria-label="Account" className="mt-10">
+        <div className="flex items-center justify-between gap-2">
+          <Link href="/app" aria-label="DeyPay overview" className="flex w-fit items-center rounded-lg px-1 py-1">
+            <BrandLogo surface="dark" className="h-6" label="" />
+          </Link>
+          <NotificationBell initial={unread} surface="dark" />
+        </div>
+        <nav aria-label="Account" className="mt-8 min-h-0 overflow-y-auto">
           <ul className="grid gap-1">
             {navigation.map(({ href, label, icon: Icon, also }) => {
               const active = isActive(pathname, { href, also });
@@ -127,12 +138,16 @@ export function AccountShell({ children }: { children: React.ReactNode }) {
         <Link href="/app" className="flex items-center gap-2 rounded-lg" aria-label="DEYPAY overview">
           <BrandLogo className="h-6" label="" />
         </Link>
-        <Link href="/app/profile" aria-label="Your profile" className="rounded-full">
-          <Avatar profile={profile} className="size-9 text-xs" />
-        </Link>
+        <div className="flex items-center gap-1">
+          <NotificationBell initial={unread} />
+          <Link href="/app/profile" aria-label="Your profile" className="rounded-full">
+            <Avatar profile={profile} className="size-9 text-xs" />
+          </Link>
+        </div>
       </header>
 
       <main id="main" className="mx-auto w-full max-w-app px-4 pb-32 pt-4 sm:px-6 lg:px-10 lg:pb-16 lg:pt-12">
+        <KycReminder />
         {children}
       </main>
 

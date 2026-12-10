@@ -2,6 +2,10 @@
 
 Generated on 2026-12-09 from OnSwitch's production Nigerian institution directory (`GET /institution?country=NG&currency=NGN&channel=BANK`, retrieved by the owner the same day; snapshot `backend/tests/fixtures/onswitch/institutions-ng-2026-12-09.json`) and the manifest in `frontend/lib/bank-logos.ts`. `frontend/tests/bank-logos.test.mjs` recomputes these figures on every run and prints the coverage line. Architecture, sourcing rules and maintenance are in [WALLET-OPERATIONS.md § 15](WALLET-OPERATIONS.md#15-bank-logos-and-branding).
 
+**Batch 3 (2026-12-10).** No change: identity verification and email add no bank logos, and coverage stays at 11 of 367.
+
+**Batch 4 (2026-12-10).** No logos were added: no further authentic assets with recorded official sources were available. The activity list now shows these logos under the same code-and-name rule, and `090567` and `100010` remain blocked with the default icon.
+
 ## Summary
 
 | Measure | Value |

@@ -30,10 +30,19 @@ const sendFailure = (result: ApiFailure) => withdrawalFailure(result.code, resul
  * confirm, then send once. A retry after an uncertain outcome reuses the same
  * confirmation and Idempotency-Key, so the transfer can never happen twice.
  */
-export function SendTransfer({ wallets, initialAsset }: { wallets: Wallet[]; initialAsset?: string }) {
+export function SendTransfer({
+  wallets,
+  initialAsset,
+  initialUsername,
+}: {
+  wallets: Wallet[];
+  initialAsset?: string;
+  /** From a scanned DeyPay QR code: prefilled only; the customer still looks up, reviews and confirms. */
+  initialUsername?: string;
+}) {
   const router = useRouter();
   const [step, setStep] = React.useState<Step>({ name: "compose" });
-  const [username, setUsername] = React.useState("");
+  const [username, setUsername] = React.useState(initialUsername ?? "");
   const [recipient, setRecipient] = React.useState<Recipient | null>(null);
   const [asset, setAsset] = React.useState(initialAsset ?? wallets[0]?.asset);
   const [amount, setAmount] = React.useState("");

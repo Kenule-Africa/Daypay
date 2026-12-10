@@ -11,8 +11,10 @@
 //!
 //! Provisional fail-closed boundaries, pending the open KYC policy decisions:
 //!
-//! - A customer may open only a first case. A second case, whether for
-//!   re-verification, resubmission after rejection or in parallel, is refused.
+//! - A customer may open only a first case. A second case is refused:
+//!   re-verification of an approved customer by policy (verification is
+//!   one-time, DEC-043), resubmission after rejection or in parallel pending
+//!   those open decisions.
 //! - Submission requires an approved set of submission requirements. None
 //!   exists yet, so [`NoApprovedRequirements`] refuses every submission.
 //!
@@ -569,8 +571,9 @@ mod tests {
 
     #[test]
     fn no_case_opens_beside_an_existing_case_in_any_status() {
-        // Re-verification and resubmission after rejection remain undecided,
-        // so a rejected, expired or approved customer cannot start over.
+        // An approved customer is never re-verified (DEC-043), and
+        // resubmission after rejection remains undecided, so a rejected,
+        // expired or approved customer cannot start over.
         for status in KycCaseStatus::ALL {
             let store = FakeStore::with(status.as_str());
             assert_eq!(

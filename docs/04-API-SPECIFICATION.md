@@ -801,6 +801,12 @@ A malformed, unknown, expired, superseded, already used or exhausted link return
 
 `DELETE /api/v1/auth/sessions/{session_id}`
 
+## 14.10a Account Security (Batch 3, DEC-040)
+
+- **Remember me.** `POST /api/v1/auth/login` accepts an optional boolean `remember`. When the active release sets `remember_seconds` (approved: 30 days), a remembered session gets a persistent cookie and an absolute deadline at the end of that window. After the release's idle period it is accepted again only through `POST /api/v1/auth/refresh`. Without `remember`, sessions end after 15 minutes idle or 8 hours. `GET /api/v1/auth/sessions` adds `remembered`, `device` (a coarse label) and `last_active_at`.
+- **Change password.** `POST /api/v1/auth/password` with `{"current_password","new_password"}` and the browser `Origin`. On success, every other session is revoked and the caller's session rotates (new cookie). Errors: 422 `VALIDATION_ERROR` with `details.reason` `current_password_incorrect`, `password_rejected` or `password_unchanged`; 409 `PASSWORD_CHANGED` when the password changed meanwhile (sign in again); 429 after five wrong current passwords in 15 minutes; 401 without a live session.
+- **Login activity.** `GET /api/v1/auth/activity` returns the account's own events of the last 90 days, newest first: `{"data":[{"occurred_at","activity","detail","device","is_current"}]}`. `activity` is `sign_in`, `sign_in_failed`, `password_changed`, `password_change_failed`, `password_reset`, `session_ended` or `other`. No address, token or hash is returned.
+
 ## 14.11 Authentication Requirements
 
 - Login attempts must be rate-limited.
@@ -1034,6 +1040,17 @@ A username contains only ASCII letters, digits, underscore and period. It is 3�
 Financial endpoints must verify customer eligibility on the backend.
 
 Frontend display restrictions alone are insufficient.
+
+## 17.9 Implemented Contract (Batch 3, DEC-042)
+
+Identity verification uses Didit's hosted flow, so the customer submits details and documents to Didit, not to DEYPAY. §17.3 and §17.4 are therefore not implemented. All routes need an active customer session and serve only that customer.
+
+- `GET /api/v1/kyc/status` returns the §17.6 shape plus `session_url`, `session_expires_at`, `can_start` and `updated_at`.
+- `POST /api/v1/kyc/start` queues a verification: 202 when new, 200 when an open one already exists (replay). The hosted `session_url` appears once the worker has created the session.
+- `POST /api/v1/kyc/submit` records that the customer came back from Didit and schedules a prompt check. It is never a result.
+- Errors: 503 `KYC_UNAVAILABLE` (not enabled), 403 `KYC_NOT_ALLOWED`, 409 `KYC_ALREADY_APPROVED`, 409 `PROFILE_REQUIRED` (legal name missing), 429 `KYC_RATE_LIMITED` (5 starts a day).
+- `status` values, which replace the §17.7 list for this implementation: `unavailable`, `not_started`, `in_progress`, `submitted`, `pending_review`, `additional_review`, `approved`, `unsuccessful`, `expired`. Only `approved` sets `financial_access_enabled`.
+- Only a decision DEYPAY fetches from Didit changes the account. Contradictory or incomplete results go to `additional_review`, decided by two operators.
 
 ---
 
@@ -1998,6 +2015,18 @@ This subsection records the routes §§22–27 describe, as built. Where it diff
   - `counterparty`: a withdrawal's destination address, or the other customer's username for a transfer;
   - `transaction_hash` and `occurred_at`.
 - Details come from the type's own route: deposits §19.7, withdrawals §21.6, transfers §28.2.
+
+## 28.8 Activity Filters, Bank Codes and Refund States (IMP-P15-002/004/005) — pending owner review
+
+- Optional query parameters, each at most once:
+  - `type`: comma-separated activity types (at most 12), e.g. `deposit,withdrawal`;
+  - `status`: comma-separated statuses (at most 20), e.g. `completed,credited`;
+  - `from` and `to`: inclusive UTC dates (`YYYY-MM-DD`), `to` not before `from`;
+  - `q`: 1–64 characters, matching a reference prefix or part of the counterparty (case ignored, matched literally: no wildcards).
+- Any malformed filter is refused with `422 VALIDATION_ERROR`. Filters combine with `before`/`before_id` paging; the cursor stays the same.
+- Each entry also has `bank_code`: the recipient institution's code for `offramp` and `pay_anyone`, exactly as the provider issued it, for logos only.
+- Order statuses after a funded failure now distinguish the refund: `refund_expected`, `refund_processing` (detected or verifying), `refund_partial`, `refund_overdue` (overdue or mismatched) and `refunded` (credited by the deposit pipeline). `refund_pending` is no longer returned. `refund_expected` and `refund_processing` count as in progress.
+- Receipts are rendered by the web app from each record's detail route; only a final successful record (a credited deposit, a completed withdrawal, transfer or order) is labelled a receipt. Every other record carries "Not proof of payment".
 ---
 
 # 29. PAYMENT LINK AND QR APIS
@@ -2028,6 +2057,28 @@ QR codes may encode an approved DEYPAY payment link or structured payment reques
 - Links may expire.
 - Payment authorization remains mandatory.
 - Public resolution must not expose private customer information.
+
+## 29.7 Implemented Scope (DEC-038) — pending owner review
+
+A payment link is a **payment request**: one DeyPay customer asks to be paid in USDC or USDT, optionally an exact amount. It is paid **once**, by an ordinary internal transfer.
+
+- `POST /api/v1/payment-links` (session) body: `asset` (`USDC`/`USDT`), optional `amount` (decimal string), optional `description` (≤140 characters, shown publicly), optional `expires_in_hours` (1–720, default 168). Returns 201 with the request. Refusals:
+  - `USERNAME_REQUIRED` (422): the requester needs an active username, which payers see;
+  - `RATE_LIMITED` (429): at most 20 open requests and 50 new requests a day;
+  - `ACCOUNT_RESTRICTED` (403) for a restricted, suspended or closed account.
+- A request: `id`, `token` (43 characters, base64url of 32 random bytes), `path` (`/pay/{token}`), `asset`, `amount`, `description`, `status`, `transaction_reference`, `expires_at`, `created_at`, `requester.username`.
+- `status` is derived, never stored: `paid` once a linked transfer completed; `cancelled`; `processing` while a linked quote is still usable or its transfer is under way; `expired`; otherwise `open`.
+- `GET /api/v1/payment-links` (paged like §28.7) and `GET /api/v1/payment-links/{id}`: the requester's own requests only; anything else is 404.
+- ◆ `POST /api/v1/payment-links/{id}/cancel`: only while `open`; `409 PAYMENT_REQUEST_IN_PROGRESS` while a payment is under way, `409 PAYMENT_REQUEST_UNAVAILABLE` once paid, cancelled or expired.
+- `GET /api/v1/public/payment-links/{token}` (no session): `requester.username`, `asset`, `amount`, `description`, `status` (`processing` is shown as `open`) and `expires_at`. Nothing else about either customer. Unknown and malformed tokens are the same 404.
+- ◆ `POST /api/v1/payment-links/quotes` (session) body: `token`, optional `network`, and `amount` only when the request has none (a different amount is refused). It returns the **ordinary internal transfer quote** (§21.1 shape, `operation_type: internal_transfer`) to the requester, so KYC, eligibility, restrictions, limits, holdings and fees are exactly those of any transfer. The payer then confirms through Auth (`/api/v1/withdrawals/authorizations/{challenge}/confirm`) and submits with `POST /api/v1/withdrawals` and an `Idempotency-Key`.
+- **Single-use semantics.**
+  - Only one payment can be under way: while another payer's quote is live or their transfer is in flight, quoting is refused with `409 PAYMENT_REQUEST_IN_PROGRESS`.
+  - A payer's own unconfirmed earlier quote is withdrawn when they quote again.
+  - A failed or cancelled transfer re-opens the request. A completed transfer makes it `paid` for good; further quotes are `409 PAYMENT_REQUEST_UNAVAILABLE`.
+  - The requester cannot pay their own request (`SELF_TRANSFER_NOT_PERMITTED`).
+- The token is stored with its SHA-256 (used for lookup) and in plain form, so the requester can share it again from any device. Tokens are never logged by the API and the pay page is served with `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
+- QR: the web app encodes the full link (`https://<app origin>/pay/{token}`) or, for "pay me", `https://<app origin>/app/payments/send?to={username}`. Both are labelled as DeyPay codes. A scanned code is only classified (DeyPay link on this origin, DeyPay username, external blockchain address, or unknown); nothing is paid or opened automatically.
 
 ---
 
@@ -2063,6 +2114,16 @@ QR codes may encode an approved DEYPAY payment link or structured payment reques
 
 Notifications must not be treated as authoritative evidence of financial settlement.
 
+## 30.6 Implemented Scope (DEC-036/037) — pending owner review
+
+- Notifications come only from durable outbox events and are re-checked against the authoritative record before they are written (§ DEC-036). A completion is announced only when the record is final: a deposit once the pipeline credited it, a withdrawal or transfer once the chain evidence settled it, an order once its settlement deposit was credited, a refund once it was credited.
+- `GET /api/v1/notifications`: `limit` (1–100), `before`/`before_id`, optional `unread=true`. Each item: `id`, `type`, `category` (`payment_activity`, `status_update`, `refund`, `support`), `tone`, `title`, `body`, `link` (an in-app `/app/...` path or null), `reference`, `required`, `email_status`, `created_at`, `read_at`. `meta.unread` carries the unread count.
+- ◆ `GET /api/v1/notifications/summary`: `{ "unread": n }` for the badge.
+- `POST /api/v1/notifications/{id}/read`: idempotent; returns the first `read_at`. Another customer's notification is 404.
+- ◆ `POST /api/v1/notifications/read-all`: returns how many were marked.
+- `GET /api/v1/me/notification-preferences` and `PATCH` (one or more booleans): `payment_activity`, `receipts` (whether transaction emails include amounts and counterparties), `status_updates`, `market_updates`, `product_news`. The response also echoes `email_notifications` and `marketing_consent` from `/api/v1/me/preferences` and the effective marketing topics. Transactional topics default on; marketing topics default off and switching one on without marketing consent is refused with `422 VALIDATION_ERROR` (`reason: marketing_consent_required`).
+- Security, sign-in, KYC and other essential messages are not preferences (Batch 3). No real-time channel: the web app polls the summary at most once a minute while visible.
+
 ---
 
 # 31. CUSTOMER SUPPORT APIS
@@ -2089,6 +2150,15 @@ Notifications must not be treated as authoritative evidence of financial settlem
 - Transaction references may be attached.
 - Sensitive data must be protected.
 - Support agents must not receive unrestricted financial adjustment access.
+
+## 31.6 Implemented Scope (DEC-039) — pending owner review
+
+- `POST /api/v1/support/tickets` with an `Idempotency-Key` (8–128 of `A–Z a–z 0–9 _ . : -`). Body: `category` (`deposit_not_received`, `withdrawal_problem`, `bank_payment_problem`, `conversion_problem`, `pending_transaction`, `failed_transaction`, `refund_not_received`, `incorrect_payment_details`, `account_security`, `general`), `subject` (3–120), `description` (10–4000), optional `transaction_reference` (one of the caller's own transactions, else 404). 201 on creation; a replay returns 200 with `Idempotency-Replayed: true`. No attachments.
+- A case: `id`, `reference` (`SUP-…`), `category`, `subject`, `status` (`open`, `in_progress`, `awaiting_customer`, `resolved`, `closed`), `priority`, `transaction_reference`, `created_at`, `updated_at`, and on detail `messages` (`id`, `author` `customer`/`support`, `body`, `created_at`). Internal agent notes are never returned.
+- `GET /api/v1/support/tickets` (paged) and `GET /api/v1/support/tickets/{id}`: own cases only; others are 404.
+- `POST /api/v1/support/tickets/{id}/messages` body `{ "message": "…" }` (1–4000). A reply re-opens a resolved case. ◆ `POST /api/v1/support/tickets/{id}/close` closes it for good; replies to a closed case are `409 SUPPORT_CASE_CLOSED`.
+- Limits: 10 new cases a day, 10 unresolved at once, 20 replies an hour (`429 RATE_LIMITED`).
+- Operator functions for the Batch 5 admin UI (`deypay_ledger_controller`, permissions `SUPPORT_CASE_VIEW` / `SUPPORT_CASE_RESPOND`): `withdrawals.support_queue`, `withdrawals.support_case_detail` (audited per view) and `withdrawals.support_respond` (reply, internal note, status). No support function can change a balance, reservation, journal or payment.
 
 ---
 
@@ -2302,6 +2372,8 @@ Provider-specific statuses must be mapped into canonical DEYPAY transaction stat
 Recommended structure:
 
 `POST /api/v1/webhooks/{provider_code}`
+
+Implemented endpoints: `/api/v1/webhooks/onswitch`, `/api/v1/webhooks/brevo` (delivery reports; shared token in `X-DeyPay-Webhook-Token`) and `/api/v1/webhooks/didit` (HMAC-SHA256 `X-Signature-V2` or `X-Signature`, `X-Timestamp` within 300 s, each `event_id` recorded once). A Didit notice only schedules a decision fetch. A Brevo report changes only a delivery's status, and a bounce is final. 401 means unauthenticated, 400 malformed, 503 not recorded (the provider retries).
 
 ## 36.2 Authentication
 

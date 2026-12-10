@@ -1,9 +1,11 @@
+import { withdrawalReceipt } from "@/lib/receipts";
 import { ReceiptFrame } from "@/components/account/receipt-frame";
 import { ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, ExternalLink, ServerCrash } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { DepositRefresh } from "@/components/account/deposit-refresh";
 import { CancelWithdrawal } from "@/components/account/withdraw";
+import { BankLogo } from "@/components/ui/bank-logo";
 import { NetworkIcon, TokenIcon, TokenOnNetwork } from "@/components/ui/token-icon";
 import type { ActivityCursor, ActivityItem, Withdrawal } from "@/lib/contracts";
 import { shortValue } from "@/lib/deposits";
@@ -81,7 +83,27 @@ function ActivityAmount({ item, className }: { item: ActivityItem; className?: s
   );
 }
 
+/** The bank's name from "<bank name> <masked account>", as the API writes it. */
+function bankName(counterparty: string | null): string | null {
+  if (!counterparty) return null;
+  const name = counterparty.replace(/\s+\S*\d\S*$/, "").trim();
+  return name || null;
+}
+
 function Direction({ item }: { item: ActivityItem }) {
+  if ((item.type === "pay_anyone" || item.type === "offramp") && item.bank_code) {
+    return (
+      <span className="relative inline-flex shrink-0">
+        <BankLogo code={item.bank_code} name={bankName(item.counterparty)} className="size-10" />
+        <span
+          aria-hidden
+          className="absolute -bottom-1 -right-1 inline-flex size-5 items-center justify-center rounded-full bg-ink-900 text-white ring-2 ring-surface"
+        >
+          <ArrowUpRight className="size-3" />
+        </span>
+      </span>
+    );
+  }
   const Icon = item.direction === "in" ? ArrowDownLeft : item.direction === "swap" ? ArrowLeftRight : ArrowUpRight;
   return (
     <span className="relative inline-flex shrink-0">
@@ -114,6 +136,7 @@ export function ActivityList({
   title = "Activity",
   moreHref,
   empty,
+  query = "",
 }: {
   items: ActivityItem[];
   next: ActivityCursor | null;
@@ -121,10 +144,12 @@ export function ActivityList({
   /** Overrides the next-page link, e.g. "See all" on the overview. */
   moreHref?: { href: string; label: string };
   empty?: ReactNode;
+  /** The page's filter query, kept on the next-page link. */
+  query?: string;
 }) {
   const refreshing = items.some(activityInProgress);
   const nextHref = next
-    ? `/app/activity?${new URLSearchParams({ before: next.before, before_id: next.before_id }).toString()}`
+    ? `/app/activity?${new URLSearchParams({ before: next.before, before_id: next.before_id }).toString()}${query ? `&${query}` : ""}`
     : null;
   return (
     <section aria-labelledby="activity-title" className="min-w-0 rounded-feature bg-surface p-2 shadow-soft sm:p-3">
@@ -318,7 +343,11 @@ export function WithdrawalDetailView({ withdrawal }: { withdrawal: Withdrawal })
     ]);
   }
   return (
-    <ReceiptFrame title={withdrawal.type === "internal_transfer" ? "Transfer receipt" : "Withdrawal receipt"}>
+    <ReceiptFrame
+      title={withdrawal.type === "internal_transfer" ? "Transfer receipt" : "Withdrawal receipt"}
+      state={withdrawalReceipt(withdrawal.stage)}
+      reference={withdrawal.reference}
+    >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3.5">
           <TokenOnNetwork asset={withdrawal.asset} network={withdrawal.network} className="size-12" />

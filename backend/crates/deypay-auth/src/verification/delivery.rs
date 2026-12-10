@@ -1,6 +1,8 @@
 use crate::identity::registration::valid_email;
+use deypay_providers::brevo::Brevo;
 use deypay_providers::resend::{
-    Delivery, EmailDelivery, LocalOutbox, MockDelivery, Resend, SENDER, verification_message,
+    DUPLICATE_HOLD_SECONDS, Delivery, EmailDelivery, LocalOutbox, MockDelivery, Resend, SENDER,
+    verification_message,
 };
 use deypay_shared::config::Environment;
 use deypay_shared::config::email::{enabled, number, scope};
@@ -118,9 +120,22 @@ impl VerificationWorker {
         let backoff = (i64::from(self.backoff) << (claim.attempt - 1).min(16)).min(900);
         let (outcome, delay, receipt) = if ready {
             match self.delivery.send(claim.message_id, &message).await {
-                Delivery::Accepted(receipt) => ("ACCEPTED", 0, receipt),
+                // Resend references are UUIDs; other providers' references
+                // are not kept for these link emails.
+                Delivery::Accepted(receipt) => (
+                    "ACCEPTED",
+                    0,
+                    receipt.and_then(|r| Uuid::parse_str(&r).ok()),
+                ),
                 Delivery::Permanent => ("PERMANENT", 0, None),
-                Delivery::Transient => ("TRANSIENT", backoff, None),
+                // The link is deterministic per message, so a second copy
+                // after a lost answer carries the same single-use link.
+                Delivery::Transient | Delivery::Uncertain => ("TRANSIENT", backoff, None),
+                // An earlier attempt with this message's key reached the
+                // provider (not proof of acceptance). Resending inside its key
+                // retention would only be refused again, so wait it out; a
+                // link that expires meanwhile is not resent.
+                Delivery::Duplicate => ("TRANSIENT", backoff.max(DUPLICATE_HOLD_SECONDS), None),
                 Delivery::RateLimited(secs) => {
                     ("RATE_LIMITED", backoff.max(secs.min(86400) as i64), None)
                 }
@@ -169,11 +184,9 @@ struct Claim {
 /// The delivery adapter shared by the verification and recovery workers.
 /// The sandbox scope (local and test) accepts only the in-memory mock or the
 /// private outbox that the runtime supervisor prepares; hosted scopes accept
-/// only Resend with the verified sender.
-pub(crate) fn email_delivery(
-    local: bool,
-    timeout: i32,
-) -> Result<Arc<dyn EmailDelivery>, &'static str> {
+/// only Brevo (security and transactional senders) or Resend with the
+/// verified sender.
+pub fn email_delivery(local: bool, timeout: i32) -> Result<Arc<dyn EmailDelivery>, &'static str> {
     Ok(match (local, std::env::var("EMAIL_PROVIDER").as_deref()) {
         (true, Ok("mock")) => Arc::new(MockDelivery::default()),
         (true, Ok("outbox")) => Arc::new(LocalOutbox::open(
@@ -188,6 +201,9 @@ pub(crate) fn email_delivery(
             );
             Arc::new(Resend::new(&key, Duration::from_secs(timeout as u64))?)
         }
+        // Brevo (Batch 3): hosted scopes only, with separate security and
+        // transactional senders. There is no fallback to another provider.
+        (false, Ok("brevo")) => Arc::new(Brevo::from_env(Duration::from_secs(timeout as u64))?),
         _ => return Err("EMAIL_PROVIDER must match the deployment environment"),
     })
 }

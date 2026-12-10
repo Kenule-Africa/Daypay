@@ -1,3 +1,4 @@
+import { transactionReceipt } from "@/lib/receipts";
 import { ReceiptFrame } from "@/components/account/receipt-frame";
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, ServerCrash } from "lucide-react";
 import Link from "next/link";
@@ -136,7 +137,7 @@ export function TransactionDetailView({ transaction }: { transaction: Transactio
     ["Completed", transaction.completed_at ? when(transaction.completed_at) : "—"],
   ];
   return (
-    <ReceiptFrame title="Payment receipt">
+    <ReceiptFrame title="Payment receipt" state={transactionReceipt(transaction.status)} reference={transaction.reference}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-sm text-ink-500">{headline(transaction)}</p>

@@ -4,8 +4,13 @@
 -- Product, Security and audit approval references under change control.
 --
 -- The values are the owner-approved loopback workstation policy recorded on
--- 2026-11-26 (DECISIONS.md, local authentication release). The approval
--- references state that no hosted approval exists.
+-- 2026-11-26 (DECISIONS.md, local authentication release), updated for Batch 3
+-- (DEC-040): customers keep signing in through identity verification
+-- (CONTACT_VERIFIED, KYC_REQUIRED, KYC_PENDING, KYC_APPROVED), 15-minute idle
+-- and 8-hour absolute sessions, 30-day remember-me, 120 sign-ins a minute in
+-- all and 5 per identifier, Argon2id 19 MiB / 2 passes / 1 lane, 30-second
+-- assertions. An already active local release is kept unchanged; rotate it to
+-- adopt these values. The approval references state that no hosted approval exists.
 --
 -- Idempotent: an active release with the same ID, environment, origin and key
 -- is kept. Any other active release, a retired ID or a different key is refused,
@@ -39,10 +44,11 @@ BEGIN
     END IF;
     INSERT INTO identity.auth_policy(id, enabled, environment, origin, security_ref, product_ref, audit_ref,
         signing_key, allowed_states, idle_seconds, absolute_seconds, total_limit, identifier_limit,
-        memory_kib, passes, lanes, slots, assertion_seconds)
+        memory_kib, passes, lanes, slots, assertion_seconds, remember_seconds)
     VALUES (rid, true, 'local', browser, 'workstation-only/no-hosted-security-approval',
         'workstation-only/no-hosted-product-approval', 'workstation-only/no-hosted-audit-approval',
-        secret, ARRAY['CONTACT_VERIFIED'], 900, 28800, 30, 5, 19456, 2, 1, 2, 30);
+        secret, ARRAY['CONTACT_VERIFIED','KYC_REQUIRED','KYC_PENDING','KYC_APPROVED'], 900, 28800, 120, 5,
+        19456, 2, 1, 2, 30, 2592000);
     RETURN 'Installed a new local authentication release.';
 END $$;
 

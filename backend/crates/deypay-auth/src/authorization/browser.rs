@@ -4,7 +4,9 @@
 use crate::credentials::hashing::Argon2idHasher;
 use crate::credentials::passwords::{CredentialError, CredentialVerifier, MAX_PASSWORD_BYTES};
 use crate::identity::registration::valid_email;
-use crate::sessions::cookies::{BrowserOrigin, request_token, session_cookie};
+use crate::sessions::cookies::{
+    BrowserOrigin, device_label, persistent_session_cookie, request_token, session_cookie,
+};
 use crate::sessions::postgres::{PgSessionReader, PgSessions, SessionToken, environment_name};
 use crate::sessions::service::{LoginStore, SessionIdentity, SessionStore, login};
 use axum::{
@@ -24,6 +26,7 @@ use uuid::Uuid;
 
 mod controls;
 pub mod recovery;
+pub mod security;
 
 /// Handlers may extract this type only after the session middleware validates
 /// the cookie against the store. It provides identity, without KYC or financial authorization.
@@ -53,6 +56,8 @@ impl<S: Send + Sync> FromRequestParts<S> for AuthenticatedCustomer {
 pub struct BrowserAuth<R, V> {
     guard: Arc<SessionGuard<R>>,
     verifier: V,
+    /// The release's remember-me window (DEC-040); None keeps it off.
+    remember_seconds: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -60,6 +65,8 @@ pub struct BrowserAuth<R, V> {
 struct LoginRequest {
     identifier: String,
     password: String,
+    #[serde(default)]
+    remember: bool,
 }
 
 impl Drop for LoginRequest {
@@ -149,7 +156,12 @@ impl VerifierAuth {
         let [memory, iterations, lanes, slots] = policy.hash_costs;
         let hasher = Argon2idHasher::new(memory, iterations, lanes, slots as usize)
             .map_err(|_| "Invalid verifier hash budget")?;
-        Ok(Self::new(store, hasher, browser))
+        Ok(Self::with_remember(
+            store,
+            hasher,
+            browser,
+            policy.remember_seconds,
+        ))
     }
 }
 
@@ -194,12 +206,23 @@ where
     V: CredentialVerifier + Send + 'static,
 {
     pub fn new(store: R, verifier: V, origin: BrowserOrigin) -> Arc<Self> {
+        Self::with_remember(store, verifier, origin, None)
+    }
+
+    /// As [`BrowserAuth::new`], with the release's remember-me window.
+    pub fn with_remember(
+        store: R,
+        verifier: V,
+        origin: BrowserOrigin,
+        remember_seconds: Option<i32>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             guard: Arc::new(SessionGuard {
                 store: Arc::new(store),
                 origin,
             }),
             verifier,
+            remember_seconds,
         })
     }
     pub fn routes(self: &Arc<Self>) -> Router
@@ -241,6 +264,7 @@ where
         let Ok(previous) = request_token(req.headers()) else {
             return reply(StatusCode::UNAUTHORIZED);
         };
+        let device = device_label(req.headers());
         let Ok(body) = to_bytes(req.into_body(), MAX_PASSWORD_BYTES).await else {
             return reply(StatusCode::BAD_REQUEST);
         };
@@ -265,10 +289,15 @@ where
             &input.password,
             &token.digest(),
             previous.map(|t| t.digest()).as_deref(),
+            input.remember && auth.remember_seconds.is_some(),
+            device.as_deref(),
         )
         .await
         {
-            Ok(()) => success(&token),
+            Ok(()) => match auth.remember_seconds.filter(|_| input.remember) {
+                Some(seconds) => success_for(&token, true, Some(i64::from(seconds))),
+                None => success(&token),
+            },
             Err(CredentialError::Rejected) => (
                 StatusCode::UNAUTHORIZED, [(header::CONTENT_TYPE, "application/json"),(header::CACHE_CONTROL, "no-store")],
                 r#"{"error":{"code":"INVALID_CREDENTIALS","message":"Invalid credentials","details":{}}}"#,
@@ -293,7 +322,9 @@ where
             .validate(&current.digest(), Some(&next.digest()))
             .await
         {
-            Ok(Some(_)) => success(&next),
+            Ok(Some(identity)) => {
+                success_for(&next, identity.persistent, identity.remaining_seconds)
+            }
             Ok(None) => reply(StatusCode::UNAUTHORIZED),
             Err(e) => failure(e),
         }
@@ -301,10 +332,17 @@ where
 }
 
 fn success(token: &SessionToken) -> Response {
+    success_for(token, false, None)
+}
+
+/// A remembered session keeps a persistent cookie for its remaining window.
+fn success_for(token: &SessionToken, persistent: bool, remaining: Option<i64>) -> Response {
     let mut response = reply(StatusCode::OK);
-    response
-        .headers_mut()
-        .insert(header::SET_COOKIE, session_cookie(token));
+    let cookie = match remaining.filter(|_| persistent) {
+        Some(seconds) => persistent_session_cookie(token, seconds),
+        None => session_cookie(token),
+    };
+    response.headers_mut().insert(header::SET_COOKIE, cookie);
     response
 }
 

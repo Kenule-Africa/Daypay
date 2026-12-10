@@ -52,7 +52,8 @@ jobs:
           PGUSER=deypay_staging_user PGPASSWORD=disposable-migration-password sh infrastructure/runtime/database.sh roles
           psql -X -v ON_ERROR_STOP=1 <<'SQL'
           GRANT deypay_auth_owner, deypay_ledger_owner, deypay_wallet_owner, deypay_payments_owner,
-                deypay_provider_owner, deypay_custody_owner, deypay_deposits_owner, deypay_withdrawals_owner
+                deypay_provider_owner, deypay_custody_owner, deypay_deposits_owner, deypay_withdrawals_owner,
+                deypay_compliance_owner
                 TO deypay_staging_user WITH INHERIT TRUE, SET TRUE;
           SQL
           python3 -m scripts.test_render_staging --disposable

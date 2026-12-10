@@ -77,7 +77,7 @@ export function transferFailure(code: string, reason?: string, status = 0): stri
     case "TRANSACTION_LIMIT_EXCEEDED":
       return "This amount is above what you can send at once.";
     case "KYC_REQUIRED":
-      return "Identity verification is needed before you can send money.";
+      return "Identity verification is needed before you can send money. Verify your identity from Verification in your account.";
     case "ACCOUNT_RESTRICTED":
       return "Your account can't send money right now. Contact support for help.";
     case "ASSET_UNAVAILABLE":

@@ -11,16 +11,31 @@ One Linux image, `deypay-api`, serves one public HTTP port per instance. Postgre
 | FinOps webhook intake | 10103 | Raw-body OnSwitch HMAC and durable inbox |
 | Email / provider jobs | 10104 / 10105 | Separate delivery and provider-operation logins |
 | Deposit credit / withdrawal execution / chain evidence | 10107 / 10109 / 10110 | Separate grants, bounded batches and database-owned gates |
+| Identity verification (KYC) | 10112 | Didit sessions and decisions only; `deypay_kyc_worker`, `DIDIT_API_KEY` and nothing financial |
 | Custody | 10111 | Private signer crate, restricted executable, KEK file and signer login |
 | PostgreSQL relay | 10113 | Forwards bounded Unix connections to the configured database host and port |
 
 Core, Auth, webhook intake and the deposit processor use a Linux syscall filter allowing only Unix sockets. SQLx retains the real database hostname for end-to-end TLS validation through the relay. The gateway strips cookies and Authorization from webhook traffic. Disabled Auth and webhook listeners return 503. The supervisor terminates the instance on a required child exit. Configure platform restart and allow the full shutdown grace. The running workers use PostgreSQL leases and the existing idempotency and reconciliation mechanisms.
 
-Supply `APP_ENV`, `CORE_DATABASE_URL` and an optional comma-separated `DEYPAY_LANES` from auth, webhooks, email, provider, deposits, withdrawals, chain, custody. Prefix each workload's existing setting with its uppercase lane name. For example, use `WEBHOOKS_ONSWITCH_SERVICE_KEY` and `PROVIDER_ONSWITCH_SERVICE_KEY` independently. Each active lane needs its own `<LANE>_DATABASE_URL` on the same database. Supply `AUTH_SIGNING_KEY` or multiline `CUSTODY_KEK` only for the matching enabled lane. The supervisor writes protected files for their owners. Set `DEYPAY_POOL_BUDGET` per replica and size PostgreSQL for the sum, including operational and administrative connections. Port defaults to 8000 and honors `PORT`.
+Supply `APP_ENV`, `CORE_DATABASE_URL` and an optional comma-separated `DEYPAY_LANES` from auth, webhooks, email, provider, deposits, withdrawals, chain, kyc, custody. Prefix each workload's existing setting with its uppercase lane name. For example, use `WEBHOOKS_ONSWITCH_SERVICE_KEY` and `PROVIDER_ONSWITCH_SERVICE_KEY` independently. Each active lane needs its own `<LANE>_DATABASE_URL` on the same database. Supply `AUTH_SIGNING_KEY` or multiline `CUSTODY_KEK` only for the matching enabled lane. The supervisor writes protected files for their owners. Set `DEYPAY_POOL_BUDGET` per replica and size PostgreSQL for the sum, including operational and administrative connections. Port defaults to 8000 and honors `PORT`.
 
 In `local` and `test`, `EMAIL_EMAIL_PROVIDER=outbox` lets the Email workload write messages to the `outbox` volume at `/var/lib/deypay/outbox`. The supervisor gives that directory to UID 10104 with mode 0700 and sets `EMAIL_OUTBOX_DIR` itself. The setting is refused in staging and production. The read-only `/opt/deypay/screening` mount provides the password-screening digests. Core and Auth verify them against `DEYPAY_SCREENING_SHA256`. `DEYPAY_SCREENING_VALID_UNTIL_UNIX` is required in hosted environments and ignored in `local` and `test`. A missing, corrupted or expired dataset does not stop startup: registration and reset completion return 503 until a verified dataset is restored, which the processes detect without a restart. [Local email outbox](LOCAL-EMAIL-VERIFICATION.md)
 
 HTTP liveness is available at `/health/live`; readiness is at `/health/ready`. Check custody separately with its signer login and verify external provider evidence before activation. Details of financial eligibility, approval, balances and settlement remain in the ledger and security specifications. [Local operations](LOCAL-DEVELOPMENT.md) · [Hosting](../deployment/RENDER-VERCEL-SETUP.md)
+
+## Batch 3 settings (DEC-040 – DEC-042)
+
+Each setting takes its lane prefix. Secrets come from the private runtime file only.
+
+| Lane | Setting | Meaning |
+|---|---|---|
+| email | `EMAIL_PROVIDER=brevo`, `BREVO_API_KEY`, `BREVO_SENDER_NAME`, `BREVO_SECURITY_SENDER`, `BREVO_TRANSACTION_SENDER` | Brevo HTTP API; the two senders must be verified in Brevo |
+| email | `EMAIL_NOTIFICATIONS_ENABLED=true`, `EMAIL_NOTIFICATION_BATCH`, `NOTIFICATION_APP_BASE_URL` | Turns on the notification mailer (`deypay_notification_mailer`); links use the HTTPS app origin |
+| webhooks | `BREVO_WEBHOOK_TOKEN` | 32–256 printable characters, sent by Brevo in `X-DeyPay-Webhook-Token` |
+| webhooks | `DIDIT_WEBHOOK_SECRET` | Didit's webhook secret key (HMAC-SHA256) |
+| kyc | `DIDIT_API_KEY`, `DIDIT_WORKFLOW_ID`, `DIDIT_ENVIRONMENT` (`sandbox`/`production`), `DIDIT_CALLBACK_URL`, `DIDIT_TIMEOUT_SECONDS`, `WORKER_POLL_MS` | The KYC worker; pool of 2. The callback is the HTTPS `/app/verification` page |
+
+The FinOps webhook listener starts when any of OnSwitch, Brevo or Didit webhooks is configured. A missing setting keeps that capability off; nothing falls back to a mock. Remember-me is set per authentication release in `identity.auth_policy.remember_seconds`.
 
 ## Environments and the provider declaration
 
@@ -42,6 +57,8 @@ The worker lanes `provider`, `deposits`, `withdrawals` and `chain` each read `in
 - **Logs.** It logs the corrective action every five minutes.
 
 Do not suppress this check, and do not change the declaration to pass it. A lane whose jobs fail five times in a row also reports not ready until a job succeeds.
+
+Batch 4 adds no process. The `withdrawals` lane also projects customer notifications from the outbox. The `email` lane's delivery worker (Batch 3) uses the separate login `deypay_notification_mailer` to claim and finish queued notification email, and needs `NOTIFICATION_APP_BASE_URL` (HTTPS; `https://deypay.app` in production) for links. Core serves notifications, payment requests and support cases with its existing login.
 
 Batch 2 payments add no process or setting. The `withdrawals` lane answers Core's queued quote, directory and lookup requests and executes payment orders. The `chain` lane verifies funding transfers and revenue receipts. Core still holds no provider credential.
 

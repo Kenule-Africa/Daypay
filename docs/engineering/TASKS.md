@@ -6,15 +6,15 @@ For backlog items, the roadmap task wording and phase objective describe the wor
 
 ## Canonical status snapshot · 2026-12-03
 
-Verified against the 220 task IDs in the roadmap on the merged `main` baseline `3cccf7af79af06421c5663e1ec9be38903d6c85f`, then updated on 2026-12-04 for branch `feat/deypay-complete-wallet-onswitch` (pending review): IMP-P10-001–012 and IMP-P15-001/003 Backlog → In review; IMP-P9-001/004 Blocked → In review. Updated 2026-12-09 for Batch 2 (`feat/deypay-payments-conversion`, PR #44, pending review): IMP-P11-001–010, IMP-P12-001–009, IMP-P13-001–010 and IMP-P14-001–014 Backlog → In review.
+Verified against the 220 task IDs in the roadmap on the merged `main` baseline `3cccf7af79af06421c5663e1ec9be38903d6c85f`, then updated on 2026-12-04 for branch `feat/deypay-complete-wallet-onswitch` (pending review): IMP-P10-001–012 and IMP-P15-001/003 Backlog → In review; IMP-P9-001/004 Blocked → In review. Updated 2026-12-09 for Batch 2 (`feat/deypay-payments-conversion`, PR #44, pending review): IMP-P11-001–010, IMP-P12-001–009, IMP-P13-001–010 and IMP-P14-001–014 Backlog → In review. Updated 2026-12-10 for Batch 4 (`feat/deypay-customer-experience`, PR #45, pending review): IMP-P15-002 and IMP-P15-004–010 Backlog → In review.
 
 | Status | Count |
 |---|---:|
-| Backlog | 49 |
+| Backlog | 41 |
 | Blocked | 7 |
 | Completed | 101 |
 | Deferred — Post-MVP | 1 |
-| In review | 61 |
+| In review | 69 |
 | In testing | 1 |
 | Ready | 0 |
 | In progress | 0 |
@@ -25,6 +25,21 @@ Phase 17 section statuses are tracked separately and are not included in the 220
 The product owner authorized eligible Phase 2 foundation work in parallel on 2026-11-18. GitHub Actions commit `02fda26633b38946f1bb4d15d0ad86cee0a57656` completed the resolved lockfile, backend and frontend verification on 2026-11-18.
 
 ## Active work record
+
+**Batch 3 — account security, email delivery and identity verification (Claude, `feat/deypay-customer-experience`, PR #45, with the Batch 4 corrections).**
+- **Scope.** The owner's consolidated Batch 3 and Batch 4 assignment: remember-me sessions, password change, login activity and the security page; Brevo email delivery with delivery reports and security notifications; Didit identity verification (ID document, liveness, face match) with webhooks, reconciliation, manual review and the dashboard-first verification journey.
+- **Files.** Migrations `202612090300_account_security.sql`, `202612090301_email_delivery.sql`, `202612090302_identity_verification.sql`; `infrastructure/postgres/compliance-{roles,grants}.psql`, `notification-mailer-worker-grants.psql`; `deypay-providers/src/{brevo,didit}`; `deypay-auth/src/{notifications,kyc}.rs`; `deypay-core/src/compliance/verification.rs`; `deypay-finops/src/webhooks/{email,didit}.rs`; the `kyc` worker lane; tests in `backend/tests/integration/cases/account_security.rs` and `backend/tests/financial/identity_verification.rs`; frontend security, sign-in and `/app/verification`.
+- **Decisions.** DEC-040 to DEC-043 (DEC-043: one-time identity verification, owner decision 2026-12-10).
+- **Acceptance corrections (2026-12-10).** KYC review can approve only evidence correlated with the verification's own session and workflow (DEC-042 §9); Brevo requests carry a stable idempotency key with a bounded retry window and duplicate answers are never acceptance (DEC-041 §6); one-time verification is documented and regression-tested (DEC-043).
+- **Not activated.** No real email is sent and no Didit session is created: Brevo senders are unverified, Didit credentials and the webhook secret are not configured, and identity verification stays disabled until an administrator enables it (BLOCKERS).
+- **Evidence.** [PROGRESS.md](PROGRESS.md).
+
+**Batch 4 — customer experience, notifications, payment utilities and support (Claude, `feat/deypay-customer-experience`, PR #45).**
+- **Scope.** The owner's Batch 4 assignment: activity search and filters, receipts, notifications (in-app and email templates), preferences, QR receive and scan, payment requests and links, support cases, and the matching web pages.
+- **Files.** Migration `202612090200_customer_experience.sql` (range reserved from `202612090200`); `deypay-core/src/experience`, `deypay-shared/src/notifications`; the role `deypay_notification_mailer`; tests in `backend/tests/financial/withdrawals.rs`; frontend account pages and `frontend/lib/{experience,receipts}.ts`.
+- **Decisions.** DEC-036 to DEC-039.
+- **Email.** Delivered by the Batch 3 Brevo mailer through the claim/finish contract in DEC-036 (DEC-041), once senders and credentials are configured.
+- **Evidence.** [PROGRESS.md](PROGRESS.md).
 
 **Batch 2 — NGN payments, conversion and revenue (Claude, `feat/deypay-payments-conversion`, PR #44).**
 - **Scope.** The owner's Batch 2 assignment: on-ramp, USDC↔USDT conversion, Cash Out (off-ramp), Pay Anyone, the bank directory, account verification and beneficiaries; pricing, developer-fee revenue and execution-cost recovery; webhooks, recovery and reconciliation; the matching web journeys; branded receipts, DeyPay logos and bank logos.
@@ -451,17 +466,18 @@ Phase 10 status by task (Claude, `feat/deypay-complete-wallet-onswitch`, owner a
 | Task ID | Roadmap task | Status |
 |---|---|---|
 | IMP-P15-001 | Unified transaction query service. | In review |
-| IMP-P15-002 | Transaction filtering. | Backlog |
+| IMP-P15-002 | Transaction filtering. | In review |
 | IMP-P15-003 | Cursor pagination. | In review |
-| IMP-P15-004 | Transaction details. | Backlog |
-| IMP-P15-005 | Receipt generation. | Backlog |
-| IMP-P15-006 | Notification event model. | Backlog |
-| IMP-P15-007 | Notification worker. | Backlog |
-| IMP-P15-008 | Email notifications. | Backlog |
-| IMP-P15-009 | In-app notifications. | Backlog |
-| IMP-P15-010 | Notification preferences. | Backlog |
+| IMP-P15-004 | Transaction details. | In review |
+| IMP-P15-005 | Receipt generation. | In review |
+| IMP-P15-006 | Notification event model. | In review |
+| IMP-P15-007 | Notification worker. | In review |
+| IMP-P15-008 | Email notifications. | In review |
+| IMP-P15-009 | In-app notifications. | In review |
+| IMP-P15-010 | Notification preferences. | In review |
 
 - **IMP-P15-001 / 003, In review (`feat/deypay-complete-wallet-onswitch`):** `GET /api/v1/activity` unifies deposits, withdrawals and internal transfers with customer-facing stages and a (time, id) cursor; `/app/activity` lists them and links each entry to its own detail page. Filtering (P15-002), receipts (P15-005) and notification delivery (P15-006–010) remain Backlog; withdrawals publish outbox events only.
+- **IMP-P15-002 / 004–010, In review (2026-12-10, `feat/deypay-customer-experience`, PR #45, DEC-036–039):** activity search, type/status/date filters and bank codes; distinct refund states; proof-aware receipts (view, download, print, share); durable deduplicated notifications projected from the outbox after re-checking the authoritative record; in-app notifications and unread badge; preferences with marketing off by default and consent-bound; branded email templates rendered by the Batch 3 mailer contract (no synchronous email, no delivery provider in this branch). Payment requests and links, QR receive and scan, and support cases are owner-assigned Batch 4 scope without roadmap IDs (roadmap §239–240). Evidence in [PROGRESS.md](PROGRESS.md).
 
 ## Phase 16 · ADMINISTRATIVE AND RECONCILIATION TOOLS (§29)
 
