@@ -1098,7 +1098,7 @@ RETURNS TABLE(request_id uuid, token text, asset text, accounting_precision smal
     created_at_text text, requester_username text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    v_asset wallets.assets%ROWTYPE;
+    v_asset record;
     v_amount numeric;
     v_description text := nullif(btrim(p_description), '');
     v_id uuid;
@@ -1108,7 +1108,9 @@ BEGIN
        OR (v_description IS NOT NULL AND (length(v_description) > 140 OR v_description ~ '[[:cntrl:]]')) THEN
         RAISE EXCEPTION 'invalid payment request' USING ERRCODE = 'WD001';
     END IF;
-    SELECT * INTO v_asset FROM wallets.assets a WHERE a.symbol = p_asset AND a.symbol IN ('USDC','USDT');
+    -- Only the granted columns: the owner reads wallets.assets column by column.
+    SELECT a.id, a.symbol, a.accounting_precision INTO v_asset
+    FROM wallets.assets a WHERE a.symbol = p_asset AND a.symbol IN ('USDC','USDT');
     IF NOT FOUND THEN
         RAISE EXCEPTION 'unsupported asset' USING ERRCODE = 'WD003';
     END IF;
