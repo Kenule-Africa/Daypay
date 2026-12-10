@@ -80,9 +80,13 @@ async fn setup(pool: &PgPool) -> PgPool {
     for script in SCRIPTS {
         sqlx::raw_sql(script).execute(pool).await.unwrap();
     }
+    // Roles are cluster-wide and the tests run in parallel: create it once.
     sqlx::raw_sql(&format!(
-        "CREATE ROLE {GATEWAY_LOGIN} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
-             IN ROLE deypay_admin_gateway"
+        "DO $$ BEGIN
+             CREATE ROLE {GATEWAY_LOGIN} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
+                 IN ROLE deypay_admin_gateway;
+         EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+         END $$"
     ))
     .execute(pool)
     .await

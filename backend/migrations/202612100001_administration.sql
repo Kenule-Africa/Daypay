@@ -168,7 +168,7 @@ CREATE TABLE admin.mfa_factors (
     -- PENDING factors belong to the session that began enrollment.
     enrolling_session_id uuid,
     secret_ciphertext bytea NOT NULL CHECK (octet_length(secret_ciphertext) BETWEEN 28 AND 256),
-    key_reference text NOT NULL CHECK (key_reference ~ '^[a-z0-9][a-z0-9._-]{0,63}$'),
+    key_reference text NOT NULL CHECK (key_reference ~ '^[a-z0-9][a-z0-9:._-]{0,63}$'),
     status text NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','ACTIVE','REVOKED')),
     last_step bigint NOT NULL DEFAULT 0 CHECK (last_step >= 0),
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -378,22 +378,31 @@ DECLARE
     v_provider uuid;
     v_code text;
 BEGIN
-    IF TG_TABLE_NAME IN ('withdrawal_quotes','withdrawals') THEN
+    -- One branch per table, so no statement reads a field its row lacks.
+    IF TG_TABLE_NAME = 'withdrawals' THEN
         -- A funding transfer of an accepted payment order is not a new initiation.
-        IF TG_TABLE_NAME = 'withdrawals' AND NEW.payment_order_id IS NOT NULL THEN
+        IF NEW.payment_order_id IS NOT NULL THEN
             RETURN NEW;
         END IF;
         v_scope := CASE WHEN NEW.recipient_user_id IS NULL THEN 'EXTERNAL_WITHDRAWAL' ELSE 'INTERNAL_TRANSFER' END;
         v_network := NEW.network_id;
-        v_provider := CASE WHEN TG_TABLE_NAME = 'withdrawals' THEN NEW.provider_id END;
+        v_provider := NEW.provider_id;
         v_code := 'WD006';
-    ELSE
+    ELSIF TG_TABLE_NAME = 'withdrawal_quotes' THEN
+        v_scope := CASE WHEN NEW.recipient_user_id IS NULL THEN 'EXTERNAL_WITHDRAWAL' ELSE 'INTERNAL_TRANSFER' END;
+        v_network := NEW.network_id;
+        v_code := 'WD006';
+    ELSIF TG_TABLE_NAME = 'payment_quotes' THEN
         v_scope := NEW.operation_type;
         SELECT an.network_id INTO v_network FROM wallets.asset_networks an
-        WHERE an.id = CASE WHEN TG_TABLE_NAME = 'payment_quotes'
-                           THEN coalesce(NEW.source_asset_network_id, NEW.destination_asset_network_id)
-                           ELSE (SELECT coalesce(q.source_asset_network_id, q.destination_asset_network_id)
-                                 FROM payments.payment_quotes q WHERE q.id = NEW.quote_id) END;
+        WHERE an.id = coalesce(NEW.source_asset_network_id, NEW.destination_asset_network_id);
+        v_provider := NEW.provider_id;
+        v_code := 'PY005';
+    ELSE
+        v_scope := NEW.operation_type;
+        SELECT an.network_id INTO v_network FROM payments.payment_quotes q
+        JOIN wallets.asset_networks an ON an.id = coalesce(q.source_asset_network_id, q.destination_asset_network_id)
+        WHERE q.id = NEW.quote_id;
         v_provider := NEW.provider_id;
         v_code := 'PY005';
     END IF;
@@ -478,8 +487,10 @@ DECLARE
 BEGIN
     SELECT o.user_id INTO bound FROM ledger.operator_logins o
     WHERE o.login_name = session_user::text AND o.revoked_at IS NULL;
+    -- A superuser is a member of every role; it is never the gateway.
     IF bound IS NULL
        AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = 'deypay_admin_gateway')
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = session_user AND r.rolsuper)
        AND pg_catalog.pg_has_role(session_user, 'deypay_admin_gateway', 'MEMBER') THEN
         SELECT c.user_id INTO bound FROM admin.operator_contexts c
         WHERE c.backend_pid = pg_catalog.pg_backend_pid() AND c.xact = pg_catalog.pg_current_xact_id_if_assigned();
