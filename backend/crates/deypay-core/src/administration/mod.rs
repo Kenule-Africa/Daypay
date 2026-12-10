@@ -1,0 +1,774 @@
+//! Administrative operations API (IMP-P16-002 to IMP-P16-012).
+//!
+//! Each route maps to exactly one `admin.*` PostgreSQL function, executed
+//! in a transaction bound to the operator of the `__Host-deypay_admin`
+//! session (`deypay_auth::admin::call`). Authorization, permission checks,
+//! step-up, maker-checker separation, auditing and every financial rule live
+//! in those functions and the domain functions they call; this layer only
+//! validates the shape of the input. No route edits a balance, approves KYC
+//! without the existing evidence rules, forces a provider outcome, or
+//! replays a webhook.
+use axum::{
+    Router,
+    body::to_bytes,
+    extract::{Path, RawQuery, Request, State},
+    http::{HeaderMap, StatusCode, header},
+    response::Response,
+    routing::{MethodRouter, get, post},
+};
+use deypay_auth::admin::{
+    Arg, call, failure, invalid_request, request_digest, routes::AdminAuth, token_digest,
+    unauthenticated, unavailable,
+};
+use deypay_auth::sessions::postgres::SessionToken;
+use deypay_shared::errors::json_response;
+use percent_encoding::percent_decode_str;
+use serde_json::{Map, Value, json};
+use std::sync::Arc;
+use uuid::Uuid;
+
+const MAX_BODY: usize = 64 * 1024;
+const MAX_TEXT: usize = 8 * 1024;
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Text,
+    Id,
+    Bool,
+    Int,
+    BigInt,
+    /// An ISO-8601 instant, cast by PostgreSQL.
+    Time,
+    Json,
+}
+
+type Param = (&'static str, Kind);
+
+/// One administrative function. With `id`, the path identifier is the
+/// first argument; `params` follow in order, from the query string of a
+/// read or the JSON body of a write.
+struct Endpoint {
+    sql: &'static str,
+    id: bool,
+    params: &'static [Param],
+}
+
+use Kind::*;
+
+macro_rules! endpoint {
+    ($name:ident, $sql:literal, id, [$($param:expr),* $(,)?]) => {
+        const $name: Endpoint = Endpoint { sql: $sql, id: true, params: &[$($param),*] };
+    };
+    ($name:ident, $sql:literal, [$($param:expr),* $(,)?]) => {
+        const $name: Endpoint = Endpoint { sql: $sql, id: false, params: &[$($param),*] };
+    };
+}
+
+// Dashboard and directory reads.
+endpoint!(DASHBOARD, "SELECT admin.dashboard()", []);
+endpoint!(CONFIGURATION, "SELECT admin.configuration()", []);
+endpoint!(
+    CUSTOMERS,
+    "SELECT admin.customers($1, $2, $3::timestamptz, $4, $5)",
+    [
+        ("q", Text),
+        ("status", Text),
+        ("before", Time),
+        ("before_id", Id),
+        ("limit", Int)
+    ]
+);
+endpoint!(CUSTOMER, "SELECT admin.customer_detail($1)", id, []);
+endpoint!(
+    CUSTOMER_REVEAL,
+    "SELECT admin.reveal_customer($1, $2)",
+    id,
+    [("reason", Text)]
+);
+endpoint!(
+    CUSTOMER_RESTRICT,
+    "SELECT to_jsonb(admin.restrict_customer($1, $2, $3, $4))",
+    id,
+    [("type", Text), ("reason_code", Text), ("note", Text)]
+);
+endpoint!(
+    CUSTOMER_END_SESSIONS,
+    "SELECT to_jsonb(admin.end_customer_sessions($1, $2))",
+    id,
+    [("reason", Text)]
+);
+endpoint!(
+    CUSTOMER_NOTE,
+    "SELECT to_jsonb(admin.add_customer_note($1, $2, $3))",
+    id,
+    [("category", Text), ("body", Text)]
+);
+
+// Transactions, ledger, treasury and revenue.
+endpoint!(
+    TRANSACTIONS,
+    "SELECT admin.transactions($1, $2, $3, $4, $5::timestamptz, $6, $7)",
+    [
+        ("q", Text),
+        ("type", Text),
+        ("status", Text),
+        ("customer", Id),
+        ("before", Time),
+        ("before_id", Id),
+        ("limit", Int)
+    ]
+);
+endpoint!(TRANSACTION, "SELECT admin.transaction_detail($1)", id, []);
+endpoint!(
+    OPERATIONS,
+    "SELECT admin.operations_list($1, $2, $3::timestamptz, $4, $5)",
+    [
+        ("kind", Text),
+        ("status", Text),
+        ("before", Time),
+        ("before_id", Id),
+        ("limit", Int)
+    ]
+);
+endpoint!(
+    EXPORT,
+    "SELECT admin.export_transactions($1::timestamptz, $2::timestamptz, $3, $4)",
+    [
+        ("from", Time),
+        ("to", Time),
+        ("type", Text),
+        ("reason", Text)
+    ]
+);
+endpoint!(LEDGER, "SELECT admin.ledger_overview()", []);
+endpoint!(
+    JOURNALS,
+    "SELECT admin.journals($1, $2, $3, $4)",
+    [
+        ("event_type", Text),
+        ("account", Id),
+        ("before_sequence", BigInt),
+        ("limit", Int)
+    ]
+);
+endpoint!(JOURNAL, "SELECT admin.journal_detail($1)", id, []);
+endpoint!(TREASURY, "SELECT admin.treasury()", []);
+endpoint!(
+    REVENUE,
+    "SELECT admin.revenue($1::timestamptz, $2::timestamptz)",
+    [("from", Time), ("to", Time)]
+);
+
+// Ledger corrections (maker-checker, DEC-046).
+endpoint!(
+    CORRECTIONS,
+    "SELECT admin.corrections($1, $2)",
+    [("status", Text), ("limit", Int)]
+);
+endpoint!(
+    CORRECTION_REQUEST,
+    "SELECT to_jsonb(admin.request_correction($1, $2, $3, $4, $5))",
+    [
+        ("type", Text),
+        ("target_journal", Id),
+        ("lines", Json),
+        ("reason", Text),
+        ("evidence_reference", Text)
+    ]
+);
+endpoint!(
+    CORRECTION_DECISION,
+    "SELECT to_jsonb(admin.decide_correction($1, $2, $3))",
+    id,
+    [("approve", Bool), ("reason", Text)]
+);
+endpoint!(
+    CORRECTION_EXECUTE,
+    "SELECT admin.execute_correction($1)",
+    id,
+    []
+);
+
+// Deposits, withdrawals and payment orders under review.
+endpoint!(
+    DEPOSIT_SCREENING,
+    "SELECT to_jsonb(admin.decide_deposit_screening($1, $2, $3))",
+    id,
+    [("decision", Text), ("reason", Text)]
+);
+endpoint!(
+    DEPOSIT_REVIEW,
+    "SELECT to_jsonb(admin.resolve_deposit_review($1, $2, $3))",
+    id,
+    [("resolution", Text), ("reason", Text)]
+);
+endpoint!(WITHDRAWAL_REVIEWS, "SELECT admin.withdrawal_reviews()", []);
+endpoint!(
+    WITHDRAWAL_RESOLUTION,
+    "SELECT to_jsonb(admin.request_withdrawal_resolution($1, $2, $3, $4, $5, $6))",
+    id,
+    [
+        ("resolution", Text),
+        ("provider_reference", Text),
+        ("evidence_reference", Text),
+        ("evidence_sha256", Text),
+        ("reason", Text)
+    ]
+);
+endpoint!(
+    WITHDRAWAL_RESOLUTION_DECISION,
+    "SELECT to_jsonb(admin.decide_withdrawal_resolution($1, $2))",
+    id,
+    [("approve", Bool)]
+);
+endpoint!(
+    PAYMENT_RESOLUTION,
+    "SELECT to_jsonb(admin.request_payment_resolution($1, $2, $3, $4, $5, $6, $7, $8, $9))",
+    id,
+    [
+        ("resolution", Text),
+        ("refund_id", Id),
+        ("late_record_id", Id),
+        ("deposit_id", Id),
+        ("outcome", Text),
+        ("evidence_reference", Text),
+        ("evidence_sha256", Text),
+        ("reason", Text)
+    ]
+);
+endpoint!(
+    PAYMENT_RESOLUTION_DECISION,
+    "SELECT to_jsonb(admin.decide_payment_resolution($1, $2))",
+    id,
+    [("approve", Bool)]
+);
+
+// KYC review (DEC-043 and the PR #45 evidence rules are enforced in SQL).
+endpoint!(KYC_QUEUE, "SELECT admin.kyc_queue()", []);
+endpoint!(
+    KYC_DECISION,
+    "SELECT to_jsonb(admin.kyc_decide($1, $2, $3))",
+    id,
+    [("decision", Text), ("reason", Text)]
+);
+
+// Support and disputes.
+endpoint!(
+    SUPPORT_QUEUE,
+    "SELECT admin.support_queue($1)",
+    [("status", Text)]
+);
+endpoint!(SUPPORT_CASE, "SELECT admin.support_case($1)", id, []);
+endpoint!(
+    SUPPORT_RESPOND,
+    "SELECT to_jsonb(admin.support_respond($1, $2, $3, $4))",
+    id,
+    [("body", Text), ("internal_only", Bool), ("status", Text)]
+);
+
+// Reconciliation.
+endpoint!(
+    RECONCILIATION,
+    "SELECT admin.reconciliation_overview($1)",
+    [("limit", Int)]
+);
+endpoint!(
+    RECONCILIATION_RUN,
+    "SELECT admin.reconciliation_run($1)",
+    id,
+    []
+);
+endpoint!(
+    RECONCILIATION_CASE,
+    "SELECT to_jsonb(admin.update_case($1, $2, $3, $4, $5))",
+    id,
+    [
+        ("status", Text),
+        ("assigned_to", Id),
+        ("note", Text),
+        ("evidence", Text)
+    ]
+);
+endpoint!(
+    RECONCILIATION_REQUEST,
+    "SELECT to_jsonb(admin.request_reconciliation($1, $2::timestamptz, $3::timestamptz))",
+    [
+        ("suite", Text),
+        ("period_start", Time),
+        ("period_end", Time)
+    ]
+);
+
+// Dual-control requests.
+endpoint!(APPROVALS, "SELECT admin.approval_queue()", []);
+endpoint!(
+    APPROVAL_REQUEST,
+    "SELECT to_jsonb(admin.request_approval($1, $2, $3, $4))",
+    [
+        ("action", Text),
+        ("target_id", Id),
+        ("payload", Json),
+        ("reason", Text)
+    ]
+);
+endpoint!(
+    APPROVAL_CANCEL,
+    "SELECT to_jsonb(admin.cancel_approval($1, $2))",
+    id,
+    [("reason", Text)]
+);
+
+// Providers, jobs, notifications, audit.
+endpoint!(
+    PROVIDERS,
+    "SELECT admin.provider_activity($1, $2, $3::timestamptz, $4)",
+    [
+        ("section", Text),
+        ("status", Text),
+        ("before", Time),
+        ("limit", Int)
+    ]
+);
+endpoint!(
+    JOB_REQUEUE,
+    "SELECT to_jsonb(admin.requeue_job($1, $2))",
+    id,
+    [("reason", Text)]
+);
+endpoint!(
+    EMAILS,
+    "SELECT admin.email_deliveries($1, $2::timestamptz, $3)",
+    [("status", Text), ("before", Time), ("limit", Int)]
+);
+endpoint!(
+    AUDIT,
+    "SELECT admin.audit_log($1, $2, $3, $4, $5::timestamptz, $6::timestamptz, $7::timestamptz, $8, $9)",
+    [
+        ("actor", Id),
+        ("action", Text),
+        ("resource_type", Text),
+        ("resource", Id),
+        ("from", Time),
+        ("to", Time),
+        ("before", Time),
+        ("before_id", Id),
+        ("limit", Int)
+    ]
+);
+
+// Administrators.
+endpoint!(ADMINISTRATORS, "SELECT admin.administrators_list()", []);
+endpoint!(
+    ADMINISTRATOR,
+    "SELECT admin.administrator_detail($1)",
+    id,
+    []
+);
+endpoint!(
+    ADMINISTRATOR_SUSPEND,
+    "SELECT to_jsonb(admin.suspend_administrator($1, $2))",
+    id,
+    [("reason", Text)]
+);
+endpoint!(
+    ADMINISTRATOR_END_SESSIONS,
+    "SELECT to_jsonb(admin.end_administrator_sessions($1, $2))",
+    id,
+    [("reason", Text)]
+);
+endpoint!(
+    ADMINISTRATOR_REMOVE_ROLE,
+    "SELECT to_jsonb(admin.remove_role($1, $2, $3))",
+    id,
+    [("role", Text), ("reason", Text)]
+);
+
+// Emergency suspension. Lifting one is an EMERGENCY_RESTORE approval request.
+endpoint!(SUSPENSIONS, "SELECT admin.suspensions()", []);
+endpoint!(
+    SUSPEND,
+    "SELECT to_jsonb(admin.suspend_operations($1, $2, $3, $4))",
+    [
+        ("scope", Text),
+        ("network", Text),
+        ("provider", Text),
+        ("reason", Text)
+    ]
+);
+
+type Api = Arc<AdminAuth>;
+
+fn read(endpoint: &'static Endpoint) -> MethodRouter<Api> {
+    if endpoint.id {
+        get(
+            move |State(api): State<Api>,
+                  headers: HeaderMap,
+                  Path(id): Path<String>,
+                  RawQuery(query): RawQuery| async move {
+                let fields = match query_fields(query.as_deref()) {
+                    Some(f) => f,
+                    None => return invalid_request(),
+                };
+                run(&api, &headers, Some(&id), fields, endpoint).await
+            },
+        )
+    } else {
+        get(
+            move |State(api): State<Api>, headers: HeaderMap, RawQuery(query): RawQuery| async move {
+                let fields = match query_fields(query.as_deref()) {
+                    Some(f) => f,
+                    None => return invalid_request(),
+                };
+                run(&api, &headers, None, fields, endpoint).await
+            },
+        )
+    }
+}
+
+fn write(endpoint: &'static Endpoint) -> MethodRouter<Api> {
+    if endpoint.id {
+        post(
+            move |State(api): State<Api>, Path(id): Path<String>, req: Request| async move {
+                let headers = req.headers().clone();
+                let fields = match body_fields(req, endpoint).await {
+                    Some(f) => f,
+                    None => return invalid_request(),
+                };
+                run(&api, &headers, Some(&id), fields, endpoint).await
+            },
+        )
+    } else {
+        post(move |State(api): State<Api>, req: Request| async move {
+            let headers = req.headers().clone();
+            let fields = match body_fields(req, endpoint).await {
+                Some(f) => f,
+                None => return invalid_request(),
+            };
+            run(&api, &headers, None, fields, endpoint).await
+        })
+    }
+}
+
+pub fn routes(api: Api) -> Router {
+    let p = |path: &str| format!("/api/v1/admin{path}");
+    Router::new()
+        .route(&p("/dashboard"), read(&DASHBOARD))
+        .route(&p("/configuration"), read(&CONFIGURATION))
+        .route(&p("/customers"), read(&CUSTOMERS))
+        .route(&p("/customers/{id}"), read(&CUSTOMER))
+        .route(&p("/customers/{id}/reveal"), write(&CUSTOMER_REVEAL))
+        .route(
+            &p("/customers/{id}/restrictions"),
+            write(&CUSTOMER_RESTRICT),
+        )
+        .route(
+            &p("/customers/{id}/sessions/end"),
+            write(&CUSTOMER_END_SESSIONS),
+        )
+        .route(&p("/customers/{id}/notes"), write(&CUSTOMER_NOTE))
+        .route(&p("/transactions"), read(&TRANSACTIONS))
+        .route(&p("/transactions/export"), write(&EXPORT))
+        .route(&p("/transactions/{id}"), read(&TRANSACTION))
+        .route(&p("/operations"), read(&OPERATIONS))
+        .route(&p("/ledger"), read(&LEDGER))
+        .route(&p("/ledger/journals"), read(&JOURNALS))
+        .route(&p("/ledger/journals/{id}"), read(&JOURNAL))
+        .route(&p("/treasury"), read(&TREASURY))
+        .route(&p("/revenue"), read(&REVENUE))
+        .route(
+            &p("/corrections"),
+            read(&CORRECTIONS).merge(write(&CORRECTION_REQUEST)),
+        )
+        .route(
+            &p("/corrections/{id}/decision"),
+            write(&CORRECTION_DECISION),
+        )
+        .route(&p("/corrections/{id}/execute"), write(&CORRECTION_EXECUTE))
+        .route(&p("/deposits/{id}/screening"), write(&DEPOSIT_SCREENING))
+        .route(&p("/deposits/{id}/review"), write(&DEPOSIT_REVIEW))
+        .route(&p("/withdrawals/reviews"), read(&WITHDRAWAL_REVIEWS))
+        .route(
+            &p("/withdrawals/{id}/resolutions"),
+            write(&WITHDRAWAL_RESOLUTION),
+        )
+        .route(
+            &p("/withdrawal-resolutions/{id}/decision"),
+            write(&WITHDRAWAL_RESOLUTION_DECISION),
+        )
+        .route(
+            &p("/payment-orders/{id}/resolutions"),
+            write(&PAYMENT_RESOLUTION),
+        )
+        .route(
+            &p("/payment-resolutions/{id}/decision"),
+            write(&PAYMENT_RESOLUTION_DECISION),
+        )
+        .route(&p("/kyc"), read(&KYC_QUEUE))
+        .route(&p("/kyc/{id}/decision"), write(&KYC_DECISION))
+        .route(&p("/support"), read(&SUPPORT_QUEUE))
+        .route(&p("/support/{id}"), read(&SUPPORT_CASE))
+        .route(&p("/support/{id}/responses"), write(&SUPPORT_RESPOND))
+        .route(&p("/reconciliation"), read(&RECONCILIATION))
+        .route(&p("/reconciliation/runs/{id}"), read(&RECONCILIATION_RUN))
+        .route(
+            &p("/reconciliation/cases/{id}"),
+            write(&RECONCILIATION_CASE),
+        )
+        .route(
+            &p("/reconciliation/requests"),
+            write(&RECONCILIATION_REQUEST),
+        )
+        .route(
+            &p("/approvals"),
+            read(&APPROVALS).merge(write(&APPROVAL_REQUEST)),
+        )
+        .route(&p("/approvals/{id}/cancel"), write(&APPROVAL_CANCEL))
+        .route(&p("/approvals/{id}/decision"), post(decide_approval))
+        .route(&p("/providers"), read(&PROVIDERS))
+        .route(&p("/jobs/{id}/requeue"), write(&JOB_REQUEUE))
+        .route(&p("/notifications/emails"), read(&EMAILS))
+        .route(&p("/audit"), read(&AUDIT))
+        .route(&p("/administrators"), read(&ADMINISTRATORS))
+        .route(&p("/administrators/{id}"), read(&ADMINISTRATOR))
+        .route(
+            &p("/administrators/{id}/suspend"),
+            write(&ADMINISTRATOR_SUSPEND),
+        )
+        .route(
+            &p("/administrators/{id}/sessions/end"),
+            write(&ADMINISTRATOR_END_SESSIONS),
+        )
+        .route(
+            &p("/administrators/{id}/roles/remove"),
+            write(&ADMINISTRATOR_REMOVE_ROLE),
+        )
+        .route(&p("/emergency"), read(&SUSPENSIONS).merge(write(&SUSPEND)))
+        .with_state(api)
+}
+
+/// Query-string fields; a repeated name is ambiguous and refused.
+fn query_fields(query: Option<&str>) -> Option<Map<String, Value>> {
+    let mut fields = Map::new();
+    for pair in query.unwrap_or("").split('&').filter(|p| !p.is_empty()) {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let decode = |s: &str| {
+            percent_decode_str(&s.replace('+', " "))
+                .decode_utf8()
+                .ok()
+                .map(|c| c.into_owned())
+        };
+        let (name, value) = (decode(name)?, decode(value)?);
+        if value.is_empty() {
+            continue;
+        }
+        if fields.insert(name, Value::String(value)).is_some() {
+            return None;
+        }
+    }
+    Some(fields)
+}
+
+async fn body_fields(req: Request, endpoint: &Endpoint) -> Option<Map<String, Value>> {
+    if endpoint.params.is_empty() {
+        return Some(Map::new());
+    }
+    let mut types = req.headers().get_all(header::CONTENT_TYPE).iter();
+    let json = types
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+    if !json || types.next().is_some() {
+        return None;
+    }
+    let bytes = to_bytes(req.into_body(), MAX_BODY).await.ok()?;
+    match serde_json::from_slice(&bytes) {
+        Ok(Value::Object(fields)) => Some(fields),
+        _ => None,
+    }
+}
+
+fn convert(value: Option<&Value>, kind: Kind) -> Option<Arg> {
+    let value = match value {
+        None | Some(Value::Null) => {
+            return Some(match kind {
+                Text | Time => Arg::Text(None),
+                Id => Arg::Uuid(None),
+                Bool => Arg::Bool(None),
+                Int => Arg::Int(None),
+                BigInt => Arg::BigInt(None),
+                Json => Arg::Json(None),
+            });
+        }
+        Some(v) => v,
+    };
+    Some(match (kind, value) {
+        (Text, Value::String(s)) if s.len() <= MAX_TEXT => Arg::Text(Some(s.clone())),
+        (Time, Value::String(s)) if s.len() <= 40 => Arg::Text(Some(s.clone())),
+        (Id, Value::String(s)) => Arg::Uuid(Some(Uuid::parse_str(s).ok()?)),
+        (Bool, Value::Bool(b)) => Arg::Bool(Some(*b)),
+        (Bool, Value::String(s)) => Arg::Bool(Some(match s.as_str() {
+            "true" => true,
+            "false" => false,
+            _ => return None,
+        })),
+        (Int, Value::Number(n)) => Arg::Int(Some(i32::try_from(n.as_i64()?).ok()?)),
+        (Int, Value::String(s)) => Arg::Int(Some(s.parse().ok()?)),
+        (BigInt, Value::Number(n)) => Arg::BigInt(Some(n.as_i64()?)),
+        (BigInt, Value::String(s)) => Arg::BigInt(Some(s.parse().ok()?)),
+        (Json, v @ (Value::Object(_) | Value::Array(_))) => Arg::Json(Some(v.clone())),
+        _ => return None,
+    })
+}
+
+fn arguments(
+    id: Option<&str>,
+    fields: &Map<String, Value>,
+    endpoint: &Endpoint,
+) -> Option<Vec<Arg>> {
+    if fields
+        .keys()
+        .any(|name| !endpoint.params.iter().any(|(known, _)| known == name))
+    {
+        return None;
+    }
+    let mut args = Vec::with_capacity(endpoint.params.len() + 1);
+    if endpoint.id {
+        args.push(Arg::Uuid(Some(Uuid::parse_str(id?).ok()?)));
+    }
+    for (name, kind) in endpoint.params {
+        args.push(convert(fields.get(*name), *kind)?);
+    }
+    Some(args)
+}
+
+fn respond(value: Value) -> Response {
+    match value {
+        v @ (Value::Object(_) | Value::Array(_)) => json_response(StatusCode::OK, v),
+        v => json_response(StatusCode::OK, json!({ "result": v })),
+    }
+}
+
+async fn run(
+    api: &AdminAuth,
+    headers: &HeaderMap,
+    id: Option<&str>,
+    fields: Map<String, Value>,
+    endpoint: &Endpoint,
+) -> Response {
+    let Some(digest) = request_digest(headers) else {
+        return unauthenticated();
+    };
+    let Some(args) = arguments(id, &fields, endpoint) else {
+        return invalid_request();
+    };
+    match call(api.pool(), &digest, false, endpoint.sql, args).await {
+        Ok(value) => respond(value),
+        Err(e) => failure(&e),
+    }
+}
+
+/// Decides a dual-control request. A fresh one-time invitation token is
+/// prepared with every decision; PostgreSQL stores only its digest and only
+/// for ADMIN_PROVISION or ADMIN_RESET, and the link is shown to the approver
+/// once, to hand to the administrator through a separate channel.
+async fn decide_approval(State(api): State<Api>, Path(id): Path<String>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let Some(digest) = request_digest(&headers) else {
+        return unauthenticated();
+    };
+    let Ok(id) = Uuid::parse_str(&id) else {
+        return invalid_request();
+    };
+    const DECISION: Endpoint = Endpoint {
+        sql: "",
+        id: false,
+        params: &[("approve", Bool), ("reason", Text)],
+    };
+    let Some(fields) = body_fields(req, &DECISION).await else {
+        return invalid_request();
+    };
+    let Some(mut args) = arguments(None, &fields, &DECISION) else {
+        return invalid_request();
+    };
+    let Ok(invitation) = SessionToken::generate() else {
+        return unavailable();
+    };
+    args.insert(0, Arg::Uuid(Some(id)));
+    args.push(Arg::Bytes(Some(token_digest(&invitation).to_vec())));
+    match call(
+        api.pool(),
+        &digest,
+        false,
+        "SELECT admin.decide_approval($1, $2, $3, $4)",
+        args,
+    )
+    .await
+    {
+        Ok(Value::Object(mut result)) => {
+            if result.get("invitation") == Some(&Value::Bool(true)) {
+                result.insert(
+                    "invitation_link".into(),
+                    Value::String(api.invitation_link(&invitation)),
+                );
+            }
+            json_response(StatusCode::OK, Value::Object(result))
+        }
+        Ok(other) => respond(other),
+        Err(e) => failure(&e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_fields_refuse_repetition_and_decode_values() {
+        let fields = query_fields(Some("q=ada+lovelace&status=ACTIVE&empty=")).unwrap();
+        assert_eq!(fields["q"], "ada lovelace");
+        assert!(!fields.contains_key("empty"));
+        assert!(query_fields(Some("q=a&q=b")).is_none());
+        assert!(query_fields(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn arguments_follow_the_declared_shape_only() {
+        let mut fields = Map::new();
+        fields.insert("limit".into(), json!("20"));
+        assert_eq!(arguments(None, &fields, &CUSTOMERS).unwrap().len(), 5);
+        fields.insert(
+            "operator_id".into(),
+            json!("00000000-0000-0000-0000-000000000000"),
+        );
+        assert!(
+            arguments(None, &fields, &CUSTOMERS).is_none(),
+            "an operator is never accepted from the request"
+        );
+        let mut decision = Map::new();
+        decision.insert("approve".into(), json!("yes"));
+        assert!(
+            arguments(
+                Some(&Uuid::nil().to_string()),
+                &decision,
+                &CORRECTION_DECISION
+            )
+            .is_none()
+        );
+        decision.insert("approve".into(), json!(true));
+        assert!(arguments(Some("not-a-uuid"), &decision, &CORRECTION_DECISION).is_none());
+        assert_eq!(
+            arguments(
+                Some(&Uuid::nil().to_string()),
+                &decision,
+                &CORRECTION_DECISION
+            )
+            .unwrap()
+            .len(),
+            3
+        );
+        let mut lines = Map::new();
+        lines.insert("lines".into(), json!("not structured"));
+        assert!(arguments(None, &lines, &CORRECTION_REQUEST).is_none());
+    }
+}

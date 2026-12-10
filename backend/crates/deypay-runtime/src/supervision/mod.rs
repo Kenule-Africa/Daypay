@@ -133,7 +133,7 @@ async fn supervise() -> Result<(), &'static str> {
     let empty = BTreeMap::new();
     for lane in LANES {
         let configured = settings.get(lane.name);
-        if configured.is_none() && !matches!(lane.name, "auth" | "webhooks") {
+        if configured.is_none() && !matches!(lane.name, "auth" | "webhooks" | "admin") {
             continue;
         }
         children.spawn(isolation::command(
@@ -151,7 +151,9 @@ async fn supervise() -> Result<(), &'static str> {
     health.arg("health").args(
         LANES
             .iter()
-            .filter(|l| settings.contains_key(l.name) || matches!(l.name, "auth" | "webhooks"))
+            .filter(|l| {
+                settings.contains_key(l.name) || matches!(l.name, "auth" | "webhooks" | "admin")
+            })
             .map(|l| l.name),
     );
     children.spawn(health)?;

@@ -8,6 +8,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+aes-gcm.workspace = true
 argon2.workspace = true
 axum.workspace = true
 deypay-providers = { path = "../deypay-providers" }
@@ -16,12 +17,14 @@ getrandom.workspace = true
 hex.workspace = true
 hmac.workspace = true
 percent-encoding.workspace = true
+qrcodegen.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
+totp-rs.workspace = true
 tracing.workspace = true
 unicode-properties.workspace = true
 uuid.workspace = true

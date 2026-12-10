@@ -8,7 +8,8 @@ COPY migrations migrations
 RUN cc -O2 -Wall -Wextra -Werror -o /tmp/deypay-unix-only crates/deypay-runtime/src/isolation/socket-filter.c
 RUN cargo build --release --locked -p deypay-runtime -p deypay-custody --bins \
     && strip target/release/deypay-core target/release/deypay-auth target/release/deypay-finops \
-        target/release/deypay-worker target/release/deypay-custody-signer target/release/deypay-runtime target/release/deypay-migrate
+        target/release/deypay-worker target/release/deypay-custody-signer target/release/deypay-runtime target/release/deypay-migrate \
+        target/release/deypay-admin
 
 FROM ${RUNTIME_IMAGE}
 ARG REVISION
@@ -19,6 +20,7 @@ COPY --from=build --chmod=0555 /tmp/deypay-unix-only /usr/local/bin/
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /src/target/release/deypay-core /src/target/release/deypay-auth /src/target/release/deypay-finops /src/target/release/deypay-worker /src/target/release/deypay-runtime /usr/local/bin/
 COPY --from=build --chown=0:10111 --chmod=0550 /src/target/release/deypay-custody-signer /usr/local/bin/
+COPY --from=build --chown=0:10115 --chmod=0550 /src/target/release/deypay-admin /usr/local/bin/
 COPY --from=build --chown=0:10120 --chmod=0550 /src/target/release/deypay-migrate /usr/local/bin/
 COPY --chmod=0555 deploy/probe.sh /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/deypay-runtime"]

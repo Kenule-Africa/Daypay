@@ -143,7 +143,7 @@ migrate() {
     # Do not install over another volume's identities or change an existing password.
     bootstrap
     local module network
-    for module in auth ledger wallet payments provider custody deposit withdrawal compliance; do
+    for module in auth ledger wallet payments provider custody deposit withdrawal compliance admin; do
         admin < "infrastructure/postgres/$module-roles.psql"
     done
     network=$(docker network ls -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.network=database")
@@ -152,7 +152,7 @@ migrate() {
         docker run --rm -i --read-only --cap-drop ALL --security-opt no-new-privileges --user 10120:10120 \
             --network "$network" --mount "type=bind,source=$(hostpath "$config/ca.crt"),target=/opt/deypay/ca.crt,readonly" \
             --entrypoint /usr/local/bin/deypay-migrate "$DEYPAY_API_IMAGE"
-    for module in phase-two registration profile email-verification-api username-availability public-admission auth ledger wallet payments provider custody deposit withdrawal compliance; do
+    for module in phase-two registration profile email-verification-api username-availability public-admission auth ledger wallet payments provider custody deposit withdrawal compliance admin; do
         admin < "infrastructure/postgres/$module-grants.psql"
     done
     admin < infrastructure/postgres/stablecoin-registry.psql
@@ -170,7 +170,8 @@ lane_db() {
         chain) login=docker_chain; role=deypay_deposit_observer;;
         custody) login=docker_custody; role=deypay_custody_signer;;
         kyc) login=docker_kyc; role=deypay_kyc_worker;;
-        *) fail "Expected auth, email, webhooks, provider, deposits, withdrawals, chain, custody or kyc";;
+        admin) login=docker_admin; role=deypay_admin_gateway;;
+        *) fail "Expected auth, email, webhooks, provider, deposits, withdrawals, chain, custody, kyc or admin";;
     esac
     if [[ ! -f $config/logins/$lane ]]; then (set -C; new_password > "$config/logins/$lane"); fi
     secret=$(cat "$config/logins/$lane"); [[ $secret =~ ^[0-9a-f]{64}$ ]] || fail "Invalid private login file"
@@ -515,10 +516,42 @@ SQL
         *) fail "Expected custody-kek init APPROVAL | rotate APPROVAL | backup NEW_FILE | restore FILE";;
     esac
 }
+# Administrative console (Batch 5): its own lane, gateway login and MFA
+# sealing key (generated once, kept only in the private runtime.env).
+admin_console() {
+    [[ $(env_get APP_ENV) = local ]] || fail "admin-console is for APP_ENV=local; hosted environments use the deployment secret store"
+    local port=${HTTPS_PORT:-8443} lanes key
+    [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || fail "HTTPS_PORT is invalid"
+    migrate
+    lane_db admin >/dev/null
+    key=$(env_get ADMIN_MFA_KEY); [[ $key ]] || key=$(new_password)
+    lanes=$(env_get DEYPAY_LANES)
+    [[ ,$lanes, = *,admin,* ]] || lanes=${lanes:+$lanes,}admin
+    env_set "DEYPAY_LANES=$lanes" "ADMIN_MFA_KEY=$key" "ADMIN_ADMIN_ORIGIN=https://localhost:$port"
+    start
+    echo "Administrative API enabled at https://localhost:$port/admin. Create the first administrator with: dp admin-invite EMAIL 'NAME' ROLE[,ROLE] APPROVAL_REFERENCE"
+}
+# Creates an INVITED administrator directly in the local database (the
+# database-administrator path; never available to the running service) and
+# prints the one-time invitation link once.
+admin_invite() {
+    [[ $(env_get APP_ENV) = local ]] || fail "admin-invite is for APP_ENV=local; hosted bootstrap uses deypay-admin bootstrap under change control"
+    local email=${1:?Expected an email address} name=${2:?Expected a display name} roles=${3:?Expected roles} ref=${4:?Expected an approval reference}
+    local origin token digest
+    origin=$(env_get ADMIN_ADMIN_ORIGIN); [[ $origin ]] || fail "Run dp admin-console first"
+    token=$(new_password)
+    digest=$(node -e 'process.stdout.write(require("crypto").createHash("sha256").update(Buffer.from(process.argv[1], "hex")).digest("hex"))' "$token")
+    [[ $digest =~ ^[0-9a-f]{64}$ ]] || fail "Cannot prepare the invitation"
+    admin -At -v email="$email" -v name="$name" -v roles="$roles" -v ref="$ref" -v digest="$digest" >/dev/null <<'SQL'
+SELECT admin.bootstrap_administrator(:'email', :'name', string_to_array(:'roles', ','), :'ref', decode(:'digest', 'hex'));
+SQL
+    echo "Invitation created. Open this one-time link within 24 hours (it is not shown again):"
+    echo "$origin/admin/invitation#$token"
+}
 cmd=${1:-}; shift || true
 case "$cmd" in
     init) init; exit;;
-    '') fail "Expected init, pull, up, local-auth, mail, down, health, logs, stats, migrate, lane-db, provider-env, financial-status, custody-kek, backup or restore";;
+    '') fail "Expected init, pull, up, local-auth, mail, down, health, logs, stats, migrate, lane-db, provider-env, financial-status, custody-kek, admin-console, admin-invite, backup or restore";;
 esac
 require_local_engine
 [[ -f $config/runtime.env ]] || fail "Run init first"
@@ -542,6 +575,8 @@ case "$cmd" in
     provider-env) provider_env "$@";;
     financial-status) financial_status;;
     custody-kek) custody_kek "$@";;
+    admin-console) verify_image "$DEYPAY_API_IMAGE" "$API_ID" "$API_MANIFEST_ID"; admin_console;;
+    admin-invite) admin_invite "$@";;
     backup) out=${1:?Expected a new private dump file}
         ( set -C; pg pg_dump --format=custom > "$out" ) || fail "Backup did not complete; keep the previous verified backup."
         echo "Backup written; verify it by restoring to a fresh database.";;

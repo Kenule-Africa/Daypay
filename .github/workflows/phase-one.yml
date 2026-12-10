@@ -53,7 +53,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 <<'SQL'
           GRANT deypay_auth_owner, deypay_ledger_owner, deypay_wallet_owner, deypay_payments_owner,
                 deypay_provider_owner, deypay_custody_owner, deypay_deposits_owner, deypay_withdrawals_owner,
-                deypay_compliance_owner
+                deypay_compliance_owner, deypay_admin_owner
                 TO deypay_staging_user WITH INHERIT TRUE, SET TRUE;
           SQL
           python3 -m scripts.test_render_staging --disposable
@@ -105,7 +105,7 @@ jobs:
           # Run every check, then fail if any failed, so one run reports all failures.
           status=0
           cargo clippy --locked -p deypay-runtime --all-targets --features postgres-tests -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
-          cargo test --locked --no-fail-fast -p deypay-runtime --features postgres-tests --test persistence --test registration --test ledger --test wallets --test transfers --test providers --test deposits --test withdrawals --test payments 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
+          cargo test --locked --no-fail-fast -p deypay-runtime --features postgres-tests --test persistence --test registration --test ledger --test wallets --test transfers --test providers --test deposits --test withdrawals --test payments --test administration 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
           cargo test --locked --no-fail-fast -p deypay-runtime --features postgres-tests --test registration_http --test email_verification 2>&1 | tee -a "$RUNNER_TEMP/rust.log" || status=1
           # Secure custody: the vault, signing gate, dual control and freezes
           # against the production migrations and grants. The test-only key
