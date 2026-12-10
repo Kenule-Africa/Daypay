@@ -2048,12 +2048,27 @@ async fn a_solana_onramp_completes_only_once_its_delivery_is_credited(pool: PgPo
     let quote = world.onramp_quote_on(&alice, "solana").await;
     assert_eq!(quote.destination.amount, "9.950000");
     assert_eq!(quote.fee.as_deref(), Some("0.050000"));
-    let order = world
+    let order = match world
         .service
         .submit(alice.id, &alice.session, "onramp-sol-1", None, quote.id)
         .await
-        .unwrap()
-        .id;
+    {
+        Ok(order) => order.id,
+        Err(PaymentError::Unavailable) => panic!(
+            "submit_payment failed: {}",
+            world
+                .database_error(
+                    sqlx::query("SELECT withdrawals.submit_payment($1, $2, $3, $4, $5)")
+                        .bind(alice.id)
+                        .bind(&alice.session)
+                        .bind("onramp-sol-1")
+                        .bind(None::<&str>)
+                        .bind(quote.id)
+                )
+                .await
+        ),
+        Err(other) => panic!("submit failed: {other:?}"),
+    };
     let provider = Onswitch {
         initiation: Mutex::new(Some(Ok(solana_onramp_record("AWAITING_DEPOSIT", None)))),
         ..Onswitch::default()
