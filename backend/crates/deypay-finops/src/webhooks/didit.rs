@@ -88,7 +88,7 @@ async fn receive(State(notices): State<Notices>, request: Request) -> Response {
         .await
     {
         Ok(effect) => {
-            tracing::info!(effect, "Didit verification notice");
+            tracing::info!(effect = %effect, "Didit verification notice");
             json_response(StatusCode::OK, json!({"received": true}))
         }
         Err(_) => {

@@ -1,5 +1,26 @@
 # Engineering progress
 
+## Account security, email delivery and identity verification (Batch 3) · 2026-12-10
+
+Branch `feat/deypay-customer-experience`, PR #45 (pending owner review), with the Batch 4 corrections. Decisions DEC-040 to DEC-042. Migrations `202612090300`–`202612090302`. No real email is sent and no Didit session is created: both providers lack owner-supplied credentials.
+
+| Area | Status | Evidence |
+|---|---|---|
+| Remember-me sessions (opt-in, 30-day absolute, rotation after idling) | Implemented | `remembered_sessions_outlive_the_browser_and_rotate_after_idling` |
+| Password change (current password, stale-hash guard, other sessions revoked, 5 failures in 15 min pause) | Implemented | `a_password_change_needs_the_current_password_and_ends_every_other_session` |
+| Login activity without addresses, tokens or hashes | Implemented | `login_activity_lists_the_accounts_own_events_without_secrets` |
+| Security page (sessions with device and remember badge, password change, activity), sign-in "Keep me signed in" | Implemented | Frontend type check and lint; CI `frontend` job |
+| Brevo adapter (sender per stream, outcome mapping, no blind resend, rate-limit reset) | Implemented; **not live** | `deypay-providers::brevo` mock-server tests |
+| Notification mailer (claim, lease, finish, `UNCERTAIN` on no answer) in the email lane | Implemented; idle until configured | `security_notices_are_emailed_and_delivery_reports_are_final` |
+| Brevo delivery reports (token-authenticated, immutable, `BOUNCED` final) | Implemented | Same test; webhook parser unit tests |
+| Security notifications (sign-in, password change/reset, lockout, session end) | Implemented | Same test |
+| Didit adapter (session, decision, v3 arrays, name match, signed webhooks) | Implemented; **not live** | `deypay-providers::didit` unit tests |
+| Verification lifecycle (queue, worker, decision only from a fetched result, manual review, retries, expiry, events once) | Implemented | `identity_verification_is_decided_only_by_a_fetched_decision`, `manual_review_needs_two_operators_and_restarts_respect_the_daily_limit` |
+| Compliance owner and KYC worker least privilege | Implemented | `kyc_roles_reach_only_their_interfaces`; staging bootstrap regression (17 edges, 9 owners, 34 migrations) |
+| Dashboard-first verification UI (first-visit prompt, reminders, restricted-operation invitations, every state) | Implemented | Frontend type check and lint; CI `frontend` job |
+
+GitHub Actions results for the final commit are recorded in the PR.
+
 ## Customer experience, notifications, payment utilities and support (Batch 4) · 2026-12-10
 
 Branch `feat/deypay-customer-experience`, PR #45 (pending owner review). Decisions DEC-036 to DEC-039. Migration `202612090200_customer_experience.sql`. Nothing sends email, and no money moves outside the existing confirmed transfer path.

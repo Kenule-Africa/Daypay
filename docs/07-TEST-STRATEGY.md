@@ -710,6 +710,7 @@ Wallet provisioning follows the approved wallet lifecycle.
 - Logout.
 - Revocation.
 - Protected API access.
+- Remember-me sessions, password change and login activity (Batch 3: `remembered_sessions_outlive_the_browser_and_rotate_after_idling`, `a_password_change_needs_the_current_password_and_ends_every_other_session`, `login_activity_lists_the_accounts_own_events_without_secrets`).
 - Username availability.
 - Rate limiting.
 - Account restrictions.
@@ -765,6 +766,8 @@ Verify:
 - Expired.
 
 Test restrictions, provider responses, authorized review, audits and resubmission.
+
+**Implemented coverage (Batch 3, DEC-042).** `identity_verification_is_decided_only_by_a_fetched_decision` (PostgreSQL): queue, session creation, a return and webhooks that decide nothing, duplicate and unknown events, approval only with three approved checks and a matching name and session, contradictory and mismatched results to review, a declined retry, a lost lease and disabled-state refusal. `manual_review_needs_two_operators_and_restarts_respect_the_daily_limit`: maker and checker, no self-confirmation, no approval of a failed check, expiry and abandonment restarts, and the daily limit. `kyc_roles_reach_only_their_interfaces`: least privilege for the compliance owner, the KYC worker and the webhook login. `deypay-providers::didit` unit tests: v3 decision arrays, name matching, both signature schemes, a stale timestamp and malformed bodies. The customer states map to `not_started`, `in_progress`, `submitted`, `pending_review`, `additional_review`, `approved`, `unsuccessful`, `expired` and `unavailable`.
 
 KYC verification implementation follows the approved deferred schedule.
 
@@ -1095,6 +1098,8 @@ Test:
 12. Provider-status disagreement.
 
 Webhook receipt alone must not establish verified settlement.
+
+Batch 3 webhooks: Brevo delivery reports (token, unknown message ID, forward-only states, final bounce) are covered by `security_notices_are_emailed_and_delivery_reports_are_final` and the `brevo` parser tests. Didit notices (both signatures, a stale timestamp, duplicates, an unknown session) are covered by the `didit` unit tests and the identity verification PostgreSQL test. Email providers are exercised only against local mock servers; no real email is sent.
 
 ---
 

@@ -249,6 +249,7 @@ Run each check within an operator reconciliation run (`operations.start_reconcil
   The submission carries an Idempotency-Key. If the result is uncertain, the retry reuses the same key and proof, so a second withdrawal can never be created.
 - **Tracking.** `/app/withdrawals/[id]` shows the stage and progress, the terms and the hash. The explorer link (Polygonscan or Solscan) is built from the hash; provider links are never rendered. Cancel is offered only before submission.
 - **Wording.** A withdrawal is "Completed" only after the network has finalised it. Review reasons and compliance details are never shown.
+- **Identity verification (Batch 3, DEC-042).** Withdrawals, transfers and payments keep their existing backend gate: the account must be `KYC_APPROVED`, now reachable through Didit verification at `/app/verification`. A refused attempt (`KYC_REQUIRED`) invites the customer to verify. Verification never moves, freezes or forfeits a balance; an unverified customer keeps their funds and can verify later. No new limits were added.
 
 ## 10. Verification
 

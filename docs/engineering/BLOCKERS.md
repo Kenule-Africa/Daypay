@@ -1,10 +1,19 @@
 # Blockers and release gates
 
+## Batch 3 — account security, email delivery and identity verification · 2026-12-10 (`feat/deypay-customer-experience`, PR #45)
+
+- **Owner action — Brevo senders.** `security@deypay.app` and `notifications@deypay.app` are not verified in Brevo, and `BREVO_API_KEY` and `BREVO_WEBHOOK_TOKEN` are not configured. Until they are, the mailer stays idle and queued email expires after 24 hours. No real email has been sent and no Brevo credit used.
+- **Owner action — Didit credentials.** `DIDIT_API_KEY`, `DIDIT_WORKFLOW_ID` and `DIDIT_WEBHOOK_SECRET` are not configured. The webhook must then be registered in the Didit console pointing at `/api/v1/webhooks/didit`.
+- **Activation gate — identity verification.** `compliance.identity_verification_settings` stays disabled until an administrator enables it with the environment (`sandbox` or `production`) once the credentials above work. Until then `/api/v1/kyc/*` answers `KYC_UNAVAILABLE` and every financial gate stays closed.
+- **Unverified — OnSwitch AML.** No evidence shows that OnSwitch screens customers for AML, so none is assumed. The Didit workflow runs document, liveness and face match only. AML screening needs an owner decision and a verified provider capability.
+- **Batch 6 requirement — reverse-proxy token-log redaction.** The production reverse proxy (HarmonWeb, `deypay.app`) must not log `/pay/<token>` paths, Didit `?verification=` returns or webhook headers in full. Redact the token path segment and query values before go-live, and confirm application logs follow the same rule.
+- **Owner review — manual KYC review UI.** Operator functions `kyc.review_queue` and `kyc.review_verification` (two-person) exist; the admin screen is Batch 5.
+
 ## Batch 4 — customer experience, notifications, payment utilities and support · 2026-12-10 (`feat/deypay-customer-experience`, PR #45)
 
-- **Open — email delivery depends on Batch 3.** This branch queues and renders notification email but sends none. Delivery needs Grok's Brevo worker to run as `deypay_notification_mailer`, call `withdrawals.claim_notification_emails` and `withdrawals.finish_notification_email`, and render with `deypay_shared::notifications::render` (DEC-036). Until then, queued deliveries expire after 24 hours; in-app notifications are unaffected.
+- **Open — email delivery depends on Batch 3.** This branch queues and renders notification email but sends none. Resolved by Batch 3 (DEC-041): the Brevo mailer runs as `deypay_notification_mailer`, call `withdrawals.claim_notification_emails` and `withdrawals.finish_notification_email`, and render with `deypay_shared::notifications::render` (DEC-036). Until then, queued deliveries expire after 24 hours; in-app notifications are unaffected.
 - **Open — `NOTIFICATION_APP_BASE_URL`.** Email links need the public origin (`https://deypay.app` in production). The renderer refuses anything but HTTPS outside local loopback, so the mailer fails closed if it is missing.
-- **Merge point — Grok's migration.** The staging regression counts 31 migrations. When Grok's `202612090100…` migration merges, that count rises by one in whichever branch merges second.
+- **Resolved — migration count.** Batch 3 is delivered on this branch; the staging regression counts 34 migrations.
 - **Owner review — plain payment-request tokens (DEC-038).** Tokens are stored with their SHA-256 and in plain form so requesters can re-share them. Hashing only would mean a link can be shown once.
 - **Open — bank logo coverage.** Unchanged at 11 of 367 entries. No new authentic assets were available; see the Batch 2 entry below.
 - **Not added — Solana-specific regression.** Batch 4 adds no network-specific logic. The payment-request settlement test uses the Polygon USDC route. Solana settlement stays covered by the existing quote, deposit and canonical-hash (base58) tests. A live Solana check still waits on the `wallet_lifecycle` sandbox evidence (Batch 1 entry).

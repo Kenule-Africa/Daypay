@@ -1,22 +1,36 @@
 # Engineering handoff
 
+## Account security, email delivery and identity verification (Batch 3) · 2026-12-10
+
+Branch `feat/deypay-customer-experience`, PR #45 (pending owner review), delivered with the Batch 4 corrections. Decisions DEC-040 to DEC-042. Migrations `202612090300_account_security.sql`, `202612090301_email_delivery.sql`, `202612090302_identity_verification.sql`. Nothing is activated.
+
+- **Account security (DEC-040).** Opt-in remember-me (30 days; rotation after idling), password change on the verifier, login activity, and the security page with sessions, activity and password.
+- **Email (DEC-041).** `EMAIL_PROVIDER=brevo` with separate security and transaction senders. The email lane's mailer (`EMAIL_NOTIFICATIONS_ENABLED=true`) sends queued notifications. Delivery reports arrive at `/api/v1/webhooks/brevo` (`X-DeyPay-Webhook-Token`). Security events notify in-app and by email.
+- **Identity verification (DEC-042).** The `kyc` lane (`deypay_kyc_worker`) creates Didit sessions and fetches decisions. `/api/v1/kyc/status|start|submit` serve the customer. Signed webhooks arrive at `/api/v1/webhooks/didit`. Uncertain results go to two-person manual review. `/app/verification` shows every state; the overview prompts once, and a reminder and the restricted-operation messages invite verification.
+- **Payment-link journey.** `/pay/<token>` → sign-in (strict return) → the request page. If the payer isn't verified, the transfer is refused with `KYC_REQUIRED` and the message points to Verification. After approval the same link pays through the ordinary confirmed transfer.
+
+**Next for the owner.**
+1. Verify the Brevo senders and supply `BREVO_API_KEY`, `BREVO_WEBHOOK_TOKEN` and `NOTIFICATION_APP_BASE_URL`; then register the Brevo webhook with the custom header.
+2. Supply the Didit key, workflow ID and webhook secret, register the webhook, then enable `compliance.identity_verification_settings` for the environment.
+3. Batch 5: admin screens for KYC review, support and refunds. Batch 6: production, including reverse-proxy token-log redaction.
+
 ## Customer experience, notifications, payment utilities and support (Batch 4) · 2026-12-10
 
-Branch `feat/deypay-customer-experience`, PR #45 (pending owner review). Decisions DEC-036 to DEC-039. Migration `202612090200_customer_experience.sql` (Claude's reserved range; Grok holds `202612090100`). Nothing sends email, and no money moves outside the existing confirmed transfer path.
+Branch `feat/deypay-customer-experience`, PR #45 (pending owner review). Decisions DEC-036 to DEC-039. Migration `202612090200_customer_experience.sql`. Nothing sends email, and no money moves outside the existing confirmed transfer path.
 
 - **Activity and receipts.** Search, type/status/date filters, bank logos and distinct refund states. Receipts can be viewed, downloaded, printed and shared; pending, failed and refunded records are labelled "Not proof of payment".
 - **Notifications (DEC-036, DEC-037).**
   - The `withdrawals` lane projects outbox events after re-checking the authoritative record (NOTIFIED, IGNORED or STALE), deduplicated per event and customer.
   - In-app list, unread badge (polled every 60 s while visible), read and read-all.
   - Email is queued (`PENDING` or `SKIPPED` by preference, expiring after 24 h) and rendered by `deypay_shared::notifications::render`. Marketing is off by default and consent-bound.
-- **Batch 3 integration points.** Grok's Brevo worker runs as `deypay_notification_mailer`, calls `withdrawals.claim_notification_emails(limit, lease_seconds)`, renders each delivery, then `withdrawals.finish_notification_email(delivery, lease, outcome, …)`. It needs `NOTIFICATION_APP_BASE_URL`. No adapter was written here.
+- **Email delivery.** Batch 3's Brevo mailer (DEC-041, same branch) runs as `deypay_notification_mailer` and uses the claim/finish contract.
 - **Payment requests and QR (DEC-038).** Opaque single-use links at `/pay/<token>`, paid by the ordinary quote → Auth confirmation → idempotent transfer. `PAID` only after chain settlement. QR receive at `/app/receive`; scan at `/app/scan` classifies codes and never pays automatically.
 - **Support (DEC-039).** Owned, idempotent, rate-limited, append-only text cases with ten categories. Operator queue, detail and respond functions (audited, permission-gated) are ready for Batch 5's admin UI.
-- **Shared-file changes.** `deypay-runtime/src/routing/core.rs` (route merge), `frontend/lib/validation.ts` (`safeNextPath` accepts `/pay/<token>`), `frontend/next.config.mjs` (token and camera headers), account shell navigation, `package.json` (`jsqr` to dependencies), staging bootstrap role lists and `scripts/test_render_staging.py` (16 edges, 31 migrations — rises by one when Grok's migration merges).
+- **Shared-file changes.** `deypay-runtime/src/routing/core.rs` (route merge), `frontend/lib/validation.ts` (`safeNextPath` accepts `/pay/<token>`), `frontend/next.config.mjs` (token and camera headers), account shell navigation, `package.json` (`jsqr` to dependencies), staging bootstrap role lists and `scripts/test_render_staging.py` (now 17 edges, 9 owners, 34 migrations after Batch 3).
 
 **Next for the owner.**
 1. Review PR #45, including the plain-token deviation in DEC-038.
-2. Merge Batch 3, wire its worker to the mailer contract, and set `NOTIFICATION_APP_BASE_URL`.
+2. Configure Brevo and set `NOTIFICATION_APP_BASE_URL` (see the Batch 3 entry above).
 3. Batch 5: admin UI for support cases and refund operations on the existing operator functions.
 
 ## NGN payments, conversion and revenue (Batch 2) · 2026-12-09

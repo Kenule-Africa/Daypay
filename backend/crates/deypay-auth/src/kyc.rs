@@ -67,7 +67,7 @@ impl KycWorker {
                 Ok(outcome) => tracing::info!(
                     verification_id = %item.verification_id,
                     action = %item.action,
-                    outcome,
+                    outcome = %outcome,
                     "Identity verification work"
                 ),
                 Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("KY409") => {

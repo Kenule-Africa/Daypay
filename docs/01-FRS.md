@@ -555,6 +555,8 @@ FR-KYC-011: The system shall maintain KYC audit records.
 
 FR-KYC-012: The system shall support ongoing review and re-verification.
 
+**Implementation status (Batch 3, DEC-042).** Verification runs through Didit's hosted flow with ID document, liveness and face match only. FR-KYC-001, -004 (documents go only to Didit; DEYPAY stores no images), -005, -006 (results are fetched from Didit, never taken from a redirect), -007 (two-person manual review), -009 (a new session after an unsuccessful or expired one, at most 5 starts a day), -010 (the existing backend gates require `KYC_APPROVED`) and -011 are implemented. FR-KYC-002 and -003 are met by the provider's capture, not by DEYPAY uploads. FR-KYC-008: customers see "unsuccessful" without the provider's detailed reason, to keep identity data minimal; review reasons are recorded for operators. FR-KYC-012 (periodic re-verification) is not implemented and needs an owner policy. The dashboard prompts verification on first visit, reminds across the account and invites it at restricted operations. NIN, BVN, proof of address and AML screening are not collected or claimed.
+
 ## 9.4 Nuvion KYC Relationship
 
 DEYPAY must maintain its own customer onboarding experience.

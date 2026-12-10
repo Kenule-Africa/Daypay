@@ -479,3 +479,186 @@ async fn security_notices_are_emailed_and_delivery_reports_are_final(pool: PgPoo
         ]
     );
 }
+
+/// Two operators decide a manual review; neither alone can, and an approval
+/// needs every check to have passed. Expired sessions can be restarted within
+/// the daily limit.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn manual_review_needs_two_operators_and_restarts_respect_the_daily_limit(pool: PgPool) {
+    let world = setup(pool).await;
+    enable_kyc(&world).await;
+    sqlx::query(
+        "INSERT INTO audit.role_permissions(role_id, permission_id)
+         SELECT r.id, p.id FROM audit.admin_roles r, audit.admin_permissions p
+         WHERE r.role_code = 'WITHDRAWAL_OPERATIONS' AND p.permission_code IN ('KYC_REVIEW_VIEW', 'KYC_REVIEW_DECIDE')",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let maker = session_as(&world.pool, MAKER);
+    let checker = session_as(&world.pool, CHECKER);
+    let review = |verification: Uuid, decision: &'static str, actor: Uuid, pool: PgPool| async move {
+        sqlx::query_scalar::<_, String>(
+            "SELECT kyc.review_verification($1, $2, $3, 'Checked against the document')",
+        )
+        .bind(actor)
+        .bind(verification)
+        .bind(decision)
+        .fetch_one(&pool)
+        .await
+    };
+    let all = ["Approved", "Approved", "Approved"];
+
+    // A name mismatch with every check passed: two operators may approve.
+    let chidi = applicant(&world, "Chidi", "Eze").await;
+    let (first, _) = request(&world, chidi).await;
+    start_session(&world, first).await;
+    assert_eq!(
+        decide(
+            &world,
+            first,
+            &first.to_string(),
+            "Approved",
+            all,
+            Some(false)
+        )
+        .await,
+        "MANUAL_REVIEW"
+    );
+    let queued: Vec<Uuid> = sqlx::query_scalar("SELECT verification_id FROM kyc.review_queue($1)")
+        .bind(world.maker)
+        .fetch_all(&maker)
+        .await
+        .unwrap();
+    assert!(queued.contains(&first));
+    assert_eq!(
+        review(first, "APPROVE", world.maker, maker.clone())
+            .await
+            .unwrap(),
+        "PROPOSED"
+    );
+    // The proposer cannot confirm their own proposal.
+    assert_eq!(
+        review(first, "APPROVE", world.maker, maker.clone())
+            .await
+            .unwrap(),
+        "PROPOSED"
+    );
+    assert_eq!(account_status(&world, chidi).await, "KYC_PENDING");
+    assert_eq!(
+        review(first, "APPROVE", world.checker, checker.clone())
+            .await
+            .unwrap(),
+        "APPROVED"
+    );
+    assert_eq!(account_status(&world, chidi).await, "KYC_APPROVED");
+    let closed = review(first, "APPROVE", world.checker, checker.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        closed.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("KY409")
+    );
+
+    // A failed check can never be approved by review, only declined.
+    let ada = applicant(&world, "Ada", "Nwosu").await;
+    let (second, _) = request(&world, ada).await;
+    start_session(&world, second).await;
+    assert_eq!(
+        decide(
+            &world,
+            second,
+            &second.to_string(),
+            "Approved",
+            ["Approved", "Declined", "Approved"],
+            Some(true)
+        )
+        .await,
+        "MANUAL_REVIEW"
+    );
+    let refused = review(second, "APPROVE", world.maker, maker.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused
+            .as_database_error()
+            .and_then(|e| e.code())
+            .as_deref(),
+        Some("KY422")
+    );
+    assert_eq!(
+        review(second, "DECLINE", world.maker, maker.clone())
+            .await
+            .unwrap(),
+        "PROPOSED"
+    );
+    assert_eq!(
+        review(second, "DECLINE", world.checker, checker.clone())
+            .await
+            .unwrap(),
+        "DECLINED"
+    );
+    assert_eq!(account_status(&world, ada).await, "KYC_REQUIRED");
+    let (state, _, can_start) = customer_state(&world, ada).await;
+    assert_eq!((state.as_str(), can_start), ("UNSUCCESSFUL", true));
+    // A customer cannot review.
+    assert_eq!(
+        sqlstate_as(
+            &world.pool,
+            "deypay_app",
+            &format!("SELECT kyc.review_verification('{ada}', '{second}', 'APPROVE', 'Checked against the document')")
+        )
+        .await
+        .as_deref(),
+        Some("42501")
+    );
+
+    // An expired session can be restarted, but only within the daily limit.
+    sqlx::query("UPDATE compliance.identity_verification_settings SET max_requests_per_day = 2")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let efe = applicant(&world, "Efe", "Obi").await;
+    let (third, _) = request(&world, efe).await;
+    start_session(&world, third).await;
+    assert_eq!(
+        decide(
+            &world,
+            third,
+            &third.to_string(),
+            "Expired",
+            ["Not Started", "Not Started", "Not Started"],
+            None
+        )
+        .await,
+        "EXPIRED"
+    );
+    let (state, _, can_start) = customer_state(&world, efe).await;
+    assert_eq!((state.as_str(), can_start), ("EXPIRED", true));
+    let (fourth, replayed) = request(&world, efe).await;
+    assert!(!replayed);
+    start_session(&world, fourth).await;
+    assert_eq!(
+        decide(
+            &world,
+            fourth,
+            &fourth.to_string(),
+            "Abandoned",
+            ["Not Started", "Not Started", "Not Started"],
+            None
+        )
+        .await,
+        "ABANDONED"
+    );
+    assert_eq!(
+        sqlstate_as(
+            &world.pool,
+            "deypay_app",
+            &format!("SELECT * FROM kyc.request_verification('{efe}')")
+        )
+        .await
+        .as_deref(),
+        Some("KY429")
+    );
+    assert_eq!(account_status(&world, efe).await, "CONTACT_VERIFIED");
+}

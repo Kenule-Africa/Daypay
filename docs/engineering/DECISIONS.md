@@ -1,5 +1,39 @@
 # Engineering decisions
 
+## Batch 3 — Account security, email delivery and identity verification · 2026-12-10 (DEC-040 – DEC-042)
+
+Delivered on `feat/deypay-customer-experience` (PR #45) together with the Batch 4 corrections. Migrations `202612090300_account_security.sql`, `202612090301_email_delivery.sql` and `202612090302_identity_verification.sql`. Batch 3 was originally assigned to another agent; that assignment is discontinued and the work is delivered here.
+
+### DEC-040 — Account security: remember-me, password change and login activity
+
+**Decision.**
+1. **Policy values (owner-approved).** Passwords of 8–128 characters with an upper-case letter, a lower-case letter, a digit and a special character; Argon2id 19 MiB, 2 passes, 1 lane. Sessions end after 15 minutes idle or 8 hours absolute. Sign-in limits stay as recorded in [AUTHENTICATION-RATE-LIMITS](AUTHENTICATION-RATE-LIMITS.md).
+2. **Remember-me is opt-in per sign-in.** `identity.auth_policy.remember_seconds` (NULL = off; the approved value is 30 days) sets a persistent session's absolute deadline. Once idle past the release's idle period, a persistent session is accepted again only through a token rotation (`POST /api/v1/auth/refresh`), never by the old token alone. Sessions carry a coarse device label only, never an address or full user agent.
+3. **Password change** (`POST /api/v1/auth/password`) runs on the isolated verifier. It checks the current password with Argon2id and commits only if the hash it checked is still current. Every other session is revoked and the caller's own session rotates. Five wrong current passwords in 15 minutes pause changes for the account.
+4. **Login activity** (`GET /api/v1/auth/activity`) lists the account's own sign-ins, refused sign-ins, password events and session endings of the last 90 days. It never returns an address, token or hash.
+5. **The strict `/pay/<token>` return** after sign-in is unchanged (`safeNextPath`).
+
+### DEC-041 — Email goes through Brevo's HTTP API, and acceptance is not delivery
+
+**Decision.**
+1. **Adapter.** `EMAIL_PROVIDER=brevo` selects `deypay_providers::brevo` (`POST /v3/smtp/email`, `api-key` header). Security and account email go from `BREVO_SECURITY_SENDER`; transaction email goes from `BREVO_TRANSACTION_SENDER` (intended `security@deypay.app` and `notifications@deypay.app`, both unverified, see BLOCKERS). The sender name comes from `BREVO_SENDER_NAME`, and links use `NOTIFICATION_APP_BASE_URL`.
+2. **Outcomes.** A 201 with a message ID is `ACCEPTED` and keeps that ID. Brevo has no idempotency key, so an unanswered or ambiguous request is never resent blindly: it becomes `NO_ANSWER` and the delivery `UNCERTAIN`. A 429 waits for `x-sib-ratelimit-reset`. Credentials, quota and provider outages are retried with bounded attempts; other refusals are permanent.
+3. **Delivery reports.** `POST /api/v1/webhooks/brevo` is authenticated by a shared token in `X-DeyPay-Webhook-Token` (`BREVO_WEBHOOK_TOKEN`, compared in constant time). Events are matched by message ID and stored once in the immutable `notifications.email_events`. `delivered` moves `ACCEPTED` to `DELIVERED`. Hard bounces, blocks, invalid addresses and complaints move to `BOUNCED`, which is final. Other events are ignored.
+4. **Security notifications.** Sign-ins (optional), password changes, password resets, reset-link lockouts (required) and session endings are published as `identity.security` outbox events in the same transaction. They are projected into the existing notification queue (category `SECURITY`) and emailed by the same mailer (`deypay_notification_mailer`, email lane). Email never decides or reverses the event.
+5. **No real email without the owner.** Without credentials the mailer stays idle, and tests use a local mock server only.
+
+### DEC-042 — Identity verification with Didit: only a fetched decision changes an account
+
+**Decision.**
+1. **Checks.** ID document, liveness and face match only, through the workflow in `DIDIT_WORKFLOW_ID` (sandbox `9ff0bbcd-3a0b-4cdc-92c8-c0657ed265d5`, production `1468e9b2-713f-4bb3-a613-3bd69cfd9676`). No AML screening is claimed.
+2. **Ownership.** A new NOLOGIN owner `deypay_compliance_owner` owns the `kyc` schema's functions and is the only module owner that writes verification records or moves an account between `CONTACT_VERIFIED`, `KYC_REQUIRED`, `KYC_PENDING` and `KYC_APPROVED`. The withdrawals owner stays barred from compliance and `identity.users` writes. The new worker lane `kyc` (`deypay_kyc_worker`) alone holds `DIDIT_API_KEY`. No new container.
+3. **Flow.** `POST /api/v1/kyc/start` queues a request (at most 5 a day; requires a legal name). The worker creates the hosted session, and the page offers Didit's HTTPS link. Returning from Didit (`POST /api/v1/kyc/submit`) only records the return and checks sooner. **A redirect is never evidence.**
+4. **Decision.** The worker fetches `GET /v3/session/{id}/decision/` and approves only when Didit's overall status is Approved, all three checks are Approved, the workflow and `vendor_data` match, and the document name matches the profile. Anything contradictory, missing or mismatched goes to `MANUAL_REVIEW`, which needs two operators (`KYC_REVIEW_DECIDE`). Declined, expired and abandoned sessions can be retried. `KYC_REJECTED` is never set, because it blocks sign-in.
+5. **Webhooks.** `POST /api/v1/webhooks/didit` verifies `X-Signature-V2` (or `X-Signature`) as HMAC-SHA256 with `DIDIT_WEBHOOK_SECRET`, refuses timestamps older than 300 s, and records each `event_id` once. A webhook only schedules a fresh decision fetch; it never carries a result. Missing webhooks are covered by scheduled re-checks.
+6. **Minimal data.** DeyPay keeps the session ID, per-check outcomes and a name-match flag. No document images, numbers or dates of birth.
+7. **Eligibility is central and fail-closed.** The existing ledger, withdrawal, transfer and payment gates require `KYC_APPROVED`. Verification never moves, freezes or forfeits funds. No limits or licensing claims are added.
+8. **Activation.** `compliance.identity_verification_settings` is off until an administrator enables it with credentials in place; until then the API answers `KYC_UNAVAILABLE`.
+
 ## Batch 4 — Customer experience, notifications, payment requests and support · 2026-12-09 (DEC-036 – DEC-039)
 
 Migration `202612090200_customer_experience.sql` (range reserved for Batch 4; Batch 3 uses `202612090100…`). Code in `deypay-core::experience`, `deypay-shared::notifications`, `deypay-finops::withdrawals` (activity filters, projector tick) and the web app.

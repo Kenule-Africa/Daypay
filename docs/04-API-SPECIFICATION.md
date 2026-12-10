@@ -801,6 +801,12 @@ A malformed, unknown, expired, superseded, already used or exhausted link return
 
 `DELETE /api/v1/auth/sessions/{session_id}`
 
+## 14.10a Account Security (Batch 3, DEC-040)
+
+- **Remember me.** `POST /api/v1/auth/login` accepts an optional boolean `remember`. When the active release sets `remember_seconds` (approved: 30 days), a remembered session gets a persistent cookie and an absolute deadline at the end of that window. After the release's idle period it is accepted again only through `POST /api/v1/auth/refresh`. Without `remember`, sessions end after 15 minutes idle or 8 hours. `GET /api/v1/auth/sessions` adds `remembered`, `device` (a coarse label) and `last_active_at`.
+- **Change password.** `POST /api/v1/auth/password` with `{"current_password","new_password"}` and the browser `Origin`. On success, every other session is revoked and the caller's session rotates (new cookie). Errors: 422 `VALIDATION_ERROR` with `details.reason` `current_password_incorrect`, `password_rejected` or `password_unchanged`; 409 `PASSWORD_CHANGED` when the password changed meanwhile (sign in again); 429 after five wrong current passwords in 15 minutes; 401 without a live session.
+- **Login activity.** `GET /api/v1/auth/activity` returns the account's own events of the last 90 days, newest first: `{"data":[{"occurred_at","activity","detail","device","is_current"}]}`. `activity` is `sign_in`, `sign_in_failed`, `password_changed`, `password_change_failed`, `password_reset`, `session_ended` or `other`. No address, token or hash is returned.
+
 ## 14.11 Authentication Requirements
 
 - Login attempts must be rate-limited.
@@ -1034,6 +1040,17 @@ A username contains only ASCII letters, digits, underscore and period. It is 3�
 Financial endpoints must verify customer eligibility on the backend.
 
 Frontend display restrictions alone are insufficient.
+
+## 17.9 Implemented Contract (Batch 3, DEC-042)
+
+Identity verification uses Didit's hosted flow, so the customer submits details and documents to Didit, not to DEYPAY. §17.3 and §17.4 are therefore not implemented. All routes need an active customer session and serve only that customer.
+
+- `GET /api/v1/kyc/status` returns the §17.6 shape plus `session_url`, `session_expires_at`, `can_start` and `updated_at`.
+- `POST /api/v1/kyc/start` queues a verification: 202 when new, 200 when an open one already exists (replay). The hosted `session_url` appears once the worker has created the session.
+- `POST /api/v1/kyc/submit` records that the customer came back from Didit and schedules a prompt check. It is never a result.
+- Errors: 503 `KYC_UNAVAILABLE` (not enabled), 403 `KYC_NOT_ALLOWED`, 409 `KYC_ALREADY_APPROVED`, 409 `PROFILE_REQUIRED` (legal name missing), 429 `KYC_RATE_LIMITED` (5 starts a day).
+- `status` values, which replace the §17.7 list for this implementation: `unavailable`, `not_started`, `in_progress`, `submitted`, `pending_review`, `additional_review`, `approved`, `unsuccessful`, `expired`. Only `approved` sets `financial_access_enabled`.
+- Only a decision DEYPAY fetches from Didit changes the account. Contradictory or incomplete results go to `additional_review`, decided by two operators.
 
 ---
 
@@ -2355,6 +2372,8 @@ Provider-specific statuses must be mapped into canonical DEYPAY transaction stat
 Recommended structure:
 
 `POST /api/v1/webhooks/{provider_code}`
+
+Implemented endpoints: `/api/v1/webhooks/onswitch`, `/api/v1/webhooks/brevo` (delivery reports; shared token in `X-DeyPay-Webhook-Token`) and `/api/v1/webhooks/didit` (HMAC-SHA256 `X-Signature-V2` or `X-Signature`, `X-Timestamp` within 300 s, each `event_id` recorded once). A Didit notice only schedules a decision fetch. A Brevo report changes only a delivery's status, and a bounce is final. 401 means unauthenticated, 400 malformed, 503 not recorded (the provider retries).
 
 ## 36.2 Authentication
 

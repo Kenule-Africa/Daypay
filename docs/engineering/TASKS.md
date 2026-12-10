@@ -26,11 +26,18 @@ The product owner authorized eligible Phase 2 foundation work in parallel on 202
 
 ## Active work record
 
+**Batch 3 — account security, email delivery and identity verification (Claude, `feat/deypay-customer-experience`, PR #45, with the Batch 4 corrections).**
+- **Scope.** The owner's consolidated Batch 3 and Batch 4 assignment: remember-me sessions, password change, login activity and the security page; Brevo email delivery with delivery reports and security notifications; Didit identity verification (ID document, liveness, face match) with webhooks, reconciliation, manual review and the dashboard-first verification journey.
+- **Files.** Migrations `202612090300_account_security.sql`, `202612090301_email_delivery.sql`, `202612090302_identity_verification.sql`; `infrastructure/postgres/compliance-{roles,grants}.psql`, `notification-mailer-worker-grants.psql`; `deypay-providers/src/{brevo,didit}`; `deypay-auth/src/{notifications,kyc}.rs`; `deypay-core/src/compliance/verification.rs`; `deypay-finops/src/webhooks/{email,didit}.rs`; the `kyc` worker lane; tests in `backend/tests/integration/cases/account_security.rs` and `backend/tests/financial/identity_verification.rs`; frontend security, sign-in and `/app/verification`.
+- **Decisions.** DEC-040 to DEC-042.
+- **Not activated.** No real email is sent and no Didit session is created: Brevo senders are unverified, Didit credentials and the webhook secret are not configured, and identity verification stays disabled until an administrator enables it (BLOCKERS).
+- **Evidence.** [PROGRESS.md](PROGRESS.md).
+
 **Batch 4 — customer experience, notifications, payment utilities and support (Claude, `feat/deypay-customer-experience`, PR #45).**
 - **Scope.** The owner's Batch 4 assignment: activity search and filters, receipts, notifications (in-app and email templates), preferences, QR receive and scan, payment requests and links, support cases, and the matching web pages.
-- **Files.** Migration `202612090200_customer_experience.sql` (range reserved from `202612090200`; Grok holds `202612090100`); `deypay-core/src/experience`, `deypay-shared/src/notifications`; the role `deypay_notification_mailer`; tests in `backend/tests/financial/withdrawals.rs`; frontend account pages and `frontend/lib/{experience,receipts}.ts`.
+- **Files.** Migration `202612090200_customer_experience.sql` (range reserved from `202612090200`); `deypay-core/src/experience`, `deypay-shared/src/notifications`; the role `deypay_notification_mailer`; tests in `backend/tests/financial/withdrawals.rs`; frontend account pages and `frontend/lib/{experience,receipts}.ts`.
 - **Decisions.** DEC-036 to DEC-039.
-- **Not activated.** No email is sent by this branch: delivery belongs to Grok's Batch 3 Brevo worker through the claim/finish contract in DEC-036.
+- **Email.** Delivered by the Batch 3 Brevo mailer through the claim/finish contract in DEC-036 (DEC-041), once senders and credentials are configured.
 - **Evidence.** [PROGRESS.md](PROGRESS.md).
 
 **Batch 2 — NGN payments, conversion and revenue (Claude, `feat/deypay-payments-conversion`, PR #44).**

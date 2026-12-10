@@ -1327,6 +1327,13 @@ KYC retention must follow applicable legal requirements.
 
 KYC processing must be included in the organization's privacy and data protection assessment.
 
+## SEC-KYC-009 — Implemented Identity Verification Controls (Batch 3, DEC-042)
+
+- Documents and selfies go only to Didit's hosted page. DEYPAY stores the session ID, the per-check outcomes (ID document, liveness, face match), a name-match flag and the provider status. It stores no images, document numbers or dates of birth, which satisfies SEC-KYC-002, -005 and -006 by not receiving uploads.
+- Only the KYC worker login (`deypay_kyc_worker`) holds the Didit API key. Only the compliance owner can move an account between onboarding statuses.
+- A browser redirect or webhook never decides a result. Approval needs a decision fetched from Didit with all three checks approved, matching workflow and `vendor_data`, and a matching name. Anything uncertain goes to two-person manual review with an audit trail (SEC-KYC-003, -004).
+- Webhooks are HMAC-SHA256 authenticated with a 300-second freshness window, and each event is recorded once.
+
 ---
 
 # 30. DATABASE SECURITY
@@ -1714,6 +1721,14 @@ Log retention must follow approved legal and operational policies.
 ## SEC-LOG-008 — Monitoring Access
 
 Monitoring systems must use restricted access.
+
+## SEC-LOG-009 — Token Redaction at the Reverse Proxy (mandatory before production, Batch 6)
+
+Bearer-like values in URLs must never be written to access logs. Before go-live, the production reverse proxy (`deypay.app`) must redact the `/pay/<token>` path segment, the `/verify-email` and `/reset-password` link material, Didit `?verification=` return values, and webhook authentication headers (`X-DeyPay-Webhook-Token`, `X-Signature*`). Application logs follow the same rule.
+
+## SEC-LOG-010 — Security Notifications (DEC-041)
+
+Sign-ins, password changes and resets, reset-link lockouts and session endings are published as `identity.security` events in the same transaction and notify the customer in-app and by email. Email outcomes never change the security event. Delivery reports must be authenticated and can only move a delivery forward; a bounce is final.
 
 ---
 
