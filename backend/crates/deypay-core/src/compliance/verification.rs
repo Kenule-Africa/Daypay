@@ -80,7 +80,9 @@ async fn view(pool: &PgPool, customer: Uuid) -> Result<Option<Value>, sqlx::Erro
         let state: String = row.get("state");
         let account: String = row.get("account_status");
         json!({
-            "kyc_case_id": row.get::<Option<Uuid>, _>("verification_id"),
+            "kyc_case_id": row
+                .get::<Option<Uuid>, _>("verification_id")
+                .map(|id| id.to_string()),
             "status": state.to_ascii_lowercase(),
             "financial_access_enabled": account == "KYC_APPROVED",
             "session_url": row.get::<Option<String>, _>("session_url"),
