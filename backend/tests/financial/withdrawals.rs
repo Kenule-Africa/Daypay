@@ -3583,7 +3583,8 @@ async fn payment_request_submissions_are_guarded_at_the_financial_boundary(pool:
     observe_balances(&world).await;
     let old = quote_request(&world, &erin, replaced, None).await.unwrap();
     let old_token = confirm_quote(&world, &erin, old.1).await;
-    sqlx::query("UPDATE payments.withdrawal_quotes SET expires_at = now() - interval '1 second' WHERE id = $1")
+    // Lapsed: it expired a moment after it was issued.
+    sqlx::query("UPDATE payments.withdrawal_quotes SET expires_at = created_at + interval '1 millisecond' WHERE id = $1")
         .bind(old.0)
         .execute(&world.pool)
         .await

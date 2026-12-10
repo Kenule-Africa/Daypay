@@ -2038,8 +2038,6 @@ async fn an_onramp_completes_only_once_the_deposit_pipeline_credits_its_delivery
 async fn a_solana_onramp_completes_only_once_its_delivery_is_credited(pool: PgPool) {
     const SIGNATURE: &str =
         "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
-    // Surface the SQLSTATE of any database failure the executor reports.
-    let _ = deypay_shared::telemetry::init_logging("warn");
     let world = setup(pool).await;
     world.configure().await;
     world.configure_revenue().await;
@@ -2082,10 +2080,10 @@ async fn a_solana_onramp_completes_only_once_its_delivery_is_credited(pool: PgPo
 
     // The provider reports completion: finalizing, never credited from its answer.
     let provider = Onswitch {
-        status: Mutex::new(Some(solana_onramp_record(
-            "COMPLETED",
-            Some(SIGNATURE.into()),
-        ))),
+        status: Mutex::new(Some(PaymentRecord {
+            explorer_url: Some(format!("https://solscan.io/tx/{SIGNATURE}")),
+            ..solana_onramp_record("COMPLETED", Some(SIGNATURE.into()))
+        })),
         ..Onswitch::default()
     };
     world.only_due(order).await;

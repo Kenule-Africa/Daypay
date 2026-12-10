@@ -1714,3 +1714,103 @@ $$;
 ---------------------------------------------------------------------------
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA withdrawals FROM PUBLIC;
 REVOKE ALL ON SCHEMA notifications, support FROM PUBLIC;
+
+---------------------------------------------------------------------------
+-- Correction to 202612090002: PostgreSQL limits regular-expression
+-- repetition counts to 255, so the 500-character explorer URL bound was an
+-- invalid pattern that failed every completion reporting an explorer URL. The
+-- bound is now a length check; nothing else in the function changes.
+---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION withdrawals.complete_order(p_order uuid, p_answer jsonb, p_sha256 bytea) RETURNS text
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_order payments.payment_orders%ROWTYPE;
+    v_quote payments.payment_quotes%ROWTYPE;
+    v_fee payments.developer_fees%ROWTYPE;
+    v_hash text := p_answer ->> 'hash';
+    v_destination record;
+    v_family text;
+    v_reported numeric;
+    v_symbol text;
+    v_instance text;
+    v_journal uuid;
+    v_settles boolean;
+    v_deposit uuid;
+BEGIN
+    SELECT * INTO v_order FROM payments.payment_orders o WHERE o.id = p_order FOR UPDATE;
+    SELECT * INTO v_quote FROM payments.payment_quotes q WHERE q.id = v_order.quote_id;
+    v_settles := v_order.operation_type IN ('ONRAMP','CONVERSION');
+    SELECT an.network_id, n.chain_family INTO v_destination FROM wallets.asset_networks an
+    JOIN wallets.networks n ON n.id = an.network_id
+    WHERE an.id = coalesce(v_quote.destination_asset_network_id, v_quote.source_asset_network_id);
+    -- The deposit pipeline's own canonical form: lower-case hex on Polygon,
+    -- the exact 64-byte base58 signature on Solana. Anything else is no hash.
+    v_hash := deposits.canonical_tx_hash(v_destination.chain_family, v_hash);
+    UPDATE payments.payment_orders o SET status = CASE WHEN v_settles THEN 'SETTLING' ELSE 'COMPLETED' END,
+        status_reason = CASE WHEN v_settles AND v_hash IS NULL THEN 'DELIVERY_HASH_MISSING'
+                             WHEN v_settles THEN 'AWAITING_DELIVERY_CREDIT' ELSE 'PROVIDER_COMPLETED' END,
+        provider_status = 'COMPLETED', provider_hash = coalesce(o.provider_hash, v_hash),
+        provider_completed_at = clock_timestamp(),
+        explorer_url = CASE WHEN (p_answer ->> 'explorer_url') ~ '^https://[!-~]+$'
+                                AND length(p_answer ->> 'explorer_url') <= 500
+                            THEN p_answer ->> 'explorer_url' ELSE o.explorer_url END,
+        delivered_amount_minor = withdrawals.decimal_minor(p_answer #>> '{destination,amount}',
+            v_quote.destination_precision, 'FLOOR'),
+        last_evidence_sha256 = p_sha256, lease_token = NULL, locked_until = NULL,
+        completed_at = CASE WHEN v_settles THEN NULL ELSE clock_timestamp() END
+    WHERE o.id = p_order;
+    IF v_settles AND v_hash IS NOT NULL THEN
+        PERFORM deposits.request_chain_recovery(v_destination.network_id, v_hash,
+            (SELECT a.address FROM wallets.wallet_addresses a
+             WHERE a.wallet_profile_id = (SELECT w.id FROM wallets.wallet_profiles w JOIN wallets.asset_networks an
+                                            ON an.asset_id = w.asset_id
+                                          WHERE w.user_id = v_order.user_id AND an.id = v_quote.destination_asset_network_id)
+               AND a.asset_network_id = v_quote.destination_asset_network_id AND a.status = 'ACTIVE'
+             ORDER BY a.created_at LIMIT 1),
+            'PAYMENT_ORDER', NULL);
+    END IF;
+    SELECT * INTO v_fee FROM payments.developer_fees f WHERE f.order_id = p_order FOR UPDATE;
+    IF FOUND AND v_fee.status = 'AUTHORIZED' THEN
+        SELECT a.accounting_precision, a.symbol INTO v_reported, v_symbol FROM wallets.assets a WHERE a.id = v_fee.asset_id;
+        v_reported := withdrawals.decimal_minor(p_answer #>> '{developer_fee,amount}', v_reported::integer, 'FLOOR');
+        IF v_reported IS NULL OR v_reported <= 0 OR v_reported > v_fee.authorized_minor
+           OR upper(coalesce(p_answer #>> '{developer_fee,currency}', v_symbol)) NOT IN (v_symbol, v_symbol || '0') THEN
+            UPDATE payments.developer_fees f SET status = 'UNDER_REVIEW', status_reason = 'PROVIDER_FEE_DIFFERS',
+                updated_at = clock_timestamp()
+            WHERE f.id = v_fee.id;
+        ELSE
+            SELECT 'revenue.' || lower(p.provider_code) || '.' || n.code INTO v_instance
+            FROM integrations.providers p, wallets.asset_networks an JOIN wallets.networks n ON n.id = an.network_id
+            WHERE p.id = v_order.provider_id AND an.id = v_fee.asset_network_id;
+            BEGIN
+                v_journal := ledger.recognize_developer_fee('developer-fee-earned:' || v_fee.id::text, v_fee.asset_id,
+                    v_instance, v_reported::text, CASE WHEN v_order.operation_type = 'ONRAMP' THEN '4120' ELSE '4130' END,
+                    v_order.transaction_id);
+                UPDATE payments.developer_fees f SET status = 'EARNED', earned_minor = v_reported,
+                    earned_journal_id = v_journal, earned_at = clock_timestamp(),
+                    status_reason = CASE WHEN v_reported < v_fee.authorized_minor THEN 'FEE_BELOW_AUTHORIZED' END,
+                    updated_at = clock_timestamp()
+                WHERE f.id = v_fee.id;
+                PERFORM withdrawals.match_revenue(v_fee.id);
+            EXCEPTION WHEN SQLSTATE 'LE008' OR SQLSTATE 'LE002' OR SQLSTATE 'LE003' THEN
+                UPDATE payments.developer_fees f SET status = 'UNDER_REVIEW', status_reason = 'REVENUE_ACCOUNTS_NOT_OPEN',
+                    updated_at = clock_timestamp()
+                WHERE f.id = v_fee.id;
+            END;
+        END IF;
+    END IF;
+    PERFORM withdrawals.order_audit('SYSTEM', NULL, 'PAYMENT_PROVIDER_COMPLETED', p_order, NULL,
+        jsonb_build_object('evidence_sha256', encode(p_sha256, 'hex'), 'transaction_hash', v_hash));
+    IF NOT v_settles THEN
+        PERFORM withdrawals.order_publish(p_order, 'PAYMENT_COMPLETED');
+        RETURN 'COMPLETED';
+    END IF;
+    PERFORM withdrawals.order_publish(p_order, 'PAYMENT_SETTLING');
+    -- The deposit pipeline may already have credited the delivery.
+    v_deposit := withdrawals.delivery_deposit(p_order);
+    IF v_deposit IS NOT NULL THEN
+        RETURN withdrawals.settle_order(p_order, v_deposit, 'DELIVERY_CREDITED');
+    END IF;
+    RETURN 'SETTLING';
+END;
+$$;

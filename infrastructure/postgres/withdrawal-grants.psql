@@ -129,8 +129,10 @@ GRANT EXECUTE ON FUNCTION
 TO deypay_withdrawals_owner;
 GRANT EXECUTE ON FUNCTION
     deposits.request_chain_recovery(uuid,text,text,text,uuid),
-    -- Revenue receipts store chain hashes in the deposit pipeline's form.
-    deposits.canonical_tx_hash(text,text)
+    -- Revenue receipts and order deliveries store chain hashes in the deposit
+    -- pipeline's form; Solana signatures are checked with base58_length.
+    deposits.canonical_tx_hash(text,text),
+    deposits.base58_length(text)
 TO deypay_withdrawals_owner;
 GRANT EXECUTE ON FUNCTION
     integrations.declared_environment(),
