@@ -192,17 +192,17 @@ fn now() -> u64 {
         .unwrap_or(0)
 }
 
-fn cookie_digest(headers: &HeaderMap) -> Result<TokenDigest, Response> {
+fn cookie_digest(headers: &HeaderMap) -> Option<TokenDigest> {
     match request_token(headers) {
-        Ok(Some(token)) => Ok(token_digest(&token)),
-        _ => Err(unauthenticated()),
+        Ok(Some(token)) => Some(token_digest(&token)),
+        _ => None,
     }
 }
 
-fn new_token() -> Result<(SessionToken, TokenDigest), Response> {
-    let token = SessionToken::generate().map_err(|_| unavailable())?;
+fn new_token() -> Option<(SessionToken, TokenDigest)> {
+    let token = SessionToken::generate().ok()?;
     let digest = token_digest(&token);
-    Ok((token, digest))
+    Some((token, digest))
 }
 
 #[derive(Deserialize)]
@@ -296,9 +296,8 @@ async fn sign_in(State(auth): State<Arc<AdminAuth>>, req: Request) -> Response {
     if locked || status != "ACTIVE" {
         return refused();
     }
-    let (token, digest) = match new_token() {
-        Ok(t) => t,
-        Err(r) => return r,
+    let Some((token, digest)) = new_token() else {
+        return unavailable();
     };
     match sqlx::query_scalar::<_, Uuid>("SELECT admin.open_session($1, $2, $3, $4)")
         .bind(user)
@@ -357,9 +356,8 @@ async fn code_refused(pool: &PgPool, digest: &TokenDigest) -> Response {
 /// Completes sign-in (PASSWORD stage) or confirms a sensitive action
 /// (step-up of an ACTIVE session) with a TOTP code. The token rotates.
 async fn verify_code(State(auth): State<Arc<AdminAuth>>, req: Request) -> Response {
-    let digest = match cookie_digest(req.headers()) {
-        Ok(d) => d,
-        Err(r) => return r,
+    let Some(digest) = cookie_digest(req.headers()) else {
+        return unauthenticated();
     };
     let Some(input) = body::<Code>(req).await else {
         return invalid_request();
@@ -394,9 +392,8 @@ async fn verify_code(State(auth): State<Arc<AdminAuth>>, req: Request) -> Respon
         Some(step) if step > last_step => step,
         _ => return code_refused(&auth.pool, &digest).await,
     };
-    let (token, next) = match new_token() {
-        Ok(t) => t,
-        Err(r) => return r,
+    let Some((token, next)) = new_token() else {
+        return unavailable();
     };
     match sqlx::query("SELECT absolute_expires_at::text FROM admin.complete_mfa($1, $2, $3, $4)")
         .bind(&digest[..])
@@ -436,9 +433,8 @@ impl Drop for RecoveryInput {
 }
 
 async fn redeem_recovery(State(auth): State<Arc<AdminAuth>>, req: Request) -> Response {
-    let digest = match cookie_digest(req.headers()) {
-        Ok(d) => d,
-        Err(r) => return r,
+    let Some(digest) = cookie_digest(req.headers()) else {
+        return unauthenticated();
     };
     let Some(input) = body::<RecoveryInput>(req).await else {
         return invalid_request();
@@ -446,9 +442,8 @@ async fn redeem_recovery(State(auth): State<Arc<AdminAuth>>, req: Request) -> Re
     let Some(code) = recovery_codes::digest(&input.recovery_code) else {
         return code_refused(&auth.pool, &digest).await;
     };
-    let (token, next) = match new_token() {
-        Ok(t) => t,
-        Err(r) => return r,
+    let Some((token, next)) = new_token() else {
+        return unavailable();
     };
     match sqlx::query("SELECT remaining FROM admin.redeem_recovery_code($1, $2, $3)")
         .bind(&digest[..])
@@ -512,9 +507,8 @@ async fn accept_invitation(State(auth): State<Arc<AdminAuth>>, req: Request) -> 
         Ok(phc) => phc,
         Err(_) => return credential_failure(CredentialError::Busy),
     };
-    let (token, digest) = match new_token() {
-        Ok(t) => t,
-        Err(r) => return r,
+    let Some((token, digest)) = new_token() else {
+        return unavailable();
     };
     match sqlx::query_scalar::<_, Uuid>("SELECT admin.accept_invitation($1, $2, $3, $4)")
         .bind(&token_digest(&invitation)[..])
@@ -535,9 +529,8 @@ async fn accept_invitation(State(auth): State<Arc<AdminAuth>>, req: Request) -> 
 /// Starts enrolling an authenticator. The secret, its URI and QR code are
 /// returned to this browser once; PostgreSQL stores only the sealed secret.
 async fn begin_enrollment(State(auth): State<Arc<AdminAuth>>, headers: HeaderMap) -> Response {
-    let digest = match cookie_digest(&headers) {
-        Ok(d) => d,
-        Err(r) => return r,
+    let Some(digest) = cookie_digest(&headers) else {
+        return unauthenticated();
     };
     let Ok(secret) = totp::new_secret() else {
         return unavailable();
@@ -581,9 +574,8 @@ async fn begin_enrollment(State(auth): State<Arc<AdminAuth>>, headers: HeaderMap
 /// Confirms the pending authenticator with a code from it, activates it
 /// with ten new recovery codes (shown once) and ends every other session.
 async fn confirm_enrollment(State(auth): State<Arc<AdminAuth>>, req: Request) -> Response {
-    let digest = match cookie_digest(req.headers()) {
-        Ok(d) => d,
-        Err(r) => return r,
+    let Some(digest) = cookie_digest(req.headers()) else {
+        return unauthenticated();
     };
     let Some(input) = body::<Code>(req).await else {
         return invalid_request();
@@ -627,9 +619,8 @@ async fn confirm_enrollment(State(auth): State<Arc<AdminAuth>>, req: Request) ->
     if digests.len() != recovery_codes::COUNT {
         return unavailable();
     }
-    let (token, next) = match new_token() {
-        Ok(t) => t,
-        Err(r) => return r,
+    let Some((token, next)) = new_token() else {
+        return unavailable();
     };
     match sqlx::query_scalar::<_, Uuid>("SELECT admin.confirm_enrollment($1, $2, $3, $4, $5)")
         .bind(&digest[..])
@@ -673,14 +664,13 @@ async fn session(State(auth): State<Arc<AdminAuth>>, headers: HeaderMap) -> Resp
 }
 
 async fn sign_out(State(auth): State<Arc<AdminAuth>>, headers: HeaderMap) -> Response {
-    if let Ok(Some(token)) = request_token(&headers) {
-        if let Err(e) = sqlx::query("SELECT admin.sign_out($1)")
+    if let Ok(Some(token)) = request_token(&headers)
+        && let Err(e) = sqlx::query("SELECT admin.sign_out($1)")
             .bind(&token_digest(&token)[..])
             .execute(&auth.pool)
             .await
-        {
-            tracing::warn!(error = %e, "administrative sign-out did not complete");
-        }
+    {
+        tracing::warn!(error = %e, "administrative sign-out did not complete");
     }
     without_cookie(StatusCode::NO_CONTENT.into_response())
 }
@@ -702,9 +692,8 @@ impl Drop for PasswordChange {
 /// Requires a recent MFA confirmation. The verified hash must still be the
 /// current one when the change is written, so concurrent changes cannot race.
 async fn change_password(State(auth): State<Arc<AdminAuth>>, req: Request) -> Response {
-    let digest = match cookie_digest(req.headers()) {
-        Ok(d) => d,
-        Err(r) => return r,
+    let Some(digest) = cookie_digest(req.headers()) else {
+        return unauthenticated();
     };
     let Some(input) = body::<PasswordChange>(req).await else {
         return invalid_request();
@@ -761,9 +750,8 @@ async fn change_password(State(auth): State<Arc<AdminAuth>>, req: Request) -> Re
 }
 
 async fn security(State(auth): State<Arc<AdminAuth>>, headers: HeaderMap) -> Response {
-    let digest = match cookie_digest(&headers) {
-        Ok(d) => d,
-        Err(r) => return r,
+    let Some(digest) = cookie_digest(&headers) else {
+        return unauthenticated();
     };
     match call(
         &auth.pool,
@@ -784,9 +772,8 @@ async fn end_session(
     headers: HeaderMap,
     Path(session_id): Path<String>,
 ) -> Response {
-    let digest = match cookie_digest(&headers) {
-        Ok(d) => d,
-        Err(r) => return r,
+    let Some(digest) = cookie_digest(&headers) else {
+        return unauthenticated();
     };
     let Ok(session_id) = Uuid::parse_str(&session_id) else {
         return invalid_request();
@@ -812,9 +799,8 @@ async fn end_session(
 }
 
 async fn me(State(auth): State<Arc<AdminAuth>>, headers: HeaderMap) -> Response {
-    let digest = match cookie_digest(&headers) {
-        Ok(d) => d,
-        Err(r) => return r,
+    let Some(digest) = cookie_digest(&headers) else {
+        return unauthenticated();
     };
     match call(&auth.pool, &digest, false, "SELECT admin.me()", vec![]).await {
         Ok(v) => json_response(StatusCode::OK, v),

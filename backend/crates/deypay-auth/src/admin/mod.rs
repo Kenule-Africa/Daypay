@@ -34,21 +34,25 @@ pub fn token_digest(token: &SessionToken) -> TokenDigest {
     digest
 }
 
+/// A repeated, empty or malformed admin cookie.
+#[derive(Debug)]
+pub struct AmbiguousCookie;
+
 /// The admin cookie, refusing ambiguity (a repeated or malformed cookie)
 /// even across separate Cookie fields. The customer cookie is ignored.
-pub fn request_token(headers: &HeaderMap) -> Result<Option<SessionToken>, ()> {
+pub fn request_token(headers: &HeaderMap) -> Result<Option<SessionToken>, AmbiguousCookie> {
     let mut token = None;
     for field in headers.get_all(header::COOKIE) {
-        for item in field.to_str().map_err(|_| ())?.split(';') {
+        for item in field.to_str().map_err(|_| AmbiguousCookie)?.split(';') {
             let item = item.trim();
             if item == COOKIE {
-                return Err(());
+                return Err(AmbiguousCookie);
             }
             if let Some((COOKIE, value)) = item.split_once('=') {
                 if token.is_some() {
-                    return Err(());
+                    return Err(AmbiguousCookie);
                 }
-                token = Some(SessionToken::from_cookie(value).ok_or(())?);
+                token = Some(SessionToken::from_cookie(value).ok_or(AmbiguousCookie)?);
             }
         }
     }
