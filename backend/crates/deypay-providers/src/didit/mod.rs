@@ -199,7 +199,7 @@ impl Didit {
             .header("x-api-key", self.key.clone())
             .header(reqwest::header::ACCEPT, "application/json")
             .json(&json!({
-                "workflow_id": self.workflow,
+                "workflow_id": self.workflow.to_string(),
                 "vendor_data": verification.to_string(),
                 "callback": callback.as_str(),
             }))

@@ -67,15 +67,15 @@ def check_ledger_installation(env):
         else:
             raise AssertionError("Preflight accepted conflicting migration login")
 
-    # Both server versions generate the 18 bootstrap edges themselves.
+    # Both server versions generate the 17 bootstrap edges themselves.
     # The nine usable owner roles and raw memberships must survive both runs.
     memberships = """SELECT roleid,grantor,admin_option,inherit_option,set_option FROM pg_auth_members
                      WHERE member = current_user::regrole ORDER BY roleid,grantor"""
     if query("""SELECT count(*) FILTER (WHERE admin_option AND NOT inherit_option AND NOT set_option
-                    AND grantor = 'postgres'::regrole) = 18
+                    AND grantor = 'postgres'::regrole) = 17
                 AND count(*) FILTER (WHERE inherit_option AND set_option) = 9
                 FROM pg_auth_members WHERE member = current_user::regrole""") != "t":
-        raise AssertionError("Expected the Render 18 creator and nine owner memberships")
+        raise AssertionError("Expected the Render 17 creator and nine owner memberships")
     edges = query(memberships)
     initialize(env)
     history_query = "SELECT version, checksum, installed_on, success FROM public._sqlx_migrations ORDER BY version"
