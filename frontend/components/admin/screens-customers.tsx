@@ -248,7 +248,7 @@ export function SupportQueue() {
       <ListScreen
         path="/support"
         cursor="none"
-        linkFor={(field, value, row) => (field === "id" ? `/admin/support/${value}` : field === "customer_id" ? `/admin/customers/${value}` : row && undefined)}
+        linkFor={(field, value) => (field === "id" ? `/admin/support/${value}` : field === "customer_id" ? `/admin/customers/${value}` : undefined)}
         filters={[
           {
             name: "status",

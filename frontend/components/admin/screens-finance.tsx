@@ -53,7 +53,7 @@ function csvCell(value: unknown): string {
     value === null || value === undefined
       ? ""
       : isAsset(value)
-        ? value.symbol
+        ? (value.symbol ?? "")
         : typeof value === "object"
           ? JSON.stringify(value)
           : String(value);
@@ -63,7 +63,9 @@ function csvCell(value: unknown): string {
 }
 
 function downloadCsv(rows: Dict[], name: string) {
-  const keys = Array.from(rows.reduce((set, row) => (Object.keys(row).forEach(k => set.add(k)), set), new Set<string>()));
+  const columns = new Set<string>();
+  for (const row of rows) for (const key of Object.keys(row)) columns.add(key);
+  const keys = Array.from(columns);
   const lines = [keys.map(csvCell).join(","), ...rows.map(row => keys.map(k => csvCell(row[k])).join(","))];
   const url = URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/csv;charset=utf-8" }));
   const anchor = document.createElement("a");

@@ -439,7 +439,7 @@ function PasswordChange() {
   const [message, setMessage] = React.useState<{ tone: "error" | "success"; text: string } | null>(null);
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (next.length < 12) return setMessage({ tone: "error", text: "Use at least 12 characters." });
+    if (next.length < 12) return setMessage({ tone: "error", text: "Use at least 12 characters, with upper- and lower-case letters, a digit and a special character." });
     setPending(true);
     const result = await adminRequest("/api/v1/admin/auth/password", { method: "POST", json: { current_password: current, new_password: next } });
     setPending(false);
@@ -452,7 +452,7 @@ function PasswordChange() {
       <Field label="Current password">
         {({ id }) => <input id={id} type="password" autoComplete="current-password" className={inputClass} value={current} onChange={e => setCurrent(e.target.value)} />}
       </Field>
-      <Field label="New password" hint="At least 12 characters; a passphrase works well.">
+      <Field label="New password" hint="12–128 characters with upper- and lower-case letters, a digit and a special character.">
         {({ id, describedBy }) => (
           <input id={id} aria-describedby={describedBy} type="password" autoComplete="new-password" className={inputClass} value={next} onChange={e => setNext(e.target.value)} />
         )}
