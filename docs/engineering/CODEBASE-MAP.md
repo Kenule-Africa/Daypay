@@ -2,12 +2,12 @@
 
 | Location under backend | Responsibility |
 |---|---|
-| crates/deypay-core/src | Customer profiles, wallets, transfers, payments and compliance. Add assigned future products under products/<product>. |
-| crates/deypay-auth/src | Identity, credentials, sessions, proof confirmation, browser authorization, verification and recovery. |
+| crates/deypay-core/src | Customer profiles, wallets, transfers, payments and compliance. `administration/` is the table-driven `/api/v1/admin/*` interface over the `admin` schema (Batch 5). Add assigned future products under products/<product>. |
+| crates/deypay-auth/src | Identity, credentials, sessions, proof confirmation, browser authorization, verification and recovery. `admin/` holds administrative sign-in, TOTP, MFA secret sealing, recovery codes and the operator binding helpers (Batch 5). |
 | crates/deypay-finops/src | Ledger, deposits, withdrawals, execution, settlement evidence and webhook handling. |
 | crates/deypay-providers/src | Provider contracts, OnSwitch adapter and Resend mail adapter. |
 | crates/deypay-shared/src | Configuration, exact value types, PostgreSQL pools, common errors and telemetry. |
-| crates/deypay-runtime/src | Private HTTP handlers, public routing, credential projection, process supervision, workers and readiness. |
+| crates/deypay-runtime/src | Private HTTP handlers, public routing, credential projection, process supervision, workers and readiness. `routing/admin.rs` is the `deypay-admin` process (admin lane, bootstrap command, reconciliation worker). |
 | crates/deypay-custody/src | Restricted signer, key handling and wallet provisioning. Linked only by the custody workload. |
 | migrations | Authoritative SQLx history and financial state machines. |
 | tests | Cargo-registered HTTP, security, financial and persistence regressions. |

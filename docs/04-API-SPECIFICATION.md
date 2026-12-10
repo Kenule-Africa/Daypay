@@ -2218,6 +2218,23 @@ Recommended prefix:
 - Immutable audit logs.
 - No direct balance editing.
 
+## 32.9 Implemented Contract (Batch 5, DEC-044 – DEC-048) — pending owner review
+
+Served by the separate admin process. JSON bodies (≤ 64 KiB, credential steps ≤ 8 KiB) carry only the declared fields, and unknown fields are refused, so no operator ID can be sent. Every route needs the `__Host-deypay_admin` session cookie except sign-in and invitation; `mfa` and `recovery` need the pending session that sign-in issued. State-changing requests need `Origin` = `ADMIN_ORIGIN`. Errors: `401 ADMIN_UNAUTHENTICATED` (cookie cleared), `403`, `404`, `409`, `422` (domain message), `423 ADMIN_LOCKED`, `428 STEP_UP_REQUIRED`, `429`, `503`.
+
+- **Authentication** (`/api/v1/admin/auth/`): `sign-in`, `mfa`, `step-up`, `recovery`, `invitation`, `enrollment`, `enrollment/confirm`, `GET session`, `sign-out`, `password`, `GET security`, `DELETE sessions/{id}`; plus `GET /api/v1/admin/me`.
+- **Overview:** `GET dashboard`, `GET configuration`.
+- **Customers (32.1):** `GET customers` (`q`, `status`, keyset `before`/`before_id`, `limit` ≤ 100), `GET customers/{id}`, `POST customers/{id}/reveal|restrictions|sessions/end|notes`. Named `customers`, not `users`.
+- **Identity review (32.2):** `GET kyc`, `POST kyc/{id}/decision` (`APPROVE` | `DECLINE`, reason). Only the existing two-person, evidence-correlated routine is used; there is no `request_information`.
+- **Transactions (32.3):** `GET transactions`, `GET transactions/{id}`, `POST transactions/export`, `GET operations?kind=DEPOSIT|WITHDRAWAL|PAYMENT_ORDER|REFUND`.
+- **Reviews:** `POST deposits/{id}/screening|review`, `GET withdrawals/reviews`, `POST withdrawals/{id}/resolutions`, `POST withdrawal-resolutions/{id}/decision`, `POST payment-orders/{id}/resolutions`, `POST payment-resolutions/{id}/decision`.
+- **Ledger and adjustments (32.6):** `GET ledger`, `GET ledger/journals`, `GET ledger/journals/{id}`, `GET|POST corrections`, `POST corrections/{id}/decision|execute`. Named `corrections` (`REVERSAL` | `ADJUSTMENT`), not `financial-adjustments`.
+- **Treasury and reconciliation (§33):** `GET treasury`, `GET revenue`, `GET reconciliation`, `GET reconciliation/runs/{id}`, `POST reconciliation/cases/{id}`, `POST reconciliation/requests`.
+- **Approvals (32.7):** `GET|POST approvals`, `POST approvals/{id}/decision` (`approve: bool`), `POST approvals/{id}/cancel`. One decision route replaces `approve` and `reject`.
+- **Providers (32.5):** `GET providers?section=SUMMARY|OPERATIONS|WEBHOOKS|JOBS`, `POST jobs/{id}/requeue`, `GET notifications/emails`.
+- **Support, audit, administrators, emergency:** `GET support`, `GET support/{id}`, `POST support/{id}/responses`; `GET audit`; `GET administrators`, `GET administrators/{id}`, `POST administrators/{id}/suspend|sessions/end|roles/remove`; `GET|POST emergency`.
+- **Not built:** 32.4 risk cases (no risk-case model exists yet).
+
 ---
 
 # 33. TREASURY AND RECONCILIATION APIS

@@ -1,5 +1,13 @@
 # Blockers and release gates
 
+## Batch 5 — administrative platform · 2026-12-10 (`feat/deypay-admin-operations`)
+
+- **Owner action — first administrators.** None exist, by design. After merge, the database administrator bootstraps two administrators per environment with `deypay-admin bootstrap` under a change reference ([provisioning](../admin/PROVISIONING.md)).
+- **Batch 6 — hosting.** Route `admin.deypay.app`, provision the admin lane login and `ADMIN_MFA_KEY`, and redact admin auth bodies and cookies from proxy logs. Until then the console is local only ([requirements](../admin/BATCH6-REQUIREMENTS.md)).
+- **Engineering defaults awaiting owner confirmation (DEC-044).** 10-minute idle and 8-hour absolute admin sessions, 5-minute step-up, lock after 5 MFA failures for 15 minutes, 24-hour invitations and approvals, 12-character minimum password.
+- **Open — console browser test.** The API journey runs end to end in CI, but no browser test of the console at phone and desktop widths has been run yet.
+- **Unchanged.** Institution codes 090567 and 100010 stay blocked. Identity approval still needs correlated evidence (KY424/KY422), and approved identities are never re-verified (DEC-043).
+
 ## Batch 3 — account security, email delivery and identity verification · 2026-12-10 (`feat/deypay-customer-experience`, PR #45)
 
 - **Owner action — Brevo senders.** `security@deypay.app` and `notifications@deypay.app` are not verified in Brevo, and `BREVO_API_KEY` and `BREVO_WEBHOOK_TOKEN` are not configured. Until they are, the mailer stays idle and queued email expires after 24 hours. No real email has been sent and no Brevo credit used.

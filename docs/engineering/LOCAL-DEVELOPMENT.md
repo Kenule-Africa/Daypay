@@ -220,6 +220,18 @@ notepad.exe "$(cygpath -aw "$DEYPAY_DOCKER_CONFIG/runtime.env")"
 
 Optional tuning, each with a lane prefix: `CORE_EMAIL_RESEND_COOLDOWN_SECONDS`, `CORE_EMAIL_RESEND_LIMIT_PER_HOUR`, `CORE_EMAIL_VERIFY_MAX_GUESSES`, `AUTH_PASSWORD_RESET_COOLDOWN_SECONDS`, `AUTH_PASSWORD_RESET_LIMIT_PER_HOUR`, `EMAIL_EMAIL_VERIFY_TTL_SECONDS`, `EMAIL_PASSWORD_RESET_TTL_SECONDS` and `EMAIL_WORKER_POLL_MS`. Leave them unset to keep the defaults.
 
+### Administrative console (Batch 5)
+
+```sh
+dp admin-console                                            # once: admin lane login, local MFA key, lane enabled
+dp admin-invite you@example.com 'Your Name' PLATFORM_ADMINISTRATION LOCAL-1
+```
+
+- `admin-console` runs the migrations, creates the `docker_admin` login (a member of `deypay_admin_gateway` only), stores a random `ADMIN_MFA_KEY` in the private runtime file, and adds `admin` to `DEYPAY_LANES`.
+- `admin-invite` prints a one-time link, `https://localhost:8443/admin/invitation#…`. Open it, set a password, scan the QR code with any TOTP app, and keep the recovery codes.
+- For two-person actions, invite a second administrator in another browser profile. Both commands work only with `APP_ENV=local`.
+- Roles are listed in [the permission matrix](../admin/PERMISSIONS.md). Nothing is seeded: no default administrator, password or secret exists.
+
 ### Email delivery and identity verification (Batch 3)
 
 Locally, email stays on the `outbox` provider: nothing reaches Brevo and no credit is used. Brevo (`EMAIL_EMAIL_PROVIDER=brevo`) and the notification mailer need the owner's API key and verified senders; see [RUNTIME](RUNTIME.md#batch-3-settings-dec-040--dec-042). Do not send real email from a workstation without the owner's authorization.

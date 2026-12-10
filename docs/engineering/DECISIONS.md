@@ -1,5 +1,51 @@
 # Engineering decisions
 
+## Batch 5 — Administrative platform · 2026-12-10 (DEC-044 – DEC-048)
+
+Delivered on `feat/deypay-admin-operations` (IMP-P16-001 – IMP-P16-012). Migrations `202612100001_administration.sql` and `202612100002_administration_operations.sql`; grants in `infrastructure/postgres/admin-roles.psql` and `admin-grants.psql`. Code in `deypay-auth::admin`, `deypay-core::administration`, the `deypay-admin` binary and `frontend/app/admin`. Nothing is activated in a hosted environment; see [Batch 6 requirements](../admin/BATCH6-REQUIREMENTS.md).
+
+### DEC-044 — Administrators are a separate, invitation-only identity in their own process
+
+**Decision.**
+1. **Identity.** An administrator is an `identity.users` row with an `admin.administrators` record and `admin.credentials`. Administrative provisioning never creates a customer credential, and customer sign-in never reads administrative credentials. Account status is `INVITED`, `ACTIVE` or `SUSPENDED` (enrollment is a session stage, not an account status), with history kept.
+2. **No seeded accounts.** No migration, image or script contains an administrator, password or MFA secret. The first administrators come from `deypay-admin bootstrap`, run by the database administrator with a change reference. Every later account comes from a two-person `ADMIN_PROVISION` request (DEC-046). Each prints or returns a one-time invitation link once (24 h, token in the URL fragment, stored as SHA-256).
+3. **Sessions (engineering defaults, stricter than customers').** 10 minutes idle, 8 hours absolute and never extended, no remember-me. 5 minutes for a password-verified session to complete MFA, and 15 for enrollment. The cookie is `__Host-deypay_admin` (`Secure; HttpOnly; SameSite=Strict`, no `Max-Age`), and state-changing requests must come from `ADMIN_ORIGIN`.
+4. **Passwords and limits.** 12–128 characters with the customer character classes (Argon2id as DEC-040). Sign-in attempts are limited to 10 per address per 15 minutes and 120 per minute overall. 5 second-factor failures lock the account for 15 minutes. nginx adds `admin_auth` at 20 requests per minute per address.
+5. **Process.** The `admin` lane (`deypay-admin`, uid 10115, pool 3) is the only process with the MFA sealing key and the only login in `deypay_admin_gateway`. It holds no customer, provider, signing or custody secret. Unconfigured, the lane answers 503.
+
+### DEC-045 — TOTP MFA, step-up, and an operator derived only from the session
+
+**Decision.**
+1. **TOTP.** RFC 6238 with SHA-1, 6 digits, a 30 s step and ±1 step (`totp-rs`), compared in constant time. Each accepted step must be later than the factor's last one, so a code is never accepted twice.
+2. **Secrets at rest.** The 20-byte secret is sealed with AES-256-GCM under `ADMIN_MFA_KEY`, with AAD bound to the factor's key reference. PostgreSQL never sees the key or the plain secret. 10 single-use recovery codes are stored as domain-separated SHA-256.
+3. **Step-up.** Sensitive actions (`admin.sensitive_actor`) need an MFA confirmation in the last 5 minutes. Without one they answer `428 STEP_UP_REQUIRED`, and the console asks for a code and retries.
+4. **Operator binding.** The API never accepts an operator ID. For each request, `admin.bind(token digest, step_up)` validates the session and records the operator for that backend and transaction. `ledger.session_operator()` accepts it only for a `deypay_admin_gateway` member that is not a superuser. Every existing routine therefore re-checks the operator, the permission and the financial rules exactly as before.
+
+### DEC-046 — Two-person control for administrative actions; financial dual control stays in its domain routines
+
+**Decision.**
+1. **Administrative approvals.** `admin.approval_requests` covers `ADMIN_PROVISION`, `ADMIN_RESET`, `ROLE_GRANT`, `ADMIN_REACTIVATE`, `CUSTOMER_RESTORE` and `EMERGENCY_RESTORE`.
+   - The payload is normalized and hashed at request time, and requests expire after 24 h.
+   - The approver must differ from the requester and must not be the target, and both need step-up. Decisions are append-only and audited.
+2. **Financial dual control is unchanged.** Ledger corrections (reversal or adjustment as new journals, request → approve → execute), withdrawal and payment-order resolutions, KYC review and custody approvals keep their own routines. The approval queue only shows them, and the console decides them on their own pages.
+3. **No overrides.** No balance editing, no forced complete, fail or release, no generic KYC approval (DEC-042 §9, DEC-043 hold), no webhook replay, and no unrestricted retry. Only a dead-lettered `PROVIDER_STATUS_CHECK` job can be requeued.
+
+### DEC-047 — Emergency suspension stops new initiation only
+
+**Decision.** `EMERGENCY_SUSPEND` takes effect immediately (step-up) for `ALL` or one of `EXTERNAL_WITHDRAWAL`, `INTERNAL_TRANSFER`, `ONRAMP`, `OFFRAMP`, `PAY_ANYONE` and `CONVERSION`, optionally narrowed to a network or provider.
+- **Enforcement.** Triggers on withdrawal quotes, withdrawals, payment quotes and payment orders refuse new rows in scope (`WD006` / `PY005`) under a shared advisory lock. The funding transfer of an already-accepted order is exempt.
+- **What continues.** Nothing in flight is cancelled, released or reversed: deposits, settlement, refunds and reconciliation continue.
+- **Lifting** needs a two-person `EMERGENCY_RESTORE` and restores only what was active before. Provider and capability activation stays with the database administrator.
+
+### DEC-048 — Read models, data exposure and the console
+
+**Decision.**
+1. **Read models.** `admin.*` functions are `SECURITY DEFINER` reads owned by `deypay_admin_owner`, each gated by a named permission (see the [permission matrix](../admin/PERMISSIONS.md)). Lists are keyset-paged (≤ 100 rows).
+2. **Money.** Amounts are minor-unit strings with their asset and precision. No figure adds different assets. Gross volume is labelled as volume, never revenue. Revenue is recognised fee income from the ledger. Customer balances are liabilities, shown apart from platform and custody positions.
+3. **Personal data.** Customer email, phone and bank details are masked. `CUSTOMER_PII_VIEW` reveals them only with a reason and step-up, and every reveal is audited. Exports are bounded at 5,000 rows, audited, and require step-up and a reason.
+4. **Reconciliation** requests are queued and run by the admin lane's bounded worker (`ADMIN_RECONCILIATION_ENABLED`, 240 s statement timeout) under the requesting operator's identity, never inside an HTTP request.
+5. **Console.** A route group in the existing Next.js app at `/admin`, prepared for `admin.deypay.app` (Batch 6). It is mobile-first, with navigation filtered by permission, no-store and noindex, and the middleware redirects requests without the admin cookie. Hiding a control is never relied on: the API enforces every permission.
+
 ## Batch 3 — Account security, email delivery and identity verification · 2026-12-10 (DEC-040 – DEC-043)
 
 Delivered on `feat/deypay-customer-experience` (PR #45) together with the Batch 4 corrections. Migrations `202612090300_account_security.sql`, `202612090301_email_delivery.sql` and `202612090302_identity_verification.sql`. Batch 3 was originally assigned to another agent; that assignment is discontinued and the work is delivered here.

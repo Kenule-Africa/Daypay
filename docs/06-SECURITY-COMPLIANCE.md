@@ -1586,6 +1586,21 @@ Support personnel must not access private keys or privileged provider credential
 
 Administrative sessions must have stricter security controls than ordinary customer sessions.
 
+## SEC-ADM-011 — Implemented Administrative Controls (Batch 5, DEC-044 – DEC-048)
+
+| Requirement | Implementation |
+|---|---|
+| ADM-001 separate access | Separate process (uid 10115), login (`deypay_admin_gateway` only), cookie, origin check and API prefix; separate host from Batch 6 |
+| ADM-002 strong MFA | TOTP required for every account, secrets sealed with AES-256-GCM outside PostgreSQL, replay refusal, hashed single-use recovery codes, lockout after 5 failures |
+| ADM-003 role separation | Seven roles ([matrix](admin/PERMISSIONS.md)); platform administration holds no financial authority |
+| ADM-004 maker-checker | Two-person approvals for administrative actions; existing financial dual control unchanged; requester and target can never approve |
+| ADM-005 no balance editing | No route edits a balance; corrections post new journals after approval |
+| ADM-006 audit | Every action, every reveal and export, and security-relevant refusals are recorded in `audit.audit_events` and `admin.auth_events`, which are append-only |
+| ADM-008 emergency access | Emergency *suspension* is immediate and audited. There is no break-glass privileged access: recovery is a two-person reset |
+| ADM-009 support restrictions | No role can read keys, provider credentials, MFA secrets or password hashes |
+| ADM-010 stricter sessions | 10 min idle, 8 h absolute, no remember-me, 5 min step-up for sensitive actions |
+| ADM-007 periodic review | **Not automated.** The directory shows each administrator's roles and last sign-in for a manual review; scheduling it is an owner process |
+
 ---
 
 # 36. TREASURY AND FINANCIAL OPERATIONS SECURITY

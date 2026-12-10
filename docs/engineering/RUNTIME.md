@@ -13,15 +13,27 @@ One Linux image, `deypay-api`, serves one public HTTP port per instance. Postgre
 | Deposit credit / withdrawal execution / chain evidence | 10107 / 10109 / 10110 | Separate grants, bounded batches and database-owned gates |
 | Identity verification (KYC) | 10112 | Didit sessions and decisions only; `deypay_kyc_worker`, `DIDIT_API_KEY` and nothing financial |
 | Custody | 10111 | Private signer crate, restricted executable, KEK file and signer login |
+| Administrative API | 10115 | `deypay-admin`: `/api/v1/admin/*` only, the MFA sealing key file, `deypay_admin_gateway` login (pool 3), bounded reconciliation worker; nothing customer, provider, signing or custody |
 | PostgreSQL relay | 10113 | Forwards bounded Unix connections to the configured database host and port |
 
 Core, Auth, webhook intake and the deposit processor use a Linux syscall filter allowing only Unix sockets. SQLx retains the real database hostname for end-to-end TLS validation through the relay. The gateway strips cookies and Authorization from webhook traffic. Disabled Auth and webhook listeners return 503. The supervisor terminates the instance on a required child exit. Configure platform restart and allow the full shutdown grace. The running workers use PostgreSQL leases and the existing idempotency and reconciliation mechanisms.
 
-Supply `APP_ENV`, `CORE_DATABASE_URL` and an optional comma-separated `DEYPAY_LANES` from auth, webhooks, email, provider, deposits, withdrawals, chain, kyc, custody. Prefix each workload's existing setting with its uppercase lane name. For example, use `WEBHOOKS_ONSWITCH_SERVICE_KEY` and `PROVIDER_ONSWITCH_SERVICE_KEY` independently. Each active lane needs its own `<LANE>_DATABASE_URL` on the same database. Supply `AUTH_SIGNING_KEY` or multiline `CUSTODY_KEK` only for the matching enabled lane. The supervisor writes protected files for their owners. Set `DEYPAY_POOL_BUDGET` per replica and size PostgreSQL for the sum, including operational and administrative connections. Port defaults to 8000 and honors `PORT`.
+Supply `APP_ENV`, `CORE_DATABASE_URL` and an optional comma-separated `DEYPAY_LANES` from auth, webhooks, email, provider, deposits, withdrawals, chain, kyc, custody, admin. Prefix each workload's existing setting with its uppercase lane name. For example, use `WEBHOOKS_ONSWITCH_SERVICE_KEY` and `PROVIDER_ONSWITCH_SERVICE_KEY` independently. Each active lane needs its own `<LANE>_DATABASE_URL` on the same database. Supply `AUTH_SIGNING_KEY` or multiline `CUSTODY_KEK` only for the matching enabled lane. The supervisor writes protected files for their owners. Set `DEYPAY_POOL_BUDGET` per replica and size PostgreSQL for the sum, including operational and administrative connections. Port defaults to 8000 and honors `PORT`.
 
 In `local` and `test`, `EMAIL_EMAIL_PROVIDER=outbox` lets the Email workload write messages to the `outbox` volume at `/var/lib/deypay/outbox`. The supervisor gives that directory to UID 10104 with mode 0700 and sets `EMAIL_OUTBOX_DIR` itself. The setting is refused in staging and production. The read-only `/opt/deypay/screening` mount provides the password-screening digests. Core and Auth verify them against `DEYPAY_SCREENING_SHA256`. `DEYPAY_SCREENING_VALID_UNTIL_UNIX` is required in hosted environments and ignored in `local` and `test`. A missing, corrupted or expired dataset does not stop startup: registration and reset completion return 503 until a verified dataset is restored, which the processes detect without a restart. [Local email outbox](LOCAL-EMAIL-VERIFICATION.md)
 
 HTTP liveness is available at `/health/live`; readiness is at `/health/ready`. Check custody separately with its signer login and verify external provider evidence before activation. Details of financial eligibility, approval, balances and settlement remain in the ledger and security specifications. [Local operations](LOCAL-DEVELOPMENT.md) · [Hosting](../deployment/RENDER-VERCEL-SETUP.md)
+
+## Batch 5 settings — administrative API (DEC-044 – DEC-048)
+
+| Setting | Meaning |
+|---|---|
+| `ADMIN_DATABASE_URL` | The admin lane login: a member of `deypay_admin_gateway` only, never an owner or superuser |
+| `ADMIN_ORIGIN` | The console's HTTPS origin (`https://admin.deypay.app` from Batch 6; `https://localhost:<port>` locally). State-changing requests from any other `Origin` are refused, and invitation links are built from it |
+| `ADMIN_MFA_KEY` | Secret; the supervisor writes it to `/run/deypay/admin-DEYPAY_ADMIN_MFA_KEY_FILE`, readable by uid 10115 alone. Seals TOTP secrets (AES-256-GCM). Rotating it requires resetting every administrator |
+| `ADMIN_RECONCILIATION_ENABLED`, `ADMIN_RECONCILIATION_POLL_SECONDS` | Run queued reconciliation requests (off by default; 240 s statement timeout per run) |
+
+Without its settings the lane starts disabled and `/api/v1/admin/*` answers 503. First administrators are created out of band by the database administrator with `deypay-admin bootstrap` and `DEYPAY_ADMIN_BOOTSTRAP_DATABASE_URL`, which never belongs in the service environment. See [provisioning](../admin/PROVISIONING.md) and the [Batch 6 requirements](../admin/BATCH6-REQUIREMENTS.md).
 
 ## Batch 3 settings (DEC-040 – DEC-042)
 

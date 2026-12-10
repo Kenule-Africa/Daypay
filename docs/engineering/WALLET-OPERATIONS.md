@@ -237,6 +237,11 @@ Run each check within an operator reconciliation run (`operations.start_reconcil
 3. A **different** operator, holding `WITHDRAWAL_REVIEW_APPROVE`, approves or rejects it with `withdrawals.decide_resolution(resolution, approve, actor)`. A proposer can never decide their own proposal, and a proposal expires after one hour.
 4. Never propose `NOT_EXECUTED` for a withdrawal whose transfer might exist on chain. Check the customer's OnSwitch wallet history and the explorer first, and record what you checked as the evidence.
 
+**From the administrative console (Batch 5).**
+- *Deposits & payouts → Open review queue* (`/admin/operations/reviews`) lists held deposits, withdrawals and payment-order cases. Proposals and approvals there call the same routines, so the same evidence rules, the one-hour expiry and the different-operator rule apply. Each also needs a recent authenticator confirmation.
+- Reconciliation runs are requested under *Reconciliation*. The admin lane runs them when `ADMIN_RECONCILIATION_ENABLED` is set, and their cases are assigned and resolved there with evidence.
+- *Emergency controls* stops new withdrawals, transfers or payments in a scope at once without touching anything in flight (DEC-047). Lifting a suspension needs two administrators.
+
 ## 9. Customer experience
 
 - **Navigation.** Wallet cards, wallet details, withdrawals and activity use the locally served token/network artwork (sourced from CoinGecko; no visible credit by owner direction). The applicable licence, attribution and issuer-mark permissions remain unverified; see [BLOCKERS.md](BLOCKERS.md). A **Withdraw** action appears only while a network is open for that wallet. **Activity** lists deposits, withdrawals and DEYPAY transfers.

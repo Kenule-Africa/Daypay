@@ -6,15 +6,15 @@ For backlog items, the roadmap task wording and phase objective describe the wor
 
 ## Canonical status snapshot · 2026-12-03
 
-Verified against the 220 task IDs in the roadmap on the merged `main` baseline `3cccf7af79af06421c5663e1ec9be38903d6c85f`, then updated on 2026-12-04 for branch `feat/deypay-complete-wallet-onswitch` (pending review): IMP-P10-001–012 and IMP-P15-001/003 Backlog → In review; IMP-P9-001/004 Blocked → In review. Updated 2026-12-09 for Batch 2 (`feat/deypay-payments-conversion`, PR #44, pending review): IMP-P11-001–010, IMP-P12-001–009, IMP-P13-001–010 and IMP-P14-001–014 Backlog → In review. Updated 2026-12-10 for Batch 4 (`feat/deypay-customer-experience`, PR #45, pending review): IMP-P15-002 and IMP-P15-004–010 Backlog → In review.
+Verified against the 220 task IDs in the roadmap on the merged `main` baseline `3cccf7af79af06421c5663e1ec9be38903d6c85f`, then updated on 2026-12-04 for branch `feat/deypay-complete-wallet-onswitch` (pending review): IMP-P10-001–012 and IMP-P15-001/003 Backlog → In review; IMP-P9-001/004 Blocked → In review. Updated 2026-12-09 for Batch 2 (`feat/deypay-payments-conversion`, PR #44, pending review): IMP-P11-001–010, IMP-P12-001–009, IMP-P13-001–010 and IMP-P14-001–014 Backlog → In review. Updated 2026-12-10 for Batch 4 (`feat/deypay-customer-experience`, PR #45, pending review): IMP-P15-002 and IMP-P15-004–010 Backlog → In review. Updated 2026-12-10 for Batch 5 (`feat/deypay-admin-operations`, pending review): IMP-P16-001–012 Backlog → In review.
 
 | Status | Count |
 |---|---:|
-| Backlog | 41 |
+| Backlog | 29 |
 | Blocked | 7 |
 | Completed | 101 |
 | Deferred — Post-MVP | 1 |
-| In review | 69 |
+| In review | 81 |
 | In testing | 1 |
 | Ready | 0 |
 | In progress | 0 |
@@ -483,18 +483,18 @@ Phase 10 status by task (Claude, `feat/deypay-complete-wallet-onswitch`, owner a
 
 | Task ID | Roadmap task | Status |
 |---|---|---|
-| IMP-P16-001 | Administrative authentication. | Backlog |
-| IMP-P16-002 | Administrative RBAC. | Backlog |
-| IMP-P16-003 | Customer management. | Backlog |
-| IMP-P16-004 | KYC review interface. | Backlog |
-| IMP-P16-005 | Transaction monitoring. | Backlog |
-| IMP-P16-006 | Provider operation monitoring. | Backlog |
-| IMP-P16-007 | Reconciliation runs. | Backlog |
-| IMP-P16-008 | Reconciliation exception cases. | Backlog |
-| IMP-P16-009 | Financial adjustment requests. | Backlog |
-| IMP-P16-010 | Maker-checker approvals. | Backlog |
-| IMP-P16-011 | Audit log viewer. | Backlog |
-| IMP-P16-012 | Emergency financial operation suspension. | Backlog |
+| IMP-P16-001 | Administrative authentication. | In review |
+| IMP-P16-002 | Administrative RBAC. | In review |
+| IMP-P16-003 | Customer management. | In review |
+| IMP-P16-004 | KYC review interface. | In review |
+| IMP-P16-005 | Transaction monitoring. | In review |
+| IMP-P16-006 | Provider operation monitoring. | In review |
+| IMP-P16-007 | Reconciliation runs. | In review |
+| IMP-P16-008 | Reconciliation exception cases. | In review |
+| IMP-P16-009 | Financial adjustment requests. | In review |
+| IMP-P16-010 | Maker-checker approvals. | In review |
+| IMP-P16-011 | Audit log viewer. | In review |
+| IMP-P16-012 | Emergency financial operation suspension. | In review |
 
 ## Phase 17 · FRONTEND INTEGRATION AND USER EXPERIENCE (§30)
 
