@@ -73,6 +73,12 @@ CREATE TABLE compliance.identity_verifications (
     CHECK ((lease_token IS NULL) = (locked_until IS NULL)),
     CHECK (status IN ('REQUESTED','FAILED') OR session_id IS NOT NULL),
     CHECK (status <> 'REQUESTED' OR session_id IS NULL),
+    -- True only when the fetched decision named this verification's own
+    -- workflow and vendor_data: only then are the check outcomes this
+    -- customer's evidence. Nothing can approve without it.
+    evidence_correlated boolean NOT NULL DEFAULT false,
+    CHECK (status <> 'APPROVED' OR evidence_correlated),
+    CHECK (evidence_correlated OR (id_document IS NULL AND liveness IS NULL AND face_match IS NULL)),
     CHECK ((status = 'MANUAL_REVIEW') = (review_reason IS NOT NULL)),
     CHECK ((status IN ('APPROVED','DECLINED','EXPIRED','ABANDONED','FAILED')) = (decided_at IS NOT NULL)),
     CHECK ((proposed_decision IS NULL) = (proposed_by IS NULL))
@@ -94,6 +100,9 @@ CREATE TABLE compliance.identity_verification_events (
     status text CHECK (status ~ '^[A-Z_]{1,40}$'),
     provider_event_id text CHECK (provider_event_id ~ '^[!-~]{1,128}$'),
     actor_id uuid,
+    -- Non-identifying facts behind the event (correlation flags, the
+    -- evidence an operator decided on). Never names or document data.
+    detail jsonb CHECK (detail IS NULL OR jsonb_typeof(detail) = 'object'),
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     UNIQUE (verification_id, provider_event_id)
 );
@@ -383,14 +392,20 @@ DECLARE
     v_next text;
     v_reason text;
     v_delay interval := interval '15 minutes';
+    v_workflow_ok boolean := p_workflow IS NOT DISTINCT FROM v_row.workflow_id;
+    v_vendor_ok boolean := p_vendor_data IS NOT DISTINCT FROM v_row.id::text;
 BEGIN
     IF v_row.status NOT IN ('STARTED','IN_PROGRESS','IN_REVIEW') THEN
         UPDATE compliance.identity_verifications v SET lease_token = NULL, locked_until = NULL
         WHERE v.id = p_verification;
         RETURN v_row.status;
     END IF;
-    IF p_workflow IS DISTINCT FROM v_row.workflow_id OR p_vendor_data IS DISTINCT FROM v_row.id::text THEN
+    IF NOT (v_workflow_ok AND v_vendor_ok) THEN
+        -- The decision belongs to another workflow or verification. Its
+        -- outcomes are not this customer's evidence and are not kept; review
+        -- can only decline, and the customer starts a new verification.
         v_next := 'MANUAL_REVIEW'; v_reason := 'SESSION_MISMATCH';
+        v_status := NULL; v_doc := NULL; v_live := NULL; v_face := NULL;
     ELSIF v_status = 'APPROVED' THEN
         IF v_doc IS NULL OR v_live IS NULL OR v_face IS NULL THEN
             v_next := 'MANUAL_REVIEW'; v_reason := 'MISSING_CHECK';
@@ -420,13 +435,15 @@ BEGIN
     UPDATE compliance.identity_verifications v
     SET status = v_next, review_reason = v_reason, provider_status = v_status,
         id_document = v_doc, liveness = v_live, face_match = v_face,
+        evidence_correlated = v_workflow_ok AND v_vendor_ok,
         decided_at = CASE WHEN v_next IN ('APPROVED','DECLINED','EXPIRED','ABANDONED') THEN clock_timestamp() END,
         next_check_at = clock_timestamp() + v_delay,
         lease_token = NULL, locked_until = NULL, updated_at = clock_timestamp()
     WHERE v.id = p_verification
     RETURNING * INTO v_row;
-    INSERT INTO compliance.identity_verification_events(verification_id, source, event, status)
-    VALUES (p_verification, 'WORKER', 'DECISION_FETCHED', v_next);
+    INSERT INTO compliance.identity_verification_events(verification_id, source, event, status, detail)
+    VALUES (p_verification, 'WORKER', 'DECISION_FETCHED', v_next,
+        jsonb_build_object('workflow_matches', v_workflow_ok, 'vendor_data_matches', v_vendor_ok));
     IF v_next = 'APPROVED' THEN
         PERFORM kyc.apply_status(v_row.user_id, 'KYC_APPROVED');
         PERFORM kyc.publish(v_row, 'KYC_APPROVED');
@@ -484,8 +501,8 @@ $$;
 ---------------------------------------------------------------------------
 CREATE FUNCTION kyc.review_queue(p_actor uuid)
 RETURNS TABLE(verification_id uuid, customer_id uuid, review_reason text, provider_status text,
-    id_document text, liveness text, face_match text, proposed_decision text, proposed_by uuid,
-    created_at timestamptz, updated_at timestamptz)
+    id_document text, liveness text, face_match text, evidence_correlated boolean, proposed_decision text,
+    proposed_by uuid, created_at timestamptz, updated_at timestamptz)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 #variable_conflict use_column
 DECLARE
@@ -493,7 +510,7 @@ DECLARE
 BEGIN
     RETURN QUERY
     SELECT v.id, v.user_id, v.review_reason, v.provider_status, v.id_document, v.liveness, v.face_match,
-           v.proposed_decision, v.proposed_by, v.created_at, v.updated_at
+           v.evidence_correlated, v.proposed_decision, v.proposed_by, v.created_at, v.updated_at
     FROM compliance.identity_verifications v WHERE v.status = 'MANUAL_REVIEW'
     ORDER BY v.updated_at LIMIT 200;
 END;
@@ -502,9 +519,12 @@ $$;
 -- Two-person decision: the first operator proposes APPROVE or DECLINE; a
 -- different operator confirming the same decision makes it final. A
 -- different decision replaces the proposal. Returns PROPOSED or the final
--- status. Approval is only possible when Didit itself approved all three
--- checks, so a review can never approve a failed document, liveness or face
--- match check.
+-- status. Approval is only possible for evidence correlated with this very
+-- verification (its workflow and vendor_data; KY424 otherwise) that Didit
+-- itself approved on all three checks (KY422 otherwise), and only to resolve
+-- a name discrepancy: a review can never approve another session's
+-- evidence, or a failed, missing or contradictory check. Every proposal and
+-- decision records the evidence it was made on.
 CREATE FUNCTION kyc.review_verification(p_actor uuid, p_verification uuid, p_decision text,
     p_reason text) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -512,6 +532,7 @@ DECLARE
     v_actor uuid := ledger.authenticated_operator(p_actor, 'KYC_REVIEW_DECIDE');
     v_row compliance.identity_verifications%ROWTYPE;
     v_final text;
+    v_evidence jsonb;
 BEGIN
     IF p_decision NOT IN ('APPROVE','DECLINE') OR p_reason IS NULL OR length(btrim(p_reason)) NOT BETWEEN 10 AND 500 THEN
         RAISE EXCEPTION 'invalid review' USING ERRCODE = 'KY400';
@@ -520,20 +541,29 @@ BEGIN
     IF NOT FOUND OR v_row.status <> 'MANUAL_REVIEW' THEN
         RAISE EXCEPTION 'not awaiting review' USING ERRCODE = 'KY409';
     END IF;
-    IF p_decision = 'APPROVE' AND (v_row.provider_status IS DISTINCT FROM 'APPROVED'
+    IF p_decision = 'APPROVE' AND (NOT v_row.evidence_correlated OR v_row.review_reason = 'SESSION_MISMATCH'
+        OR v_row.workflow_id IS NULL OR v_row.session_id IS NULL) THEN
+        RAISE EXCEPTION 'the evidence does not belong to this verification' USING ERRCODE = 'KY424';
+    END IF;
+    IF p_decision = 'APPROVE' AND (v_row.review_reason IS DISTINCT FROM 'NAME_MISMATCH'
+        OR v_row.provider_status IS DISTINCT FROM 'APPROVED'
         OR v_row.id_document IS DISTINCT FROM 'APPROVED' OR v_row.liveness IS DISTINCT FROM 'APPROVED'
         OR v_row.face_match IS DISTINCT FROM 'APPROVED') THEN
         RAISE EXCEPTION 'the checks did not pass' USING ERRCODE = 'KY422';
     END IF;
+    v_evidence := jsonb_build_object('decision', p_decision, 'review_reason', v_row.review_reason,
+        'evidence_correlated', v_row.evidence_correlated, 'workflow_id', v_row.workflow_id,
+        'session_id', v_row.session_id, 'provider_status', v_row.provider_status,
+        'id_document', v_row.id_document, 'liveness', v_row.liveness, 'face_match', v_row.face_match);
     INSERT INTO audit.audit_events(actor_type, actor_id, action, resource_type, resource_id, reason, metadata)
     VALUES ('OPERATOR', v_actor, 'IDENTITY_VERIFICATION_REVIEWED', 'IDENTITY_VERIFICATION', v_row.id, p_reason,
-        jsonb_build_object('decision', p_decision));
+        v_evidence);
     IF v_row.proposed_decision IS DISTINCT FROM p_decision OR v_row.proposed_by = v_actor THEN
         UPDATE compliance.identity_verifications v SET proposed_decision = p_decision, proposed_by = v_actor,
             updated_at = clock_timestamp()
         WHERE v.id = v_row.id;
-        INSERT INTO compliance.identity_verification_events(verification_id, source, event, status, actor_id)
-        VALUES (v_row.id, 'OPERATOR', 'REVIEW_PROPOSED_' || p_decision, 'MANUAL_REVIEW', v_actor);
+        INSERT INTO compliance.identity_verification_events(verification_id, source, event, status, actor_id, detail)
+        VALUES (v_row.id, 'OPERATOR', 'REVIEW_PROPOSED_' || p_decision, 'MANUAL_REVIEW', v_actor, v_evidence);
         RETURN 'PROPOSED';
     END IF;
     v_final := CASE p_decision WHEN 'APPROVE' THEN 'APPROVED' ELSE 'DECLINED' END;
@@ -542,8 +572,8 @@ BEGIN
         updated_at = clock_timestamp()
     WHERE v.id = v_row.id
     RETURNING * INTO v_row;
-    INSERT INTO compliance.identity_verification_events(verification_id, source, event, status, actor_id)
-    VALUES (v_row.id, 'OPERATOR', 'REVIEW_CONFIRMED', v_final, v_actor);
+    INSERT INTO compliance.identity_verification_events(verification_id, source, event, status, actor_id, detail)
+    VALUES (v_row.id, 'OPERATOR', 'REVIEW_CONFIRMED', v_final, v_actor, v_evidence);
     PERFORM kyc.apply_status(v_row.user_id,
         CASE v_final WHEN 'APPROVED' THEN 'KYC_APPROVED' ELSE 'KYC_REQUIRED' END);
     PERFORM kyc.publish(v_row, CASE v_final WHEN 'APPROVED' THEN 'KYC_APPROVED' ELSE 'KYC_DECLINED' END);

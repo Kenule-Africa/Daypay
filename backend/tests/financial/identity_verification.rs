@@ -676,3 +676,196 @@ async fn manual_review_needs_two_operators_and_restarts_respect_the_daily_limit(
     );
     assert_eq!(account_status(&world, efe).await, "CONTACT_VERIFIED");
 }
+
+/// Records a fetched decision for `verification` as the worker would, with
+/// the workflow and vendor_data the provider actually reported.
+async fn decide_as(
+    world: &World,
+    verification: Uuid,
+    workflow: Uuid,
+    vendor: &str,
+    checks: [&str; 3],
+) -> String {
+    sqlx::query("UPDATE compliance.identity_verifications SET next_check_at = now() WHERE id = $1")
+        .bind(verification)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let work = claim(world).await;
+    let (id, lease, _) = work.iter().find(|w| w.0 == verification).unwrap().clone();
+    sqlx::query_scalar("SELECT kyc.record_decision($1, $2, $3, $4, 'Approved', $5, $6, $7, true)")
+        .bind(id)
+        .bind(lease)
+        .bind(workflow)
+        .bind(vendor)
+        .bind(checks[0])
+        .bind(checks[1])
+        .bind(checks[2])
+        .fetch_one(&acting_as(&world.pool, "deypay_kyc_worker"))
+        .await
+        .unwrap()
+}
+
+/// Two authorized operators cannot approve identity evidence that belongs to
+/// another verification or workflow, nor a missing check: correlation is
+/// established by the fetched decision, never by review.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn review_cannot_approve_evidence_from_another_session_or_workflow(pool: PgPool) {
+    let world = setup(pool).await;
+    enable_kyc(&world).await;
+    sqlx::query(
+        "INSERT INTO audit.role_permissions(role_id, permission_id)
+         SELECT r.id, p.id FROM audit.admin_roles r, audit.admin_permissions p
+         WHERE r.role_code = 'WITHDRAWAL_OPERATIONS' AND p.permission_code IN ('KYC_REVIEW_VIEW', 'KYC_REVIEW_DECIDE')",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let maker = session_as(&world.pool, MAKER);
+    let checker = session_as(&world.pool, CHECKER);
+    let review = |verification: Uuid, decision: &'static str, actor: Uuid, pool: PgPool| async move {
+        sqlx::query_scalar::<_, String>(
+            "SELECT kyc.review_verification($1, $2, $3, 'Compared the document with the profile')",
+        )
+        .bind(actor)
+        .bind(verification)
+        .bind(decision)
+        .fetch_one(&pool)
+        .await
+    };
+    let code = |result: Result<String, sqlx::Error>| {
+        result
+            .unwrap_err()
+            .as_database_error()
+            .and_then(|e| e.code())
+            .map(|c| c.into_owned())
+    };
+    let all = ["Approved", "Approved", "Approved"];
+    let workflow = Uuid::parse_str(WORKFLOW).unwrap();
+
+    // Another customer's verification answered for this one.
+    let gbenga = applicant(&world, "Gbenga", "Ade").await;
+    let (mine, _) = request(&world, gbenga).await;
+    start_session(&world, mine).await;
+    let other = applicant(&world, "Halima", "Bello").await;
+    let (theirs, _) = request(&world, other).await;
+    assert_eq!(
+        decide_as(&world, mine, workflow, &theirs.to_string(), all).await,
+        "MANUAL_REVIEW"
+    );
+    // A different workflow (for example a weaker one) answered.
+    let ifeoma = applicant(&world, "Ifeoma", "Udo").await;
+    let (second, _) = request(&world, ifeoma).await;
+    start_session(&world, second).await;
+    assert_eq!(
+        decide_as(&world, second, fresh_id(), &second.to_string(), all).await,
+        "MANUAL_REVIEW"
+    );
+    for verification in [mine, second] {
+        // The foreign outcomes were not kept as this customer's evidence.
+        let (reason, correlated, doc, live, face): (
+            String,
+            bool,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ) = sqlx::query_as(
+            "SELECT review_reason, evidence_correlated, id_document, liveness, face_match
+                 FROM compliance.identity_verifications WHERE id = $1",
+        )
+        .bind(verification)
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+        assert_eq!((reason.as_str(), correlated), ("SESSION_MISMATCH", false));
+        assert_eq!((doc, live, face), (None, None, None));
+        // Neither operator can propose or confirm an approval.
+        assert_eq!(
+            code(review(verification, "APPROVE", world.maker, maker.clone()).await).as_deref(),
+            Some("KY424")
+        );
+        assert_eq!(
+            code(review(verification, "APPROVE", world.checker, checker.clone()).await).as_deref(),
+            Some("KY424")
+        );
+        // Nor can the evidence be forced into an approval underneath them.
+        assert_eq!(
+            sqlx::query(
+                "UPDATE compliance.identity_verifications SET status = 'APPROVED', review_reason = NULL,
+                     decided_at = now() WHERE id = $1",
+            )
+            .bind(verification)
+            .execute(&world.pool)
+            .await
+            .unwrap_err()
+            .as_database_error()
+            .and_then(|e| e.code())
+            .as_deref(),
+            Some("23514")
+        );
+    }
+    assert_eq!(account_status(&world, gbenga).await, "KYC_PENDING");
+    // Declining is still possible, and the customer may start again.
+    assert_eq!(
+        review(mine, "DECLINE", world.maker, maker.clone())
+            .await
+            .unwrap(),
+        "PROPOSED"
+    );
+    assert_eq!(
+        review(mine, "DECLINE", world.checker, checker.clone())
+            .await
+            .unwrap(),
+        "DECLINED"
+    );
+    assert_eq!(account_status(&world, gbenga).await, "KYC_REQUIRED");
+    assert!(customer_state(&world, gbenga).await.2);
+
+    // A missing check on correlated evidence cannot be approved either.
+    let jide = applicant(&world, "Jide", "Ola").await;
+    let (third, _) = request(&world, jide).await;
+    start_session(&world, third).await;
+    assert_eq!(
+        decide_as(
+            &world,
+            third,
+            workflow,
+            &third.to_string(),
+            ["Approved", "", "Approved"]
+        )
+        .await,
+        "MANUAL_REVIEW"
+    );
+    assert_eq!(
+        code(review(third, "APPROVE", world.maker, maker.clone()).await).as_deref(),
+        Some("KY422")
+    );
+
+    // Every decision carries the evidence it was made on.
+    let evidence: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT metadata FROM audit.audit_events
+         WHERE action = 'IDENTITY_VERIFICATION_REVIEWED' AND resource_id = $1 ORDER BY created_at",
+    )
+    .bind(mine)
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(evidence.len(), 2);
+    assert!(
+        evidence
+            .iter()
+            .all(|e| e["review_reason"] == "SESSION_MISMATCH"
+                && e["evidence_correlated"] == false
+                && e["decision"] == "DECLINE")
+    );
+    let fetched: serde_json::Value = sqlx::query_scalar(
+        "SELECT detail FROM compliance.identity_verification_events
+         WHERE verification_id = $1 AND event = 'DECISION_FETCHED'",
+    )
+    .bind(second)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(fetched["workflow_matches"], false);
+    assert_eq!(fetched["vendor_data_matches"], true);
+}
