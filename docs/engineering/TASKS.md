@@ -10,11 +10,11 @@ Verified against the 220 task IDs in the roadmap on the merged `main` baseline `
 
 | Status | Count |
 |---|---:|
-| Backlog | 49 |
+| Backlog | 41 |
 | Blocked | 7 |
 | Completed | 101 |
 | Deferred — Post-MVP | 1 |
-| In review | 61 |
+| In review | 69 |
 | In testing | 1 |
 | Ready | 0 |
 | In progress | 0 |
