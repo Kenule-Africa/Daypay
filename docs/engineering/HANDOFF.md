@@ -2,11 +2,15 @@
 
 ## Account security, email delivery and identity verification (Batch 3) · 2026-12-10
 
-Branch `feat/deypay-customer-experience`, PR #45 (pending owner review), delivered with the Batch 4 corrections. Decisions DEC-040 to DEC-042. Migrations `202612090300_account_security.sql`, `202612090301_email_delivery.sql`, `202612090302_identity_verification.sql`. Nothing is activated.
+Branch `feat/deypay-customer-experience`, PR #45 (pending owner review), delivered with the Batch 4 corrections. Decisions DEC-040 to DEC-043. Migrations `202612090300_account_security.sql`, `202612090301_email_delivery.sql`, `202612090302_identity_verification.sql`. Nothing is activated.
 
 - **Account security (DEC-040).** Opt-in remember-me (30 days; rotation after idling), password change on the verifier, login activity, and the security page with sessions, activity and password.
 - **Email (DEC-041).** `EMAIL_PROVIDER=brevo` with separate security and transaction senders. The email lane's mailer (`EMAIL_NOTIFICATIONS_ENABLED=true`) sends queued notifications. Delivery reports arrive at `/api/v1/webhooks/brevo` (`X-DeyPay-Webhook-Token`). Security events notify in-app and by email.
 - **Identity verification (DEC-042).** The `kyc` lane (`deypay_kyc_worker`) creates Didit sessions and fetches decisions. `/api/v1/kyc/status|start|submit` serve the customer. Signed webhooks arrive at `/api/v1/webhooks/didit`. Uncertain results go to two-person manual review. `/app/verification` shows every state; the overview prompts once, and a reminder and the restricted-operation messages invite verification.
+- **Acceptance corrections.**
+  - Two-person KYC review can approve only a name discrepancy on evidence correlated with the verification's own session and workflow (`KY424` otherwise, DEC-042 §9).
+  - Brevo requests carry the delivery's UUID as `idempotencyKey`. Retries of unanswered or abandoned attempts stay inside a 12-minute window, and a duplicate answer is `UNCERTAIN` (`ALREADY_PROCESSED`), never acceptance (DEC-041 §6).
+  - Identity verification is one-time: approved customers are never re-verified (DEC-043).
 - **Payment-link journey.** `/pay/<token>` → sign-in (strict return) → the request page. A payer who isn't verified sees an invitation instead of the payment form. The link is kept for the browser session, and once approved, `/app/verification` offers "Return to your payment". The backend still refuses an unverified transfer with `KYC_REQUIRED`. After approval the same link pays through the ordinary confirmed transfer.
 
 **Next for the owner.**
