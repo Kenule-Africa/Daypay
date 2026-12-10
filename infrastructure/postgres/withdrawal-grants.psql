@@ -62,7 +62,7 @@ GRANT SELECT (user_id, username, is_active, created_at) ON customers.usernames T
 -- the outbox, notification preferences, payment requests and support cases.
 -- Notifications and support messages are never deleted; a notification
 -- records only when it was read.
-GRANT USAGE ON SCHEMA notifications, support TO deypay_withdrawals_owner;
+GRANT USAGE ON SCHEMA notifications, support, compliance TO deypay_withdrawals_owner;
 GRANT SELECT, INSERT, UPDATE ON notifications.preferences, notifications.email_deliveries,
     payments.payment_requests, support.cases TO deypay_withdrawals_owner;
 GRANT SELECT, INSERT ON notifications.projected_events, notifications.notifications,
