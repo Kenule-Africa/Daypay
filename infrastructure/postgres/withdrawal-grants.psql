@@ -68,7 +68,8 @@ GRANT SELECT, INSERT, UPDATE ON notifications.preferences, notifications.email_d
 GRANT SELECT, INSERT ON notifications.projected_events, notifications.notifications,
     payments.payment_request_quotes, support.messages TO deypay_withdrawals_owner;
 GRANT UPDATE (read_at) ON notifications.notifications TO deypay_withdrawals_owner;
-GRANT SELECT, UPDATE ON notifications.projector_state TO deypay_withdrawals_owner;
+-- The projection queue is a work list: rows leave it once decided.
+GRANT SELECT, INSERT, UPDATE, DELETE ON notifications.pending_events TO deypay_withdrawals_owner;
 GRANT SELECT ON integrations.outbox_events TO deypay_withdrawals_owner;
 GRANT SELECT (id, email, email_verified_at, status) ON identity.users TO deypay_withdrawals_owner;
 GRANT SELECT (user_id, email_notifications, marketing_consent) ON customers.preferences TO deypay_withdrawals_owner;
@@ -308,7 +309,7 @@ DECLARE
         'payments.payment_history_cursors','payments.payment_refunds','payments.payment_refund_deposits',
         'payments.payment_late_records','payments.payment_resolutions','payments.payment_requests',
         'payments.payment_request_quotes','notifications.preferences','notifications.projected_events',
-        'notifications.projector_state','notifications.notifications','notifications.email_deliveries',
+        'notifications.pending_events','notifications.notifications','notifications.email_deliveries',
         'support.cases','support.messages']::regclass[];
     runtime text[];
     offending text;

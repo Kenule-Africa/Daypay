@@ -234,6 +234,16 @@ pub(crate) fn failure(problem: WithdrawalError) -> Response {
             "SELF_TRANSFER_NOT_PERMITTED",
             "You cannot send to yourself",
         ),
+        WithdrawalError::PaymentRequestClosed => (
+            StatusCode::CONFLICT,
+            "PAYMENT_REQUEST_UNAVAILABLE",
+            "This payment request can no longer be paid",
+        ),
+        WithdrawalError::PaymentRequestInProgress => (
+            StatusCode::CONFLICT,
+            "PAYMENT_REQUEST_IN_PROGRESS",
+            "This payment request is already being paid",
+        ),
         WithdrawalError::SessionInvalid => (
             StatusCode::UNAUTHORIZED,
             "SESSION_INVALID",

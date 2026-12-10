@@ -2495,7 +2495,7 @@ async fn notifications_follow_settled_records_and_are_delivered_once(pool: PgPoo
     assert!(again.is_empty());
     let finish = |lease: Uuid| {
         sqlx::query_scalar::<_, String>(
-            "SELECT withdrawals.finish_notification_email($1, $2, 'SENT', 'brevo-message-1', NULL)",
+            "SELECT withdrawals.finish_notification_email($1, $2, 'ACCEPTED', 'brevo-message-1', NULL)",
         )
         .bind(delivery)
         .bind(lease)
@@ -2505,7 +2505,7 @@ async fn notifications_follow_settled_records_and_are_delivered_once(pool: PgPoo
         code_of(finish(Uuid::from_u128(1)).await).as_deref(),
         Some("NT409")
     );
-    assert_eq!(finish(lease).await.unwrap(), "SENT");
+    assert_eq!(finish(lease).await.unwrap(), "ACCEPTED");
     assert_eq!(code_of(finish(lease).await).as_deref(), Some("NT409"));
 
     // In-app history: unread count, ownership and marking read.
@@ -2606,6 +2606,346 @@ async fn notifications_follow_settled_records_and_are_delivered_once(pool: PgPoo
         .await,
         Err(WithdrawalError::InvalidRequest)
     ));
+}
+
+/// Writes one support-reply event for a case, as Batch 5 operators will.
+async fn support_reply_event(world: &World, case: Uuid, age: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO integrations.outbox_events(aggregate_type, aggregate_id, event_type, payload, created_at)
+         VALUES ('support.case', $1, 'SUPPORT_AGENT_REPLIED', '{}'::jsonb, now() - $2::interval) RETURNING id",
+    )
+    .bind(case)
+    .bind(age)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap()
+}
+
+/// Projection discovers every event durably: one committed late with an old
+/// timestamp, ones written while no projector ran, a backlog larger than a
+/// batch, concurrent projectors, a duplicate queue entry and a failing event.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn notification_events_are_discovered_durably_and_projected_once(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    let alice = world.customer(1, 0, false).await;
+    let app = acting_as(&world.pool, "deypay_app");
+    let case: Uuid = sqlx::query_scalar(
+        "SELECT case_id FROM withdrawals.create_support_case($1, 'durable-case-1', 'GENERAL', 'Help please',
+             'Some details about my question.', NULL)",
+    )
+    .bind(alice.id)
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    let count = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM notifications.notifications WHERE user_id = $1",
+        )
+        .bind(alice.id)
+        .fetch_one(&world.pool)
+    };
+    project(&world).await;
+    assert_eq!(count().await.unwrap(), 0, "opening a case notifies nobody");
+
+    // A transaction that commits after the projector has run, carrying a
+    // timestamp an hour old, is still decided once it commits.
+    let mut late = world.pool.begin().await.unwrap();
+    let late_event: Uuid = sqlx::query_scalar(
+        "INSERT INTO integrations.outbox_events(aggregate_type, aggregate_id, event_type, payload, created_at)
+         VALUES ('support.case', $1, 'SUPPORT_AGENT_REPLIED', '{}'::jsonb, now() - interval '1 hour') RETURNING id",
+    )
+    .bind(case)
+    .fetch_one(&mut *late)
+    .await
+    .unwrap();
+    support_reply_event(&world, case, "0 seconds").await;
+    assert_eq!(
+        project(&world).await,
+        1,
+        "the uncommitted event is invisible"
+    );
+    late.commit().await.unwrap();
+    assert_eq!(project(&world).await, 1);
+    let decided: String = sqlx::query_scalar(
+        "SELECT outcome FROM notifications.projected_events WHERE event_id = $1",
+    )
+    .bind(late_event)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(decided, "NOTIFIED");
+    assert_eq!(count().await.unwrap(), 2);
+
+    // Downtime and backlog: events written while nothing projected are all
+    // decided, a batch at a time, by projectors running concurrently in
+    // independent transactions; each event notifies exactly once.
+    for age in ["3 days", "2 hours", "5 minutes", "1 second", "0 seconds"] {
+        support_reply_event(&world, case, age).await;
+    }
+    let executor = acting_as(&world.pool, "deypay_withdrawal_executor");
+    let mut first = executor.begin().await.unwrap();
+    let a: i32 = sqlx::query_scalar("SELECT withdrawals.project_notifications(2)")
+        .fetch_one(&mut *first)
+        .await
+        .unwrap();
+    let mut second = executor.begin().await.unwrap();
+    let b: i32 = sqlx::query_scalar("SELECT withdrawals.project_notifications(100)")
+        .fetch_one(&mut *second)
+        .await
+        .unwrap();
+    assert_eq!(
+        (a, b),
+        (2, 3),
+        "concurrent projectors take different events"
+    );
+    first.commit().await.unwrap();
+    second.commit().await.unwrap();
+    assert_eq!(project(&world).await, 0);
+    assert_eq!(count().await.unwrap(), 7);
+
+    // A duplicate queue entry for a decided event adds nothing.
+    sqlx::query("INSERT INTO notifications.pending_events(event_id) VALUES ($1)")
+        .bind(late_event)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(project(&world).await, 1);
+    assert_eq!(count().await.unwrap(), 7);
+
+    // An event that cannot be decided (its case is locked past the
+    // projector's lock timeout) backs off without holding up another event,
+    // and after its fifth failure is parked for operators.
+    let blocked = support_reply_event(&world, case, "0 seconds").await;
+    let other: Uuid = sqlx::query_scalar(
+        "INSERT INTO integrations.outbox_events(aggregate_type, aggregate_id, event_type, payload)
+         VALUES ('payments.deposit', gen_random_uuid(), 'DEPOSIT_DETECTED', '{}'::jsonb) RETURNING id",
+    )
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    let pending = || {
+        sqlx::query_as::<_, (i32, Option<String>, bool)>(
+            "SELECT attempts, last_error, parked_at IS NOT NULL FROM notifications.pending_events
+             WHERE event_id = $1",
+        )
+        .bind(blocked)
+        .fetch_one(&world.pool)
+    };
+    for round in 1..=5 {
+        let mut lock = world.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE support.cases IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE notifications.pending_events SET available_at = now() WHERE event_id = $1",
+        )
+        .bind(blocked)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+        let decided = project(&world).await;
+        lock.rollback().await.unwrap();
+        assert_eq!(decided, i32::from(round == 1), "round {round}");
+        assert_eq!(
+            pending().await.unwrap(),
+            (round, Some("55P03".to_owned()), round == 5)
+        );
+    }
+    let ignored: String = sqlx::query_scalar(
+        "SELECT outcome FROM notifications.projected_events WHERE event_id = $1",
+    )
+    .bind(other)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(ignored, "IGNORED");
+    sqlx::query("UPDATE notifications.pending_events SET available_at = now() WHERE event_id = $1")
+        .bind(blocked)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        project(&world).await,
+        0,
+        "a parked event waits for operators"
+    );
+    assert_eq!(count().await.unwrap(), 7);
+}
+
+/// Notification email retries are bounded: repeated lease expiry, retry
+/// exhaustion, deadlines and concurrent claims.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn notification_email_attempts_are_bounded_and_claimed_once(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    let alice = world.customer(1, 0, false).await;
+    let app = acting_as(&world.pool, "deypay_app");
+    let case: Uuid = sqlx::query_scalar(
+        "SELECT case_id FROM withdrawals.create_support_case($1, 'mail-case-1', 'GENERAL', 'Help please',
+             'Some details about my question.', NULL)",
+    )
+    .bind(alice.id)
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    for _ in 0..3 {
+        support_reply_event(&world, case, "0 seconds").await;
+    }
+    project(&world).await;
+    let mailer = acting_as(&world.pool, "deypay_notification_mailer");
+    let deliveries: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT d.id FROM notifications.email_deliveries d WHERE d.user_id = $1 ORDER BY d.created_at, d.id",
+    )
+    .bind(alice.id)
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(deliveries.len(), 3);
+    let status = |delivery: Uuid| {
+        sqlx::query_as::<_, (String, i32, Option<String>)>(
+            "SELECT status, attempts, failure_reason FROM notifications.email_deliveries WHERE id = $1",
+        )
+        .bind(delivery)
+        .fetch_one(&world.pool)
+    };
+    let only = |keep: Uuid| {
+        sqlx::query(
+            "UPDATE notifications.email_deliveries SET available_at = CASE WHEN id = $1 THEN now()
+                 ELSE now() + interval '1 day' END WHERE status = 'PENDING'",
+        )
+        .bind(keep)
+        .execute(&world.pool)
+    };
+
+    // Concurrent workers never claim the same delivery.
+    let (x, y) = tokio::join!(
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT delivery_id FROM withdrawals.claim_notification_emails(50, 60)"
+        )
+        .fetch_all(&mailer),
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT delivery_id FROM withdrawals.claim_notification_emails(50, 60)"
+        )
+        .fetch_all(&mailer),
+    );
+    let mut claimed = [x.unwrap(), y.unwrap()].concat();
+    claimed.sort();
+    let mut expected = deliveries.clone();
+    expected.sort();
+    assert_eq!(claimed, expected);
+
+    // A required email whose worker keeps dying mid-send is offered again
+    // until its attempts are spent, then fails as EXHAUSTED: never a seventh
+    // attempt and never a constraint error.
+    let required = deliveries[0];
+    sqlx::query("UPDATE notifications.email_deliveries SET locked_until = now() - interval '1 second' WHERE status = 'SENDING'")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    for attempt in 2..=6 {
+        // The lane settles the abandoned lease, then the retry falls due.
+        project(&world).await;
+        assert_eq!(
+            status(required).await.unwrap().0,
+            "PENDING",
+            "attempt {attempt}"
+        );
+        only(required).await.unwrap();
+        let claimed: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT delivery_id FROM withdrawals.claim_notification_emails(50, 60)",
+        )
+        .fetch_all(&mailer)
+        .await
+        .unwrap();
+        assert_eq!(claimed, [required], "attempt {attempt}");
+        sqlx::query("UPDATE notifications.email_deliveries SET locked_until = now() - interval '1 second' WHERE id = $1")
+            .bind(required)
+            .execute(&world.pool)
+            .await
+            .unwrap();
+    }
+    project(&world).await;
+    assert_eq!(
+        status(required).await.unwrap(),
+        ("FAILED".into(), 6, Some("EXHAUSTED".into()))
+    );
+    only(required).await.unwrap();
+    let none: Vec<Uuid> =
+        sqlx::query_scalar("SELECT delivery_id FROM withdrawals.claim_notification_emails(50, 60)")
+            .fetch_all(&mailer)
+            .await
+            .unwrap();
+    assert!(none.is_empty());
+
+    // Transient failures retry within the limit, then fail as EXHAUSTED; a
+    // retry that would outlive the deadline expires instead.
+    let retried = deliveries[1];
+    sqlx::query("UPDATE notifications.email_deliveries SET attempts = 5 WHERE id = $1")
+        .bind(retried)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    only(retried).await.unwrap();
+    let (delivery, lease): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT delivery_id, lease FROM withdrawals.claim_notification_emails(1, 60)",
+    )
+    .fetch_one(&mailer)
+    .await
+    .unwrap();
+    assert_eq!(delivery, retried);
+    let finished: String = sqlx::query_scalar(
+        "SELECT withdrawals.finish_notification_email($1, $2, 'TRANSIENT', NULL, 30)",
+    )
+    .bind(delivery)
+    .bind(lease)
+    .fetch_one(&mailer)
+    .await
+    .unwrap();
+    assert_eq!(finished, "FAILED");
+    assert_eq!(
+        status(retried).await.unwrap().2.as_deref(),
+        Some("EXHAUSTED")
+    );
+
+    let late = deliveries[2];
+    only(late).await.unwrap();
+    let (delivery, lease): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT delivery_id, lease FROM withdrawals.claim_notification_emails(1, 60)",
+    )
+    .fetch_one(&mailer)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE notifications.email_deliveries SET expires_at = now() + interval '10 seconds' WHERE id = $1")
+        .bind(delivery)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let finished: String = sqlx::query_scalar(
+        "SELECT withdrawals.finish_notification_email($1, $2, 'RATE_LIMITED', NULL, 60)",
+    )
+    .bind(delivery)
+    .bind(lease)
+    .fetch_one(&mailer)
+    .await
+    .unwrap();
+    assert_eq!(finished, "EXPIRED");
+    // The stale lease is refused, and a provider message is recorded only
+    // with its reference.
+    assert_eq!(
+        code_of(
+            sqlx::query_scalar::<_, String>(
+                "SELECT withdrawals.finish_notification_email($1, $2, 'ACCEPTED', 'brevo-1', NULL)",
+            )
+            .bind(delivery)
+            .bind(lease)
+            .fetch_one(&mailer)
+            .await
+        )
+        .as_deref(),
+        Some("NT409")
+    );
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
@@ -2982,6 +3322,297 @@ async fn a_payment_request_is_paid_once_by_an_ordinary_confirmed_transfer(pool: 
         code_of(quote_request(&world, &alice, third, None).await).as_deref(),
         Some("PR001")
     );
+}
+
+/// A confirmation token for one of the payer's quotes, issued by Auth.
+async fn confirm_quote(world: &World, payer: &Customer, challenge: Uuid) -> String {
+    world
+        .verifier
+        .confirm(
+            payer.id,
+            &payer.session,
+            challenge,
+            format!("{:064x}", TOKENS.fetch_add(1, Ordering::SeqCst)),
+        )
+        .await
+        .unwrap()
+        .token
+}
+
+/// Executes and settles an accepted internal transfer to `address` on the
+/// chain's evidence, as the executor and verifier lanes do.
+async fn settle_internal(world: &World, transfer: Uuid, address: &str, n: u8) {
+    let SubmissionDecision::Submit { lease } = world
+        .execution
+        .begin_submission(transfer, Some(units(100_000_000)), 60)
+        .await
+        .unwrap()
+    else {
+        panic!("not submitted");
+    };
+    let delivered = ProviderTransfer {
+        receiver: Some(address.to_owned()),
+        ..sent(u128::from(n), "successful", Some(hash(n)))
+    };
+    world
+        .execution
+        .record_submission(
+            transfer,
+            lease,
+            &SubmissionResult::Accepted {
+                reference: reference(u128::from(n)),
+                status: Some("processing".into()),
+                transaction_hash: None,
+                explorer_url: None,
+            },
+            [n; 32],
+        )
+        .await
+        .unwrap();
+    world
+        .execution
+        .record_status(transfer, &status_result(Some(&delivered)), [n ^ 0xff; 32])
+        .await
+        .unwrap();
+    let on_chain = ChainReport::Included {
+        transfers: vec![ChainTransfer {
+            transfer_index: "log:3".into(),
+            token_contract: POLYGON_USDC.into(),
+            recipient: address.to_owned(),
+            memo: None,
+            amount_base_units: "10000000".into(),
+            block_reference: format!("700000{n:02}"),
+            confirmations: None,
+            finalized: true,
+        }],
+        transaction_final: true,
+    };
+    let verifier = WithdrawalVerifier::new(
+        world.verification.clone(),
+        vec![Chain(Mutex::new(on_chain), "100000000")],
+    );
+    assert_eq!(verifier.run_once(10).await.unwrap().settled, 1);
+}
+
+/// The request's rules hold where money is committed, not only at quoting:
+/// independent connections race each other at the submission boundary.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn payment_request_submissions_are_guarded_at_the_financial_boundary(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    let alice = world.customer(1, 100_000_000, true).await;
+    let bob = world.customer(2, 0, true).await;
+    let carol = world.customer(3, 100_000_000, true).await;
+    let app = acting_as(&world.pool, "deypay_app");
+    let bob_address = internal_route(&world, &bob).await;
+    let create = |token: &'static str| {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT request_id FROM withdrawals.create_payment_request($1, $2, 'USDC', '10', NULL, 24)",
+        )
+        .bind(bob.id)
+        .bind(token)
+        .fetch_one(&app)
+    };
+    let state = |request: Uuid| {
+        sqlx::query_scalar::<_, String>(
+            "SELECT status FROM withdrawals.customer_payment_request($1, $2)",
+        )
+        .bind(bob.id)
+        .bind(request)
+        .fetch_one(&app)
+    };
+    let expire = |request: Uuid| {
+        sqlx::query(
+            "UPDATE payments.payment_requests SET created_at = now() - interval '2 hours',
+                 expires_at = now() - interval '1 second' WHERE id = $1",
+        )
+        .bind(request)
+        .execute(&world.pool)
+    };
+
+    // Expiry between quoting and submission: the confirmed quote is refused.
+    let late = "Tok3n_guard_expired_00000000000000000000001";
+    let request = create(late).await.unwrap();
+    let quote = quote_request(&world, &alice, late, None).await.unwrap();
+    let token = confirm_quote(&world, &alice, quote.1).await;
+    expire(request).await.unwrap();
+    assert_eq!(
+        world
+            .service
+            .submit(alice.id, &alice.session, "guard-expired-1", &token, quote.0)
+            .await
+            .err(),
+        Some(WithdrawalError::PaymentRequestClosed)
+    );
+    assert_eq!(state(request).await.unwrap(), "EXPIRED");
+
+    // Two payers whose quotes both slipped past the quoting check (a link is
+    // written directly here): submitted together, exactly one transfer is
+    // accepted for the single-use request.
+    let shared = "Tok3n_guard_competing_000000000000000000002";
+    let request = create(shared).await.unwrap();
+    let first = quote_request(&world, &alice, shared, None).await.unwrap();
+    let alice_token = confirm_quote(&world, &alice, first.1).await;
+    let rival: (Uuid, Uuid) = sqlx::query_as(
+        "SELECT quote_id, challenge_id FROM withdrawals.quote_internal_transfer($1, $2, $3, 'USDC', NULL, '10')",
+    )
+    .bind(carol.id)
+    .bind(&carol.session)
+    .bind(bob.id)
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO payments.payment_request_quotes(quote_id, request_id, payer_id) VALUES ($1, $2, $3)")
+        .bind(rival.0)
+        .bind(request)
+        .bind(carol.id)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let carol_token = confirm_quote(&world, &carol, rival.1).await;
+    let (a, c) = tokio::join!(
+        world.service.submit(
+            alice.id,
+            &alice.session,
+            "guard-race-alice",
+            &alice_token,
+            first.0
+        ),
+        world.service.submit(
+            carol.id,
+            &carol.session,
+            "guard-race-carol",
+            &carol_token,
+            rival.0
+        ),
+    );
+    let accepted: Vec<_> = [&a, &c].into_iter().filter(|r| r.is_ok()).collect();
+    assert_eq!(accepted.len(), 1, "{a:?} {c:?}");
+    for refused in [&a, &c].into_iter().filter_map(|r| r.as_ref().err()) {
+        assert!(
+            matches!(
+                refused,
+                WithdrawalError::PaymentRequestInProgress | WithdrawalError::QuoteExpired
+            ),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(state(request).await.unwrap(), "PROCESSING");
+    // The owner cannot cancel it while it is being paid.
+    let cancelled = sqlx::query_as::<_, (String,)>(
+        "SELECT status FROM withdrawals.cancel_payment_request($1, $2)",
+    )
+    .bind(bob.id)
+    .bind(request)
+    .fetch_one(&app)
+    .await;
+    assert_eq!(code_of(cancelled).as_deref(), Some("PR002"));
+
+    // The same payer submitting twice at once, with one key: one transfer, the
+    // other call replays it. A second key cannot reuse the quote.
+    let repeat = "Tok3n_guard_repeated_0000000000000000000003";
+    let request = create(repeat).await.unwrap();
+    let dave = world.customer(4, 100_000_000, true).await;
+    let quote = quote_request(&world, &dave, repeat, None).await.unwrap();
+    let token = confirm_quote(&world, &dave, quote.1).await;
+    let (one, two) = tokio::join!(
+        world
+            .service
+            .submit(dave.id, &dave.session, "guard-repeat-1", &token, quote.0),
+        world
+            .service
+            .submit(dave.id, &dave.session, "guard-repeat-1", &token, quote.0),
+    );
+    let (one, two) = (one.unwrap(), two.unwrap());
+    assert_eq!(one.withdrawal.id, two.withdrawal.id);
+    assert!(one.replayed != two.replayed);
+    assert_eq!(
+        world
+            .service
+            .submit(dave.id, &dave.session, "guard-repeat-2", &token, quote.0)
+            .await
+            .err(),
+        Some(WithdrawalError::QuoteExpired)
+    );
+
+    // After the request expires, the same submission replays its first answer
+    // and the transfer accepted before expiry still settles: the request is
+    // paid, never re-opened.
+    expire(request).await.unwrap();
+    let replay = world
+        .service
+        .submit(dave.id, &dave.session, "guard-repeat-1", &token, quote.0)
+        .await
+        .unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.withdrawal.id, one.withdrawal.id);
+    assert_eq!(state(request).await.unwrap(), "PROCESSING");
+    settle_internal(&world, one.withdrawal.id, &bob_address, 0x31).await;
+    assert_eq!(state(request).await.unwrap(), "PAID");
+
+    // A superseded quote: Erin's confirmed quote lapses, she quotes again,
+    // and the first quote, even if it were still valid, cannot be submitted.
+    let replaced = "Tok3n_guard_superseded_00000000000000000004";
+    let request = create(replaced).await.unwrap();
+    let erin = world.customer(5, 100_000_000, true).await;
+    let old = quote_request(&world, &erin, replaced, None).await.unwrap();
+    let old_token = confirm_quote(&world, &erin, old.1).await;
+    sqlx::query("UPDATE payments.withdrawal_quotes SET expires_at = now() - interval '1 second' WHERE id = $1")
+        .bind(old.0)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let new = quote_request(&world, &erin, replaced, None).await.unwrap();
+    assert_ne!(old.0, new.0);
+    sqlx::query("UPDATE payments.withdrawal_quotes SET expires_at = now() + interval '5 minutes' WHERE id = $1")
+        .bind(old.0)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        world
+            .service
+            .submit(
+                erin.id,
+                &erin.session,
+                "guard-superseded-1",
+                &old_token,
+                old.0
+            )
+            .await
+            .err(),
+        Some(WithdrawalError::QuoteExpired)
+    );
+    // Cancellation racing the live quote's submission: whichever takes the
+    // request first decides, and the two never both succeed.
+    let new_token = confirm_quote(&world, &erin, new.1).await;
+    let cancel = sqlx::query_as::<_, (String,)>(
+        "SELECT status FROM withdrawals.cancel_payment_request($1, $2)",
+    )
+    .bind(bob.id)
+    .bind(request)
+    .fetch_one(&app);
+    let (cancelled, submitted) = tokio::join!(
+        cancel,
+        world.service.submit(
+            erin.id,
+            &erin.session,
+            "guard-cancel-race",
+            &new_token,
+            new.0
+        ),
+    );
+    assert!(
+        cancelled.is_ok() != submitted.is_ok(),
+        "{cancelled:?} {submitted:?}"
+    );
+    let expected = if submitted.is_ok() {
+        "PROCESSING"
+    } else {
+        "CANCELLED"
+    };
+    assert_eq!(state(request).await.unwrap(), expected);
+    assert_eq!(world.violations().await, 0);
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

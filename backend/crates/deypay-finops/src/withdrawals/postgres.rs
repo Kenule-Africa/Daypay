@@ -73,7 +73,11 @@ fn map_error(error: &sqlx::Error) -> WithdrawalError {
         Some("WD013") => WithdrawalError::LimitsNotConfigured,
         Some("WD014" | "LE014") => WithdrawalError::LimitExceeded,
         Some("WD016" | "LE002") => WithdrawalError::InsufficientFunds,
-        Some("WD017") => WithdrawalError::QuoteExpired,
+        // PR004/PR005: the quote no longer matches, or was replaced for, its
+        // payment request; the payer must quote again.
+        Some("WD017" | "PR004" | "PR005") => WithdrawalError::QuoteExpired,
+        Some("PR001") => WithdrawalError::PaymentRequestClosed,
+        Some("PR002") => WithdrawalError::PaymentRequestInProgress,
         Some("WD018") => WithdrawalError::BelowMinimum,
         Some("WD019") => WithdrawalError::NotCancellable,
         Some("WD020") => WithdrawalError::NotFound,

@@ -42,13 +42,22 @@ CREATE TABLE notifications.projected_events (
     projected_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
--- The projector's scan position. Events are re-scanned from ten minutes
--- before it, so a transaction committing after a later one is not missed.
-CREATE TABLE notifications.projector_state (
-    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
-    watermark timestamptz NOT NULL
+-- Durable discovery: a trigger queues every relevant outbox event in the
+-- transaction that writes it, so an event becomes visible to the projector
+-- exactly when it commits, however late, and stays queued through any
+-- projector downtime. A row leaves the queue only when its decision is
+-- recorded. An event that keeps failing backs off and is parked after five
+-- attempts for operators (Batch 5), without holding up any other event.
+CREATE TABLE notifications.pending_events (
+    event_id uuid PRIMARY KEY REFERENCES integrations.outbox_events,
+    queued_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    attempts integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 5),
+    available_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    last_error text CHECK (last_error ~ '^[0-9A-Z]{5}$'),
+    parked_at timestamptz,
+    CHECK (parked_at IS NULL OR attempts = 5)
 );
-INSERT INTO notifications.projector_state(watermark) VALUES (clock_timestamp());
+CREATE INDEX pending_events_due ON notifications.pending_events(available_at, event_id) WHERE parked_at IS NULL;
 
 CREATE TABLE notifications.notifications (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -82,9 +91,19 @@ CREATE TABLE notifications.email_deliveries (
     user_id uuid NOT NULL REFERENCES identity.users,
     category text NOT NULL,
     required boolean NOT NULL,
-    status text NOT NULL CHECK (status IN ('PENDING','SENDING','SENT','FAILED','SKIPPED','EXPIRED')),
+    -- PENDING queued (or waiting to retry after a temporary failure), SENDING
+    -- leased to a worker, ACCEPTED by the provider, DELIVERED or BOUNCED as the
+    -- provider later reports, FAILED permanently or after the last attempt,
+    -- UNCERTAIN when the provider's answer was lost (never resent for an
+    -- optional email), SKIPPED by preference, EXPIRED before it could be sent.
+    status text NOT NULL CHECK (status IN ('PENDING','SENDING','ACCEPTED','DELIVERED','BOUNCED','FAILED',
+        'UNCERTAIN','SKIPPED','EXPIRED')),
     skip_reason text CHECK (skip_reason IN ('PREFERENCE','NO_VERIFIED_EMAIL','ACCOUNT_CLOSED')),
-    attempts integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 8),
+    failure_reason text CHECK (failure_reason IN ('PERMANENT','EXHAUSTED','HARD_BOUNCE','BLOCKED','INVALID_ADDRESS',
+        'COMPLAINT','LEASE_EXPIRED','NO_ANSWER')),
+    last_outcome text CHECK (last_outcome IN ('ACCEPTED','TRANSIENT','RATE_LIMITED','PERMANENT','NO_ANSWER',
+        'LEASE_EXPIRED')),
+    attempts integer NOT NULL DEFAULT 0,
     max_attempts integer NOT NULL DEFAULT 6 CHECK (max_attempts BETWEEN 1 AND 8),
     available_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     lease_token uuid,
@@ -93,11 +112,20 @@ CREATE TABLE notifications.email_deliveries (
     expires_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    sent_at timestamptz,
+    accepted_at timestamptz,
+    delivered_at timestamptz,
+    bounced_at timestamptz,
+    CHECK (attempts BETWEEN 0 AND max_attempts),
     CHECK ((status = 'SENDING') = (lease_token IS NOT NULL) AND (status = 'SENDING') = (locked_until IS NOT NULL)),
     CHECK ((status = 'SKIPPED') = (skip_reason IS NOT NULL)),
-    CHECK ((status = 'SENT') = (sent_at IS NOT NULL))
+    CHECK ((status IN ('ACCEPTED','DELIVERED','BOUNCED')) = (accepted_at IS NOT NULL)),
+    CHECK (accepted_at IS NULL OR provider_reference IS NOT NULL),
+    CHECK ((status = 'DELIVERED') = (delivered_at IS NOT NULL)),
+    CHECK ((status = 'BOUNCED') = (bounced_at IS NOT NULL)),
+    CHECK ((status IN ('FAILED','UNCERTAIN','BOUNCED')) = (failure_reason IS NOT NULL))
 );
+CREATE UNIQUE INDEX email_deliveries_by_reference ON notifications.email_deliveries(provider_reference)
+    WHERE provider_reference IS NOT NULL;
 CREATE INDEX email_deliveries_due ON notifications.email_deliveries(available_at, id) WHERE status = 'PENDING';
 CREATE INDEX email_deliveries_leased ON notifications.email_deliveries(locked_until) WHERE status = 'SENDING';
 
@@ -199,8 +227,28 @@ INSERT INTO audit.admin_permissions(permission_code, description) VALUES
     ('SUPPORT_CASE_RESPOND', 'Reply to customer support cases, add internal notes and change case status')
 ON CONFLICT (permission_code) DO NOTHING;
 
--- The notification projector scans the outbox by time.
-CREATE INDEX outbox_events_by_time ON integrations.outbox_events(created_at, id);
+-- Queue each relevant outbox event for projection in the transaction that
+-- writes it (see notifications.pending_events).
+CREATE FUNCTION withdrawals.queue_notification_event() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    INSERT INTO notifications.pending_events(event_id) VALUES (NEW.id) ON CONFLICT (event_id) DO NOTHING;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER queue_notification_event AFTER INSERT ON integrations.outbox_events FOR EACH ROW
+    WHEN (NEW.aggregate_type IN ('payments.deposit','payments.withdrawal','payments.transaction',
+        'payments.payment_order','payments.payment_refund','support.case'))
+    EXECUTE FUNCTION withdrawals.queue_notification_event();
+
+-- Historical onboarding: events written in the seven days before this
+-- migration are queued once and decided against their current records; older
+-- events never notify. Nothing earlier was ever notified, so no history changes.
+INSERT INTO notifications.pending_events(event_id)
+SELECT e.id FROM integrations.outbox_events e
+WHERE e.aggregate_type IN ('payments.deposit','payments.withdrawal','payments.transaction',
+        'payments.payment_order','payments.payment_refund','support.case')
+  AND e.created_at > clock_timestamp() - interval '7 days';
 
 ---------------------------------------------------------------------------
 -- Shared helpers
@@ -852,47 +900,74 @@ BEGIN
 END;
 $$;
 
--- The projector (withdrawal lane): decides up to p_limit unprojected events
--- and keeps email delivery requests within their window. One runner at a time.
+-- The projector (withdrawal lane): decides up to p_limit queued events.
+-- Projectors may run concurrently: each claims different queued rows. Every
+-- event is decided in its own subtransaction together with the record of its
+-- decision, so a notification exists exactly when its event left the queue.
+-- A failing event backs off (30 s, 2, 8, 32 min) and is parked on the fifth
+-- failure; the others continue. It also settles email leases and deadlines.
 CREATE FUNCTION withdrawals.project_notifications(p_limit integer) RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '2s' AS $$
 DECLARE
-    v_from timestamptz;
+    v_pending record;
     v_event integrations.outbox_events%ROWTYPE;
     v_count integer := 0;
-    v_latest timestamptz;
+    v_state text;
 BEGIN
     IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 500 THEN
         RAISE EXCEPTION 'invalid batch' USING ERRCODE = 'NT400';
     END IF;
-    IF NOT pg_try_advisory_xact_lock(hashtext('deypay.notifications.projector')) THEN
-        RETURN 0;
-    END IF;
-    SELECT s.watermark - interval '10 minutes' INTO v_from FROM notifications.projector_state s FOR UPDATE;
-    FOR v_event IN
-        SELECT e.* FROM integrations.outbox_events e
-        WHERE e.created_at > v_from
-          AND e.aggregate_type IN ('payments.deposit','payments.withdrawal','payments.transaction',
-                                   'payments.payment_order','payments.payment_refund','support.case')
-          AND NOT EXISTS (SELECT 1 FROM notifications.projected_events p WHERE p.event_id = e.id)
-        ORDER BY e.created_at, e.id
+    FOR v_pending IN
+        SELECT p.event_id FROM notifications.pending_events p
+        WHERE p.parked_at IS NULL AND p.available_at <= clock_timestamp()
+        ORDER BY p.available_at, p.event_id
         LIMIT p_limit
+        FOR UPDATE SKIP LOCKED
     LOOP
-        INSERT INTO notifications.projected_events(event_id, outcome)
-        VALUES (v_event.id, withdrawals.project_event(v_event));
-        v_count := v_count + 1;
-        v_latest := v_event.created_at;
+        BEGIN
+            IF NOT EXISTS (SELECT 1 FROM notifications.projected_events x WHERE x.event_id = v_pending.event_id) THEN
+                SELECT * INTO STRICT v_event FROM integrations.outbox_events e WHERE e.id = v_pending.event_id;
+                INSERT INTO notifications.projected_events(event_id, outcome)
+                VALUES (v_event.id, withdrawals.project_event(v_event));
+            END IF;
+            DELETE FROM notifications.pending_events p WHERE p.event_id = v_pending.event_id;
+            v_count := v_count + 1;
+        EXCEPTION WHEN OTHERS THEN
+            GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE;
+            UPDATE notifications.pending_events p
+            SET attempts = p.attempts + 1, last_error = v_state,
+                available_at = clock_timestamp() + make_interval(secs => 30 * (1 << (2 * p.attempts))),
+                parked_at = CASE WHEN p.attempts + 1 = 5 THEN clock_timestamp() END
+            WHERE p.event_id = v_pending.event_id;
+        END;
     END LOOP;
-    -- Advance only past what was decided; a full batch leaves more to read.
-    UPDATE notifications.projector_state s
-    SET watermark = greatest(s.watermark, CASE WHEN v_count < p_limit THEN clock_timestamp() - interval '1 second'
-                                              ELSE v_latest END);
+    PERFORM withdrawals.settle_notification_emails();
+    RETURN v_count;
+END;
+$$;
+
+-- Email deadlines and abandoned leases. A delivery past its deadline expires.
+-- A lease that ran out means the worker stopped mid-send and the provider may
+-- or may not have accepted the email: a required email is offered again while
+-- attempts remain; an optional one is recorded as UNCERTAIN and never resent,
+-- so a customer is not sent the same optional email twice. A delivery whose
+-- attempts are spent fails as EXHAUSTED. Nothing here can exceed max_attempts.
+CREATE FUNCTION withdrawals.settle_notification_emails() RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
     UPDATE notifications.email_deliveries d SET status = 'EXPIRED', updated_at = clock_timestamp()
     WHERE d.status = 'PENDING' AND d.expires_at <= clock_timestamp();
-    UPDATE notifications.email_deliveries d SET status = 'PENDING', lease_token = NULL, locked_until = NULL,
-        available_at = clock_timestamp(), updated_at = clock_timestamp()
+    UPDATE notifications.email_deliveries d
+    SET status = CASE WHEN NOT d.required THEN 'UNCERTAIN'
+                      WHEN d.attempts >= d.max_attempts THEN 'FAILED'
+                      WHEN d.expires_at <= clock_timestamp() THEN 'EXPIRED'
+                      ELSE 'PENDING' END,
+        failure_reason = CASE WHEN NOT d.required THEN 'LEASE_EXPIRED'
+                              WHEN d.attempts >= d.max_attempts THEN 'EXHAUSTED' END,
+        last_outcome = 'LEASE_EXPIRED', lease_token = NULL, locked_until = NULL,
+        available_at = clock_timestamp() + make_interval(secs => least(900, 30 * (1 << least(d.attempts, 5)))),
+        updated_at = clock_timestamp()
     WHERE d.status = 'SENDING' AND d.locked_until <= clock_timestamp();
-    RETURN v_count;
 END;
 $$;
 
@@ -916,9 +991,11 @@ BEGIN
        OR p_lease_seconds NOT BETWEEN 30 AND 900 THEN
         RAISE EXCEPTION 'invalid claim' USING ERRCODE = 'NT400';
     END IF;
+    PERFORM withdrawals.settle_notification_emails();
     FOR v_row IN
         SELECT d.id, d.user_id, d.category, d.required, d.attempts FROM notifications.email_deliveries d
         WHERE d.status = 'PENDING' AND d.available_at <= clock_timestamp() AND d.expires_at > clock_timestamp()
+          AND d.attempts < d.max_attempts
         ORDER BY d.available_at, d.id
         LIMIT p_limit
         FOR UPDATE SKIP LOCKED
@@ -946,32 +1023,53 @@ BEGIN
 END;
 $$;
 
--- Records the worker's outcome under its lease: SENT (with the provider's
--- message reference), RETRY (after p_retry_seconds, until attempts run out)
--- or FAILED (permanent). Returns the delivery's resulting status.
+-- Records the worker's outcome under its lease and returns the resulting
+-- status:
+--   ACCEPTED   the provider accepted the email (its message reference); not
+--              yet delivered, which only the provider's later report shows.
+--   TRANSIENT, RATE_LIMITED  retry after p_retry_seconds while attempts
+--              remain, otherwise FAILED (EXHAUSTED).
+--   PERMANENT  the provider refused it: FAILED.
+--   NO_ANSWER  the request may have reached the provider: an optional email
+--              becomes UNCERTAIN and is not resent; a required one is retried
+--              while attempts remain.
 CREATE FUNCTION withdrawals.finish_notification_email(p_delivery uuid, p_lease uuid, p_outcome text,
     p_provider_reference text, p_retry_seconds integer) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_delivery notifications.email_deliveries%ROWTYPE;
     v_status text;
+    v_reason text;
 BEGIN
-    IF p_outcome NOT IN ('SENT','RETRY','FAILED')
-       OR (p_outcome = 'SENT' AND p_provider_reference !~ '^[!-~]{1,200}$')
-       OR (p_outcome = 'RETRY' AND (p_retry_seconds IS NULL OR p_retry_seconds NOT BETWEEN 1 AND 86400)) THEN
+    IF p_outcome IS NULL OR p_outcome NOT IN ('ACCEPTED','TRANSIENT','RATE_LIMITED','PERMANENT','NO_ANSWER')
+       OR (p_outcome = 'ACCEPTED' AND (p_provider_reference IS NULL OR p_provider_reference !~ '^[!-~]{1,200}$'))
+       OR (p_outcome IN ('TRANSIENT','RATE_LIMITED','NO_ANSWER')
+           AND (p_retry_seconds IS NULL OR p_retry_seconds NOT BETWEEN 1 AND 86400)) THEN
         RAISE EXCEPTION 'invalid outcome' USING ERRCODE = 'NT400';
     END IF;
     SELECT * INTO v_delivery FROM notifications.email_deliveries d WHERE d.id = p_delivery FOR UPDATE;
     IF NOT FOUND OR v_delivery.status <> 'SENDING' OR v_delivery.lease_token IS DISTINCT FROM p_lease THEN
         RAISE EXCEPTION 'the lease is no longer held' USING ERRCODE = 'NT409';
     END IF;
-    v_status := CASE WHEN p_outcome = 'SENT' THEN 'SENT'
-                     WHEN p_outcome = 'RETRY' AND v_delivery.attempts < v_delivery.max_attempts THEN 'PENDING'
-                     ELSE 'FAILED' END;
-    UPDATE notifications.email_deliveries d SET status = v_status, lease_token = NULL, locked_until = NULL,
-        provider_reference = CASE WHEN p_outcome = 'SENT' THEN p_provider_reference END,
-        sent_at = CASE WHEN p_outcome = 'SENT' THEN clock_timestamp() END,
-        available_at = CASE WHEN v_status = 'PENDING' THEN clock_timestamp() + make_interval(secs => p_retry_seconds)
+    IF p_outcome = 'ACCEPTED' THEN
+        v_status := 'ACCEPTED';
+    ELSIF p_outcome = 'PERMANENT' THEN
+        v_status := 'FAILED'; v_reason := 'PERMANENT';
+    ELSIF p_outcome = 'NO_ANSWER' AND NOT v_delivery.required THEN
+        v_status := 'UNCERTAIN'; v_reason := 'NO_ANSWER';
+    ELSIF v_delivery.attempts >= v_delivery.max_attempts THEN
+        v_status := 'FAILED'; v_reason := 'EXHAUSTED';
+    ELSIF v_delivery.expires_at <= clock_timestamp() + make_interval(secs => p_retry_seconds) THEN
+        v_status := 'EXPIRED';
+    ELSE
+        v_status := 'PENDING';
+    END IF;
+    UPDATE notifications.email_deliveries d SET status = v_status, failure_reason = v_reason,
+        last_outcome = p_outcome, lease_token = NULL, locked_until = NULL,
+        provider_reference = CASE WHEN v_status = 'ACCEPTED' THEN p_provider_reference END,
+        accepted_at = CASE WHEN v_status = 'ACCEPTED' THEN clock_timestamp() END,
+        available_at = CASE WHEN v_status = 'PENDING'
+                            THEN clock_timestamp() + make_interval(secs => p_retry_seconds)
                             ELSE d.available_at END,
         updated_at = clock_timestamp()
     WHERE d.id = p_delivery;
@@ -1291,6 +1389,55 @@ BEGIN
         v_quote.total_minor, v_quote.receive_minor, v_quote.available_minor, v_quote.verification_method;
 END;
 $$;
+
+-- The financial submission boundary. A quote taken for a payment request is
+-- an ordinary internal-transfer quote, and withdrawals.submit_withdrawal
+-- accepts it with its usual checks (session, proof, eligibility, limits,
+-- balance). This trigger adds the request's own rules inside that same
+-- transaction, under the request's row lock, which quoting and cancelling
+-- also take; so cancellation, expiry and a competing payer cannot race the
+-- submission. A replayed submission returns its first result before any
+-- insert, so an idempotent retry after expiry is unaffected, and a transfer
+-- accepted before expiry settles normally.
+CREATE FUNCTION withdrawals.guard_payment_request_submission() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_link payments.payment_request_quotes%ROWTYPE;
+    v_request payments.payment_requests%ROWTYPE;
+BEGIN
+    SELECT * INTO v_link FROM payments.payment_request_quotes l WHERE l.quote_id = NEW.quote_id;
+    IF NOT FOUND THEN
+        RETURN NEW;
+    END IF;
+    SELECT * INTO v_request FROM payments.payment_requests r WHERE r.id = v_link.request_id FOR UPDATE;
+    -- The quote pays exactly this request, from its payer, to its requester.
+    IF v_link.payer_id <> NEW.user_id OR NEW.recipient_user_id IS DISTINCT FROM v_request.user_id
+       OR NEW.asset_id <> v_request.asset_id
+       OR (v_request.amount_minor IS NOT NULL AND NEW.amount_minor <> v_request.amount_minor) THEN
+        RAISE EXCEPTION 'this quote does not match the payment request' USING ERRCODE = 'PR004';
+    END IF;
+    IF EXISTS (SELECT 1 FROM payments.payment_request_quotes l
+               JOIN payments.withdrawals w ON w.quote_id = l.quote_id
+               WHERE l.request_id = v_request.id AND w.status = 'COMPLETED')
+       OR v_request.status <> 'OPEN' OR v_request.expires_at <= clock_timestamp() THEN
+        RAISE EXCEPTION 'the payment request is no longer open' USING ERRCODE = 'PR001';
+    END IF;
+    IF EXISTS (SELECT 1 FROM payments.payment_request_quotes l
+               JOIN payments.withdrawals w ON w.quote_id = l.quote_id
+               WHERE l.request_id = v_request.id AND w.status NOT IN ('FAILED','CANCELLED')) THEN
+        RAISE EXCEPTION 'a payment of this request is under way' USING ERRCODE = 'PR002';
+    END IF;
+    -- Only the request's latest quote may be submitted.
+    IF EXISTS (SELECT 1 FROM payments.payment_request_quotes l
+               WHERE l.request_id = v_request.id AND l.quote_id <> v_link.quote_id
+                 AND (l.created_at, l.quote_id) > (v_link.created_at, v_link.quote_id)) THEN
+        RAISE EXCEPTION 'this quote was replaced by a newer one' USING ERRCODE = 'PR005';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER guard_payment_request_submission BEFORE INSERT ON payments.withdrawals
+    FOR EACH ROW EXECUTE FUNCTION withdrawals.guard_payment_request_submission();
 
 ---------------------------------------------------------------------------
 -- Support cases (DEC-039)

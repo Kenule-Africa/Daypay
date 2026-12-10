@@ -64,6 +64,11 @@ pub enum WithdrawalError {
     RecipientUnavailable,
     /// A transfer to oneself.
     SelfTransfer,
+    /// The payment request this quote was taken for is paid, cancelled or
+    /// expired: a new submission is refused.
+    PaymentRequestClosed,
+    /// Another payment of the same request is already under way.
+    PaymentRequestInProgress,
     SessionInvalid,
     /// Concurrent work on the same records; the request may be retried.
     Busy,
