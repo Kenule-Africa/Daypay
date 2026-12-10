@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 const SESSION_COOKIE = "__Host-deypay_session";
+const ADMIN_COOKIE = "__Host-deypay_admin";
 
 function contentSecurityPolicy(nonce: string): string {
   const development = process.env.NODE_ENV !== "production";
@@ -20,6 +21,16 @@ function contentSecurityPolicy(nonce: string): string {
 
 function isProtected(pathname: string): boolean {
   return pathname === "/app" || pathname.startsWith("/app/");
+}
+
+/** The administrative console, except its sign-in and invitation pages. */
+function isAdminConsole(pathname: string): boolean {
+  if (pathname !== "/admin" && !pathname.startsWith("/admin/")) return false;
+  return !["/admin/sign-in", "/admin/invitation"].includes(pathname);
+}
+
+function isAdmin(pathname: string): boolean {
+  return pathname === "/admin" || pathname.startsWith("/admin/");
 }
 
 const HOST = /^(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$/;
@@ -59,13 +70,23 @@ export function middleware(request: NextRequest) {
     return response;
   }
 
+  if (isAdminConsole(pathname) && !request.cookies.has(ADMIN_COOKIE)) {
+    const response = NextResponse.redirect(new URL("/admin/sign-in", browserOrigin(request)));
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  }
+
   const headers = new Headers(request.headers);
   headers.set("x-nonce", nonce);
   headers.set("Content-Security-Policy", policy);
   const response = NextResponse.next({ request: { headers } });
   response.headers.set("Content-Security-Policy", policy);
-  if (isProtected(pathname)) {
+  if (isProtected(pathname) || isAdmin(pathname)) {
     response.headers.set("Cache-Control", "private, no-store");
+  }
+  if (isAdmin(pathname)) {
+    response.headers.set("X-Robots-Tag", "noindex, nofollow");
+    response.headers.set("Referrer-Policy", "no-referrer");
   }
   return response;
 }

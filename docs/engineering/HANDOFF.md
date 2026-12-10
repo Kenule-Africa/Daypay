@@ -1,5 +1,20 @@
 # Engineering handoff
 
+## Administrative platform (Batch 5) · 2026-12-10
+
+Branch `feat/deypay-admin-operations` (pending owner review). Decisions DEC-044 to DEC-048. Migrations `202612100001_administration.sql` and `202612100002_administration_operations.sql`. Nothing is activated in a hosted environment, and no administrator exists until one is bootstrapped.
+
+- **Process.** A new `admin` lane (`deypay-admin`, uid 10115, pool 3) serves `/api/v1/admin/*`. It holds the MFA sealing key and nothing else secret, and nginx gives its credential steps their own rate limit. Disabled, it answers 503.
+- **Authentication (DEC-044/045).** Invitation-only accounts. Sign-in needs a password plus TOTP, with replay refusal and single-use recovery codes. Sessions are strict (10 min idle, 8 h absolute, no remember-me), and sensitive actions need a fresh code (5 min). The operator always comes from the session via `admin.bind`, never from a request.
+- **Control (DEC-046/047).** Two-person approvals cover provisioning, resets, role grants, reactivation, customer restore and emergency restore. Financial dual control stays in its existing routines. Emergency suspension stops new initiation only.
+- **Read models and console (DEC-048).** The console at `/admin` covers dashboard, approvals, customers, identity review, support, transactions and export, operation reviews, ledger and corrections, reconciliation, treasury and revenue, providers and jobs, email delivery, audit, administrators, emergency controls and personal security. Amounts are always shown per asset.
+- **Docs.** [Permission matrix](../admin/PERMISSIONS.md), [provisioning and bootstrap](../admin/PROVISIONING.md), [Batch 6 requirements](../admin/BATCH6-REQUIREMENTS.md).
+
+**Next for the owner.**
+1. Review the PR, including the engineering session defaults in DEC-044.
+2. After merge, bootstrap two administrators locally (`dp admin-console`, `dp admin-invite`) and walk the console on a phone and a desktop.
+3. Batch 6: host `admin.deypay.app` and complete the hosted requirements.
+
 ## Account security, email delivery and identity verification (Batch 3) · 2026-12-10
 
 Branch `feat/deypay-customer-experience`, PR #45 (pending owner review), delivered with the Batch 4 corrections. Decisions DEC-040 to DEC-043. Migrations `202612090300_account_security.sql`, `202612090301_email_delivery.sql`, `202612090302_identity_verification.sql`. Nothing is activated.

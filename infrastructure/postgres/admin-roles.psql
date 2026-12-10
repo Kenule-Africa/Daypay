@@ -1,0 +1,30 @@
+-- Cluster administrator prerequisite for migrations 202612100001 and
+-- 202612100002 (Batch 5 administrative platform). Creates the NOLOGIN
+-- administrative roles. Safe to rerun.
+--   deypay_admin_owner    owns the admin schema's functions; granted to no
+--                         login. Reads the records the administrative API
+--                         shows and calls the existing operator routines.
+--   deypay_admin_gateway  the administrative API's capability: executes only
+--                         the admin interface (admin-grants.psql). Granted to
+--                         exactly one dedicated login per environment, which
+--                         holds no other DeyPay role and is never the customer
+--                         API's, Auth's or a worker's login.
+DO $$
+DECLARE
+    wanted text;
+BEGIN
+    FOREACH wanted IN ARRAY ARRAY['deypay_admin_owner','deypay_admin_gateway'] LOOP
+        IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = wanted) THEN
+            BEGIN
+                EXECUTE format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', wanted);
+            EXCEPTION WHEN duplicate_object OR unique_violation THEN
+                NULL; -- created concurrently
+            END;
+        END IF;
+    END LOOP;
+    IF EXISTS (SELECT FROM pg_catalog.pg_roles
+               WHERE rolname IN ('deypay_admin_owner','deypay_admin_gateway')
+                 AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolcanlogin)) THEN
+        RAISE EXCEPTION 'Unsafe pre-existing administrative role';
+    END IF;
+END $$;

@@ -19,6 +19,7 @@ deypay-providers = { path = "../deypay-providers" }
 deypay-shared = { path = "../deypay-shared" }
 tokio.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 getrandom.workspace = true
@@ -44,8 +45,17 @@ name = "deypay-finops"
 path = "src/routing/finops.rs"
 
 [[bin]]
+name = "deypay-admin"
+path = "src/routing/admin.rs"
+
+[[bin]]
 name = "deypay-worker"
 path = "src/workers/main.rs"
+
+[[test]]
+name = "administration"
+path = "../../tests/security/administration.rs"
+required-features = ["postgres-tests"]
 
 [[test]]
 name = "deposits"

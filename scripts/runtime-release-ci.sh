@@ -41,9 +41,11 @@ for logo in usdc usdt pol sol; do
 done
 test "$(request https://localhost:8443/api/v1/deposits)" = 503
 test "$(request https://localhost:8443/api/v1/webhooks/other)" = 404
+# The administrative API is its own disabled boundary until configured.
+test "$(request https://localhost:8443/api/v1/admin/auth/session)" = 503
 # Confirmations enter the disabled verifier. Core has no confirmation route.
 test "$(request -X POST https://localhost:8443/api/v1/transaction-authorizations/test/confirm)" = 503
-dc exec -T --user 10101:10101 api sh -ec 'test ! -r /proc/1/environ && test ! -x /run/deypay/auth && test ! -x /usr/local/bin/deypay-custody-signer'
+dc exec -T --user 10101:10101 api sh -ec 'test ! -r /proc/1/environ && test ! -x /run/deypay/auth && test ! -x /usr/local/bin/deypay-custody-signer && test ! -x /usr/local/bin/deypay-admin'
 # Local authentication, registration and the email outbox (APP_ENV=local).
 env="$DEYPAY_DOCKER_CONFIG/runtime.env"
 managed() { grep -E '^(AUTH_SIGNING_KEY|(CORE|AUTH)_DEYPAY_AUTH_RELEASE|EMAIL_(EMAIL_VERIFY|PASSWORD_RESET)_TOKEN_KEY)=' "$env" | sort | sha256sum; }
@@ -145,6 +147,12 @@ dc logs api | grep -Eq 'screening.{1,4}degraded'
 cp "$RUNNER_TEMP/passwords.saved" "$dataset"
 journey --restored
 localstack health
+# Administrative console: gateway login, MFA key, invitation, TOTP enrollment and sign-in.
+localstack admin-console
+localstack admin-invite ci-admin@example.test 'CI Administrator' PLATFORM_ADMINISTRATION,READ_ONLY_AUDITOR "CI-${GITHUB_RUN_ID:-local}" > "$RUNNER_TEMP/admin-invite.txt"
+NODE_EXTRA_CA_CERTS="$DEYPAY_DOCKER_CONFIG/ca.crt" node scripts/admin-journey.mjs "$(tail -n 1 "$RUNNER_TEMP/admin-invite.txt")"
+dc exec -T --user 10115:10115 api sh -ec 'test -r /run/deypay/admin-DEYPAY_ADMIN_MFA_KEY_FILE && test ! -r /proc/1/environ'
+dc exec -T --user 10101:10101 api sh -ec 'test ! -r /run/deypay/admin-DEYPAY_ADMIN_MFA_KEY_FILE'
 localstack lane-db webhooks
 dc exec -T --user postgres postgres psql -v ON_ERROR_STOP=1 -d deypay -c "INSERT INTO integrations.provider_environment(environment) VALUES ('sandbox')"
 sed -i 's/^DEYPAY_LANES=\(.*\)$/DEYPAY_LANES=\1,webhooks/' "$env"

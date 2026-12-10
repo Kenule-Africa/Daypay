@@ -67,15 +67,15 @@ def check_ledger_installation(env):
         else:
             raise AssertionError("Preflight accepted conflicting migration login")
 
-    # Both server versions generate the 17 bootstrap edges themselves.
-    # The nine usable owner roles and raw memberships must survive both runs.
+    # Both server versions generate the 18 bootstrap edges themselves.
+    # The ten usable owner roles and raw memberships must survive both runs.
     memberships = """SELECT roleid,grantor,admin_option,inherit_option,set_option FROM pg_auth_members
                      WHERE member = current_user::regrole ORDER BY roleid,grantor"""
     if query("""SELECT count(*) FILTER (WHERE admin_option AND NOT inherit_option AND NOT set_option
-                    AND grantor = 'postgres'::regrole) = 17
-                AND count(*) FILTER (WHERE inherit_option AND set_option) = 9
+                    AND grantor = 'postgres'::regrole) = 18
+                AND count(*) FILTER (WHERE inherit_option AND set_option) = 10
                 FROM pg_auth_members WHERE member = current_user::regrole""") != "t":
-        raise AssertionError("Expected the Render 17 creator and nine owner memberships")
+        raise AssertionError("Expected the Render 18 creator and ten owner memberships")
     edges = query(memberships)
     initialize(env)
     history_query = "SELECT version, checksum, installed_on, success FROM public._sqlx_migrations ORDER BY version"
@@ -84,7 +84,7 @@ def check_ledger_installation(env):
         ('ledger','operations','payments','wallets','integrations','custody','deposits','withdrawals','identity','audit')
         ORDER BY n.nspname,c.relname"""
     history, objects = query(history_query), query(ownership_query)
-    if len(history.splitlines()) != 34 or not objects:
+    if len(history.splitlines()) != 36 or not objects:
         raise AssertionError("Expected the migrated staging objects")
     initialize(env)
     if query(history_query) != history or query(ownership_query) != objects or query(memberships) != edges:

@@ -1,5 +1,22 @@
 # Engineering progress
 
+## Administrative platform (Batch 5) · 2026-12-10
+
+Branch `feat/deypay-admin-operations` (pending owner review). Decisions DEC-044 to DEC-048. Migrations `202612100001_administration.sql` and `202612100002_administration_operations.sql`. Not activated in any hosted environment. No provider was called, no email was sent, and no money moved.
+
+| Area | Status | Evidence |
+|---|---|---|
+| Admin sign-in: password, TOTP, replay refusal, recovery codes, lockout (IMP-P16-001) | Implemented | `sign_in_needs_a_fresh_second_factor_and_failures_lock_the_account`; TOTP RFC 6238 vectors, drift and malformed-code unit tests; sealing round-trip/tamper; CI `admin-journey` (invitation → enrollment → sign-in → replay refused → recovery code) |
+| Invitation-only provisioning, DBA bootstrap, no seeded credentials | Implemented | `deypay-admin bootstrap`; `dp admin-invite`; release CI runs them |
+| RBAC: seven roles, permission-checked SQL, operator from the session only (IMP-P16-002) | Implemented | `only_the_gateway_reaches_the_interface_and_the_operator_comes_from_the_session` (LE016 unbound, LE013 for an auditor); `arguments_follow_the_declared_shape_only` (no operator field accepted) |
+| Maker-checker and step-up (IMP-P16-010) | Implemented | `sensitive_actions_need_recent_mfa_and_another_administrator` (AD428 without step-up, self-approval refused, executed once, AD409 on repeat) |
+| Customer management, restrictions, audited reveal (IMP-P16-003) | Implemented | `restrictions_and_emergency_suspension_are_controlled_and_audited` |
+| Emergency suspension and two-person restore (IMP-P16-012) | Implemented | Same test; trigger refusals `WD006`/`PY005` |
+| KYC review (IMP-P16-004), transactions and export (005), providers and jobs (006), reconciliation runs and cases (007/008), corrections (009), audit log (011) | Implemented as read models and wrappers around the existing routines | Existing domain suites (ledger, payments, withdrawals, deposits, identity verification) pass on the branch's migrations |
+| Admin lane isolation (uid 10115, key file, 503 when off) | Implemented | `the_admin_lane_holds_no_customer_provider_or_signing_secret`; release CI checks key-file readability and that Core cannot run `deypay-admin` |
+| Console (`/admin`): sign-in, invitation, enrollment, all screens, permission-filtered navigation, mobile layouts | Implemented | CI `frontend` (lint, typecheck, build, `tests/admin.test.mjs`) |
+| Browser test of the console at phone and desktop widths | **Not done** | Recorded in [Batch 6 requirements](../admin/BATCH6-REQUIREMENTS.md) §14 |
+
 ## Account security, email delivery and identity verification (Batch 3) · 2026-12-10
 
 Branch `feat/deypay-customer-experience`, PR #45 (pending owner review), with the Batch 4 corrections. Decisions DEC-040 to DEC-043. Migrations `202612090300`–`202612090302`. No real email is sent and no Didit session is created: both providers lack owner-supplied credentials.

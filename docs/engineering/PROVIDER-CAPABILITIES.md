@@ -201,6 +201,10 @@ Recorded from each provider's public API reference, read for the endpoints used 
 | Didit | AML screening | Not used | The workflow runs document, liveness and face match only |
 | OnSwitch | AML screening | **Unverified** | No evidence; not assumed (BLOCKERS) |
 
+## Administrative platform (Batch 5) · 2026-12-10
+
+Batch 5 adds no provider capability and makes no provider call. The console reads recorded provider operations, webhooks, jobs and email deliveries (never credentials or raw payloads). Its only recovery is to requeue a dead-lettered `PROVIDER_STATUS_CHECK`, which re-reads OnSwitch through the existing provider lane and never resubmits an operation. Webhook replay and arbitrary retries are not offered (DEC-046).
+
 ## Developer fees (revenue collection, Batch 2)
 
 | Item | Status | Evidence |

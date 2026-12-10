@@ -1,0 +1,336 @@
+-- Apply after migrations 202612100001 and 202612100002, admin-roles.psql and
+-- every other module's grant script (this one comes last), and again after
+-- any later administrative migration, as a DBA or a migration administrator
+-- that may SET ROLE to deypay_admin_owner. The verification at the end aborts
+-- the whole transaction if any rule below does not hold.
+--
+-- The administrative API login (a member of deypay_admin_gateway) executes
+-- only the admin interface. Every admin function runs as the NOLOGIN
+-- deypay_admin_owner, which reads what the administrative screens show,
+-- writes only the administrative tables and the few identity, compliance,
+-- audit and worker-queue columns its actions change, and reaches money only
+-- through the existing operator routines, which check the operator bound by
+-- admin.bind() (DEC-045) and every financial rule themselves. Custody key
+-- material, provider credentials, session token digests and job payloads are
+-- never readable.
+BEGIN;
+GRANT USAGE ON SCHEMA admin, identity, customers, compliance, kyc, payments, ledger, operations, wallets,
+    integrations, notifications, support, custody, audit, withdrawals, deposits TO deypay_admin_owner;
+
+-- Administrative tables (immutability is enforced by triggers).
+GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA admin TO deypay_admin_owner;
+GRANT DELETE ON admin.credentials, admin.login_windows, admin.operator_contexts TO deypay_admin_owner;
+REVOKE UPDATE ON admin.auth_events, admin.customer_notes FROM deypay_admin_owner;
+-- Only the ledger owner's operator binding reads the context (ledger.session_operator).
+GRANT USAGE ON SCHEMA admin TO deypay_ledger_owner;
+GRANT SELECT ON admin.operator_contexts TO deypay_ledger_owner;
+
+-- Identity: administrators are identity.users rows without a customer
+-- credential; suspension changes the status; restriction ends sessions.
+GRANT SELECT (id, email, email_verified_at, phone_e164, phone_verified_at, status, created_at, updated_at, closed_at)
+    ON identity.users TO deypay_admin_owner;
+GRANT INSERT (email, status), UPDATE (status, updated_at) ON identity.users TO deypay_admin_owner;
+GRANT SELECT (id, user_id, revoked_at), UPDATE (revoked_at) ON identity.sessions TO deypay_admin_owner;
+GRANT SELECT (user_id, first_name, last_name, date_of_birth, country_code) ON customers.profiles TO deypay_admin_owner;
+GRANT SELECT (user_id, normalized_username, is_active) ON customers.usernames TO deypay_admin_owner;
+
+-- Compliance: restrictions are added by one operator and lifted only by an
+-- approved dual-control request.
+GRANT SELECT ON compliance.identity_verifications, compliance.account_restrictions TO deypay_admin_owner;
+GRANT INSERT (user_id, restriction_type, reason_code, active, created_by, note),
+    UPDATE (active, lifted_at, lifted_by, lift_approval_id) ON compliance.account_restrictions TO deypay_admin_owner;
+
+-- Roles, assignments and the audit trail.
+GRANT SELECT ON audit.audit_events, audit.admin_roles, audit.admin_permissions, audit.role_permissions,
+    audit.admin_assignments TO deypay_admin_owner;
+GRANT INSERT (actor_type, actor_id, action, resource_type, resource_id, reason, metadata) ON audit.audit_events
+    TO deypay_admin_owner;
+GRANT INSERT (user_id, role_id, assigned_by, approval_request_id),
+    UPDATE (revoked_at, revoked_by, revoke_reason) ON audit.admin_assignments TO deypay_admin_owner;
+
+-- Financial records, read only.
+GRANT SELECT ON ledger.accounts, ledger.balances, ledger.journals, ledger.entries, ledger.accounting_events,
+    ledger.chart_accounts, ledger.correction_requests, ledger.reservations, ledger.asset_holds,
+    ledger.recovery_cases, ledger.capability_activations TO deypay_admin_owner;
+GRANT SELECT ON operations.reconciliation_runs, operations.reconciliation_items, operations.reconciliation_cases
+    TO deypay_admin_owner;
+GRANT SELECT ON wallets.assets, wallets.networks, wallets.asset_networks, wallets.wallet_profiles,
+    wallets.wallet_addresses TO deypay_admin_owner;
+GRANT SELECT ON payments.transactions, payments.transaction_status_history, payments.deposits, payments.withdrawals,
+    payments.withdrawal_resolutions, payments.payment_orders, payments.payment_refunds, payments.payment_resolutions,
+    payments.developer_fees, payments.revenue_receipts, payments.custody_balance_observations,
+    payments.bank_beneficiaries, payments.institutions, payments.withdrawal_activations,
+    payments.payment_activations, payments.internal_transfer_activations TO deypay_admin_owner;
+-- The suspension trigger finds an initiation's network from its quote.
+GRANT SELECT (id, source_asset_network_id, destination_asset_network_id) ON payments.payment_quotes
+    TO deypay_admin_owner;
+GRANT SELECT (id, provider_id, customer_id, status, environment) ON custody.provider_wallets TO deypay_admin_owner;
+
+-- Provider, worker and notification diagnostics (no payloads, no secrets).
+GRANT SELECT ON integrations.providers, integrations.provider_operations, integrations.provider_operation_transitions
+    TO deypay_admin_owner;
+GRANT SELECT (id, provider_id, external_event_id, event_type, signature_verified, processing_status, received_at,
+    processed_at) ON integrations.webhook_events TO deypay_admin_owner;
+GRANT SELECT (id, job_type, status, attempts, max_attempts, available_at, last_error, created_at)
+    ON integrations.jobs TO deypay_admin_owner;
+-- Only admin.requeue_job, for a dead-lettered status lookup.
+GRANT UPDATE (status, attempts, available_at, lease_token, locked_until) ON integrations.jobs TO deypay_admin_owner;
+GRANT SELECT ON notifications.email_deliveries, notifications.email_events TO deypay_admin_owner;
+GRANT SELECT (id, kind) ON notifications.notifications TO deypay_admin_owner;
+GRANT SELECT ON support.cases TO deypay_admin_owner;
+
+-- The existing operator routines the administrative wrappers call.
+GRANT EXECUTE ON FUNCTION
+    ledger.holds_permission(uuid,text),
+    ledger.require_permission(uuid,text),
+    ledger.request_correction(text,uuid,jsonb,text,text,uuid),
+    ledger.decide_correction(uuid,uuid,boolean,text),
+    ledger.execute_correction(uuid,uuid),
+    operations.start_reconciliation(text,uuid,timestamptz,timestamptz,uuid),
+    operations.reconcile_ledger_integrity(uuid),
+    operations.reconcile_customer_liabilities(uuid,uuid),
+    operations.reconcile_deposits(uuid,interval),
+    operations.reconcile_withdrawals(uuid,interval),
+    operations.reconcile_payment_orders(uuid,interval),
+    operations.reconcile_custody_balances(uuid,interval),
+    operations.reconcile_customer_custody(uuid,interval),
+    operations.reconcile_revenue(uuid,interval),
+    operations.complete_reconciliation(uuid,text[],uuid),
+    operations.update_case(uuid,text,uuid,text,text,uuid),
+    operations.revenue_report(uuid,timestamptz,timestamptz),
+    operations.revenue_wallet_position(uuid),
+    kyc.review_queue(uuid),
+    kyc.review_verification(uuid,uuid,text,text),
+    deposits.decide_screening(uuid,text,text,uuid),
+    deposits.resolve_review(uuid,text,text,uuid),
+    withdrawals.review_queue(uuid),
+    withdrawals.request_resolution(uuid,text,text,text,bytea,text,uuid),
+    withdrawals.decide_resolution(uuid,boolean,uuid),
+    withdrawals.payment_review_queue(uuid),
+    withdrawals.request_payment_resolution(uuid,text,uuid,uuid,uuid,text,text,bytea,text,uuid),
+    withdrawals.decide_payment_resolution(uuid,boolean,uuid),
+    withdrawals.support_queue(uuid,text),
+    withdrawals.support_case_detail(uuid,uuid),
+    withdrawals.support_respond(uuid,uuid,text,boolean,text)
+TO deypay_admin_owner;
+
+GRANT CREATE ON SCHEMA admin TO deypay_admin_owner;
+DO $$
+DECLARE
+    routine regprocedure;
+BEGIN
+    FOR routine IN SELECT p.oid::regprocedure FROM pg_proc p WHERE p.pronamespace = 'admin'::regnamespace LOOP
+        EXECUTE format('ALTER FUNCTION %s OWNER TO deypay_admin_owner', routine);
+    END LOOP;
+END $$;
+REVOKE CREATE ON SCHEMA admin FROM deypay_admin_owner;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA admin FROM PUBLIC;
+
+-- The administrative API's interface.
+GRANT USAGE ON SCHEMA admin TO deypay_admin_gateway;
+GRANT EXECUTE ON FUNCTION
+    admin.admit_login(bytea),
+    admin.login_material(text),
+    admin.record_login_failure(uuid,text),
+    admin.open_session(uuid,text,bytea,text),
+    admin.mfa_material(bytea),
+    admin.record_mfa_failure(bytea),
+    admin.complete_mfa(bytea,bytea,uuid,bigint),
+    admin.redeem_recovery_code(bytea,bytea,bytea),
+    admin.accept_invitation(bytea,text,bytea,text),
+    admin.begin_enrollment(bytea,bytea,text),
+    admin.pending_factor(bytea),
+    admin.confirm_enrollment(bytea,bytea,uuid,bigint,bytea[]),
+    admin.bind(bytea,boolean),
+    admin.me(),
+    admin.session_state(bytea),
+    admin.sign_out(bytea),
+    admin.change_password(text,text),
+    admin.current_password_hash(),
+    admin.my_security(),
+    admin.end_my_session(uuid),
+    admin.administrators_list(),
+    admin.administrator_detail(uuid),
+    admin.suspend_administrator(uuid,text),
+    admin.end_administrator_sessions(uuid,text),
+    admin.remove_role(uuid,text,text),
+    admin.request_approval(text,uuid,jsonb,text),
+    admin.cancel_approval(uuid,text),
+    admin.decide_approval(uuid,boolean,text,bytea),
+    admin.restrict_customer(uuid,text,text,text),
+    admin.end_customer_sessions(uuid,text),
+    admin.add_customer_note(uuid,text,text),
+    admin.suspend_operations(text,text,text,text),
+    admin.suspensions(),
+    admin.dashboard(),
+    admin.customers(text,text,timestamptz,uuid,integer),
+    admin.customer_detail(uuid),
+    admin.reveal_customer(uuid,text),
+    admin.transactions(text,text,text,uuid,timestamptz,uuid,integer),
+    admin.transaction_detail(uuid),
+    admin.operations_list(text,text,timestamptz,uuid,integer),
+    admin.export_transactions(timestamptz,timestamptz,text,text),
+    admin.ledger_overview(),
+    admin.journals(text,uuid,bigint,integer),
+    admin.journal_detail(uuid),
+    admin.treasury(),
+    admin.revenue(timestamptz,timestamptz),
+    admin.corrections(text,integer),
+    admin.request_correction(text,uuid,jsonb,text,text),
+    admin.decide_correction(uuid,boolean,text),
+    admin.execute_correction(uuid),
+    admin.decide_deposit_screening(uuid,text,text),
+    admin.resolve_deposit_review(uuid,text,text),
+    admin.withdrawal_reviews(),
+    admin.request_withdrawal_resolution(uuid,text,text,text,text,text),
+    admin.decide_withdrawal_resolution(uuid,boolean),
+    admin.request_payment_resolution(uuid,text,uuid,uuid,uuid,text,text,text,text),
+    admin.decide_payment_resolution(uuid,boolean),
+    admin.kyc_queue(),
+    admin.kyc_decide(uuid,text,text),
+    admin.support_queue(text),
+    admin.support_case(uuid),
+    admin.support_respond(uuid,text,boolean,text),
+    admin.reconciliation_overview(integer),
+    admin.reconciliation_run(uuid),
+    admin.update_case(uuid,text,uuid,text,text),
+    admin.request_reconciliation(text,timestamptz,timestamptz),
+    admin.claim_reconciliation(integer),
+    admin.run_reconciliation(uuid,uuid),
+    admin.release_reconciliation(uuid,uuid,text),
+    admin.approval_queue(),
+    admin.provider_activity(text,text,timestamptz,integer),
+    admin.requeue_job(uuid,text),
+    admin.email_deliveries(text,timestamptz,integer),
+    admin.audit_log(uuid,text,text,uuid,timestamptz,timestamptz,timestamptz,uuid,integer),
+    admin.configuration()
+TO deypay_admin_gateway;
+
+DO $$
+DECLARE
+    staging_admin oid;
+    candidates CONSTANT text[] := ARRAY['deypay_app','deypay_auth','deypay_wallet_provisioner',
+        'deypay_ledger_poster','deypay_ledger_evidence','deypay_ledger_controller','deypay_ledger_reader',
+        'deypay_provider_worker','deypay_provider_webhooks','deypay_deposit_processor','deypay_deposit_observer',
+        'deypay_custody_signer','deypay_custody_controller','deypay_withdrawal_executor',
+        'deypay_withdrawal_verifier','deypay_notification_mailer','deypay_kyc_worker'];
+    runtime text[];
+    offending text;
+BEGIN
+    IF current_database() = 'deypay_staging' AND session_user = 'deypay_staging_user'
+       AND current_user = session_user AND to_regprocedure('pg_temp.checked_staging_admin()') IS NOT NULL THEN
+        SELECT current_user::regrole INTO staging_admin WHERE pg_temp.checked_staging_admin() = current_user::regrole;
+    END IF;
+    runtime := ARRAY(SELECT c.name FROM unnest(candidates) AS c(name) WHERE EXISTS (SELECT FROM pg_roles WHERE rolname = c.name));
+
+    -- Every admin function belongs to the administrative owner, pins its
+    -- search_path and is not executable by PUBLIC.
+    IF EXISTS (SELECT FROM pg_proc p WHERE p.pronamespace = 'admin'::regnamespace
+               AND p.proowner <> 'deypay_admin_owner'::regrole) THEN
+        RAISE EXCEPTION 'Every admin function must be owned by deypay_admin_owner';
+    END IF;
+    SELECT string_agg(p.oid::regprocedure::text, ', ') INTO offending FROM pg_proc p
+    WHERE p.pronamespace = 'admin'::regnamespace
+      AND NOT coalesce('search_path=pg_catalog, pg_temp' = ANY (p.proconfig), false);
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Admin routines must pin search_path to pg_catalog, pg_temp: %', offending;
+    END IF;
+    IF EXISTS (SELECT FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+               WHERE p.pronamespace = 'admin'::regnamespace AND a.grantee = 0) THEN
+        RAISE EXCEPTION 'Admin routines must not be executable by PUBLIC';
+    END IF;
+
+    -- No runtime role reads or writes the administrative tables or executes
+    -- an admin function, and the gateway holds no table privilege.
+    SELECT string_agg(r.name || ' → ' || c.oid::regclass::text, ', ') INTO offending
+    FROM pg_class c CROSS JOIN unnest(runtime || ARRAY['deypay_admin_gateway']) AS r(name)
+    WHERE c.relnamespace = 'admin'::regnamespace AND c.relkind IN ('r','p')
+      AND (has_table_privilege(r.name, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+           OR has_any_column_privilege(r.name, c.oid, 'SELECT,INSERT,UPDATE,REFERENCES'));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Administrative tables are reached only through admin functions: %', offending;
+    END IF;
+    SELECT string_agg(r.name || ' → ' || p.oid::regprocedure::text, ', ') INTO offending
+    FROM pg_proc p CROSS JOIN unnest(runtime) AS r(name)
+    WHERE p.pronamespace = 'admin'::regnamespace AND has_function_privilege(r.name, p.oid, 'EXECUTE');
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Only the administrative gateway executes admin functions: %', offending;
+    END IF;
+    -- The gateway's internal helpers stay private: it reaches neither the
+    -- context-writing helpers nor the database administrator's bootstrap.
+    SELECT string_agg(p.oid::regprocedure::text, ', ') INTO offending FROM pg_proc p
+    WHERE p.pronamespace = 'admin'::regnamespace AND has_function_privilege('deypay_admin_gateway', p.oid, 'EXECUTE')
+      AND p.proname IN ('bootstrap_administrator','actor','sensitive_actor','audit','event','revoke_sessions',
+                        'live_session','require_gateway','holds','suspended','refuse_suspended_initiation',
+                        'guard_approval','approval_permission','request_permission');
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'The administrative gateway may execute only its interface: %', offending;
+    END IF;
+    -- Outside the admin schema the gateway executes nothing privileged.
+    SELECT string_agg(p.oid::regprocedure::text, ', ') INTO offending
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname IN ('ledger','operations','wallets','payments','custody','deposits','withdrawals','integrations',
+                        'identity','kyc','compliance','auth_crypto')
+      AND p.prosecdef AND has_function_privilege('deypay_admin_gateway', p.oid, 'EXECUTE')
+      AND has_schema_privilege('deypay_admin_gateway', n.oid, 'USAGE');
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'The administrative gateway may execute only the admin interface: %', offending;
+    END IF;
+
+    -- The owner never reads secrets or key material and never writes money.
+    IF has_any_column_privilege('deypay_admin_owner', 'identity.sessions', 'INSERT')
+       OR has_column_privilege('deypay_admin_owner', 'identity.sessions', 'token_hash', 'SELECT')
+       OR has_column_privilege('deypay_admin_owner', 'integrations.jobs', 'payload', 'SELECT')
+       OR has_column_privilege('deypay_admin_owner', 'integrations.webhook_events', 'payload_reference', 'SELECT') THEN
+        RAISE EXCEPTION 'The administrative owner must not read session tokens or provider payloads';
+    END IF;
+    SELECT string_agg(c.oid::regclass::text, ', ') INTO offending FROM pg_class c
+    WHERE c.relkind IN ('r','p')
+      AND (c.relnamespace IN ('ledger'::regnamespace, 'operations'::regnamespace, 'wallets'::regnamespace,
+                              'custody'::regnamespace, 'payments'::regnamespace)
+           OR c.oid IN ('integrations.provider_operations'::regclass, 'integrations.webhook_events'::regclass,
+                        'compliance.identity_verifications'::regclass))
+      AND (has_table_privilege('deypay_admin_owner', c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE')
+           OR has_any_column_privilege('deypay_admin_owner', c.oid, 'INSERT,UPDATE'));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'The administrative owner must not write financial, custody or verification tables: %', offending;
+    END IF;
+    SELECT string_agg(c.oid::regclass::text, ', ') INTO offending FROM pg_class c
+    WHERE c.relnamespace = 'custody'::regnamespace AND c.relkind IN ('r','p')
+      AND c.oid <> 'custody.provider_wallets'::regclass
+      AND (has_table_privilege('deypay_admin_owner', c.oid, 'SELECT')
+           OR has_any_column_privilege('deypay_admin_owner', c.oid, 'SELECT'));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'The administrative owner must not read custody material: %', offending;
+    END IF;
+    IF has_table_privilege('deypay_admin_owner', 'ledger.operator_logins', 'SELECT,INSERT,UPDATE,DELETE')
+       OR has_table_privilege('deypay_admin_owner', 'ledger.capability_activations', 'INSERT,UPDATE,DELETE')
+       OR has_table_privilege('deypay_admin_owner', 'payments.withdrawal_activations', 'INSERT,UPDATE,DELETE')
+       OR has_table_privilege('deypay_admin_owner', 'payments.payment_activations', 'INSERT,UPDATE,DELETE') THEN
+        RAISE EXCEPTION 'Operator bindings and activations stay with the database administrator';
+    END IF;
+
+    -- Memberships: no login acts as the owner; the gateway is held only by
+    -- dedicated logins that hold no other DeyPay role.
+    SELECT string_agg(r.rolname, ', ') INTO offending FROM pg_roles r
+    WHERE NOT r.rolsuper AND r.oid IS DISTINCT FROM staging_admin AND r.rolname <> 'deypay_admin_owner'
+      AND pg_has_role(r.oid, 'deypay_admin_owner', 'MEMBER')
+      AND (r.rolcanlogin OR r.rolname = ANY (runtime) OR r.rolname = 'deypay_admin_gateway');
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'Logins and runtime roles must not act as deypay_admin_owner: %', offending;
+    END IF;
+    SELECT string_agg(r.rolname, ', ') INTO offending FROM pg_roles r
+    WHERE NOT r.rolsuper AND r.oid IS DISTINCT FROM staging_admin AND r.rolname <> 'deypay_admin_gateway'
+      AND pg_has_role(r.oid, 'deypay_admin_gateway', 'MEMBER')
+      AND (r.rolname IN ('deypay_app','deypay_auth')
+           OR EXISTS (SELECT FROM unnest(runtime) o(name) WHERE pg_has_role(r.oid, o.name, 'MEMBER'))
+           OR EXISTS (SELECT FROM ledger.operator_logins l WHERE l.login_name = r.rolname AND l.revoked_at IS NULL));
+    IF offending IS NOT NULL THEN
+        RAISE EXCEPTION 'The administrative gateway must stay separate from other runtime roles: %', offending;
+    END IF;
+    IF EXISTS (SELECT FROM pg_roles r WHERE r.rolname = 'deypay_admin_gateway'
+               AND EXISTS (SELECT FROM unnest(runtime) o(name) WHERE pg_has_role(r.oid, o.name, 'MEMBER'))) THEN
+        RAISE EXCEPTION 'The administrative gateway must hold no other DeyPay role';
+    END IF;
+END $$;
+COMMIT;

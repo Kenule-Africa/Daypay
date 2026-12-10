@@ -198,6 +198,19 @@ pub const LANES: &[Lane] = &[
         ],
         pool: 2,
     },
+    // Administrative API (Batch 5): the only lane holding the MFA sealing
+    // key; its login is a member of deypay_admin_gateway alone.
+    Lane {
+        name: "admin",
+        uid: 10115,
+        binary: "deypay-admin",
+        keys: &[
+            "ADMIN_ORIGIN",
+            "ADMIN_RECONCILIATION_ENABLED",
+            "ADMIN_RECONCILIATION_POLL_SECONDS",
+        ],
+        pool: 3,
+    },
 ];
 
 pub type Settings = BTreeMap<String, BTreeMap<String, String>>;
@@ -280,7 +293,7 @@ pub fn directory(path: &Path, uid: u32, gid: u32, mode: u32) -> io::Result<()> {
 pub fn restricted(uid: u32, binary: &str) -> Command {
     let mut c = Command::new("/usr/bin/setpriv");
     c.env_clear().stdin(Stdio::null());
-    if matches!(uid, 10101 | 10102 | 10103 | 10107) {
+    if matches!(uid, 10101 | 10102 | 10103 | 10107 | 10115) {
         c.arg(format!("--groups={}", relay::GROUP));
     } else {
         c.arg("--clear-groups");
@@ -294,7 +307,7 @@ pub fn restricted(uid: u32, binary: &str) -> Command {
     .arg(format!("--reuid={uid}"))
     .arg(format!("--regid={uid}"))
     .args(["/usr/bin/prlimit", "--core=0:0", "--nofile=512:512", "--"]);
-    if matches!(uid, 10101 | 10102 | 10103 | 10107) {
+    if matches!(uid, 10101 | 10102 | 10103 | 10107 | 10115) {
         c.arg("/usr/local/bin/deypay-unix-only");
     }
     c.arg(binary);
@@ -319,7 +332,7 @@ pub fn command(
         .env("TOKIO_WORKER_THREADS", "1")
         .env("SHUTDOWN_GRACE_SECONDS", "70")
         .env("DEYPAY_INTERNAL_SOCKET", dir.join("http.sock"));
-    if matches!(lane.uid, 10101 | 10102 | 10103 | 10107) {
+    if matches!(lane.uid, 10101 | 10102 | 10103 | 10107 | 10115) {
         c.env("DEYPAY_DB_SOCKET", relay::DIRECTORY);
     }
     if lane.name == "custody" {
@@ -350,6 +363,7 @@ pub fn command(
         let file = match lane.name {
             "auth" => Some(("AUTH_SIGNING_KEY", "DEYPAY_AUTH_SIGNING_KEY_FILE")),
             "custody" => Some(("CUSTODY_KEK", "CUSTODY_KEK_FILE")),
+            "admin" => Some(("ADMIN_MFA_KEY", "DEYPAY_ADMIN_MFA_KEY_FILE")),
             _ => None,
         };
         if let Some((source, key)) = file {
@@ -442,5 +456,18 @@ mod tests {
         );
         // The directory is supervisor-owned input, never an operator setting.
         assert!(!lane("email").keys.contains(&"EMAIL_OUTBOX_DIR"));
+    }
+
+    #[test]
+    fn the_admin_lane_holds_no_customer_provider_or_signing_secret() {
+        let admin = lane("admin");
+        assert_eq!(admin.binary, "deypay-admin");
+        for key in admin.keys {
+            assert!(
+                !key.contains("KEY") && !key.contains("SECRET") && !key.contains("TOKEN"),
+                "{key} is delivered as a protected file, never an environment value"
+            );
+        }
+        assert!(LANES.iter().filter(|l| l.uid == admin.uid).count() == 1);
     }
 }

@@ -34,7 +34,8 @@ BEGIN
     IF EXISTS (
         SELECT FROM unnest(ARRAY['deypay_auth_owner', 'deypay_ledger_owner', 'deypay_wallet_owner',
             'deypay_payments_owner', 'deypay_provider_owner', 'deypay_custody_owner',
-            'deypay_deposits_owner', 'deypay_withdrawals_owner', 'deypay_compliance_owner']) AS expected(name)
+            'deypay_deposits_owner', 'deypay_withdrawals_owner', 'deypay_compliance_owner',
+            'deypay_admin_owner']) AS expected(name)
         LEFT JOIN pg_roles r ON r.rolname = expected.name
         WHERE r.oid IS NULL OR r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole
            OR r.rolreplication OR r.rolbypassrls OR NOT pg_has_role(current_user, r.oid, 'SET')
