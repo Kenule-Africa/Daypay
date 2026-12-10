@@ -100,7 +100,7 @@ export function withdrawalFailure(code: string, status = 0): string {
     case "NETWORK_FEE_UNAVAILABLE":
       return "We can't quote the network fee right now. Try again in a moment.";
     case "KYC_REQUIRED":
-      return "Identity verification is needed before you can withdraw.";
+      return "Identity verification is needed before you can withdraw. Verify your identity from Verification in your account.";
     case "ACCOUNT_RESTRICTED":
       return "Your account can't withdraw funds right now. Contact support for help.";
     case "LIMIT_EXCEEDED":

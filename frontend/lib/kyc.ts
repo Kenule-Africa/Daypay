@@ -1,0 +1,105 @@
+// Identity verification (API §17, Didit). The browser never talks to Didit's
+// API: Core queues the request, the KYC worker creates the hosted session and
+// Core returns its link. Coming back from Didit is not a result; only the
+// decision DeyPay fetches from Didit changes the account.
+import { request, type ApiResult } from "./api";
+
+export type KycState =
+  | "unavailable"
+  | "not_started"
+  | "in_progress"
+  | "submitted"
+  | "pending_review"
+  | "additional_review"
+  | "approved"
+  | "unsuccessful"
+  | "expired";
+
+export type KycStatus = {
+  kyc_case_id: string | null;
+  status: KycState;
+  financial_access_enabled: boolean;
+  /** Didit's hosted page, only while it can still be used. */
+  session_url: string | null;
+  session_expires_at: string | null;
+  can_start: boolean;
+  updated_at: string | null;
+};
+
+export const KYC_PATH = "/app/verification";
+
+export function kycStatus(): Promise<ApiResult<KycStatus>> {
+  return request<KycStatus>("/api/v1/kyc/status");
+}
+
+export function startKyc(): Promise<ApiResult<KycStatus>> {
+  return request<KycStatus>("/api/v1/kyc/start", { method: "POST" });
+}
+
+export function returnedFromKyc(): Promise<ApiResult<KycStatus>> {
+  return request<KycStatus>("/api/v1/kyc/submit", { method: "POST" });
+}
+
+/** Only an HTTPS page may be opened; anything else is refused. */
+export function safeSessionUrl(value: string | null): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+export const kycCopy: Record<KycState, { label: string; tone: "positive" | "caution" | "danger" | "neutral"; text: string }> = {
+  unavailable: {
+    label: "Not available yet",
+    tone: "neutral",
+    text: "Identity verification isn't open yet. We'll let you know when you can verify.",
+  },
+  not_started: {
+    label: "Not started",
+    tone: "caution",
+    text: "Verify your identity to add money, send, convert and cash out. It takes about three minutes.",
+  },
+  in_progress: {
+    label: "In progress",
+    tone: "caution",
+    text: "Your verification has started. Continue where you left off.",
+  },
+  submitted: {
+    label: "Submitted",
+    tone: "neutral",
+    text: "Thanks. We're waiting for the result of your verification. This usually takes a few minutes.",
+  },
+  pending_review: {
+    label: "Pending review",
+    tone: "neutral",
+    text: "Your verification is being reviewed. We'll notify you when it's complete. You don't need to do anything now.",
+  },
+  additional_review: {
+    label: "Additional review",
+    tone: "neutral",
+    text: "We're taking a closer look at your verification. We'll notify you when it's complete, or contact you if we need anything.",
+  },
+  approved: {
+    label: "Verified",
+    tone: "positive",
+    text: "Your identity is verified. Financial features are available within your limits.",
+  },
+  unsuccessful: {
+    label: "Unsuccessful",
+    tone: "danger",
+    text: "We couldn't verify your identity. You can try again with a valid, unexpired ID document in good light. Money already in your account is not affected.",
+  },
+  expired: {
+    label: "Expired",
+    tone: "caution",
+    text: "Your last verification session ended before it was finished. You can start a new one.",
+  },
+};
+
+/** States that need nothing from the customer right now. */
+export function kycWaiting(state: KycState): boolean {
+  return state === "submitted" || state === "pending_review" || state === "additional_review";
+}

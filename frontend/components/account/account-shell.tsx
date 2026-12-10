@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   LifeBuoy,
   LogOut,
+  ScanFace,
   ShieldCheck,
   SlidersHorizontal,
   UserRound,
@@ -17,6 +18,7 @@ import { usePathname } from "next/navigation";
 import * as React from "react";
 import { useAccount } from "@/components/account/account-context";
 import { Avatar } from "@/components/account/avatar";
+import { KycReminder } from "@/components/account/kyc-prompts";
 import { NotificationBell } from "@/components/account/notifications";
 import { useSignOut } from "@/components/account/use-sign-out";
 import { BrandLogo } from "@/components/brand/logo";
@@ -40,6 +42,7 @@ const navigation = [
   { href: "/app/requests", label: "Requests", icon: HandCoins, mobile: false, also: ["/pay"] },
   { href: "/app/profile", label: "Profile", icon: UserRound },
   { href: "/app/preferences", label: "Preferences", icon: SlidersHorizontal, mobile: false },
+  { href: "/app/verification", label: "Verification", icon: ScanFace, mobile: false },
   { href: "/app/security", label: "Security", icon: ShieldCheck },
   { href: "/app/support", label: "Support", icon: LifeBuoy, mobile: false },
 ];
@@ -144,6 +147,7 @@ export function AccountShell({ children, unread }: { children: React.ReactNode; 
       </header>
 
       <main id="main" className="mx-auto w-full max-w-app px-4 pb-32 pt-4 sm:px-6 lg:px-10 lg:pb-16 lg:pt-12">
+        <KycReminder />
         {children}
       </main>
 

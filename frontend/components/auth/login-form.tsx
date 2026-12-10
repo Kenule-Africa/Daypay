@@ -5,6 +5,7 @@ import Link from "next/link";
 import * as React from "react";
 import { AuthHeading } from "@/components/auth/auth-shell";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Field, Input, PasswordInput } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
@@ -22,6 +23,8 @@ const reasons: Record<Exclude<Reason, null>, { tone: "info" | "success"; text: s
 export function LoginForm({ next, reason, canResume }: { next: string; reason: Reason; canResume: boolean }) {
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
+  const [remember, setRemember] = React.useState(false);
+  const rememberId = React.useId();
   const [errors, setErrors] = React.useState<{ email?: string; password?: string }>({});
   const [failure, setFailure] = React.useState<React.ReactNode>(null);
   const [pending, setPending] = React.useState(false);
@@ -62,7 +65,7 @@ export function LoginForm({ next, reason, canResume }: { next: string; reason: R
     const result = await request("/api/v1/auth/login", {
       method: "POST",
       session: "optional",
-      json: { identifier: email.trim(), password },
+      json: { identifier: email.trim(), password, remember },
     });
     if (result.ok) {
       window.location.replace(next);
@@ -137,7 +140,22 @@ export function LoginForm({ next, reason, canResume }: { next: string; reason: R
             />
           )}
         </Field>
-        <div className="-mt-1 flex justify-end">
+        <div className="-mt-1 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Checkbox
+              id={rememberId}
+              checked={remember}
+              onCheckedChange={value => setRemember(value === true)}
+              disabled={pending}
+              aria-describedby={`${rememberId}-hint`}
+            />
+            <label htmlFor={rememberId} className="text-sm text-ink-700">
+              Keep me signed in
+              <span id={`${rememberId}-hint`} className="block text-xs text-ink-500">
+                For up to 30 days on this device. Don&apos;t use on shared devices.
+              </span>
+            </label>
+          </div>
           <Link href="/forgot-password" className="rounded-md text-sm font-medium text-brand-600 hover:text-brand-700">
             Forgot password?
           </Link>

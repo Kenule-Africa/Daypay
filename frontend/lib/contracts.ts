@@ -53,6 +53,21 @@ export type Session = {
   is_current: boolean;
   created_at: string;
   expires_at: string;
+  /** Latest request on this session. */
+  last_active_at?: string;
+  /** Signed in with "Keep me signed in". */
+  remembered?: boolean;
+  /** Browser and system, as recorded at sign-in ("Chrome on Windows"). */
+  device?: string | null;
+};
+
+/** GET /api/v1/auth/activity: the last 90 days of sign-in and security events. */
+export type SecurityEvent = {
+  occurred_at: string;
+  activity: "sign_in" | "sign_in_failed" | "password_changed" | "password_change_failed" | "password_reset" | "session_ended" | "other";
+  detail: "signed_out" | "revoked" | "password_changed" | "password_reset" | "account_changed" | "ended" | null;
+  device: string | null;
+  is_current: boolean;
 };
 
 export type LegalDocument = {

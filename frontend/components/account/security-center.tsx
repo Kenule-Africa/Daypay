@@ -1,18 +1,24 @@
 "use client";
 
-import { KeyRound, LogOut, MonitorSmartphone, RotateCw, ShieldCheck } from "lucide-react";
+import { History, KeyRound, LogOut, MonitorSmartphone, RotateCw, ShieldCheck } from "lucide-react";
 import * as React from "react";
 import { useAccount } from "@/components/account/account-context";
 import { PageHeader, Section } from "@/components/account/page-header";
 import { useSignOut } from "@/components/account/use-sign-out";
+import { NewPasswordFields } from "@/components/auth/new-password-fields";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmAction, ConfirmCancel, ConfirmContent, ConfirmDialog, ConfirmTrigger } from "@/components/ui/dialog";
+import { Field, PasswordInput } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { formatMoment } from "@/lib/account";
 import { describeFailure, endSession, request } from "@/lib/api";
-import type { Session } from "@/lib/contracts";
+import type { SecurityEvent, Session } from "@/lib/contracts";
 import { cn } from "@/lib/utils";
+import { newPasswordReady } from "@/lib/validation";
+
+/** Fired after a password change, which signs out every other session. */
+const SESSIONS_CHANGED = "deypay:sessions-changed";
 
 type Load = { state: "loading" } | { state: "error"; text: string } | { state: "ready"; sessions: Session[] };
 
@@ -26,7 +32,8 @@ export function SecurityCenter() {
       />
       <div className="grid gap-5 lg:gap-6">
         <Sessions />
-        <PasswordReset />
+        <ChangePassword />
+        <LoginActivity />
         <SignOutSection />
       </div>
     </>
@@ -53,6 +60,9 @@ function Sessions() {
 
   React.useEffect(() => {
     void refresh();
+    const changed = () => void refresh();
+    window.addEventListener(SESSIONS_CHANGED, changed);
+    return () => window.removeEventListener(SESSIONS_CHANGED, changed);
   }, [refresh]);
 
   async function revoke(session: Session): Promise<boolean> {
@@ -159,11 +169,14 @@ function Sessions() {
               </span>
               <div className="min-w-0 flex-1">
                 <p className="flex flex-wrap items-center gap-2 font-medium text-ink-900">
-                  {session.is_current ? "This device" : "Another session"}
+                  {session.device ?? (session.is_current ? "This device" : "Another session")}
                   {session.is_current && <Badge tone="live">Current</Badge>}
+                  {session.remembered && <Badge tone="soon">Kept signed in</Badge>}
                 </p>
                 <p className="text-sm text-ink-500">
-                  Signed in {formatMoment(session.created_at)} · Expires {formatMoment(session.expires_at)}
+                  Signed in {formatMoment(session.created_at)}
+                  {session.last_active_at && <> · Last active {formatMoment(session.last_active_at)}</>}
+                  {" "}· Expires {formatMoment(session.expires_at)}
                 </p>
               </div>
               {session.is_current ? (
@@ -209,7 +222,103 @@ function Sessions() {
   );
 }
 
-/** Password changes go through the reset email (POST /api/v1/auth/forgot-password). */
+const PASSWORD_REASONS: Record<string, { field: "current" | "new"; text: string }> = {
+  current_password_incorrect: { field: "current", text: "That isn't your current password." },
+  password_rejected: {
+    field: "new",
+    text: "Choose a different password. This one is too common or has appeared in a data breach.",
+  },
+  password_unchanged: { field: "new", text: "Choose a password different from your current one." },
+};
+
+/**
+ * POST /api/v1/auth/password (isolated verifier). Changing the password keeps
+ * this session (with a fresh token) and signs out every other session.
+ */
+function ChangePassword() {
+  const [current, setCurrent] = React.useState("");
+  const [password, setPassword] = React.useState("");
+  const [confirmation, setConfirmation] = React.useState("");
+  const [pending, setPending] = React.useState(false);
+  const [errors, setErrors] = React.useState<{ current?: string; new?: string }>({});
+  const [message, setMessage] = React.useState<{ tone: "success" | "error"; text: string } | null>(null);
+  const ready = current.length > 0 && newPasswordReady(password, confirmation) && !pending;
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!ready) return;
+    setPending(true);
+    setErrors({});
+    setMessage(null);
+    const result = await request("/api/v1/auth/password", {
+      method: "POST",
+      json: { current_password: current, new_password: password },
+    });
+    setPending(false);
+    if (result.ok) {
+      setCurrent("");
+      setPassword("");
+      setConfirmation("");
+      setMessage({ tone: "success", text: "Your password has been changed. Your other sessions have been signed out." });
+      window.dispatchEvent(new Event(SESSIONS_CHANGED));
+      return;
+    }
+    const reason = result.reason ? PASSWORD_REASONS[result.reason] : undefined;
+    if (result.status === 422 && reason) {
+      setErrors({ [reason.field]: reason.text });
+    } else if (result.status === 409) {
+      endSession("expired");
+    } else {
+      setMessage({ tone: "error", text: describeFailure(result, "Password change") });
+    }
+  }
+
+  return (
+    <Section
+      title="Password"
+      description="Changing your password keeps you signed in here and signs out your other sessions."
+    >
+      <form onSubmit={submit} className="grid max-w-md gap-4" noValidate>
+        <Field label="Current password" error={errors.current}>
+          {({ id, describedBy, invalid }) => (
+            <PasswordInput
+              id={id}
+              aria-describedby={describedBy}
+              invalid={invalid}
+              autoComplete="current-password"
+              value={current}
+              disabled={pending}
+              onChange={e => setCurrent(e.target.value)}
+            />
+          )}
+        </Field>
+        <NewPasswordFields
+          label="New password"
+          confirmLabel="Confirm new password"
+          password={password}
+          confirmation={confirmation}
+          onPasswordChange={setPassword}
+          onConfirmationChange={setConfirmation}
+          error={errors.new}
+          disabled={pending}
+        />
+        <div>
+          <Button type="submit" variant="ink" loading={pending} disabled={!ready}>
+            <KeyRound aria-hidden /> Change password
+          </Button>
+        </div>
+      </form>
+      {message && (
+        <Notice tone={message.tone} className="mt-4">
+          {message.text}
+        </Notice>
+      )}
+      <PasswordReset />
+    </Section>
+  );
+}
+
+/** Forgotten current password: the reset email (POST /api/v1/auth/forgot-password). */
 function PasswordReset() {
   const { profile } = useAccount();
   const [pending, setPending] = React.useState(false);
@@ -232,25 +341,118 @@ function PasswordReset() {
   }
 
   return (
-    <Section
-      title="Password"
-      description="To change your password, we'll email you a secure reset link. Resetting signs you out on every device."
-    >
-      <div className="flex items-center gap-4">
-        <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-paper text-ink-500">
-          <KeyRound aria-hidden className="size-[1.1rem]" />
-        </span>
-        <p className="min-w-0 flex-1 text-[0.9375rem] text-ink-600">
-          Reset link goes to <span className="font-medium text-ink-900">{profile.email}</span>
-        </p>
-      </div>
-      <Button variant="soft" className="mt-5" onClick={send} loading={pending}>
+    <div className="mt-6 border-t border-ink-900/[0.06] pt-5">
+      <p className="text-sm text-ink-600">
+        Forgotten your current password? We can email a reset link to{" "}
+        <span className="font-medium text-ink-900">{profile.email}</span>. Resetting signs you out on every device.
+      </p>
+      <Button variant="soft" size="sm" className="mt-3" onClick={send} loading={pending}>
         Email me a reset link
       </Button>
       {message && (
         <Notice tone={message.tone} className="mt-4">
           {message.text}
         </Notice>
+      )}
+    </div>
+  );
+}
+
+const ACTIVITY_LABELS: Record<SecurityEvent["activity"], string> = {
+  sign_in: "Signed in",
+  sign_in_failed: "Failed sign-in attempt",
+  password_changed: "Password changed",
+  password_change_failed: "Password change refused",
+  password_reset: "Password reset",
+  session_ended: "Session ended",
+  other: "Account activity",
+};
+
+const DETAIL_LABELS: Record<NonNullable<SecurityEvent["detail"]>, string> = {
+  signed_out: "signed out",
+  revoked: "signed out from security settings",
+  password_changed: "after a password change",
+  password_reset: "after a password reset",
+  account_changed: "after an account change",
+  ended: "ended",
+};
+
+type ActivityLoad = { state: "loading" } | { state: "error"; text: string } | { state: "ready"; events: SecurityEvent[] };
+
+/** GET /api/v1/auth/activity: the last 90 days, newest first. */
+function LoginActivity() {
+  const [load, setLoad] = React.useState<ActivityLoad>({ state: "loading" });
+
+  const refresh = React.useCallback(async () => {
+    const result = await request<SecurityEvent[]>("/api/v1/auth/activity");
+    if (result.ok) setLoad({ state: "ready", events: result.data ?? [] });
+    else if (result.status !== 401) setLoad({ state: "error", text: describeFailure(result, "Login activity") });
+  }, []);
+
+  React.useEffect(() => {
+    void refresh();
+    const changed = () => void refresh();
+    window.addEventListener(SESSIONS_CHANGED, changed);
+    return () => window.removeEventListener(SESSIONS_CHANGED, changed);
+  }, [refresh]);
+
+  return (
+    <Section
+      title="Login activity"
+      description="Sign-ins and security changes on your account over the last 90 days. If something looks unfamiliar, change your password."
+    >
+      {load.state === "loading" && (
+        <ul aria-busy className="grid gap-2" aria-label="Loading login activity">
+          {[0, 1, 2].map(i => (
+            <li key={i} className="flex animate-pulse items-center gap-4 py-2">
+              <span className="size-9 rounded-full bg-paper-2" />
+              <span className="h-3.5 w-48 rounded bg-paper-2" />
+            </li>
+          ))}
+        </ul>
+      )}
+      {load.state === "error" && (
+        <div>
+          <Notice tone="error">{load.text}</Notice>
+          <Button variant="soft" className="mt-4" onClick={() => { setLoad({ state: "loading" }); void refresh(); }}>
+            <RotateCw aria-hidden /> Try again
+          </Button>
+        </div>
+      )}
+      {load.state === "ready" && load.events.length === 0 && (
+        <p className="text-sm text-ink-500">No sign-in activity in the last 90 days.</p>
+      )}
+      {load.state === "ready" && load.events.length > 0 && (
+        <ol className="grid divide-y divide-ink-900/[0.06]">
+          {load.events.map((event, index) => {
+            const warning = event.activity === "sign_in_failed" || event.activity === "password_change_failed";
+            return (
+              <li key={`${event.occurred_at}-${index}`} className="flex items-start gap-3 py-3">
+                <span
+                  className={cn(
+                    "mt-0.5 inline-flex size-9 shrink-0 items-center justify-center rounded-full",
+                    warning ? "bg-caution-soft text-caution" : "bg-paper text-ink-500",
+                  )}
+                >
+                  <History aria-hidden className="size-4" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="flex flex-wrap items-center gap-2 text-[0.9375rem] font-medium text-ink-900">
+                    {ACTIVITY_LABELS[event.activity]}
+                    {event.detail && event.activity === "session_ended" && (
+                      <span className="font-normal text-ink-500">· {DETAIL_LABELS[event.detail]}</span>
+                    )}
+                    {event.is_current && <Badge tone="live">This session</Badge>}
+                  </p>
+                  <p className="text-sm text-ink-500">
+                    {formatMoment(event.occurred_at)}
+                    {event.device && <> · {event.device}</>}
+                  </p>
+                </div>
+              </li>
+            );
+          })}
+        </ol>
       )}
     </Section>
   );

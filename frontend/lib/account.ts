@@ -23,17 +23,17 @@ export const accountStatus: Record<AccountStatus, { label: string; tone: StatusT
   kyc_required: {
     label: "Identity verification needed",
     tone: "caution",
-    detail: "Financial features will need identity verification. Verification isn't available in the app yet.",
+    detail: "Verify your identity to use financial features. It takes about three minutes.",
   },
   kyc_pending: {
     label: "Identity verification in review",
     tone: "caution",
-    detail: "Your identity verification is being reviewed.",
+    detail: "Your identity verification is in progress. We'll let you know when it's complete.",
   },
   kyc_approved: {
     label: "Identity verified",
     tone: "positive",
-    detail: "Your identity has been verified. Financial features will open as they become available.",
+    detail: "Your identity has been verified. Financial features are available as they open, within your limits.",
   },
   kyc_rejected: {
     label: "Identity verification unsuccessful",

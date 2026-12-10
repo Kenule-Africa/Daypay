@@ -19,6 +19,7 @@ import {
 import Link from "next/link";
 import { useAccount } from "@/components/account/account-context";
 import { Avatar } from "@/components/account/avatar";
+import { KycWelcome } from "@/components/account/kyc-prompts";
 import { Badge } from "@/components/ui/badge";
 import { accountStatus, formatDay } from "@/lib/account";
 import { cn } from "@/lib/utils";
@@ -70,14 +71,17 @@ export function Overview() {
       detail:
         profile.account_status === "kyc_approved"
           ? "Your identity is verified."
-          : "Needed for financial features. Not available in the app yet.",
-      unavailable: profile.account_status !== "kyc_approved",
+          : profile.account_status === "kyc_pending"
+            ? "Your verification is in progress."
+            : "Needed to add money, send, convert and cash out.",
+      href: "/app/verification",
     },
   ];
   const completed = steps.filter(step => step.done).length;
 
   return (
     <div className="grid grid-cols-1 gap-5 lg:gap-6">
+      <KycWelcome />
       {/* Welcome */}
       <section className="relative isolate overflow-hidden rounded-hero bg-surface p-6 shadow-soft sm:p-9">
         <div aria-hidden className="absolute -right-24 -top-24 -z-10 size-72 rounded-full bg-brand-100 blur-3xl" />
