@@ -53,7 +53,7 @@ CREATE TABLE compliance.identity_verifications (
         'MISSING_CHECK')),
     workflow_id uuid,
     session_id uuid UNIQUE,
-    session_url text CHECK (session_url ~ '^https://[!-~]{1,500}$'),
+    session_url text CHECK (session_url ~ '^https://[!-~]+$' AND length(session_url) <= 500),
     url_expires_at timestamptz,
     provider_status text CHECK (provider_status ~ '^[A-Z_]{1,40}$'),
     id_document text CHECK (id_document ~ '^[A-Z_]{1,40}$'),
@@ -322,7 +322,7 @@ DECLARE
     v_row compliance.identity_verifications%ROWTYPE := kyc.lease(p_verification, p_lease);
 BEGIN
     IF v_row.status <> 'REQUESTED' OR p_workflow IS NULL OR p_session IS NULL
-       OR p_url IS NULL OR p_url !~ '^https://[!-~]{1,500}$' THEN
+       OR p_url IS NULL OR p_url !~ '^https://[!-~]+$' OR length(p_url) > 500 THEN
         RAISE EXCEPTION 'invalid session' USING ERRCODE = 'KY400';
     END IF;
     UPDATE compliance.identity_verifications v

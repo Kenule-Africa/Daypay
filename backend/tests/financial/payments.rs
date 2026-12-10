@@ -2038,6 +2038,8 @@ async fn an_onramp_completes_only_once_the_deposit_pipeline_credits_its_delivery
 async fn a_solana_onramp_completes_only_once_its_delivery_is_credited(pool: PgPool) {
     const SIGNATURE: &str =
         "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
+    // Surface the SQLSTATE of any database failure the executor reports.
+    let _ = deypay_shared::telemetry::init_logging("warn");
     let world = setup(pool).await;
     world.configure().await;
     world.configure_revenue().await;
