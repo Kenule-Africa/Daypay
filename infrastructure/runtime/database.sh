@@ -26,7 +26,7 @@ case "${1:-}" in
         psql_admin -f infrastructure/postgres/stablecoin-registry.psql ;;
     email-grants)
         : "${EMAIL_WORKER_LOGIN:?Supply the dedicated email login}"
-        for module in email-verification password-recovery; do
+        for module in email-verification password-recovery notification-mailer; do
             psql_admin --single-transaction -v worker_role="$EMAIL_WORKER_LOGIN" -f "infrastructure/postgres/$module-worker-grants.psql"
         done ;;
     *) echo 'Usage: database.sh roles|migrate|grants|registry|email-grants' >&2; exit 64 ;;

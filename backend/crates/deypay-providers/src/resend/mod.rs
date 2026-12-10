@@ -8,14 +8,26 @@ pub use outbox::LocalOutbox;
 
 pub const SENDER: &str = "DEYPAY <deypay@kenuleafrica.xyz>";
 
+/// The sender identity an email goes out under. Security email (verification,
+/// recovery, sign-in and account notices) and transactional email
+/// (payments, refunds, support) use separate verified senders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    Security,
+    Transaction,
+}
+
 #[derive(Serialize)]
 pub struct Message {
     /// Names the flow in the provider idempotency key; never sent as content.
     #[serde(skip)]
     pub kind: &'static str,
+    /// Selects the sender for adapters that keep one per stream.
+    #[serde(skip)]
+    pub stream: Stream,
     pub from: &'static str,
     pub to: [String; 1],
-    pub subject: &'static str,
+    pub subject: String,
     pub text: String,
     pub html: String,
 }
@@ -42,9 +54,10 @@ pub fn verification_message(address: &str, link: &Url, expires: &str) -> Message
     );
     Message {
         kind: "verify-email",
+        stream: Stream::Security,
         from: SENDER,
         to: [address.into()],
-        subject,
+        subject: subject.into(),
         text,
         html,
     }
@@ -74,20 +87,26 @@ DEYPAY · Kenule Africa"
     );
     Message {
         kind: "reset-password",
+        stream: Stream::Security,
         from: SENDER,
         to: [address.into()],
-        subject,
+        subject: subject.into(),
         text,
         html,
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a send attempt established. `Accepted` carries the provider's message
+/// reference when it gave one; acceptance is not delivery. `Uncertain` means
+/// the request may have reached a provider that offers no idempotency, so a
+/// retry could send the email twice.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Delivery {
-    Accepted(Option<Uuid>),
+    Accepted(Option<String>),
     Transient,
     RateLimited(u64),
     Permanent,
+    Uncertain,
 }
 pub type SendResult<'a> = Pin<Box<dyn Future<Output = Delivery> + Send + 'a>>;
 pub trait EmailDelivery: Send + Sync {
@@ -190,7 +209,7 @@ impl Resend {
             };
         }
         match body["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) {
-            Some(id) => Delivery::Accepted(Some(id)),
+            Some(id) => Delivery::Accepted(Some(id.to_string())),
             None => Delivery::Transient,
         }
     }
@@ -213,7 +232,7 @@ mod tests {
             (
                 "200 OK",
                 r#"{"id":"9dc49069-1849-49ae-9548-34493e43f2ac"}"#,
-                Delivery::Accepted(Some(Uuid::from_u128(0x9dc49069184949ae954834493e43f2ac))),
+                Delivery::Accepted(Some("9dc49069-1849-49ae-9548-34493e43f2ac".into())),
             ),
             ("200 OK", "{}", Delivery::Transient),
             (

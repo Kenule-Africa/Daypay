@@ -2,6 +2,7 @@
 mod prerequisites;
 mod scheduler;
 
+use deypay_auth::notifications::NotificationMailer;
 use deypay_auth::recovery::delivery::RecoveryWorker;
 use deypay_auth::verification::delivery::VerificationWorker;
 use deypay_finops::deposits::postgres::DepositWorker;
@@ -58,6 +59,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let pool = database::pool(&settings)?;
     let verification = VerificationWorker::from_env(settings.environment)?;
     let recovery = RecoveryWorker::from_env(settings.environment)?;
+    let mailer = NotificationMailer::from_env(settings.environment)?;
     let providers = ProviderWorker::from_env(settings.environment, pool.clone())?;
     let deposits = DepositWorker::from_env(pool.clone())?;
     let withdrawals = WithdrawalWorker::from_env(settings.environment, pool.clone())?;
@@ -65,7 +67,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mode = select_mode(
         std::env::var("WORKER_MODE").ok().as_deref(),
         [
-            verification.is_some() || recovery.is_some(),
+            verification.is_some() || recovery.is_some() || mailer.is_some(),
             providers.is_some(),
             deposits.is_some(),
             withdrawals.is_some(),
@@ -77,6 +79,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Mode::Email => Some(WorkloadAccess::Email {
             verification: verification.is_some(),
             recovery: recovery.is_some(),
+            notifications: mailer.is_some(),
         }),
         Mode::Provider => Some(WorkloadAccess::Provider),
         Mode::Deposits => Some(WorkloadAccess::Deposits),
@@ -169,6 +172,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let failures = health.lane();
         tasks.spawn(async move {
             scheduler::run("recovery", stop, idle, failures, || worker.tick(&pool)).await
+        });
+    }
+    if let Some(worker) = mailer {
+        let pool = pool.clone();
+        let stop = stopping.clone();
+        let failures = health.lane();
+        tasks.spawn(async move {
+            scheduler::run("notification_email", stop, idle, failures, || {
+                worker.tick(&pool)
+            })
+            .await
         });
     }
     let gate = gate.unwrap_or_else(|| Arc::new(Gate::open()));

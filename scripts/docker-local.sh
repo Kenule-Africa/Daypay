@@ -189,7 +189,7 @@ SQL
         echo "COMMIT;"
     } | admin --set=login="$login"
     if [[ $lane = email ]]; then
-        for role in email-verification password-recovery; do admin -v worker_role="$login" < "infrastructure/postgres/$role-worker-grants.psql"; done
+        for role in email-verification password-recovery notification-mailer; do admin -v worker_role="$login" < "infrastructure/postgres/$role-worker-grants.psql"; done
     fi
     key=${lane^^}_DATABASE_URL
     if ! grep -q "^$key=" "$config/runtime.env"; then

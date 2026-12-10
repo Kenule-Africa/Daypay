@@ -1,0 +1,5 @@
+-- Apply as owner with the dedicated email worker login supplied as a psql
+-- identifier variable. The login inherits only the notification email
+-- interface (claim and finish); withdrawal-grants.psql keeps that role
+-- separate from the customer API, financial lanes and ledger roles.
+GRANT deypay_notification_mailer TO :"worker_role";

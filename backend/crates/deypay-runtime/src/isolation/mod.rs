@@ -66,6 +66,13 @@ const MAIL_KEYS: &[&str] = &[
     "PASSWORD_RESET_TOKEN_KEY",
     "PASSWORD_RESET_TTL_SECONDS",
     "RESEND_API_KEY",
+    "BREVO_API_KEY",
+    "BREVO_SECURITY_SENDER",
+    "BREVO_TRANSACTION_SENDER",
+    "BREVO_SENDER_NAME",
+    "EMAIL_NOTIFICATIONS_ENABLED",
+    "EMAIL_NOTIFICATION_BATCH",
+    "NOTIFICATION_APP_BASE_URL",
     "WORKER_POLL_MS",
 ];
 pub const LANES: &[Lane] = &[
@@ -92,6 +99,7 @@ pub const LANES: &[Lane] = &[
             "ONSWITCH_ENVIRONMENT",
             "ONSWITCH_SERVICE_KEY",
             "ONSWITCH_TIMEOUT_SECONDS",
+            "BREVO_WEBHOOK_TOKEN",
         ],
         pool: 2,
     },

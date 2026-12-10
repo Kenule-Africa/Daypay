@@ -173,6 +173,14 @@ pub fn render(template_id: &str, data: &Value, origin: &AppOrigin) -> Result<Ema
             "Support",
             "You are receiving this because you opened a support case with DeyPay.",
         ),
+        "security" => (
+            "Security",
+            "You are receiving this because it concerns the security of your DeyPay account. If you did not do this, change your password and contact support.",
+        ),
+        "account" => (
+            "Account",
+            "You are receiving this because it concerns your DeyPay account and identity verification.",
+        ),
         _ => return Err(TemplateError::UnknownTemplate),
     };
     if !data.is_object() {
@@ -346,6 +354,20 @@ mod tests {
                 .text
                 .contains("https://deypay.app/app/withdrawals/abc")
         );
+    }
+
+    #[test]
+    fn security_and_account_templates_render_without_secrets() {
+        let data = json!({"title": "New sign-in to your account", "summary": "Signed in on Chrome on Windows.",
+            "tone": "neutral", "include_details": true, "action_path": "/app/security",
+            "rows": [["Time", "10 Dec 2026, 09:00 UTC"], ["Device", "Chrome on Windows"]]});
+        let email = render("security", &data, &origin()).unwrap();
+        assert_eq!(email.subject, "New sign-in to your account · DeyPay");
+        assert!(email.text.contains("https://deypay.app/app/security"));
+        assert!(email.text.contains("Device: Chrome on Windows"));
+        assert!(email.html.contains("Security · Update"));
+        let account = render("account", &json!({"title": "Identity verified"}), &origin()).unwrap();
+        assert!(account.text.contains("https://deypay.app/app/activity"));
     }
 
     #[test]

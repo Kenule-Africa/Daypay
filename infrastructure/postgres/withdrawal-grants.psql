@@ -1,4 +1,4 @@
--- Apply after migrations 202612040001, 202612040002, 202612090002 and 202612090200, withdrawal-roles.psql
+-- Apply after migrations 202612040001, 202612040002, 202612090002, 202612090200 and 202612090301, withdrawal-roles.psql
 -- and the ledger, wallet, payments, provider, deposit and custody scripts
 -- (their roles, then ledger-grants, wallet-grants, payments-grants,
 -- provider-grants, deposit-grants, custody-grants), and again after any later
@@ -68,6 +68,8 @@ GRANT SELECT, INSERT, UPDATE ON notifications.preferences, notifications.email_d
 GRANT SELECT, INSERT ON notifications.projected_events, notifications.notifications,
     payments.payment_request_quotes, support.messages TO deypay_withdrawals_owner;
 GRANT UPDATE (read_at) ON notifications.notifications TO deypay_withdrawals_owner;
+-- Email provider delivery reports (202612090301) are append-only evidence.
+GRANT SELECT, INSERT ON notifications.email_events TO deypay_withdrawals_owner;
 -- The projection queue is a work list: rows leave it once decided.
 GRANT SELECT, INSERT, UPDATE, DELETE ON notifications.pending_events TO deypay_withdrawals_owner;
 GRANT SELECT ON integrations.outbox_events TO deypay_withdrawals_owner;
@@ -221,6 +223,10 @@ GRANT EXECUTE ON FUNCTION
     withdrawals.finish_notification_email(uuid,uuid,text,text,integer)
 TO deypay_notification_mailer;
 GRANT EXECUTE ON FUNCTION withdrawals.project_notifications(integer) TO deypay_withdrawal_executor;
+-- The provider webhook listener records email delivery reports, which change
+-- only a delivery's status; it holds nothing else in this schema.
+GRANT USAGE ON SCHEMA withdrawals TO deypay_provider_webhooks;
+GRANT EXECUTE ON FUNCTION withdrawals.record_email_event(text,text,timestamptz) TO deypay_provider_webhooks;
 -- Withdrawal executor: provider submission, lookups and fee estimates.
 GRANT EXECUTE ON FUNCTION
     withdrawals.executor_work(integer),
@@ -310,6 +316,7 @@ DECLARE
         'payments.payment_late_records','payments.payment_resolutions','payments.payment_requests',
         'payments.payment_request_quotes','notifications.preferences','notifications.projected_events',
         'notifications.pending_events','notifications.notifications','notifications.email_deliveries',
+        'notifications.email_events',
         'support.cases','support.messages']::regclass[];
     runtime text[];
     offending text;
@@ -527,6 +534,7 @@ BEGIN
         ('deypay_ledger_controller', 'withdrawals.support_case_detail(uuid,uuid)'),
         ('deypay_ledger_controller', 'withdrawals.support_respond(uuid,uuid,text,boolean,text)'),
         ('deypay_withdrawal_executor', 'withdrawals.project_notifications(integer)'),
+        ('deypay_provider_webhooks', 'withdrawals.record_email_event(text,text,timestamptz)'),
         ('deypay_notification_mailer', 'withdrawals.claim_notification_emails(integer,integer)'),
         ('deypay_notification_mailer', 'withdrawals.finish_notification_email(uuid,uuid,text,text,integer)'),
         ('deypay_app', 'withdrawals.customer_activity_page(uuid,timestamptz,uuid,integer,text[],text[],date,date,text)'),

@@ -148,9 +148,17 @@ impl RecoveryWorker {
         let backoff = (i64::from(self.backoff) << (claim.attempt - 1).min(16)).min(900);
         let (outcome, delay, receipt) = if ready {
             match self.delivery.send(claim.message_id, &message).await {
-                Delivery::Accepted(receipt) => ("ACCEPTED", 0, receipt),
+                // Resend references are UUIDs; other providers' references
+                // are not kept for these link emails.
+                Delivery::Accepted(receipt) => (
+                    "ACCEPTED",
+                    0,
+                    receipt.and_then(|r| Uuid::parse_str(&r).ok()),
+                ),
                 Delivery::Permanent => ("PERMANENT", 0, None),
-                Delivery::Transient => ("TRANSIENT", backoff, None),
+                // The link is deterministic per message, so a second copy
+                // after a lost answer carries the same single-use link.
+                Delivery::Transient | Delivery::Uncertain => ("TRANSIENT", backoff, None),
                 Delivery::RateLimited(secs) => {
                     ("RATE_LIMITED", backoff.max(secs.min(86400) as i64), None)
                 }

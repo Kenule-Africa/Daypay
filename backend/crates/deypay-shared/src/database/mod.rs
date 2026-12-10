@@ -63,7 +63,11 @@ pub use sqlx::PgPool as DatabasePool;
 
 #[derive(Clone, Copy)]
 pub enum WorkloadAccess {
-    Email { verification: bool, recovery: bool },
+    Email {
+        verification: bool,
+        recovery: bool,
+        notifications: bool,
+    },
     Provider,
     Webhooks,
     Deposits,
@@ -80,6 +84,7 @@ impl WorkloadAccess {
                 vec!["deypay_provider_webhooks"],
                 vec![
                     "integrations.record_provider_webhook(text,text,text,text,text,text,text,text,jsonb)",
+                    "withdrawals.record_email_event(text,text,timestamptz)",
                     "integrations.environment_status()",
                 ],
             ),
@@ -154,8 +159,17 @@ impl WorkloadAccess {
             Self::Email {
                 verification,
                 recovery,
+                notifications,
             } => {
                 let mut functions = Vec::new();
+                let mut roles = Vec::new();
+                if notifications {
+                    roles.push("deypay_notification_mailer");
+                    functions.extend([
+                        "withdrawals.claim_notification_emails(integer,integer)",
+                        "withdrawals.finish_notification_email(uuid,uuid,text,text,integer)",
+                    ]);
+                }
                 if verification {
                     functions.extend([
                         "integrations.dispatch_verification_email(integer)",
@@ -172,9 +186,10 @@ impl WorkloadAccess {
                         "integrations.finish_password_reset_email(uuid,uuid,text,bigint,uuid)",
                     ]);
                 }
-                (Vec::new(), functions)
+                (roles, functions)
             }
         };
+        let email = matches!(self, Self::Email { .. });
         let check = sqlx::query_scalar::<_, bool>(
             "SELECT current_user = session_user
              AND current_user NOT IN ('deypay_app', 'deypay_auth')
@@ -191,10 +206,10 @@ impl WorkloadAccess {
                WHERE n.nspname IN ('integrations','deposits','identity','custody','ledger','payments','wallets','withdrawals')
                  AND p.prosecdef AND has_schema_privilege(n.oid,'USAGE') AND has_function_privilege(p.oid,'EXECUTE')
                  AND NOT EXISTS (SELECT FROM unnest($2::text[]) signature WHERE p.oid = to_regprocedure(signature))
-                 AND NOT (cardinality($1::text[]) = 0 AND n.nspname = 'integrations' AND p.proname IN
+                 AND NOT ($3 AND n.nspname = 'integrations' AND p.proname IN
                    ('dispatch_verification_email','claim_verification_email','prepare_verification_email','finish_verification_email',
                     'dispatch_password_reset_email','claim_password_reset_email','prepare_password_reset_email','finish_password_reset_email')))"
-        ).bind(roles).bind(required).fetch_one(pool);
+        ).bind(roles).bind(required).bind(email).fetch_one(pool);
         matches!(
             tokio::time::timeout(Duration::from_secs(2), check).await,
             Ok(Ok(true))
