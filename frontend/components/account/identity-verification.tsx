@@ -10,7 +10,7 @@ import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { formatMoment } from "@/lib/account";
 import { describeFailure, type ApiFailure } from "@/lib/api";
-import { kycCopy, kycStatus, kycWaiting, returnedFromKyc, safeSessionUrl, startKyc, type KycStatus } from "@/lib/kyc";
+import { kycCopy, kycReturnPath, kycStatus, kycWaiting, returnedFromKyc, safeSessionUrl, startKyc, type KycStatus } from "@/lib/kyc";
 
 type Load = { state: "loading" } | { state: "error"; text: string } | { state: "ready"; kyc: KycStatus };
 
@@ -57,6 +57,8 @@ export function IdentityVerification({ returned }: { returned: boolean }) {
   const [pending, setPending] = React.useState(false);
   const [failure, setFailure] = React.useState<React.ReactNode>(null);
   const polls = React.useRef(0);
+  const [returnTo, setReturnTo] = React.useState<string | null>(null);
+  React.useEffect(() => setReturnTo(kycReturnPath()), []);
 
   const refresh = React.useCallback(async () => {
     const result = await kycStatus();
@@ -162,6 +164,13 @@ export function IdentityVerification({ returned }: { returned: boolean }) {
                 {safeSessionUrl(kyc.session_url) && (
                   <Button size="lg" onClick={() => open(safeSessionUrl(kyc.session_url) as string)}>
                     {kyc.status === "submitted" ? "Return to verification" : "Continue to verification"} <ArrowRight aria-hidden />
+                  </Button>
+                )}
+                {kyc.status === "approved" && returnTo && (
+                  <Button asChild size="lg">
+                    <Link href={returnTo}>
+                      Return to your payment <ArrowRight aria-hidden />
+                    </Link>
                   </Button>
                 )}
                 {kyc.status === "approved" && (

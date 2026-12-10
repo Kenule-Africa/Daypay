@@ -3,6 +3,7 @@
 // Core returns its link. Coming back from Didit is not a result; only the
 // decision DeyPay fetches from Didit changes the account.
 import { request, type ApiResult } from "./api";
+import { safeNextPath } from "./validation";
 
 export type KycState =
   | "unavailable"
@@ -27,6 +28,27 @@ export type KycStatus = {
 };
 
 export const KYC_PATH = "/app/verification";
+
+// A payment link the customer was paying before verifying. Kept for this
+// browser session only, and only if it is a safe in-app return path.
+const RETURN_KEY = "deypay:kyc-return";
+
+export function rememberKycReturn(path: string) {
+  try {
+    if (safeNextPath(path) === path) window.sessionStorage.setItem(RETURN_KEY, path);
+  } catch {
+    // Storage unavailable: the customer can open the link again.
+  }
+}
+
+export function kycReturnPath(): string | null {
+  try {
+    const path = window.sessionStorage.getItem(RETURN_KEY);
+    return path && path !== "/app" && safeNextPath(path) === path ? path : null;
+  } catch {
+    return null;
+  }
+}
 
 export function kycStatus(): Promise<ApiResult<KycStatus>> {
   return request<KycStatus>("/api/v1/kyc/status");

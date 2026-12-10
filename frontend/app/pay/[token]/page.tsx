@@ -2,6 +2,7 @@ import { HandCoins, LogIn } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PayRequest } from "@/components/account/pay-request";
+import { PayVerify } from "@/components/account/pay-verify";
 import { StatusPill } from "@/components/account/status-pill";
 import { BrandLogo } from "@/components/brand/logo";
 import { Notice } from "@/components/ui/notice";
@@ -80,6 +81,8 @@ export default async function PayPage({ params }: { params: Promise<{ token: str
           </Link>
           .
         </Notice>
+      ) : signedIn && customer.profile.account_status !== "kyc_approved" ? (
+        <PayVerify token={token} status={customer.profile.account_status} />
       ) : signedIn ? (
         <PayRequest token={token} paymentRequest={item} />
       ) : (
