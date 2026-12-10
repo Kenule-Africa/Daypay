@@ -73,6 +73,8 @@ pub enum WorkloadAccess {
     Deposits,
     Withdrawals,
     Chain,
+    /// The KYC worker: Didit sessions and decisions only.
+    Kyc,
 }
 
 impl WorkloadAccess {
@@ -85,6 +87,7 @@ impl WorkloadAccess {
                 vec![
                     "integrations.record_provider_webhook(text,text,text,text,text,text,text,text,jsonb)",
                     "withdrawals.record_email_event(text,text,timestamptz)",
+                    "kyc.record_webhook(uuid,text,text)",
                     "integrations.environment_status()",
                 ],
             ),
@@ -156,6 +159,15 @@ impl WorkloadAccess {
                     "integrations.environment_status()",
                 ],
             ),
+            Self::Kyc => (
+                vec!["deypay_kyc_worker"],
+                vec![
+                    "kyc.work(text,integer,integer)",
+                    "kyc.record_session(uuid,uuid,uuid,uuid,text,timestamptz)",
+                    "kyc.record_failure(uuid,uuid,text,integer)",
+                    "kyc.record_decision(uuid,uuid,uuid,text,text,text,text,text,boolean)",
+                ],
+            ),
             Self::Email {
                 verification,
                 recovery,
@@ -198,17 +210,19 @@ impl WorkloadAccess {
              AND NOT EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname = current_database() AND pg_has_role(datdba,'MEMBER'))
              AND NOT EXISTS (SELECT FROM unnest($1::text[]) wanted
                WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_roles r WHERE r.rolname = wanted AND pg_has_role(r.oid,'USAGE')))
-             AND NOT EXISTS (SELECT FROM pg_catalog.pg_roles r WHERE r.rolname <> current_user AND r.rolname <> ALL($1::text[]) AND pg_has_role(r.oid,'MEMBER'))
+             AND NOT EXISTS (SELECT FROM pg_catalog.pg_roles r WHERE r.rolname <> current_user AND r.rolname <> ALL($1::text[])
+               AND NOT ($3 AND r.rolname = 'deypay_notification_mailer') AND pg_has_role(r.oid,'MEMBER'))
              AND NOT EXISTS (SELECT FROM unnest($2::text[]) signature
                LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(signature)
                WHERE p.oid IS NULL OR NOT has_function_privilege(p.oid,'EXECUTE') OR NOT has_schema_privilege(p.pronamespace,'USAGE'))
              AND NOT EXISTS (SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON p.pronamespace = n.oid
-               WHERE n.nspname IN ('integrations','deposits','identity','custody','ledger','payments','wallets','withdrawals')
+               WHERE n.nspname IN ('integrations','deposits','identity','custody','ledger','payments','wallets','withdrawals','kyc')
                  AND p.prosecdef AND has_schema_privilege(n.oid,'USAGE') AND has_function_privilege(p.oid,'EXECUTE')
                  AND NOT EXISTS (SELECT FROM unnest($2::text[]) signature WHERE p.oid = to_regprocedure(signature))
                  AND NOT ($3 AND n.nspname = 'integrations' AND p.proname IN
                    ('dispatch_verification_email','claim_verification_email','prepare_verification_email','finish_verification_email',
-                    'dispatch_password_reset_email','claim_password_reset_email','prepare_password_reset_email','finish_password_reset_email')))"
+                    'dispatch_password_reset_email','claim_password_reset_email','prepare_password_reset_email','finish_password_reset_email'))
+                 AND NOT ($3 AND n.nspname = 'withdrawals' AND p.proname IN ('claim_notification_emails','finish_notification_email')))"
         ).bind(roles).bind(required).bind(email).fetch_one(pool);
         matches!(
             tokio::time::timeout(Duration::from_secs(2), check).await,

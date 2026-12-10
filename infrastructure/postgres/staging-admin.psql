@@ -10,12 +10,12 @@ DECLARE
     actor CONSTANT oid := current_user::regrole;
     owners CONSTANT name[] := ARRAY['deypay_auth_owner','deypay_ledger_owner','deypay_wallet_owner',
         'deypay_payments_owner','deypay_provider_owner','deypay_custody_owner',
-        'deypay_deposits_owner','deypay_withdrawals_owner'];
+        'deypay_deposits_owner','deypay_withdrawals_owner','deypay_compliance_owner'];
     runtime CONSTANT name[] := ARRAY['deypay_app','deypay_auth','deypay_ledger_poster','deypay_ledger_evidence',
         'deypay_ledger_controller','deypay_ledger_reader','deypay_wallet_provisioner','deypay_provider_worker',
         'deypay_provider_webhooks','deypay_custody_signer','deypay_custody_controller','deypay_deposit_processor',
         'deypay_deposit_observer','deypay_withdrawal_executor','deypay_withdrawal_verifier',
-        'deypay_notification_mailer'];
+        'deypay_notification_mailer','deypay_kyc_worker'];
 BEGIN
     IF current_database() <> 'deypay_staging' OR session_user <> 'deypay_staging_user'
        OR current_user <> session_user THEN

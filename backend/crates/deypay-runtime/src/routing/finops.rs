@@ -5,10 +5,12 @@
 //! trusted HTTPS ingress, never to the customer API.
 use axum::Router;
 use deypay_finops::execution::provider_jobs::PgWebhookInbox;
+use deypay_finops::webhooks::didit as verification_notices;
 use deypay_finops::webhooks::email as email_reports;
 use deypay_finops::webhooks::routes as provider_webhooks;
 use deypay_providers::brevo::BrevoWebhooks;
 use deypay_providers::contracts::operations::{WebhookAuthenticator, WebhookIntake};
+use deypay_providers::didit::DiditWebhooks;
 use deypay_providers::onswitch::{OnSwitchConfig, OnSwitchWebhooks};
 use deypay_shared::config::{Settings, api_bind};
 use deypay_shared::database;
@@ -27,7 +29,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // serves only the providers configured here and refuses to start with none.
     let config = OnSwitchConfig::from_env(settings.environment)?;
     let brevo = BrevoWebhooks::from_env()?;
-    if config.is_none() && brevo.is_none() {
+    let didit = DiditWebhooks::from_env()?;
+    if config.is_none() && brevo.is_none() && didit.is_none() {
         return Err("No provider webhook is configured for the webhook listener".into());
     }
     let pool = database::pool(&settings)?;
@@ -45,6 +48,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(brevo) = brevo {
         app = app.merge(email_reports::routes(brevo, pool.clone()));
+    }
+    if let Some(didit) = didit {
+        app = app.merge(verification_notices::routes(didit, pool.clone()));
     }
     let ready = pool.clone();
     let app = app.merge(deypay_shared::telemetry::http::probes(move || {

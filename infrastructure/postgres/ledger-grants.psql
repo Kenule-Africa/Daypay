@@ -149,7 +149,8 @@ DECLARE
         'deypay_payments_owner','deypay_custody_owner','deypay_custody_signer','deypay_custody_controller',
         'deypay_deposits_owner','deypay_deposit_processor','deypay_deposit_observer','deypay_withdrawals_owner',
         'deypay_withdrawal_executor','deypay_withdrawal_verifier','deypay_auth','deypay_auth_owner',
-        'deypay_provider_worker','deypay_provider_webhooks','deypay_provider_owner'];
+        'deypay_provider_worker','deypay_provider_webhooks','deypay_provider_owner','deypay_compliance_owner',
+        'deypay_kyc_worker'];
     runtime text[];
     offending text;
 BEGIN
@@ -304,6 +305,8 @@ BEGIN
         ('deypay_withdrawals_owner', 'ledger.release_reservation(uuid,text,text,text,text,text,text,uuid,uuid)'),
         ('deypay_withdrawals_owner', 'ledger.customer_balance(uuid,uuid)'),
         ('deypay_withdrawals_owner', 'ledger.authenticated_operator(uuid,text)'),
+        -- Identity verification reviews (compliance-grants.psql).
+        ('deypay_compliance_owner', 'ledger.authenticated_operator(uuid,text)'),
         ('deypay_withdrawals_owner', 'ledger.withdrawal_accounts(uuid,text)'),
         ('deypay_withdrawals_owner', 'ledger.settle_withdrawal(uuid,text,text,text,text,text)'),
         ('deypay_withdrawals_owner', 'ledger.record_withdrawal_network_cost(text,uuid,text,text,uuid)'),

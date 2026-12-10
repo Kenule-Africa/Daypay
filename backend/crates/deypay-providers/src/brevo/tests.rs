@@ -136,7 +136,7 @@ async fn brevo_wire_contract_and_outcomes() {
 #[tokio::test]
 async fn security_email_uses_the_security_sender() {
     let (address, server) = serve(
-        "HTTP/1.1 201 Created\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{\"messageId\":\"<a@b>\"}",
+        "HTTP/1.1 201 Created\r\nContent-Length: 21\r\nConnection: close\r\n\r\n{\"messageId\":\"<a@b>\"}",
     );
     let result = adapter(address)
         .send(Uuid::from_u128(1), &message(Stream::Security))

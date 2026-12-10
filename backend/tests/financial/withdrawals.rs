@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use uuid::Uuid;
 
-const SCRIPTS: [&str; 15] = [
+const SCRIPTS: [&str; 17] = [
     include_str!("../../../infrastructure/postgres/ledger-roles.psql"),
     include_str!("../../../infrastructure/postgres/wallet-roles.psql"),
     include_str!("../../../infrastructure/postgres/payments-roles.psql"),
@@ -26,6 +26,7 @@ const SCRIPTS: [&str; 15] = [
     include_str!("../../../infrastructure/postgres/deposit-roles.psql"),
     include_str!("../../../infrastructure/postgres/custody-roles.psql"),
     include_str!("../../../infrastructure/postgres/withdrawal-roles.psql"),
+    include_str!("../../../infrastructure/postgres/compliance-roles.psql"),
     include_str!("../../../infrastructure/postgres/ledger-grants.psql"),
     include_str!("../../../infrastructure/postgres/wallet-grants.psql"),
     include_str!("../../../infrastructure/postgres/payments-grants.psql"),
@@ -33,6 +34,7 @@ const SCRIPTS: [&str; 15] = [
     include_str!("../../../infrastructure/postgres/deposit-grants.psql"),
     include_str!("../../../infrastructure/postgres/custody-grants.psql"),
     include_str!("../../../infrastructure/postgres/withdrawal-grants.psql"),
+    include_str!("../../../infrastructure/postgres/compliance-grants.psql"),
     include_str!("../../../infrastructure/postgres/stablecoin-registry.psql"),
 ];
 /// Distinct confirmation tokens across the tests of this binary.
@@ -3858,3 +3860,7 @@ async fn experience_roles_reach_only_their_interfaces(pool: PgPool) {
         );
     }
 }
+
+// Batch 3 identity verification, delivery reports and security notices.
+#[path = "identity_verification.rs"]
+mod identity_verification;

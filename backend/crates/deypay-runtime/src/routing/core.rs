@@ -53,6 +53,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let experience = deypay_core::experience::ExperienceApi::new(pool.clone());
     let public_experience = deypay_core::experience::public_routes(experience.clone());
     let experience = deypay_core::experience::routes(experience);
+    let verification = deypay_core::compliance::verification::routes(
+        deypay_core::compliance::verification::VerificationApi::new(pool.clone()),
+    );
     let customer_routes = match &auth {
         Some(auth) => auth.protect(
             profiles
@@ -61,7 +64,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 .merge(deposits)
                 .merge(withdrawals)
                 .merge(payments)
-                .merge(experience),
+                .merge(experience)
+                .merge(verification),
         ),
         None => deypay_core::customers::routes::unavailable()
             .merge(deypay_core::wallets::routes::unavailable())
@@ -69,7 +73,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .merge(deypay_core::wallets::deposits::unavailable())
             .merge(deypay_core::payments::withdrawals::unavailable())
             .merge(deypay_core::payments::orders::unavailable())
-            .merge(deypay_core::experience::unavailable()),
+            .merge(deypay_core::experience::unavailable())
+            .merge(deypay_core::compliance::verification::unavailable()),
     };
     let app = Router::new()
         .merge(deypay_auth::verification::routes::routes(

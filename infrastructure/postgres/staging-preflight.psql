@@ -34,7 +34,7 @@ BEGIN
     IF EXISTS (
         SELECT FROM unnest(ARRAY['deypay_auth_owner', 'deypay_ledger_owner', 'deypay_wallet_owner',
             'deypay_payments_owner', 'deypay_provider_owner', 'deypay_custody_owner',
-            'deypay_deposits_owner', 'deypay_withdrawals_owner']) AS expected(name)
+            'deypay_deposits_owner', 'deypay_withdrawals_owner', 'deypay_compliance_owner']) AS expected(name)
         LEFT JOIN pg_roles r ON r.rolname = expected.name
         WHERE r.oid IS NULL OR r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole
            OR r.rolreplication OR r.rolbypassrls OR NOT pg_has_role(current_user, r.oid, 'SET')
@@ -66,7 +66,7 @@ BEGIN
         SELECT FROM pg_roles r WHERE r.rolname IN ('deypay_app', 'deypay_wallet_provisioner',
             'deypay_provider_webhooks', 'deypay_provider_worker', 'deypay_custody_signer',
             'deypay_custody_controller', 'deypay_deposit_processor', 'deypay_deposit_observer',
-            'deypay_withdrawal_executor', 'deypay_withdrawal_verifier', 'deypay_notification_mailer')
+            'deypay_withdrawal_executor', 'deypay_withdrawal_verifier', 'deypay_notification_mailer', 'deypay_kyc_worker')
           AND pg_has_role(current_user, r.oid, 'MEMBER')
     ) THEN
         RAISE EXCEPTION 'Migration login holds both module owner and application or worker memberships';
