@@ -2293,7 +2293,10 @@ async fn polygon_usdt_is_verified_and_activates_like_the_other_routes(pool: PgPo
     .unwrap();
     // The registry promotes it once; a rerun changes nothing.
     for _ in 0..2 {
-        sqlx::raw_sql(SCRIPTS[SCRIPTS.len() - 1]).execute(&pool).await.unwrap();
+        sqlx::raw_sql(SCRIPTS[SCRIPTS.len() - 1])
+            .execute(&pool)
+            .await
+            .unwrap();
     }
     let routes: Vec<(String, String, String, i16, String)> = sqlx::query_as(
         "SELECT a.symbol, n.code, m.token_contract, m.token_decimals, m.verification_status
