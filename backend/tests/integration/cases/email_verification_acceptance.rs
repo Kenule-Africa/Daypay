@@ -242,7 +242,7 @@ async fn verified_customers_sign_in_without_kyc_and_unverified_ones_cannot(
     .await;
     assert_eq!(res.status(), StatusCode::ACCEPTED);
     let intents: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM integrations.outbox_events e JOIN identity.users u ON u.id=e.aggregate_id WHERE u.email='ada@example.test'",
+        "SELECT count(*) FROM integrations.outbox_events e JOIN identity.users u ON u.id=e.aggregate_id WHERE u.email='ada@example.test' AND e.event_type='EMAIL_VERIFICATION_REQUESTED'",
     )
     .fetch_one(&pool)
     .await?;

@@ -2276,7 +2276,7 @@ async fn history_recovery_pages_through_checkpoints_without_skipping_or_creditin
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn polygon_usdt_is_verified_and_activates_like_the_other_routes(pool: PgPool) {
     // A database registered before DEC-029 holds Polygon USDT UNVERIFIED.
-    for script in &SCRIPTS[..14] {
+    for script in &SCRIPTS[..SCRIPTS.len() - 1] {
         sqlx::raw_sql(script).execute(&pool).await.unwrap();
     }
     sqlx::raw_sql(
@@ -2293,7 +2293,7 @@ async fn polygon_usdt_is_verified_and_activates_like_the_other_routes(pool: PgPo
     .unwrap();
     // The registry promotes it once; a rerun changes nothing.
     for _ in 0..2 {
-        sqlx::raw_sql(SCRIPTS[14]).execute(&pool).await.unwrap();
+        sqlx::raw_sql(SCRIPTS[SCRIPTS.len() - 1]).execute(&pool).await.unwrap();
     }
     let routes: Vec<(String, String, String, i16, String)> = sqlx::query_as(
         "SELECT a.symbol, n.code, m.token_contract, m.token_decimals, m.verification_status
@@ -3463,7 +3463,7 @@ async fn payment_request_submissions_are_guarded_at_the_financial_boundary(pool:
     let first = quote_request(&world, &alice, shared, None).await.unwrap();
     let alice_token = confirm_quote(&world, &alice, first.1).await;
     let rival: (Uuid, Uuid) = sqlx::query_as(
-        "SELECT quote_id, challenge_id FROM withdrawals.quote_internal_transfer($1, $2, $3, 'USDC', NULL, '10')",
+        "SELECT quote_id, challenge_id FROM withdrawals.quote_internal_transfer($1, $2, $3, 'USDC', NULL, '10000000')",
     )
     .bind(carol.id)
     .bind(&carol.session)

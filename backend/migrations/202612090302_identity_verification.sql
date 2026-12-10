@@ -154,7 +154,9 @@ DECLARE
     v_enabled boolean;
     v_state text;
 BEGIN
-    SELECT * INTO v_user FROM identity.users u WHERE u.id = p_customer;
+    SELECT u.id, u.email_verified_at, u.status, u.updated_at
+        INTO v_user.id, v_user.email_verified_at, v_user.status, v_user.updated_at
+        FROM identity.users u WHERE u.id = p_customer;
     IF NOT FOUND THEN
         RETURN;
     END IF;
@@ -200,7 +202,9 @@ BEGIN
     IF NOT FOUND OR NOT v_settings.enabled THEN
         RAISE EXCEPTION 'identity verification is not available' USING ERRCODE = 'KY503';
     END IF;
-    SELECT * INTO v_user FROM identity.users u WHERE u.id = p_customer FOR UPDATE;
+    SELECT u.id, u.email_verified_at, u.status, u.updated_at
+        INTO v_user.id, v_user.email_verified_at, v_user.status, v_user.updated_at
+        FROM identity.users u WHERE u.id = p_customer FOR UPDATE;
     IF NOT FOUND OR v_user.email_verified_at IS NULL
        OR v_user.status NOT IN ('CONTACT_VERIFIED','KYC_REQUIRED','KYC_PENDING','KYC_APPROVED') THEN
         RAISE EXCEPTION 'the account cannot verify' USING ERRCODE = 'KY403';
