@@ -2030,6 +2030,19 @@ Every optimization must preserve required acceptance coverage.
 - **Network differences.** Provider hashes are canonicalised by the deposit pipeline's `canonical_tx_hash`. The suite covers upper-case Polygon hashes; Solana's base58 rule is covered by the deposit tests.
 - **Web.** `frontend/tests/payments.test.mjs` and `web.test.mjs` cover the finalizing, refund and partner-status presentation.
 
+# 56. BATCH 4 CUSTOMER EXPERIENCE REGRESSION COVERAGE
+
+The Batch 4 PostgreSQL tests live in `backend/tests/financial/withdrawals.rs` (same binary, same disposable database setup) and run in GitHub Actions:
+
+- **Notifications.** `notifications_follow_settled_records_and_are_delivered_once`: an event before settlement is stale; settlement yields exactly one notification; the mailer claims, renders and finishes once, and a stale lease is refused (`NT409`); ownership (`NT404`), immutability and activity filters.
+- **Preferences.** `notification_preferences_gate_optional_email_and_marketing_needs_consent`.
+- **Payment requests.** `a_payment_request_is_paid_once_by_an_ordinary_confirmed_transfer`: username required, public view, Auth confirmation, one payment at a time, re-quote revocation, `PAID` only after chain settlement, single use, cancellation and expiry.
+- **Support.** `support_cases_are_owned_rate_limited_audited_and_never_move_money`: ledger journals are unchanged by every support operation.
+- **Roles.** `experience_roles_reach_only_their_interfaces`.
+- **Refund states.** `backend/tests/financial/payments.rs` asserts `REFUND_EXPECTED` and `REFUND_OVERDUE`.
+- **Renderer and tokens.** Unit tests in `deypay-shared::notifications` (escaping, origin rules, detail gating) and `deypay-core::experience` (token shape, decimals, pages).
+- **Web.** `frontend/tests/experience.test.mjs`: filters, statuses, proof-only receipts, notification links, payment-link tokens, scan classification and support limits.
+
 # FINAL TESTING PRINCIPLE
 
 DEYPAY must not rely on a successful interface demonstration or passing build alone as proof of financial correctness.

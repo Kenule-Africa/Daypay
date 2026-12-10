@@ -125,6 +125,18 @@ async function customerRead(path: string): Promise<{ status: number; body: unkno
   }
 }
 
+/**
+ * The unread notification count for the account navigation, or null when it
+ * cannot be read. It never redirects: the account layout has already checked
+ * the session.
+ */
+export async function loadUnreadCount(): Promise<number | null> {
+  const result = await customerRead("/api/v1/notifications/summary");
+  if (result === "expired" || result?.status !== 200) return null;
+  const unread = (result.body as { data?: { unread?: unknown } }).data?.unread;
+  return typeof unread === "number" && Number.isInteger(unread) && unread >= 0 ? unread : null;
+}
+
 function leaveExpired(next: string): never {
   redirect(`/login?reason=expired&next=${encodeURIComponent(next)}`);
 }

@@ -1,5 +1,25 @@
 # Engineering progress
 
+## Customer experience, notifications, payment utilities and support (Batch 4) · 2026-12-10
+
+Branch `feat/deypay-customer-experience`, PR #45 (pending owner review). Decisions DEC-036 to DEC-039. Migration `202612090200_customer_experience.sql`. Nothing sends email, and no money moves outside the existing confirmed transfer path.
+
+| Area | Status | Evidence |
+|---|---|---|
+| Activity search, type/status/date filters, bank codes, distinct refund states | Implemented | PostgreSQL `notifications_follow_settled_records_and_are_delivered_once` (filter assertions), `payments.rs` refund-state assertions (`REFUND_EXPECTED`, `REFUND_OVERDUE`); `frontend/tests/experience.test.mjs` filter and status tests |
+| Receipts: view, download, print, share; unsuccessful records never presented as proof | Implemented | `experience.test.mjs` "only final successful records are proof of payment" |
+| Notification projection from the outbox (re-checks the authoritative record; deduplicated per event and user) | Implemented | `notifications_follow_settled_records_and_are_delivered_once` (stale event before settlement, exactly one notification after) |
+| Email queue and Batch 3 mailer contract (claim, lease, finish; no synchronous email) | Implemented; **delivery not wired in this branch** | Same test: claim, render, finish, stale-lease `NT409`; renderer unit tests in `deypay-shared::notifications` |
+| In-app notifications, unread badge, read/read-all, ownership | Implemented | Same test (`NT404` for another customer's notification, immutability) |
+| Preferences; marketing off by default and consent-bound | Implemented | `notification_preferences_gate_optional_email_and_marketing_needs_consent` |
+| Payment requests and links (opaque 43-character tokens, single use, ordinary confirmed transfer, idempotency) | Implemented | `a_payment_request_is_paid_once_by_an_ordinary_confirmed_transfer` (`PR003`, public view, `PR002`, re-quote revocation, `PAID` only after chain settlement, `PR001`, cancel, expiry); token unit tests |
+| QR receive and scan (internal vs external codes, same-origin only, no auto-execution, on-device decoding) | Implemented | `experience.test.mjs` scan classification and payment-link tests |
+| Support cases (owned, rate-limited, audited, never move money; Batch 5 operator functions) | Implemented | `support_cases_are_owned_rate_limited_audited_and_never_move_money` |
+| Roles and grants (`deypay_notification_mailer`, projector on the withdrawals lane, operator support functions) | Implemented | `experience_roles_reach_only_their_interfaces`; staging bootstrap regression updated to 16 edges |
+| Bank logos | Unchanged (11 of 367); `090567`/`100010` still blocked | [BANK-LOGO-COVERAGE.md](BANK-LOGO-COVERAGE.md) |
+
+GitHub Actions results for the final commit are recorded in the PR.
+
 ## NGN payments, conversion and revenue (Batch 2) · 2026-12-09
 
 Branch `feat/deypay-payments-conversion`, PR #44 (pending owner review). Decisions DEC-030 to DEC-035. Nothing is activated.

@@ -1,5 +1,42 @@
 # Engineering decisions
 
+## Batch 4 — Customer experience, notifications, payment requests and support · 2026-12-09 (DEC-036 – DEC-039)
+
+Migration `202612090200_customer_experience.sql` (range reserved for Batch 4; Batch 3 uses `202612090100…`). Code in `deypay-core::experience`, `deypay-shared::notifications`, `deypay-finops::withdrawals` (activity filters, projector tick) and the web app.
+
+### DEC-036 — Notifications are projected from durable events; delivery belongs to the shared email worker
+
+**Decision.**
+1. **Source.** Notifications are built only from `integrations.outbox_events` written in the same transaction as the state change: deposits (`DEPOSIT_CREDITED`), withdrawals and transfers (`WITHDRAWAL_COMPLETED/FAILED/CANCELLED`), legacy ledger transfers (`INTERNAL_TRANSFER_COMPLETED`), payment orders (`PAYMENT_*`), refunds (`PAYMENT_REFUND_*`) and support cases.
+2. **Re-checked, never trusted.** `withdrawals.project_event` re-reads the authoritative record. An event whose record no longer has the announced state is recorded `STALE` and notifies nobody. A completion is therefore never announced before the deposit pipeline credited it or the chain evidence settled it; an order is "completed" only after its settlement deposit was credited (DEC-035), a refund only once credited.
+3. **Exactly once, replay-safe.** Each event is decided once (`notifications.projected_events`, append-only). A notification is unique per (event, customer). The projector scans from a watermark minus 10 minutes, so transactions that commit late are still seen; re-running it adds nothing.
+4. **Where it runs.** `withdrawals.project_notifications` runs inside the existing withdrawals lane tick (`deypay_withdrawal_executor`), after the financial work, in its own statement. A failure is logged and never fails or delays settlement. No new worker, container, broker, Redis or WebSocket.
+5. **Email is queued, never sent here.** Each notification gets one `notifications.email_deliveries` row: `PENDING`, or `SKIPPED` with a reason (no verified email, closed account, preference). Rows expire after 24 hours. Batch 3's shared email worker (Brevo) claims them with `withdrawals.claim_notification_emails(limit, lease_seconds)` as the new role `deypay_notification_mailer` (preferences are re-checked at claim), renders them with `deypay_shared::notifications::render(template_id, data, origin)` and reports `SENT`/`RETRY`/`FAILED` with `withdrawals.finish_notification_email`. Nothing in settlement paths sends email. CI never sends email.
+6. **Templates.** Four branded, responsive templates (`transaction_success`, `transaction_update`, `refund`, `support`) with escaped content and links only to the configured origin (`NOTIFICATION_APP_BASE_URL`, e.g. `https://deypay.app`; never compiled in; `http` only for loopback in local).
+
+### DEC-037 — Notification preferences and marketing consent
+
+- Optional transactional email topics: `payment_activity`, `receipts` (whether emails include amounts and counterparties), `status_updates`. Default on.
+- Marketing topics: `market_updates`, `product_news`. Default off; switching one on requires `customers.preferences.marketing_consent`, else `NT422`. Batch 4 sends no marketing; any future marketing sender must require both consent and the topic flag (the API reports the effective value as `marketing_effective`).
+- The account-wide `email_notifications` switch still gates every optional email.
+- Required messages (security, sign-in, KYC, essential servicing) are not preferences and are Batch 3's; `notify(..., required => true)` bypasses topic preferences but never an unverified or closed account.
+- In-app notifications are always kept.
+
+### DEC-038 — Payment requests are single-use and paid by ordinary transfers
+
+- A request is paid by the normal internal transfer path (quote → Auth confirmation → `POST /api/v1/withdrawals` with idempotency). It adds no money movement, fee, limit or eligibility rule of its own.
+- `payments.payment_request_quotes` links quotes to the request. The status is derived from those quotes and their transfers: `PAID` only when a linked transfer is `COMPLETED` (chain-settled); `PROCESSING` while a quote is usable or a transfer is in flight.
+- One payment at a time: quoting takes a row lock on the request; another payer's live quote or in-flight transfer refuses (`PR002`); the same payer's unconfirmed quote is revoked when they quote again. A failed or cancelled transfer re-opens the request.
+- **Deviation recorded for owner review:** the token is stored in plain form alongside its SHA-256 so the requester can re-share it from any device. It grants only the public minimal view and the ability to start a normal, authenticated payment.
+- Requests require an active username; 20 open and 50 per day per customer.
+
+### DEC-039 — Support cases never change money
+
+- Customer cases with ten categories, an append-only conversation, idempotent creation and rate limits (10/day, 10 unresolved, 20 replies/hour). Text only; no uploads.
+- Ownership is enforced in every function; other customers' cases are indistinguishable from missing ones.
+- Operator functions (`support_queue`, `support_case_detail`, `support_respond`) are for the Batch 5 admin UI, require `SUPPORT_CASE_VIEW`/`SUPPORT_CASE_RESPOND` through the bound operator login, audit every view and response, and allow internal notes the customer never sees.
+- Nothing in the support schema or functions can touch balances, reservations, journals, payments or refunds; any money correction remains a dual-controlled resolution (DEC-035).
+
 ## Batch 2 — NGN payments, conversion and revenue · 2026-12-09 (DEC-030 – DEC-035)
 
 Migration `202612090002_payments_and_conversion.sql`; code in `deypay-finops::payments`, `deypay-core::payments::orders` and the web app's payment flows.

@@ -1,5 +1,15 @@
 # Blockers and release gates
 
+## Batch 4 — customer experience, notifications, payment utilities and support · 2026-12-10 (`feat/deypay-customer-experience`, PR #45)
+
+- **Open — email delivery depends on Batch 3.** This branch queues and renders notification email but sends none. Delivery needs Grok's Brevo worker to run as `deypay_notification_mailer`, call `withdrawals.claim_notification_emails` and `withdrawals.finish_notification_email`, and render with `deypay_shared::notifications::render` (DEC-036). Until then, queued deliveries expire after 24 hours; in-app notifications are unaffected.
+- **Open — `NOTIFICATION_APP_BASE_URL`.** Email links need the public origin (`https://deypay.app` in production). The renderer refuses anything but HTTPS outside local loopback, so the mailer fails closed if it is missing.
+- **Merge point — Grok's migration.** The staging regression counts 31 migrations. When Grok's `202612090100…` migration merges, that count rises by one in whichever branch merges second.
+- **Owner review — plain payment-request tokens (DEC-038).** Tokens are stored with their SHA-256 and in plain form so requesters can re-share them. Hashing only would mean a link can be shown once.
+- **Open — bank logo coverage.** Unchanged at 11 of 367 entries. No new authentic assets were available; see the Batch 2 entry below.
+- **Not added — Solana-specific regression.** Batch 4 adds no network-specific logic. The payment-request settlement test uses the Polygon USDC route. Solana settlement stays covered by the existing quote, deposit and canonical-hash (base58) tests. A live Solana check still waits on the `wallet_lifecycle` sandbox evidence (Batch 1 entry).
+- **Resolved — activity list bank logos (Batch 2).** `customer_activity` now carries `bank_code`, and the activity list shows the bank logo under the same identity rule as receipts.
+
 ## Batch 2 — NGN payments, conversion and revenue · 2026-12-09 (`feat/deypay-payments-conversion`, PR #44)
 
 - **Open — ambiguous OnSwitch institution codes (DEC-034).**

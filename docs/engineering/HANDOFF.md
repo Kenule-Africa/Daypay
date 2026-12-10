@@ -1,5 +1,24 @@
 # Engineering handoff
 
+## Customer experience, notifications, payment utilities and support (Batch 4) · 2026-12-10
+
+Branch `feat/deypay-customer-experience`, PR #45 (pending owner review). Decisions DEC-036 to DEC-039. Migration `202612090200_customer_experience.sql` (Claude's reserved range; Grok holds `202612090100`). Nothing sends email, and no money moves outside the existing confirmed transfer path.
+
+- **Activity and receipts.** Search, type/status/date filters, bank logos and distinct refund states. Receipts can be viewed, downloaded, printed and shared; pending, failed and refunded records are labelled "Not proof of payment".
+- **Notifications (DEC-036, DEC-037).**
+  - The `withdrawals` lane projects outbox events after re-checking the authoritative record (NOTIFIED, IGNORED or STALE), deduplicated per event and customer.
+  - In-app list, unread badge (polled every 60 s while visible), read and read-all.
+  - Email is queued (`PENDING` or `SKIPPED` by preference, expiring after 24 h) and rendered by `deypay_shared::notifications::render`. Marketing is off by default and consent-bound.
+- **Batch 3 integration points.** Grok's Brevo worker runs as `deypay_notification_mailer`, calls `withdrawals.claim_notification_emails(limit, lease_seconds)`, renders each delivery, then `withdrawals.finish_notification_email(delivery, lease, outcome, …)`. It needs `NOTIFICATION_APP_BASE_URL`. No adapter was written here.
+- **Payment requests and QR (DEC-038).** Opaque single-use links at `/pay/<token>`, paid by the ordinary quote → Auth confirmation → idempotent transfer. `PAID` only after chain settlement. QR receive at `/app/receive`; scan at `/app/scan` classifies codes and never pays automatically.
+- **Support (DEC-039).** Owned, idempotent, rate-limited, append-only text cases with ten categories. Operator queue, detail and respond functions (audited, permission-gated) are ready for Batch 5's admin UI.
+- **Shared-file changes.** `deypay-runtime/src/routing/core.rs` (route merge), `frontend/lib/validation.ts` (`safeNextPath` accepts `/pay/<token>`), `frontend/next.config.mjs` (token and camera headers), account shell navigation, `package.json` (`jsqr` to dependencies), staging bootstrap role lists and `scripts/test_render_staging.py` (16 edges, 31 migrations — rises by one when Grok's migration merges).
+
+**Next for the owner.**
+1. Review PR #45, including the plain-token deviation in DEC-038.
+2. Merge Batch 3, wire its worker to the mailer contract, and set `NOTIFICATION_APP_BASE_URL`.
+3. Batch 5: admin UI for support cases and refund operations on the existing operator functions.
+
 ## NGN payments, conversion and revenue (Batch 2) · 2026-12-09
 
 Branch `feat/deypay-payments-conversion`, PR #44 (pending owner review). Decisions DEC-030 to DEC-035. Migration `202612090002_payments_and_conversion.sql`, which is not on `main` yet. Nothing is activated, and no real transaction or corporate wallet was used.

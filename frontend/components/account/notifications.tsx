@@ -13,38 +13,74 @@ import { cn } from "@/lib/utils";
 
 const POLL_MS = 60_000;
 
-/**
- * The unread count beside the account navigation. It asks once on load, on
- * each page change and every minute while the page is visible; there is no
- * socket or push channel. Without an answer it shows the plain bell.
- */
-export function NotificationBell({ surface = "light", className }: { surface?: "light" | "dark"; className?: string }) {
-  const pathname = usePathname();
-  const [unread, setUnread] = React.useState<number | null>(null);
+// One unread count shared by every bell on the page (the desktop rail and the
+// phone header), refreshed by a single poller while any bell is mounted.
+let unreadCount: number | null = null;
+const listeners = new Set<(value: number | null) => void>();
+let poller: number | undefined;
 
+function publishUnread(value: number | null) {
+  unreadCount = value;
+  for (const listener of listeners) listener(value);
+}
+
+/** Lowers the shared count after the customer reads notifications here. */
+function lowerUnread(by: number | "all") {
+  if (by === "all") publishUnread(0);
+  else if (unreadCount !== null) publishUnread(Math.max(0, unreadCount - by));
+}
+
+async function refreshUnread() {
+  if (document.visibilityState !== "visible") return;
+  try {
+    const result = await request<{ unread: number }>("/api/v1/notifications/summary");
+    if (result.ok && typeof result.data?.unread === "number") publishUnread(result.data.unread);
+  } catch {
+    // Keep the last known count.
+  }
+}
+
+function refreshWhenShown() {
+  if (document.visibilityState === "visible") void refreshUnread();
+}
+
+function subscribeUnread(listener: (value: number | null) => void) {
+  listeners.add(listener);
+  if (listeners.size === 1) {
+    poller = window.setInterval(refreshUnread, POLL_MS);
+    document.addEventListener("visibilitychange", refreshWhenShown);
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) {
+      window.clearInterval(poller);
+      document.removeEventListener("visibilitychange", refreshWhenShown);
+    }
+  };
+}
+
+/**
+ * The unread count beside the account navigation. The server supplies it with
+ * each account render; the page then asks every minute while visible and when
+ * it becomes visible again. There is no socket or push channel. Without an
+ * answer it shows the plain bell.
+ */
+export function NotificationBell({
+  initial,
+  surface = "light",
+  className,
+}: {
+  initial: number | null;
+  surface?: "light" | "dark";
+  className?: string;
+}) {
+  const pathname = usePathname();
+  const [unread, setUnread] = React.useState<number | null>(unreadCount ?? initial);
+
+  React.useEffect(() => subscribeUnread(setUnread), []);
   React.useEffect(() => {
-    let stopped = false;
-    const controller = new AbortController();
-    const load = async () => {
-      if (document.visibilityState !== "visible") return;
-      try {
-        const result = await request<{ unread: number }>("/api/v1/notifications/summary", { signal: controller.signal });
-        if (!stopped && result.ok && typeof result.data?.unread === "number") setUnread(result.data.unread);
-      } catch {
-        // Aborted on navigation.
-      }
-    };
-    load();
-    const timer = window.setInterval(load, POLL_MS);
-    const onVisible = () => load();
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      stopped = true;
-      controller.abort();
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [pathname]);
+    if (initial !== null) publishUnread(initial);
+  }, [initial]);
 
   const badge = unreadBadge(unread ?? 0);
   return (
@@ -89,6 +125,7 @@ export function NotificationList({ items, unread }: { items: AppNotification[]; 
 
   const markOne = (id: string) => {
     setRead(current => ({ ...current, [id]: true }));
+    lowerUnread(1);
     void request(`/api/v1/notifications/${id}/read`, { method: "POST" });
   };
 
@@ -102,6 +139,7 @@ export function NotificationList({ items, unread }: { items: AppNotification[]; 
       return;
     }
     setRead(Object.fromEntries(items.map(item => [item.id, true])));
+    lowerUnread("all");
     router.refresh();
   };
 

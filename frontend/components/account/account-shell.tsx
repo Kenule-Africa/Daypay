@@ -51,7 +51,7 @@ function isActive(pathname: string, item: { href: string; also?: string[] }) {
   return within(pathname, item.href) || (item.also ?? []).some(base => within(pathname, base));
 }
 
-export function AccountShell({ children }: { children: React.ReactNode }) {
+export function AccountShell({ children, unread }: { children: React.ReactNode; unread: number | null }) {
   const pathname = usePathname();
   const { profile } = useAccount();
   const { signOut, pending, error } = useSignOut();
@@ -74,7 +74,7 @@ export function AccountShell({ children }: { children: React.ReactNode }) {
           <Link href="/app" aria-label="DeyPay overview" className="flex w-fit items-center rounded-lg px-1 py-1">
             <BrandLogo surface="dark" className="h-6" label="" />
           </Link>
-          <NotificationBell surface="dark" />
+          <NotificationBell initial={unread} surface="dark" />
         </div>
         <nav aria-label="Account" className="mt-8 min-h-0 overflow-y-auto">
           <ul className="grid gap-1">
@@ -136,7 +136,7 @@ export function AccountShell({ children }: { children: React.ReactNode }) {
           <BrandLogo className="h-6" label="" />
         </Link>
         <div className="flex items-center gap-1">
-          <NotificationBell />
+          <NotificationBell initial={unread} />
           <Link href="/app/profile" aria-label="Your profile" className="rounded-full">
             <Avatar profile={profile} className="size-9 text-xs" />
           </Link>

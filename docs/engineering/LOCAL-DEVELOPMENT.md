@@ -283,6 +283,8 @@ Run `dp up` after `init`, `rotate` or `restore` so that the signer reads the new
 
 **Internal transfers and balance sync.** Use the `withdrawals` lane with `WITHDRAWALS_` OnSwitch settings and the `chain` lane with RPC endpoints. Sending to a DEYPAY user also needs an approved `INTERNAL_TRANSFER` fee schedule and a `payments.internal_transfer_activations` row for the route; nothing is seeded. The withdrawal worker records `GET /wallet/{id}/balance` as reconciliation evidence and reads wallet history to recover missed deposit webhooks. The chain lane verifies those receipts and observes custodial balances. See [WALLET-OPERATIONS.md](WALLET-OPERATIONS.md).
 
+**Customer experience (Batch 4).** Notifications are projected by the `withdrawals` lane and appear in the app without email. To render email links locally, set `NOTIFICATION_APP_BASE_URL=http://localhost:3000` (loopback HTTP is accepted only in `local`). Payment links open at `/pay/<token>`; the scanner at `/app/scan` needs a browser that grants camera access to localhost or a picture.
+
 **NGN payments and conversion (Batch 2).** These run in the same `withdrawals` lane (bank directory, account lookups, quotes, initiation and status) and `chain` lane (funding transfers and revenue receipts). They need no new settings.
 - **Configuration.** Apply `infrastructure/postgres/payments-v1-configuration.psql` as the database administrator, with an `approval_reference`.
 - **Revenue wallet.** Leave the revenue wallet and recipient identifiers unset locally. Fee-bearing quotes then stay unavailable, while conversion (no fee) and the bank directory work.

@@ -43,6 +43,8 @@ The worker lanes `provider`, `deposits`, `withdrawals` and `chain` each read `in
 
 Do not suppress this check, and do not change the declaration to pass it. A lane whose jobs fail five times in a row also reports not ready until a job succeeds.
 
+Batch 4 adds no process. The `withdrawals` lane also projects customer notifications from the outbox. The `email` lane's delivery worker (Batch 3) uses the separate login `deypay_notification_mailer` to claim and finish queued notification email, and needs `NOTIFICATION_APP_BASE_URL` (HTTPS; `https://deypay.app` in production) for links. Core serves notifications, payment requests and support cases with its existing login.
+
 Batch 2 payments add no process or setting. The `withdrawals` lane answers Core's queued quote, directory and lookup requests and executes payment orders. The `chain` lane verifies funding transfers and revenue receipts. Core still holds no provider credential.
 
 The custody signer reads its KEK set from the protected file that the supervisor writes. `CUSTODY_KEK` holds comma-separated `reference=hex` records, and the file holds one record per line. Inject the value through the platform's secret store; it is never logged.

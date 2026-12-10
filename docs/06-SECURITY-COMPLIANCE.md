@@ -1179,6 +1179,13 @@ Appropriate HTTP security headers must be configured.
 
 Security requirements must be represented in OpenAPI contracts.
 
+## SEC-API-011 — Customer experience surfaces (Batch 4, DEC-036–039)
+
+- **Notifications.** Projected only after re-checking the authoritative record; never derived from provider or client claims. Each customer reads only their own. Email bodies omit amounts and details when the customer opts out of details; links are restricted to the configured HTTPS origin and `/app/` paths. Marketing is off by default and needs recorded consent.
+- **Payment requests.** Tokens are 256-bit random, base64url, single use. The public view shows only the requester's username, asset, amount, description and status. Paying requires a normal session, Auth confirmation and an idempotency key; a request adds no money path, fee, limit or eligibility rule. Token pages send `Referrer-Policy: no-referrer` and `Cache-Control: no-store`; post-login redirects accept only the exact `/pay/<token>` shape.
+- **QR scanning.** Decoding happens on the device; nothing is uploaded. Codes are classified, never executed: only same-origin payment links and usernames are treated as internal, and the customer still reviews and confirms. External addresses are shown, not paid. Camera access is granted only to `/app/scan` (`Permissions-Policy: camera=(self)`); pictures are limited to 8 MB.
+- **Support.** Text only, no uploads. Cases are owned, idempotent, rate-limited (10 a day, 10 unresolved, 20 replies an hour) and append-only. Operator access needs `SUPPORT_CASE_VIEW`/`SUPPORT_CASE_RESPOND` through the bound operator login and is audited. No support function can move money.
+
 ---
 
 # 26. PWA AND BROWSER SECURITY

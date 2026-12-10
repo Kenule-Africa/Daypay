@@ -240,23 +240,31 @@ fn corrupt(failure: sqlx::Error) -> Response {
     )
 }
 
+/// A customer-facing failure carried through the decoding helpers. Boxed so
+/// every `Result` stays small (`clippy::result_large_err`).
+type Failure = Box<Response>;
+
+fn decode(failure: sqlx::Error) -> Failure {
+    Box::new(corrupt(failure))
+}
+
 /// Runs one routine and returns its rows, or the customer-facing failure.
 async fn rows(
     query: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
     pool: &PgPool,
-) -> Result<Vec<PgRow>, Response> {
+) -> Result<Vec<PgRow>, Failure> {
     query
         .fetch_all(pool)
         .await
-        .map_err(|e| respond(problem(&e)))
+        .map_err(|e| Box::new(respond(problem(&e))))
 }
 
-fn text(row: &PgRow, column: &str) -> Result<String, Response> {
-    row.try_get(column).map_err(corrupt)
+fn text(row: &PgRow, column: &str) -> Result<String, Failure> {
+    row.try_get(column).map_err(decode)
 }
 
-fn optional(row: &PgRow, column: &str) -> Result<Option<String>, Response> {
-    row.try_get(column).map_err(corrupt)
+fn optional(row: &PgRow, column: &str) -> Result<Option<String>, Failure> {
+    row.try_get(column).map_err(decode)
 }
 
 /// An exact decimal of a minor-unit amount, never rounded.
@@ -361,9 +369,9 @@ fn lower(value: Option<String>) -> Option<String> {
 // Notifications
 // ---------------------------------------------------------------------------
 
-fn notification_json(row: &PgRow) -> Result<Value, Response> {
+fn notification_json(row: &PgRow) -> Result<Value, Failure> {
     Ok(json!({
-        "id": row.try_get::<Uuid, _>("notification_id").map_err(corrupt)?.to_string(),
+        "id": row.try_get::<Uuid, _>("notification_id").map_err(decode)?.to_string(),
         "type": text(row, "kind")?.to_ascii_lowercase(),
         "category": text(row, "category")?.to_ascii_lowercase(),
         "tone": text(row, "tone")?,
@@ -371,19 +379,19 @@ fn notification_json(row: &PgRow) -> Result<Value, Response> {
         "body": text(row, "body")?,
         "link": optional(row, "link")?,
         "reference": optional(row, "transaction_reference")?,
-        "required": row.try_get::<bool, _>("required").map_err(corrupt)?,
+        "required": row.try_get::<bool, _>("required").map_err(decode)?,
         "email_status": lower(optional(row, "email_status")?),
         "created_at": text(row, "created_at_text")?,
         "read_at": optional(row, "read_at")?,
     }))
 }
 
-async fn unread(pool: &PgPool, customer: Uuid) -> Result<i32, Response> {
+async fn unread(pool: &PgPool, customer: Uuid) -> Result<i32, Failure> {
     sqlx::query_scalar::<_, i32>("SELECT withdrawals.unread_notifications($1)")
         .bind(customer)
         .fetch_one(pool)
         .await
-        .map_err(|e| respond(problem(&e)))
+        .map_err(|e| Box::new(respond(problem(&e))))
 }
 
 /// Query: `before`, `before_id`, `limit` (1–100) and `unread=true`.
@@ -411,14 +419,14 @@ async fn notifications(
     .await
     {
         Ok(found) => found,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let mut items = Vec::with_capacity(found.len());
     let mut last = None;
     for row in &found {
         match notification_json(row) {
             Ok(item) => items.push(item),
-            Err(response) => return response,
+            Err(response) => return *response,
         }
         last = Some((
             row.try_get::<String, _>("created_at_text")
@@ -429,7 +437,7 @@ async fn notifications(
     }
     let count = match unread(&api.pool, customer.id()).await {
         Ok(count) => count,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     listing(items, last, limit, json!({"unread": count}))
 }
@@ -437,7 +445,7 @@ async fn notifications(
 async fn summary(State(api): Api, customer: AuthenticatedCustomer) -> Response {
     match unread(&api.pool, customer.id()).await {
         Ok(count) => json_response(StatusCode::OK, json!({"data": {"unread": count}})),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -477,8 +485,8 @@ async fn read_all(State(api): Api, customer: AuthenticatedCustomer) -> Response 
     }
 }
 
-fn preferences_json(row: &PgRow) -> Result<Value, Response> {
-    let flag = |name: &str| row.try_get::<bool, _>(name).map_err(corrupt);
+fn preferences_json(row: &PgRow) -> Result<Value, Failure> {
+    let flag = |name: &str| row.try_get::<bool, _>(name).map_err(decode);
     let consent = flag("marketing_consent")?;
     Ok(json!({
         "payment_activity": flag("payment_activity")?,
@@ -510,11 +518,11 @@ async fn preferences(State(api): Api, customer: AuthenticatedCustomer) -> Respon
     .await
     {
         Ok(found) => found,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     match found.first().map(preferences_json) {
         Some(Ok(data)) => json_response(StatusCode::OK, json!({"data": data})),
-        Some(Err(response)) => response,
+        Some(Err(response)) => *response,
         None => respond(Problem::NotFound),
     }
 }
@@ -551,11 +559,11 @@ async fn update_preferences(
     .await
     {
         Ok(found) => found,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     match found.first().map(preferences_json) {
         Some(Ok(data)) => json_response(StatusCode::OK, json!({"data": data})),
-        Some(Err(response)) => response,
+        Some(Err(response)) => *response,
         None => respond(Problem::NotFound),
     }
 }
@@ -567,8 +575,8 @@ async fn update_preferences(
 const REQUEST_COLUMNS: &str = "request_id, token, asset, accounting_precision, amount_minor, description, status, \
     transaction_reference, expires_at, created_at_text, requester_username";
 
-fn request_json(row: &PgRow) -> Result<Value, Response> {
-    let precision: i16 = row.try_get("accounting_precision").map_err(corrupt)?;
+fn request_json(row: &PgRow) -> Result<Value, Failure> {
+    let precision: i16 = row.try_get("accounting_precision").map_err(decode)?;
     let amount = match optional(row, "amount_minor")? {
         Some(minor) => Some(
             decimal(&minor, precision)
@@ -578,7 +586,7 @@ fn request_json(row: &PgRow) -> Result<Value, Response> {
     };
     let token = text(row, "token")?;
     Ok(json!({
-        "id": row.try_get::<Uuid, _>("request_id").map_err(corrupt)?.to_string(),
+        "id": row.try_get::<Uuid, _>("request_id").map_err(decode)?.to_string(),
         "token": token,
         "path": format!("/pay/{token}"),
         "asset": text(row, "asset")?,
@@ -592,14 +600,14 @@ fn request_json(row: &PgRow) -> Result<Value, Response> {
     }))
 }
 
-fn single_request(found: Result<Vec<PgRow>, Response>, status: StatusCode) -> Response {
+fn single_request(found: Result<Vec<PgRow>, Failure>, status: StatusCode) -> Response {
     match found {
         Ok(found) => match found.first().map(request_json) {
             Some(Ok(data)) => json_response(status, json!({"data": data})),
-            Some(Err(response)) => response,
+            Some(Err(response)) => *response,
             None => respond(Problem::NotFound),
         },
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -678,14 +686,14 @@ async fn list_links(
     .await
     {
         Ok(found) => found,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let mut items = Vec::with_capacity(found.len());
     let mut last = None;
     for row in &found {
         match request_json(row) {
             Ok(item) => items.push(item),
-            Err(response) => return response,
+            Err(response) => return *response,
         }
         last = Some((
             row.try_get::<String, _>("created_at_text")
@@ -791,7 +799,7 @@ async fn quote_link(State(api): Api, customer: AuthenticatedCustomer, req: Reque
     .await
     {
         Ok(found) => found,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     match found.first().map(internal_quote_from_row) {
         Some(Ok(quote)) => json_response(
@@ -804,8 +812,8 @@ async fn quote_link(State(api): Api, customer: AuthenticatedCustomer, req: Reque
 }
 
 /// The minimal public view of a request.
-fn public_view(row: &PgRow) -> Result<Value, Response> {
-    let precision: i16 = row.try_get("accounting_precision").map_err(corrupt)?;
+fn public_view(row: &PgRow) -> Result<Value, Failure> {
+    let precision: i16 = row.try_get("accounting_precision").map_err(decode)?;
     let amount = optional(row, "amount_minor")?.and_then(|minor| decimal(&minor, precision));
     Ok(json!({
         "requester": {"username": optional(row, "requester_username")?},
@@ -834,7 +842,7 @@ async fn resolve_link(State(api): Api, Path(token): Path<String>) -> Response {
     .await
     {
         Ok(found) => found,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let Some(row) = found.first() else {
         return respond(Problem::NotFound);
@@ -842,7 +850,7 @@ async fn resolve_link(State(api): Api, Path(token): Path<String>) -> Response {
     let view = public_view(row);
     match view {
         Ok(data) => json_response(StatusCode::OK, json!({"data": data})),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -853,9 +861,9 @@ async fn resolve_link(State(api): Api, Path(token): Path<String>) -> Response {
 const CASE_COLUMNS: &str = "case_id, reference, category, subject, status, priority, transaction_reference, \
     created_at_text, updated_at, messages";
 
-fn case_json(row: &PgRow) -> Result<Value, Response> {
+fn case_json(row: &PgRow) -> Result<Value, Failure> {
     Ok(json!({
-        "id": row.try_get::<Uuid, _>("case_id").map_err(corrupt)?.to_string(),
+        "id": row.try_get::<Uuid, _>("case_id").map_err(decode)?.to_string(),
         "reference": text(row, "reference")?,
         "category": text(row, "category")?.to_ascii_lowercase(),
         "subject": text(row, "subject")?,
@@ -864,18 +872,18 @@ fn case_json(row: &PgRow) -> Result<Value, Response> {
         "transaction_reference": optional(row, "transaction_reference")?,
         "created_at": text(row, "created_at_text")?,
         "updated_at": text(row, "updated_at")?,
-        "messages": row.try_get::<Value, _>("messages").map_err(corrupt)?,
+        "messages": row.try_get::<Value, _>("messages").map_err(decode)?,
     }))
 }
 
-fn single_case(found: Result<Vec<PgRow>, Response>, status: StatusCode) -> Response {
+fn single_case(found: Result<Vec<PgRow>, Failure>, status: StatusCode) -> Response {
     match found {
         Ok(found) => match found.first().map(case_json) {
             Some(Ok(data)) => json_response(status, json!({"data": data})),
-            Some(Err(response)) => response,
+            Some(Err(response)) => *response,
             None => respond(Problem::NotFound),
         },
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -940,7 +948,7 @@ async fn create_ticket(State(api): Api, customer: AuthenticatedCustomer, req: Re
     .await
     {
         Ok(found) => found,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let Some(row) = found.first() else {
         return respond(Problem::NotFound);
@@ -967,7 +975,7 @@ async fn create_ticket(State(api): Api, customer: AuthenticatedCustomer, req: Re
             }
             response
         }
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -992,7 +1000,7 @@ async fn list_tickets(
     .await
     {
         Ok(found) => found,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let mut items = Vec::with_capacity(found.len());
     let mut last = None;
@@ -1004,7 +1012,7 @@ async fn list_tickets(
                 }
                 items.push(item)
             }
-            Err(response) => return response,
+            Err(response) => return *response,
         }
         last = Some((
             row.try_get::<String, _>("created_at_text")

@@ -6,7 +6,7 @@ import { AccountProvider } from "@/components/account/account-context";
 import { AccountShell } from "@/components/account/account-shell";
 import { Logo } from "@/components/brand/logo";
 import { Button } from "@/components/ui/button";
-import { loadCustomer } from "@/lib/server/session";
+import { loadCustomer, loadUnreadCount } from "@/lib/server/session";
 
 export const metadata: Metadata = {
   title: { default: "Your account", template: "%s · DEYPAY" },
@@ -22,9 +22,10 @@ export default async function AccountLayout({ children }: { children: React.Reac
   if (customer.state === "signed_out") redirect("/login?next=/app");
   if (customer.state === "expired") redirect("/login?reason=expired&next=/app");
   if (customer.state === "unavailable") return <AccountUnavailable />;
+  const unread = await loadUnreadCount();
   return (
     <AccountProvider initial={customer.profile}>
-      <AccountShell>{children}</AccountShell>
+      <AccountShell unread={unread}>{children}</AccountShell>
     </AccountProvider>
   );
 }
