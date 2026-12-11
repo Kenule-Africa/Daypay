@@ -42,15 +42,30 @@ test("a second deployment cannot take the lock", { skip: process.platform === "w
   const script = spawnSync("bash", ["-c", `
     set -euo pipefail
     command -v flock >/dev/null
+    command -v timeout >/dev/null
     dir=$(mktemp -d)
-    exec 9>"$dir/deploy.lock"
-    flock -n 9
+    # A different process holds the lock for the whole check. flock is per
+    # process, so a second attempt in this same shell would succeed.
+    flock "$dir/deploy.lock" sleep 15 &
+    holder=$!
+    held=
+    for _ in $(seq 1 50); do
+      if timeout 0.2 flock --nonblock "$dir/deploy.lock" true; then
+        sleep 0.05
+      else
+        held=1
+        break
+      fi
+    done
+    test "$held" = 1
     set +e
-    timeout 5 flock -n 8 true 8>"$dir/deploy.lock"
+    timeout 3 flock --nonblock "$dir/deploy.lock" true
     code=$?
     set -e
-    # 1: the lock was refused. 0 would mean a second deploy could proceed.
-    # 124 would mean flock ignored --nonblock and waited.
+    echo "second lock exit $code" >&2
+    kill "$holder" 2>/dev/null || true
+    wait "$holder" 2>/dev/null || true
+    # 1: refused. 0: a second deploy could proceed. 124: --nonblock was ignored.
     test "$code" -eq 1
   `], { encoding: "utf8" });
   assert.equal(script.status, 0, script.stderr || script.stdout);
