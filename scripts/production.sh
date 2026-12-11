@@ -323,7 +323,7 @@ pathlib.Path(dest).write_text(
     "UPDATE customers.registration_activation SET scope = 'published';\n",
     encoding="utf-8")
 PY
-    admin -v version="$version" -v approval="$approval" -f "$sql"
+    admin -v version="$version" -v approval="$approval" < "$sql"
     rm -f "$sql"
     env_set CORE_DEYPAY_REGISTRATION_MODE=published
     echo "Published registration is installed for version $version. Restart the API so the mode is read. Verification email is delivered only after the email lane has Brevo credentials."

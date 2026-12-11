@@ -347,13 +347,10 @@ async fn registration_activation_screening_and_abuse_gates(pool: PgPool) -> sqlx
         failed_hash.oneshot(request()).await.unwrap().status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
+    // Hosted registration opens only when the published mode supplies settings.
+    let closed = routes(Environment::Production, None).with_state(pool.clone());
     assert_eq!(
-        production
-            .clone()
-            .oneshot(request())
-            .await
-            .unwrap()
-            .status(),
+        closed.oneshot(request()).await.unwrap().status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
     let list: serde_json::Value =
