@@ -1,0 +1,252 @@
+# HarmonWeb production runbook
+
+Production runs on the purchased HarmonWeb host. Nothing in this repository connects to that host. Images are built in GitHub Actions and deployed by digest. Vercel and Render are not the production platforms.
+
+| Item | Value |
+|---|---|
+| Host | `prod01.deypay.app` |
+| Address | `198.96.90.182` |
+| OS | Ubuntu 24.04 LTS |
+| CPU / RAM / disk / swap | 2 vCPU, about 2 GB RAM, 75 GB, 1 GB swap |
+| Customer origin | `https://deypay.app` |
+| Administrative origin | `https://admin.deypay.app` |
+| Private configuration | `/var/lib/deypay/production` |
+| Application files | `/opt/deypay/app` |
+| Compose project | `deypay-production` |
+
+Containers: ingress (Nginx), frontend (Next.js), api (the Rust runtime and its lanes) and PostgreSQL. Only ingress publishes ports. PostgreSQL, the API and the frontend are on internal Docker networks. The edge network is `172.30.10.0/24` and ingress is `172.30.10.8`. The API trusts `X-Real-IP` only from that address.
+
+Memory caps, sized for this host: PostgreSQL 384 MB, API 560 MB, frontend 280 MB, ingress 48 MB (about 1.3 GB before the operating system). The production CI job writes `production-resources.txt` from `docker stats` of the disposable stack. Copy those figures into the change record for the first deployment. If the measured total approaches the caps, the host does not have room for every provider lane at once.
+
+Lanes that call OnSwitch, Brevo, Didit or a chain RPC stay out of `DEYPAY_LANES` until their credentials exist. Starting them without credentials makes the worker exit and the API stop. Deposits can run without a provider. Email, provider, withdrawals, chain and KYC are the same worker binary with different settings.
+
+## 1. Prepare the server
+
+Do this from an SSH session as a sudo user. Do not disable the current login until step 1.8 has been confirmed from a second session.
+
+1. Point the DNS records in the next section, or the hostname check below will fail.
+2. `sudo apt-get update && sudo apt-get install -y unattended-upgrades certbot docker.io docker-compose-v2 openssl python3`
+3. `sudo timedatectl set-ntp true` and confirm `timedatectl` shows NTP synchronized. Administrator TOTP allows 30 seconds of clock skew.
+4. `sudo ufw allow 22/tcp && sudo ufw allow 80/tcp && sudo ufw allow 443/tcp && sudo ufw enable`
+5. Create the deploy user and its key. The key is generated on your workstation, not on the server:
+
+   ```sh
+   sudo adduser --disabled-password --gecos '' deploy
+   sudo usermod -aG docker deploy
+   sudo install -d -m 700 -o deploy -g deploy /home/deploy/.ssh
+   sudo install -m 600 -o deploy -g deploy /dev/stdin /home/deploy/.ssh/authorized_keys
+   ```
+
+   Paste one public key into that command. `sudo -u deploy docker info` must succeed.
+
+6. `sudo install -d -m 700 /var/lib/deypay /opt/deypay`
+7. From a second terminal, `ssh -i <private key> deploy@198.96.90.182`. When that session is open and `sudo -u deploy docker info` works, on the server:
+
+   ```sh
+   sudo -u deploy touch /var/lib/deypay/production/ssh-key-verified
+   ```
+
+   Create the directory first with `sudo install -d -m 700 -o deploy -g deploy /var/lib/deypay/production` if it is not there yet. Only after that second session works, set `PasswordAuthentication no` and `PermitRootLogin no` in `/etc/ssh/sshd_config` and reload `ssh`. Do not close the working session until a third connection with the key succeeds.
+8. `bash scripts/production-harden.sh check` prints the same checks. `apply` refuses to run until the marker file from step 7 exists, and it still does not edit `sshd_config` for you.
+
+Docker must not publish PostgreSQL or the API. The Compose file is the control for that. `ufw` does not filter Docker's published ports by itself, so do not add host port mappings.
+
+## 2. Configure DNS
+
+At the registrar for `deypay.app`:
+
+| Name | Type | Value |
+|---|---|---|
+| `deypay.app` | A | `198.96.90.182` |
+| `www.deypay.app` | A or CNAME | do not point it at the host until a name is added to the certificate and Nginx |
+| `admin.deypay.app` | A | `198.96.90.182` |
+| `prod01.deypay.app` | A | `198.96.90.182` |
+
+Wait until `dig +short deypay.app` and `dig +short admin.deypay.app` both return `198.96.90.182`.
+
+## 3. Configure HTTPS
+
+On the server as `deploy`, with the repository files at `/opt/deypay/app` (the first deployment copies them):
+
+```sh
+cd /opt/deypay/app
+export DEYPAY_DOCKER_CONFIG=/var/lib/deypay/production
+bash scripts/production.sh init
+bash scripts/production.sh select /path/to/images.env
+bash scripts/production.sh tls bootstrap
+```
+
+`init` creates the private CA, the database password and `runtime.env`. It refuses to put that directory inside the git checkout. `tls bootstrap` installs a two-day self-signed certificate so Nginx can start. It refuses to replace a certificate that is not marked temporary.
+
+Start the stack far enough for port 80 (`bash scripts/production.sh up` after the database steps below, or at least Postgres, the API and the frontend). Then:
+
+```sh
+export DEYPAY_CERTBOT_EMAIL=ops@deypay.app
+bash scripts/production.sh tls issue
+```
+
+Certbot uses the webroot `/var/lib/deypay/production/acme` for `deypay.app` and `admin.deypay.app`. Renewal, as root:
+
+```sh
+certbot renew --webroot -w /var/lib/deypay/production/acme --deploy-hook \
+  'cp /etc/letsencrypt/live/deypay.app/fullchain.pem /var/lib/deypay/production/ingress/live/fullchain.pem && cp /etc/letsencrypt/live/deypay.app/privkey.pem /var/lib/deypay/production/ingress/live/privkey.pem && docker exec deypay-production-ingress-1 nginx -s reload'
+```
+
+Put that in `/etc/cron.d/deypay-certbot` or a systemd timer. Confirm the certificate's issuer is Let's Encrypt and that `ingress/live/BOOTSTRAP` is gone before sending customers to the site.
+
+## 4. Provision the database and secrets
+
+`images.env` comes from the `deypay-production-manifest` artifact of a successful main build. It contains digests, not passwords.
+
+```sh
+bash scripts/production.sh provision
+bash scripts/production.sh screening /secure/passwords.sha256 <unix-deadline>
+bash scripts/production.sh auth-release '<security change>' '<product change>' '<audit change>'
+bash scripts/production.sh custody-kek init '<custody change>'
+bash scripts/production.sh admin-key
+bash scripts/production.sh provider-env
+```
+
+- `provision` creates one login per lane, applies migrations, grants and `stablecoin-registry.psql`. A second run does not change an existing password. If a login exists and its password file is missing, it stops.
+- The screening file is the reviewed dataset. The deadline must be at least one day ahead. The workstation dataset is not a production approval.
+- `auth-release` installs one production release for `https://deypay.app` using the customer session policy (15-minute idle, 8-hour absolute, 30-day remember-me, Argon2id 19 MiB). It refuses workstation placeholder approvals. It does not turn on registration: production registration stays closed in the current runtime until a hosted registration mode exists.
+- `custody-kek init` generates one software KEK, registers it, and writes `/var/lib/deypay/production/keys/custody-kek.txt`. Copy that file offline, verify the copy, then remove the server copy. A database dump does not contain it.
+- `admin-key` generates `ADMIN_MFA_KEY` once. Back it up with the custody key. Losing it means every administrator must be reset.
+- `provider-env` inserts `production` once. A later run cannot change it.
+
+`runtime.env` holds the lane URLs. The template `infrastructure/production/runtime.env.example` lists every provider name with `CHANGE_ME` and is not loaded.
+
+Optional payment configuration, still without a revenue wallet:
+
+```sh
+bash scripts/production.sh payments '<approval reference>'
+```
+
+Supply `revenue_wallet_id` and the two addresses only by editing that invocation under change control when the company wallet exists. The script does not invent an address. Product activation stays a separate approval.
+
+## 5. Configure providers
+
+Set these in `/var/lib/deypay/production/runtime.env` with `bash scripts/production.sh set-env NAME=value`. Values are not printed. Prefix each name with the lane (`EMAIL_`, `WEBHOOKS_`, `KYC_`, `PROVIDER_`, `WITHDRAWALS_`, `CHAIN_`, `CUSTODY_`).
+
+| Provider | Settings | Webhook |
+|---|---|---|
+| Brevo | `EMAIL_PROVIDER=brevo`, `BREVO_API_KEY`, `BREVO_SENDER_NAME`, `BREVO_SECURITY_SENDER`, `BREVO_TRANSACTION_SENDER`, `NOTIFICATION_APP_BASE_URL=https://deypay.app` | `https://deypay.app/api/v1/webhooks/brevo` with header `X-DeyPay-Webhook-Token` equal to `WEBHOOKS_BREVO_WEBHOOK_TOKEN` |
+| Didit | `DIDIT_API_KEY`, `DIDIT_WORKFLOW_ID`, `DIDIT_ENVIRONMENT=production`, `DIDIT_CALLBACK_URL=https://deypay.app/app/verification` | `https://deypay.app/api/v1/webhooks/didit` signed with `WEBHOOKS_DIDIT_WEBHOOK_SECRET` |
+| OnSwitch | `ONSWITCH_ENABLED=true`, `ONSWITCH_ENVIRONMENT=production`, `ONSWITCH_SERVICE_KEY` on the webhooks, provider, withdrawals and custody lanes | `https://deypay.app/api/v1/webhooks/onswitch` |
+| Polygon RPC | `CHAIN_POLYGON_RPC_URL` | none |
+| Solana RPC | `CHAIN_SOLANA_RPC_URL` | none |
+
+The custody lane also needs `CUSTODY_ONSWITCH_WALLET_CALLBACK_URL=https://deypay.app/api/v1/webhooks/onswitch`.
+
+Add a lane to `DEYPAY_LANES` only after its settings are present, then `bash scripts/production.sh up`. No step here calls the provider. Didit is document, liveness and face match. This runbook does not claim AML screening or a regulatory approval. Identity verification stays one-time (DEC-043). Fees stay the approved 50 bps model; this runbook does not change them.
+
+The company revenue wallet is not created by DeyPay. When OnSwitch has issued it, record it with `payments-v1-configuration.psql` under a change reference. Fee-bearing quotes stay unavailable until that wallet is verified by the executor.
+
+## 6. Configure GitHub deployment credentials
+
+1. In the repository, create an environment named `production` with required reviewers. Deployment secrets are available only to that environment, not to pull requests.
+2. On the server, `docker login ghcr.io` as `deploy` with a read-only `read:packages` token. The token stays in the deploy user's Docker config. The workflow does not receive database or provider secrets.
+3. Add these environment secrets:
+
+   | Secret | Value |
+   |---|---|
+   | `PRODUCTION_HOST` | `198.96.90.182` |
+   | `PRODUCTION_USER` | `deploy` |
+   | `PRODUCTION_SSH_KEY` | the deploy private key |
+   | `PRODUCTION_SSH_KNOWN_HOSTS` | one line from `ssh-keyscan -H 198.96.90.182` |
+
+4. Confirm the key line matches the server before saving it. The workflow uses `StrictHostKeyChecking=yes` and refuses an empty known-hosts file.
+
+## 7. Configure backups and alerts
+
+```sh
+bash scripts/production.sh backup
+bash scripts/production.sh keys-backup /root/deypay-keys.enc
+```
+
+Database backups are AES-256-GCM with `/var/lib/deypay/production/backup.key`. Copy the key offline with the custody and MFA backups. WAL segments accumulate in the `pgwal` volume (`archive_mode=on`, five-minute `archive_timeout`). A dump plus WAL is still not a custody recovery: the KEK and `ADMIN_MFA_KEY` are not in the database.
+
+Optional copy destination, any directory the server can write:
+
+```sh
+echo 'DEYPAY_BACKUP_DEST=/mnt/offsite' >> /etc/deypay-backup.env
+```
+
+Cron as `deploy` (`/etc/cron.d/deypay-backup`):
+
+```
+15 2 * * * deploy . /etc/deypay-backup.env; DEYPAY_DOCKER_CONFIG=/var/lib/deypay/production /opt/deypay/app/scripts/production.sh backup
+*/5 * * * * deploy . /etc/deypay-backup.env; DEYPAY_DOCKER_CONFIG=/var/lib/deypay/production /opt/deypay/app/scripts/production.sh monitor
+```
+
+`monitor` checks the public login page, the admin sign-in page, API readiness, PostgreSQL, disk under 90 percent, certificate lifetime beyond 14 days, a backup newer than 25 hours, administrator lock and MFA-replay events in the last 15 minutes, and a worker exit. Open reconciliation cases are printed and are not by themselves a failure. If `DEYPAY_ALERT_WEBHOOK` is set, a failure sends the text `deypay monitor failed` and nothing else.
+
+Keep 14 daily encrypted dumps. Delete older files in `/var/lib/deypay/production/backups` except those dated on Sunday, and keep eight of those. Do not delete WAL until a base backup newer than the WAL has been verified.
+
+A base backup for point-in-time recovery, on the server, into the backup volume (this does not replace the live data directory):
+
+```sh
+docker compose -p deypay-production --env-file /var/lib/deypay/production/images.env \
+  -f /opt/deypay/app/infrastructure/production/compose.yaml exec -T --user postgres postgres \
+  pg_basebackup -D /var/lib/postgresql/backup/base -Ft -X fetch -z
+```
+
+Restore that tar only onto a new empty data directory, then replay WAL with `restore_command` copying from the archive. Do not point `restore_command` at the live data directory.
+
+## 8. Deploy the application
+
+On GitHub, Actions, "Production deployment", run on `main`. The revision is the full SHA whose Phase 1 workflow succeeded, including the production job. The action is `deploy`.
+
+The workflow checks the SHA is on `main`, downloads the digest manifest, copies the Compose files to `/opt/deypay/app`, and runs `production.sh deploy`. That command takes an exclusive lock, pulls the new images while the old containers keep serving, applies migrations, then recreates frontend, API and ingress one at a time. PostgreSQL's volume is kept. Workers receive SIGTERM and have 90 seconds to finish their leases.
+
+If the new migration is listed in `infrastructure/production/incompatible-migrations.txt`, the deploy stops unless `DEYPAY_MAINTENANCE=1` was set to drain the API first. The checked-in list is empty.
+
+## 9. Provision administrators
+
+Two people, two devices. As `deploy`, after the API is up:
+
+```sh
+bash scripts/production.sh admin-bootstrap <email> '<name>' PLATFORM_ADMINISTRATION '<change>'
+```
+
+The invitation URL is printed once. The token is in the fragment. Deliver it on a separate channel. Repeat for the second person. Grant `SECURITY_OPERATIONS`, `COMPLIANCE_OPERATIONS` and `FINANCE_OPERATIONS` later through approvals so a second person can approve them. `DEYPAY_ADMIN_BOOTSTRAP_DATABASE_URL` exists only for that command. It is not written into `runtime.env`.
+
+`ADMIN_RECONCILIATION_ENABLED` stays false until someone has reviewed one production reconciliation by hand. Then set it to `true` and recreate the API.
+
+## 10. Verify production readiness
+
+- `https://deypay.app/login` returns 200 over TLS 1.2 or 1.3 with Let's Encrypt.
+- `https://deypay.app/admin` and `https://deypay.app/api/v1/admin/` return 404.
+- `https://admin.deypay.app/admin/sign-in` returns 200. A state-changing request with `Origin: https://deypay.app` returns `ORIGIN_REFUSED`.
+- `https://deypay.app/health/live` returns 404. PostgreSQL has no published port.
+- Sign in as each administrator, including TOTP. A replayed code is refused. Open the audit log and confirm the sign-in is there. Create and cancel a role-grant approval.
+- `bash scripts/production.sh monitor` prints `monitor ok`.
+- Ingress logs show `/pay/[redacted]` and do not show cookies, query strings or client-supplied `X-Real-IP` values.
+- Financial products stay inactive until the provider, custody, screening and compliance gates in [BLOCKERS.md](../engineering/BLOCKERS.md) are closed. A successful deploy is not activation.
+
+## 11. Later deploys and recovery
+
+**Deploy.** Run the same workflow with the new main SHA. The host lock rejects a second deploy. The release log is `/var/lib/deypay/production/releases.log`.
+
+**Failed deploy, schema unchanged.** The script puts the previous images back and does not restore the database. Customers keep the data they had.
+
+**Failed deploy, schema changed.** The script leaves the new images in place and does not restore the database. Fix forward. Restoring a dump because a process failed would drop ledger rows written after the dump.
+
+**Manual rollback.** Run the workflow with action `rollback` and the SHA that is currently recorded on the host. It refuses when `backend/migrations` differs from the previous revision. It never runs `pg_restore` against the live database. Set nothing by hand to skip that check.
+
+**Restore a dump for inspection.** `bash scripts/production.sh restore <file.dump.enc> deypay_restore_<name>` creates a new database and leaves the live one alone. Compare it, including custody root-key references, before any further step.
+
+**Recover the live database.** Stop the API, restore into a new data volume only with a reviewed plan, start PostgreSQL, and do not start workers until the KEK and MFA key match that backup. Then end customer sessions (retire the authentication release or revoke sessions) and administrator sessions, confirm suspensions that were restored, and re-check pending approvals. Reconcile open payments before anyone transacts. A dump without the KEK does not recover custodial wallets.
+
+**Sessions after restore.** Restored session rows are valid until they are revoked. Treat a restored database as signed-in until that revocation is done.
+
+## What remains manual
+
+- DNS at the registrar, the GitHub environment reviewers, the GHCR read token, SSH keys and the known-hosts line.
+- Let's Encrypt contact mail, Brevo, Didit, OnSwitch, Polygon RPC, Solana RPC and the company revenue wallet.
+- Screening dataset and its deadline, the three authentication approval references, the custody approval, and the two administrators.
+- Financial activation, identity-verification enablement, and `ADMIN_RECONCILIATION_ENABLED`.
+- Offsite disk for backups, and the alert webhook if one is used.
+- Hosted customer registration, which the runtime still does not enable when `APP_ENV=production`.
+
+Batch 5 items that this deployment does not change: granular customer information permissions, emergency-suspension network coverage, a browser test of the console at phone and desktop widths, emergency administrator recovery, and risk-case management. They stay listed in [BLOCKERS.md](../engineering/BLOCKERS.md).

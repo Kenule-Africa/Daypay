@@ -416,6 +416,49 @@ pub fn local_outbox(
     }
     Ok(true)
 }
+/// Nginx `realip` directives for one edge address. An empty setting trusts no
+/// forwarding header. The accepted value is a single IPv4 host or a /24–/32,
+/// so a public client cannot widen the trust to the whole internet.
+pub fn trusted_proxy_directives(value: Option<&str>) -> Result<String, &'static str> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(String::new());
+    };
+    if value.bytes().any(|b| !(b.is_ascii_digit() || b == b'.' || b == b'/')) {
+        return Err("Invalid trusted proxy");
+    }
+    let (addr, prefix) = value.split_once('/').unwrap_or((value, "32"));
+    if prefix.len() > 2 || prefix.starts_with('0') && prefix != "0" {
+        return Err("Invalid trusted proxy");
+    }
+    let prefix: u8 = prefix.parse().map_err(|_| "Invalid trusted proxy")?;
+    if !(24..=32).contains(&prefix) {
+        return Err("Trusted proxy must be a /24 to /32");
+    }
+    let octets: Vec<&str> = addr.split('.').collect();
+    if octets.len() != 4 {
+        return Err("Invalid trusted proxy");
+    }
+    for octet in octets {
+        let Ok(n) = octet.parse::<u16>() else {
+            return Err("Invalid trusted proxy");
+        };
+        if octet.is_empty()
+            || octet.len() > 3
+            || (octet.len() > 1 && octet.starts_with('0'))
+            || !octet.bytes().all(|b| b.is_ascii_digit())
+            || n > 255
+        {
+            return Err("Invalid trusted proxy");
+        }
+    }
+    if addr == "0.0.0.0" {
+        return Err("Invalid trusted proxy");
+    }
+    Ok(format!(
+        "set_real_ip_from {addr}/{prefix};\n    real_ip_header X-Real-IP;\n    real_ip_recursive off;"
+    ))
+}
+
 pub fn port() -> Result<u16, &'static str> {
     env::var("PORT")
         .unwrap_or_else(|_| "8000".into())
@@ -431,6 +474,31 @@ mod tests {
 
     fn lane(name: &str) -> &'static Lane {
         LANES.iter().find(|l| l.name == name).unwrap()
+    }
+
+    #[test]
+    fn trusted_proxy_is_one_narrow_edge_address() {
+        assert_eq!(trusted_proxy_directives(None).unwrap(), "");
+        assert_eq!(trusted_proxy_directives(Some("  ")).unwrap(), "");
+        let block = trusted_proxy_directives(Some("172.30.10.8")).unwrap();
+        assert_eq!(
+            block,
+            "set_real_ip_from 172.30.10.8/32;\n    real_ip_header X-Real-IP;\n    real_ip_recursive off;"
+        );
+        assert!(trusted_proxy_directives(Some("172.30.10.0/24")).is_ok());
+        for rejected in [
+            "0.0.0.0/0",
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+            "203.0.113.5/23",
+            "172.30.10.8\nset_real_ip_from 0.0.0.0/0;",
+            "172.30.10.8; ignore",
+            "8.8.8.8,1.2.3.4",
+            "172.030.10.8",
+            "::1",
+        ] {
+            assert!(trusted_proxy_directives(Some(rejected)).is_err(), "{rejected}");
+        }
     }
 
     #[test]

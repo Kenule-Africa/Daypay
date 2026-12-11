@@ -1,5 +1,19 @@
 # Engineering decisions
 
+## Batch 6 — Production hosting · 2026-12-10 (DEC-049)
+
+Delivered on `feat/grok-production-deployment`. No connection was made to `prod01.deypay.app`, and no financial product was activated.
+
+### DEC-049 — One host, four containers, digest deploys
+
+**Decision.**
+1. Production is the HarmonWeb host in [the runbook](../deployment/HARMONWEB-PRODUCTION.md). The same four containers as local Docker are used, with a separate Compose file, volume set and `/var/lib/deypay/production`. Vercel and Render are not production targets.
+2. GitHub Actions builds and tests the images. A main push publishes the tested API and frontend images to GHCR by digest. The production environment workflow pulls those digests. Pull requests cannot read the SSH secrets.
+3. Deploys take one host lock, pull while the old containers serve, migrate forward, then replace frontend, API and ingress one at a time. A health failure rolls the images back only when the schema version did not change. The database is not restored because a process failed.
+4. The public Nginx is the only published service. It sends the TCP client as `X-Real-IP` and discards client-supplied forwarding headers. The API trusts that header only from `172.30.10.8/32`. `deypay.app` returns 404 for `/admin` and `/api/v1/admin/`.
+5. Custody KEK and `ADMIN_MFA_KEY` are backed up separately from PostgreSQL. WAL archiving is on. A dump is not a wallet recovery.
+6. Memory caps assume the 2 GB host. Provider lanes stay disabled until their credentials exist, because the worker exits when its mode and settings disagree. Hosted registration stays closed: `RegistrationSettings::from_env` still returns none for production.
+
 ## Batch 5 — Administrative platform · 2026-12-10 (DEC-044 – DEC-048)
 
 Delivered on `feat/deypay-admin-operations` (IMP-P16-001 – IMP-P16-012). Migrations `202612100001_administration.sql` and `202612100002_administration_operations.sql`; grants in `infrastructure/postgres/admin-roles.psql` and `admin-grants.psql`. Code in `deypay-auth::admin`, `deypay-core::administration`, the `deypay-admin` binary and `frontend/app/admin`. Nothing is activated in a hosted environment; see [Batch 6 requirements](../admin/BATCH6-REQUIREMENTS.md).

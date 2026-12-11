@@ -22,14 +22,16 @@ Supply `APP_ENV`, `CORE_DATABASE_URL` and an optional comma-separated `DEYPAY_LA
 
 In `local` and `test`, `EMAIL_EMAIL_PROVIDER=outbox` lets the Email workload write messages to the `outbox` volume at `/var/lib/deypay/outbox`. The supervisor gives that directory to UID 10104 with mode 0700 and sets `EMAIL_OUTBOX_DIR` itself. The setting is refused in staging and production. The read-only `/opt/deypay/screening` mount provides the password-screening digests. Core and Auth verify them against `DEYPAY_SCREENING_SHA256`. `DEYPAY_SCREENING_VALID_UNTIL_UNIX` is required in hosted environments and ignored in `local` and `test`. A missing, corrupted or expired dataset does not stop startup: registration and reset completion return 503 until a verified dataset is restored, which the processes detect without a restart. [Local email outbox](LOCAL-EMAIL-VERIFICATION.md)
 
-HTTP liveness is available at `/health/live`; readiness is at `/health/ready`. Check custody separately with its signer login and verify external provider evidence before activation. Details of financial eligibility, approval, balances and settlement remain in the ledger and security specifications. [Local operations](LOCAL-DEVELOPMENT.md) · [Hosting](../deployment/RENDER-VERCEL-SETUP.md)
+HTTP liveness is available at `/health/live`; readiness is at `/health/ready`. The public production proxy returns 404 for those paths. Check custody separately with its signer login and verify external provider evidence before activation. Details of financial eligibility, approval, balances and settlement remain in the ledger and security specifications. [Local operations](LOCAL-DEVELOPMENT.md) · [Production](../deployment/HARMONWEB-PRODUCTION.md)
+
+`DEYPAY_TRUSTED_PROXY`, when set, is one IPv4 address or a /24–/32. The gateway then takes `X-Real-IP` only from that peer and uses it for the edge rate limits. Any other value is rejected at startup. Leave it unset on the local stack. Production sets `172.30.10.8`, the ingress address on the edge network. Client-supplied forwarding headers are replaced by the public Nginx with the TCP client.
 
 ## Batch 5 settings — administrative API (DEC-044 – DEC-048)
 
 | Setting | Meaning |
 |---|---|
 | `ADMIN_DATABASE_URL` | The admin lane login: a member of `deypay_admin_gateway` only, never an owner or superuser |
-| `ADMIN_ORIGIN` | The console's HTTPS origin (`https://admin.deypay.app` from Batch 6; `https://localhost:<port>` locally). State-changing requests from any other `Origin` are refused, and invitation links are built from it |
+| `ADMIN_ORIGIN` | The console's HTTPS origin (`https://admin.deypay.app` in production; `https://localhost:<port>` locally). State-changing requests from any other `Origin` are refused, and invitation links are built from it |
 | `ADMIN_MFA_KEY` | Secret; the supervisor writes it to `/run/deypay/admin-DEYPAY_ADMIN_MFA_KEY_FILE`, readable by uid 10115 alone. Seals TOTP secrets (AES-256-GCM). Rotating it requires resetting every administrator |
 | `ADMIN_RECONCILIATION_ENABLED`, `ADMIN_RECONCILIATION_POLL_SECONDS` | Run queued reconciliation requests (off by default; 240 s statement timeout per run) |
 

@@ -1,5 +1,18 @@
 # Engineering handoff
 
+## Production infrastructure (Batch 6) · 2026-12-10
+
+Branch `feat/grok-production-deployment`. Decision DEC-049. The host was not contacted and no provider was called.
+
+- **Stack.** `infrastructure/production/compose.yaml` keeps ingress, frontend, API and PostgreSQL. Public HTTP is Nginx for `deypay.app` and `admin.deypay.app`. Configuration lives in `/var/lib/deypay/production`, separate from the local Docker directory.
+- **Deploy.** `scripts/production.sh` provisions, backs up and deploys. `.github/workflows/production-deploy.yml` runs only from `main` with the `production` environment. Images are GHCR digests from the main publish job.
+- **Owner path.** [HARMONWEB-PRODUCTION.md](../deployment/HARMONWEB-PRODUCTION.md). Batch 5 items that were not part of this work stay in [BLOCKERS.md](BLOCKERS.md).
+
+**Next for the owner.**
+1. Review the pull request and the runbook.
+2. After merge, prepare the server, DNS and the GitHub `production` environment. Do not point customers at the host until Let's Encrypt has replaced the temporary certificate.
+3. Supply provider credentials, the screening dataset, approval references and two administrators. Leave financial activation closed.
+
 ## Administrative platform (Batch 5) · 2026-12-10
 
 Branch `feat/deypay-admin-operations` (pending owner review). Decisions DEC-044 to DEC-048. Migrations `202612100001_administration.sql` and `202612100002_administration_operations.sql`. Nothing is activated in a hosted environment, and no administrator exists until one is bootstrapped.

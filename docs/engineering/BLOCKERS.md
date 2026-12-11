@@ -1,5 +1,16 @@
 # Blockers and release gates
 
+## Batch 6 — production infrastructure · 2026-12-10 (`feat/grok-production-deployment`)
+
+The tooling is in the repository. Nothing has been deployed to `198.96.90.182`.
+
+- **Owner — server, DNS and GitHub.** Follow [the runbook](../deployment/HARMONWEB-PRODUCTION.md). The `production` environment, SSH key, known hosts and a read-only GHCR token do not exist yet.
+- **Owner — secrets.** Brevo, Didit, OnSwitch, Polygon RPC, Solana RPC, the screening dataset and deadline, authentication approval references, the custody KEK backup and `ADMIN_MFA_KEY` backup.
+- **Unchanged — hosted registration.** `RegistrationSettings::from_env` returns none for production. This deployment does not add a registration bypass.
+- **Unchanged — financial activation.** Provider declaration, revenue wallet, product activation and reconciliation review remain separate gates. `ADMIN_RECONCILIATION_ENABLED` stays false.
+- **Deferred from Batch 5, not done here.** Granular customer information permissions, emergency-suspension network coverage, administrative browser testing at phone and desktop widths, emergency administrator recovery, and risk-case management plus administrator permission reviews.
+- **Resource measurement.** The production CI job records `docker stats`. The 2 GB host caps are in the Compose file. Confirm the measured total against those caps before enabling the remaining lanes.
+
 ## Batch 5 — administrative platform · 2026-12-10 (`feat/deypay-admin-operations`)
 
 - **Owner action — first administrators.** None exist, by design. After merge, the database administrator bootstraps two administrators per environment with `deypay-admin bootstrap` under a change reference ([provisioning](../admin/PROVISIONING.md)).
