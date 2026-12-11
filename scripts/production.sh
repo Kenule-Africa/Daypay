@@ -87,7 +87,9 @@ SQL
 lane_login() {
     local lane=$1 login=$2 role=${3:-} secret
     if [[ ! -f $config/logins/$lane ]]; then
-        if admin -At -c "SELECT 1 FROM pg_roles WHERE rolname='${login}'" | grep -q 1; then
+        # A reserved NOLOGIN role (deypay_auth) is promoted once. An existing
+        # LOGIN without its password file is a lost credential, not a reset.
+        if admin -At -c "SELECT 1 FROM pg_roles WHERE rolname='${login}' AND rolcanlogin" | grep -q 1; then
             fail "The database has $login but its password file is missing. Restore the file. Nothing was changed."
         fi
         (set -C; new_password > "$config/logins/$lane")
@@ -101,6 +103,8 @@ BEGIN;
 SET LOCAL password_encryption='scram-sha-256';
 SELECT format('CREATE ROLE %I LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', :'login', :'credential')
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname=:'login') \gexec
+SELECT format('ALTER ROLE %I LOGIN PASSWORD %L', :'login', :'credential')
+WHERE EXISTS (SELECT FROM pg_roles WHERE rolname=:'login' AND NOT rolcanlogin) \gexec
 GRANT CONNECT ON DATABASE deypay TO :"login";
 COMMIT;
 SQL
