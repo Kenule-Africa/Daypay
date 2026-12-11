@@ -159,7 +159,7 @@ init() {
     new_password > "$config/postgres/password"
     new_password > "$config/logins/core"
     new_password > "$config/backup.key"
-    printf 'APP_ENV=production\nDEYPAY_LANES=core\nDEYPAY_POOL_BUDGET=30\nDEYPAY_TRUSTED_PROXY=172.30.10.8\nCORE_DATABASE_URL=postgresql://deypay_app:%s@postgres/deypay?sslmode=verify-full&sslrootcert=/opt/deypay/ca.crt\nCORE_DB_MAX_CONNECTIONS=5\n' \
+    printf 'APP_ENV=production\nDEYPAY_LANES=\nDEYPAY_POOL_BUDGET=30\nDEYPAY_TRUSTED_PROXY=172.30.10.8\nCORE_DATABASE_URL=postgresql://deypay_app:%s@postgres/deypay?sslmode=verify-full&sslrootcert=/opt/deypay/ca.crt\nCORE_DB_MAX_CONNECTIONS=5\n' \
         "$(cat "$config/logins/core")" > "$config/runtime.env"
     chmod 0600 "$config/runtime.env" "$config/postgres/password" "$config/backup.key" "$config/ca.key" "$config/postgres/tls.key"
     echo "Created production configuration in $config"

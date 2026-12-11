@@ -46,7 +46,7 @@ prod payments CI-DISPOSABLE-APPROVAL
 # a provider secret is configured, so it stays in its closed boundary. Email,
 # KYC, chain, provider and withdrawals stay off so CI does not call Brevo,
 # Didit, an RPC or OnSwitch.
-prod set-env DEYPAY_LANES=core,auth,deposits,custody,admin DEPOSITS_DEPOSIT_CREDITING_ENABLED=true
+prod set-env DEYPAY_LANES=auth,deposits,custody,admin DEPOSITS_DEPOSIT_CREDITING_ENABLED=true
 if grep -q '^EMAIL_EMAIL_PROVIDER=outbox$' "$DEYPAY_DOCKER_CONFIG/runtime.env"; then echo "production must not use the local outbox" >&2; exit 1; fi
 prod up
 prod health
