@@ -381,8 +381,11 @@ health() {
     [[ $code = 200 ]]
 }
 # OpenSSL enc does not implement AES-GCM. CMS password-based AES-256-GCM does.
-seal() { openssl cms -encrypt -aes-256-gcm -pwri_password -binary -outform DER -in "$1" -out "$2" -pass "file:$config/backup.key"; }
-unseal() { openssl cms -decrypt -binary -inform DER -in "$1" -out "$2" -pass "file:$config/backup.key"; }
+# The backup key is 32 random bytes in hex. It is the AES-256 key-wrap KEK of a
+# CMS AuthEnvelopedData recipient: password recipients cannot wrap under GCM.
+backup_key() { tr -d "\r\n" < "$config/backup.key"; }
+seal() { openssl cms -encrypt -aes-256-gcm -binary -outform DER -in "$1" -out "$2" -secretkey "$(backup_key)" -secretkeyid 01; }
+unseal() { openssl cms -decrypt -binary -inform DER -in "$1" -out "$2" -secretkey "$(backup_key)" -secretkeyid 01; }
 backup() {
     require_config
     local stamp dest plain
@@ -425,7 +428,7 @@ keys_backup() {
     [[ ! -e $dest ]] || fail "Refusing to overwrite $dest"
     ( set -C; umask 077
       awk -F= '$1=="CUSTODY_KEK" || $1=="ADMIN_MFA_KEY" || $1=="AUTH_SIGNING_KEY"' "$config/runtime.env" \
-        | openssl cms -encrypt -aes-256-gcm -pwri_password -binary -outform DER -out "$dest" -pass "file:$config/backup.key" )
+        | openssl cms -encrypt -aes-256-gcm -binary -outform DER -out "$dest" -secretkey "$(backup_key)" -secretkeyid 01 )
     echo "Wrote an encrypted key backup. Store it offline. Losing it makes sealed custody keys and administrator authenticators unreadable."
 }
 hold_lock() {

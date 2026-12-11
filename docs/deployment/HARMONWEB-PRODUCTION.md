@@ -173,7 +173,7 @@ bash scripts/production.sh backup
 bash scripts/production.sh keys-backup /root/deypay-keys.enc
 ```
 
-Database backups and the key backup use OpenSSL CMS with password-based AES-256-GCM and `/var/lib/deypay/production/backup.key`. A dump that fails to encrypt is deleted. A tampered dump or the wrong key does not restore. Copy the backup key offline with the custody KEK, the authentication signing key and `ADMIN_MFA_KEY`; `keys-backup` seals those three and must not be stored in the database backup directory. WAL segments accumulate in the `pgwal` volume (`archive_mode=on`, five-minute `archive_timeout`). A dump plus WAL is still not a custody recovery: the KEK is not in the database. Restore only into a new `deypay_restore_*` database. A failed application deploy does not restore the live ledger.
+Database backups and the key backup use OpenSSL CMS AuthEnvelopedData with AES-256-GCM, the content key wrapped under `/var/lib/deypay/production/backup.key` (AES-256 key wrap). A dump that fails to encrypt is deleted. A tampered dump or the wrong key does not restore. Copy the backup key offline with the custody KEK, the authentication signing key and `ADMIN_MFA_KEY`; `keys-backup` seals those three and must not be stored in the database backup directory. WAL segments accumulate in the `pgwal` volume (`archive_mode=on`, five-minute `archive_timeout`). A dump plus WAL is still not a custody recovery: the KEK is not in the database. Restore only into a new `deypay_restore_*` database. A failed application deploy does not restore the live ledger.
 
 Optional copy destination, any directory the server can write:
 
@@ -256,6 +256,6 @@ The invitation URL is printed once. The token is in the fragment. Deliver it on 
 - Screening dataset and its deadline, the three authentication approval references, the custody approval, and the two administrators.
 - Financial activation, identity-verification enablement, and `ADMIN_RECONCILIATION_ENABLED`.
 - Offsite disk for backups, and the alert webhook if one is used.
-- Hosted customer registration, which the runtime still does not enable when `APP_ENV=production`.
+- Approved legal text for published registration. Registration is implemented and tested in the disposable production job, but stays closed on the host until `production.sh registration` installs the approved documents and the API is restarted.
 
-Batch 5 items that this deployment does not change: granular customer information permissions, emergency-suspension network coverage, a browser test of the console at phone and desktop widths, emergency administrator recovery, and risk-case management. They stay listed in [BLOCKERS.md](../engineering/BLOCKERS.md).
+The Batch 5 corrections (granular customer information permissions, emergency suspension on Polygon and Solana, emergency administrator recovery, risk cases and access reviews) are in migration `202612110001` on this branch. The production job checks them and walks the console in Chromium at 390px and 1280px. Owner-side items stay in [BLOCKERS.md](../engineering/BLOCKERS.md).

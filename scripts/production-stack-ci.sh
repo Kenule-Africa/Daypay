@@ -128,7 +128,7 @@ if dc exec -T --user postgres postgres psql -d deypay -c "SET statement_timeout 
     exit 1
 fi
 plain=$(mktemp)
-openssl cms -decrypt -binary -inform DER -in "$DEYPAY_DOCKER_CONFIG/keys/ci-keys.enc" -out "$plain" -pass "file:$DEYPAY_DOCKER_CONFIG/backup.key"
+openssl cms -decrypt -binary -inform DER -in "$DEYPAY_DOCKER_CONFIG/keys/ci-keys.enc" -out "$plain" -secretkey "$(tr -d '\r\n' < "$DEYPAY_DOCKER_CONFIG/backup.key")" -secretkeyid 01
 grep -q '^CUSTODY_KEK=' "$plain"
 grep -q '^ADMIN_MFA_KEY=' "$plain"
 grep -q '^AUTH_SIGNING_KEY=' "$plain"
