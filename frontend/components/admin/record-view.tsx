@@ -190,7 +190,7 @@ export function RecordView({ value, linkFor, depth = 0 }: { value: Json; linkFor
 export function listRows(data: unknown): Json[] {
   if (Array.isArray(data)) return data as Json[];
   if (isObject(data)) {
-    for (const key of ["rows", "items", "customers", "transactions", "deliveries", "entries", "events", "cases", "journals", "requests"]) {
+    for (const key of ["rows", "items", "customers", "transactions", "deliveries", "entries", "events", "cases", "journals", "requests", "reviews"]) {
       if (Array.isArray(data[key])) return data[key] as Json[];
     }
   }

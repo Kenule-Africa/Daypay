@@ -1,11 +1,22 @@
 # Blockers and release gates
 
+## Batch 6 — production infrastructure · 2026-12-10 (`feat/grok-production-deployment`)
+
+The tooling is in the repository. Nothing has been deployed to `198.96.90.182`.
+
+- **Owner — server, DNS and GitHub.** Follow [the runbook](../deployment/HARMONWEB-PRODUCTION.md). The `production` environment, SSH key, known hosts and a read-only GHCR token do not exist yet.
+- **Owner — secrets.** Brevo, Didit, OnSwitch, Polygon RPC, Solana RPC, the screening dataset and deadline, authentication approval references, the custody KEK backup and `ADMIN_MFA_KEY` backup.
+- **Owner — published legal text.** Registration is implemented. It stays off until `production.sh registration` is given the approved terms, privacy notice, wording, version and approval reference, and the API is restarted. The draft placeholders are not a production release.
+- **Owner — provider credentials.** Brevo, Didit, OnSwitch and chain RPC values are still required before those lanes deliver mail, verify identity or move funds. The disposable production job starts the lanes with fixture keys and points the vendor names at the container, so it does not call the vendors.
+- **Unchanged — financial activation.** Provider declaration, revenue wallet, product activation and reconciliation review remain separate gates. `ADMIN_RECONCILIATION_ENABLED` stays false. Risk-case resolution does not lift those gates.
+- **Resource measurement.** The production job writes `production-resources.txt` and uploads it. Compare that artifact with the 2 GB host before go-live. Container caps are not themselves a measurement.
+
 ## Batch 5 — administrative platform · 2026-12-10 (`feat/deypay-admin-operations`)
 
 - **Owner action — first administrators.** None exist, by design. After merge, the database administrator bootstraps two administrators per environment with `deypay-admin bootstrap` under a change reference ([provisioning](../admin/PROVISIONING.md)).
 - **Batch 6 — hosting.** Route `admin.deypay.app`, provision the admin lane login and `ADMIN_MFA_KEY`, and redact admin auth bodies and cookies from proxy logs. Until then the console is local only ([requirements](../admin/BATCH6-REQUIREMENTS.md)).
 - **Engineering defaults awaiting owner confirmation (DEC-044).** 10-minute idle and 8-hour absolute admin sessions, 5-minute step-up, lock after 5 MFA failures for 15 minutes, 24-hour invitations and approvals, 12-character minimum password.
-- **Open — console browser test.** The API journey runs end to end in CI, but no browser test of the console at phone and desktop widths has been run yet.
+- **Console browser test.** The production job signs in through Chromium at 390px and 1280px and walks the console. A failure there is an engineering failure, not an owner action.
 - **Unchanged.** Institution codes 090567 and 100010 stay blocked. Identity approval still needs correlated evidence (KY424/KY422), and approved identities are never re-verified (DEC-043).
 
 ## Batch 3 — account security, email delivery and identity verification · 2026-12-10 (`feat/deypay-customer-experience`, PR #45)

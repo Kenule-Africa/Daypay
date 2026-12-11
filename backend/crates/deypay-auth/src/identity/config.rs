@@ -12,16 +12,16 @@ use std::{
 
 impl RegistrationSettings {
     pub fn from_env(environment: Environment) -> Result<Option<Self>, &'static str> {
-        if !matches!(environment, Environment::Local | Environment::Test) {
-            return Ok(None);
-        }
+        let hosted = matches!(environment, Environment::Staging | Environment::Production);
         match env::var("DEYPAY_REGISTRATION_MODE").as_deref() {
             Err(env::VarError::NotPresent) | Ok("off") => return Ok(None),
-            Ok("sandbox") => {}
+            Ok("sandbox") if !hosted => {}
+            Ok("published") if hosted => {}
+            Ok("sandbox") => return Err("Sandbox registration is not a hosted mode"),
+            Ok("published") => return Err("Published registration is a hosted mode"),
             _ => return Err("Invalid registration mode"),
         }
         let screening = screening_from_env(environment)?;
-        // Local sandbox defaults only. Production has its own outstanding security gates.
         let hasher = sandbox_hasher()?;
         let attempts_per_minute =
             NonZeroU32::new(number("DEYPAY_REGISTRATION_ATTEMPTS_PER_MINUTE", 30)?)
@@ -105,7 +105,7 @@ fn parse_digest(s: &str) -> Option<[u8; 32]> {
 mod tests {
     use super::*;
     #[test]
-    fn hosted_environments_keep_registration_closed() {
+    fn hosted_registration_stays_closed_until_published() {
         for env in [Environment::Staging, Environment::Production] {
             assert!(RegistrationSettings::from_env(env).unwrap().is_none());
         }

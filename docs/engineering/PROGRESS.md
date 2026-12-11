@@ -1,5 +1,17 @@
 # Engineering progress
 
+## Production infrastructure (Batch 6) · 2026-12-10
+
+Branch `feat/grok-production-deployment`. DEC-049 and DEC-050. Not deployed. The production job uses fixture provider settings and does not call Brevo, Didit or OnSwitch. No financial transaction is activated.
+
+| Area | Status | Evidence |
+|---|---|---|
+| Production Compose, Nginx host split, log redaction, trusted client IP | Implemented | `infrastructure/production/`; `DEYPAY_TRUSTED_PROXY` rendered only for a /24–/32 |
+| Provisioning, auth release, KEK, MFA key, backups, WAL archive | Implemented | `scripts/production.sh`; live database restore is refused |
+| Digest deploy, lock, migration refusal, rollback without a dump restore | Implemented | `scripts/production-deploy.mjs`, `production-ship.sh`, `production-deploy.yml` |
+| Disposable stack test | In CI | `scripts/production-stack-ci.sh` on the release image bundle |
+| Resource figures for the 2 GB host | Pending the production job log | Caps are 384+560+280+48 MB. The job writes `production-resources.txt` |
+
 ## Administrative platform (Batch 5) · 2026-12-10
 
 Branch `feat/deypay-admin-operations` (pending owner review). Decisions DEC-044 to DEC-048. Migrations `202612100001_administration.sql` and `202612100002_administration_operations.sql`. Not activated in any hosted environment. No provider was called, no email was sent, and no money moved.

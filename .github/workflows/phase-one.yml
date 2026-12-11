@@ -162,7 +162,7 @@ jobs:
         with:
           node-version: 22
       - name: Check release configuration boundaries
-        run: node --test scripts/runtime-release.test.mjs
+        run: node --test scripts/runtime-release.test.mjs scripts/production.test.mjs
       - name: Build exact-revision images and test the isolated HTTPS stack
         run: bash scripts/runtime-release-ci.sh
       - name: Save exact tested image bundle
@@ -171,6 +171,65 @@ jobs:
           name: deypay-images
           path: ${{ runner.temp }}/release/
           retention-days: 7
+          if-no-files-found: error
+
+  production:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16
+        with:
+          name: deypay-images
+          path: ${{ runner.temp }}/release
+      - name: Install the administrative browser
+        working-directory: frontend
+        run: npm ci && npx --no-install playwright-core install chromium --only-shell
+      - name: Test the production Compose stack in a disposable environment
+        run: bash scripts/production-stack-ci.sh
+      - name: Publish resource measurements
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: production-resources
+          path: ${{ runner.temp }}/release/production-resources.txt
+          retention-days: 14
+          if-no-files-found: ignore
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [release, production]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16
+        with:
+          name: deypay-images
+          path: ${{ runner.temp }}/release
+      - name: Publish the verified images by digest
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_ACTOR: ${{ github.actor }}
+        run: bash scripts/production-publish.sh "${{ runner.temp }}/release"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: deypay-production-manifest
+          path: ${{ runner.temp }}/release/published/images.env
+          retention-days: 90
           if-no-files-found: error
 
   frontend:
