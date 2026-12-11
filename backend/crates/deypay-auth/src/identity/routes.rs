@@ -1,14 +1,14 @@
 use crate::identity::postgres::PgRegistrationRepository;
 use crate::identity::registration::{
-    register, PasswordEnrollment, Registration, RegistrationError,
+    PasswordEnrollment, Registration, RegistrationError, register,
 };
 use axum::{
+    Router,
     body::to_bytes,
     extract::{Request, State},
-    http::{header, StatusCode},
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::post,
-    Router,
 };
 use deypay_shared::database::DatabasePool;
 use serde::Deserialize;

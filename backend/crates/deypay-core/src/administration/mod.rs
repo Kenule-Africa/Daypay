@@ -9,21 +9,21 @@
 //! without the existing evidence rules, forces a provider outcome, or
 //! replays a webhook.
 use axum::{
+    Router,
     body::to_bytes,
     extract::{Path, RawQuery, Request, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::Response,
-    routing::{get, post, MethodRouter},
-    Router,
+    routing::{MethodRouter, get, post},
 };
 use deypay_auth::admin::{
-    call, failure, invalid_request, request_digest, routes::AdminAuth, token_digest,
-    unauthenticated, unavailable, Arg,
+    Arg, call, failure, invalid_request, request_digest, routes::AdminAuth, token_digest,
+    unauthenticated, unavailable,
 };
 use deypay_auth::sessions::postgres::SessionToken;
 use deypay_shared::errors::json_response;
 use percent_encoding::percent_decode_str;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -819,12 +819,14 @@ mod tests {
         );
         let mut decision = Map::new();
         decision.insert("approve".into(), json!("yes"));
-        assert!(arguments(
-            Some(&Uuid::nil().to_string()),
-            &decision,
-            &CORRECTION_DECISION
-        )
-        .is_none());
+        assert!(
+            arguments(
+                Some(&Uuid::nil().to_string()),
+                &decision,
+                &CORRECTION_DECISION
+            )
+            .is_none()
+        );
         decision.insert("approve".into(), json!(true));
         assert!(arguments(Some("not-a-uuid"), &decision, &CORRECTION_DECISION).is_none());
         assert_eq!(

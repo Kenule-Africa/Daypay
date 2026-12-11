@@ -10,11 +10,11 @@
 //! `deypay-admin bootstrap` creates one of the first administrators under
 //! change control; it connects with a separate database-administrator URL
 //! that the running service never receives.
-use deypay_auth::admin::routes::{routes as auth_routes, AdminAuth};
+use deypay_auth::admin::routes::{AdminAuth, routes as auth_routes};
 use deypay_auth::admin::token_digest;
 use deypay_auth::sessions::postgres::SessionToken;
 use deypay_core::administration;
-use deypay_shared::config::{api_bind, Settings};
+use deypay_shared::config::{Settings, api_bind};
 use deypay_shared::telemetry::{init_logging, shutdown_signal};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;

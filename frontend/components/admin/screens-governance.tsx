@@ -135,6 +135,7 @@ export function AccessReviews() {
               { name: "decision", label: "Decision", kind: "select", required: true, options: ["RETAIN", "MODIFY", "REVOKE"].map(value => ({ value, label: value })) },
               { name: "note", label: "Note", kind: "reason", min: 10 },
             ]}
+            submit="Record decision"
           />
         </Panel>
       )}
