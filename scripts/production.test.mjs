@@ -38,20 +38,22 @@ test("rollback never restores a database and refuses a newer schema", () => {
   assert.equal(rollbackDecision({ previousMigrations: [], appliedMigrations: ["1"], healthy: false }).action, "refuse-rollback");
 });
 
-test("a second deployment cannot take the lock", () => {
+test("a second deployment cannot take the lock", { skip: process.platform === "win32" }, () => {
   const script = spawnSync("bash", ["-c", `
     set -euo pipefail
+    command -v flock >/dev/null
     dir=$(mktemp -d)
-    ( flock -n 9 || exit 9; sleep 30 ) 9>"$dir/deploy.lock" &
-    holder=$!
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-      if flock -n 9 true 9>"$dir/deploy.lock"; then sleep 0.1; else waited=1; break; fi
-    done
-    test "\${waited:-}" = 1
-    kill "$holder" 2>/dev/null || true
-    wait "$holder" 2>/dev/null || true
+    exec 9>"$dir/deploy.lock"
+    flock -n 9
+    set +e
+    timeout 5 flock -n 8 true 8>"$dir/deploy.lock"
+    code=$?
+    set -e
+    # 1: the lock was refused. 0 would mean a second deploy could proceed.
+    # 124 would mean flock ignored --nonblock and waited.
+    test "$code" -eq 1
   `], { encoding: "utf8" });
-  assert.equal(script.status, 0, script.stderr);
+  assert.equal(script.status, 0, script.stderr || script.stdout);
 });
 
 test("production ingress redacts secrets and isolates the admin host", () => {

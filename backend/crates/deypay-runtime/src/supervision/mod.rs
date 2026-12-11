@@ -157,9 +157,8 @@ async fn supervise() -> Result<(), &'static str> {
             .map(|l| l.name),
     );
     children.spawn(health)?;
-    let trusted = isolation::trusted_proxy_directives(
-        std::env::var("DEYPAY_TRUSTED_PROXY").ok().as_deref(),
-    )?;
+    let trusted =
+        isolation::trusted_proxy_directives(std::env::var("DEYPAY_TRUSTED_PROXY").ok().as_deref())?;
     let config = include_str!("../routing/nginx.conf")
         .replace("@PORT@", &port.to_string())
         .replace("@TRUSTED_PROXY@", &trusted);

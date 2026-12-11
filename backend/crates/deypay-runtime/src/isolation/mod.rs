@@ -423,11 +423,14 @@ pub fn trusted_proxy_directives(value: Option<&str>) -> Result<String, &'static 
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(String::new());
     };
-    if value.bytes().any(|b| !(b.is_ascii_digit() || b == b'.' || b == b'/')) {
+    if value
+        .bytes()
+        .any(|b| !(b.is_ascii_digit() || b == b'.' || b == b'/'))
+    {
         return Err("Invalid trusted proxy");
     }
     let (addr, prefix) = value.split_once('/').unwrap_or((value, "32"));
-    if prefix.len() > 2 || prefix.starts_with('0') && prefix != "0" {
+    if prefix.len() > 2 || (prefix.starts_with('0') && prefix != "0") {
         return Err("Invalid trusted proxy");
     }
     let prefix: u8 = prefix.parse().map_err(|_| "Invalid trusted proxy")?;
@@ -497,7 +500,10 @@ mod tests {
             "172.030.10.8",
             "::1",
         ] {
-            assert!(trusted_proxy_directives(Some(rejected)).is_err(), "{rejected}");
+            assert!(
+                trusted_proxy_directives(Some(rejected)).is_err(),
+                "{rejected}"
+            );
         }
     }
 
