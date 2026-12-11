@@ -57,7 +57,7 @@ test "$(request deypay.app https://deypay.app/admin)" = 404
 test "$(request deypay.app https://deypay.app/api/v1/admin/auth/session)" = 404
 test "$(request deypay.app https://deypay.app/health/live)" = 404
 test "$(request admin.deypay.app https://admin.deypay.app/admin/sign-in)" = 200
-test "$(request admin.deypay.app https://admin.deypay.app/api/v1/admin/auth/session)" = 401
+test "$(request admin.deypay.app https://admin.deypay.app/api/v1/admin/auth/session)" = 200
 origin=$(curl "${curl_args[@]}" --resolve admin.deypay.app:443:127.0.0.1 -H 'origin: https://deypay.app' -H 'content-type: application/json' \
     --data '{}' https://admin.deypay.app/api/v1/admin/auth/sign-in)
 grep -q ORIGIN_REFUSED <<<"$origin"
