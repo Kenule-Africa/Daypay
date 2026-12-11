@@ -2,7 +2,11 @@
 
 ## Production infrastructure (Batch 6) · 2026-12-10
 
-Branch `feat/grok-production-deployment`. Decision DEC-049. The host was not contacted and no provider was called.
+Branch `feat/grok-production-deployment`. Decisions DEC-049 and DEC-050. Pull request 47. The host was not contacted and no live provider was called.
+
+Published registration is `production.sh registration` plus `CORE_DEYPAY_REGISTRATION_MODE=published`. The disposable production job registers one customer against fixture legal text and expects HTTP 202. Brevo is still required to send the verification message.
+
+Specialist customer fields, both networks on a payment suspension, risk cases, access reviews and `admin-recover` are in migration `202612110001`. The production job checks them, walks the console in Chromium at 390px and 1280px, and records `docker stats` after the provider lanes are up with vendor names pointed at the container.
 
 - **Stack.** `infrastructure/production/compose.yaml` keeps ingress, frontend, API and PostgreSQL. Public HTTP is Nginx for `deypay.app` and `admin.deypay.app`. Configuration lives in `/var/lib/deypay/production`, separate from the local Docker directory.
 - **Deploy.** `scripts/production.sh` provisions, backs up and deploys. `.github/workflows/production-deploy.yml` runs only from `main` with the `production` environment. Images are GHCR digests from the main publish job.

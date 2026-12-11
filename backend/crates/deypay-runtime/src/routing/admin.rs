@@ -10,11 +10,11 @@
 //! `deypay-admin bootstrap` creates one of the first administrators under
 //! change control; it connects with a separate database-administrator URL
 //! that the running service never receives.
-use deypay_auth::admin::routes::{AdminAuth, routes as auth_routes};
+use deypay_auth::admin::routes::{routes as auth_routes, AdminAuth};
 use deypay_auth::admin::token_digest;
 use deypay_auth::sessions::postgres::SessionToken;
 use deypay_core::administration;
-use deypay_shared::config::{Settings, api_bind};
+use deypay_shared::config::{api_bind, Settings};
 use deypay_shared::telemetry::{init_logging, shutdown_signal};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
@@ -28,6 +28,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(command) = args.next() {
         if command == "bootstrap" {
             return bootstrap(args.collect()).await;
+        }
+        if command == "recover" {
+            return recover(args.collect()).await;
         }
         return Err("Unknown command".into());
     }
@@ -199,6 +202,48 @@ async fn bootstrap(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> 
     );
     println!("Deliver this one-time link to them through a separate, trusted channel.");
     println!("It expires in 24 hours and is not shown again:");
+    println!(
+        "{origin}/admin/invitation#{}",
+        token.cookie_value().as_str()
+    );
+    Ok(())
+}
+
+/// `deypay-admin recover --email <address> --approval <change reference>`
+///
+/// Database-administrator recovery when an administrator has lost access.
+/// It revokes that administrator's sessions, password and authenticators,
+/// then prints one new invitation. It does not move money or approve a
+/// financial request.
+async fn recover(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+    let (Some(email), Some(approval)) = (flag(&args, "--email"), flag(&args, "--approval")) else {
+        return Err(
+            "usage: deypay-admin recover --email <address> --approval <change reference>".into(),
+        );
+    };
+    let url = std::env::var("DEYPAY_ADMIN_BOOTSTRAP_DATABASE_URL")
+        .map_err(|_| "Missing DEYPAY_ADMIN_BOOTSTRAP_DATABASE_URL")?;
+    let origin = std::env::var("ADMIN_ORIGIN").map_err(|_| "Missing ADMIN_ORIGIN")?;
+    if deypay_auth::sessions::cookies::BrowserOrigin::parse(&origin).is_none() {
+        return Err("ADMIN_ORIGIN must be an exact HTTPS origin".into());
+    }
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await?;
+    let token = SessionToken::generate()?;
+    let user: uuid::Uuid = sqlx::query_scalar("SELECT admin.emergency_replace_access($1, $2, $3)")
+        .bind(&email)
+        .bind(&approval)
+        .bind(&token_digest(&token)[..])
+        .fetch_one(&pool)
+        .await?;
+    println!(
+        "Administrator {user} must enroll again. Existing sessions and authenticators were revoked."
+    );
+    println!(
+        "Deliver this one-time link through a separate, trusted channel. It is not shown again:"
+    );
     println!(
         "{origin}/admin/invitation#{}",
         token.cookie_value().as_str()

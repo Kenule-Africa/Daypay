@@ -13,7 +13,14 @@ project=${DEYPAY_DOCKER_PROJECT:-deypay-production}
 fail() { echo "$*" >&2; exit 1; }
 new_password() { openssl rand -hex 32 | tr -d '\r\n'; }
 compose() {
-    docker compose -p "$project" --env-file "$config/images.env" -f "$root/infrastructure/production/compose.yaml" "$@"
+    local extra=()
+    [[ -n ${DEYPAY_COMPOSE_FILE:-} ]] && extra+=(-f "$DEYPAY_COMPOSE_FILE")
+    docker compose -p "$project" --env-file "$config/images.env" -f "$root/infrastructure/production/compose.yaml" "${extra[@]}" "$@"
+}
+pull_image() {
+    docker pull "$1" && return
+    [[ ${DEYPAY_ALLOW_LOCAL_IMAGES:-} = yes ]] && docker image inspect "$1" >/dev/null && return
+    fail "Cannot fetch $1"
 }
 require_engine() {
     local endpoint=${DOCKER_HOST:-}
@@ -270,6 +277,57 @@ admin_key() {
     enable_lane admin
     echo "Administrative MFA key is stored in the private runtime file. Back it up with the custody key, not in a database dump."
 }
+admin_key_rotate() {
+    require_config
+    local key; key=$(new_password)
+    env_set "ADMIN_MFA_KEY=$key"
+    compose up -d --wait --wait-timeout 90 postgres >/dev/null
+    admin -c "UPDATE admin.mfa_factors SET status = 'REVOKED', revoked_at = clock_timestamp() WHERE status <> 'REVOKED'"
+    admin -c "UPDATE admin.sessions SET revoked_at = clock_timestamp(), revoke_reason = 'MFA_KEY_ROTATED' WHERE revoked_at IS NULL"
+    echo "Replaced ADMIN_MFA_KEY. Existing authenticators cannot be decrypted, so every administrator must enroll again. No bypass was left in place. Back up the new key before the next restart."
+}
+registration() {
+    require_config
+    local terms=${1:?Expected the terms file} privacy=${2:?Expected the privacy file} wording=${3:?Expected the wording file}
+    local version=${4:?Expected a document version} approval=${5:?Expected an approval reference} sql
+    [[ $version =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]] || fail "The document version is invalid. Nothing was changed."
+    [[ $approval =~ ^[[:graph:]]{8,128}$ ]] || fail "The approval reference is invalid. Nothing was changed."
+    [[ -s $terms && -s $privacy && -s $wording ]] || fail "Each legal file must be non-empty. Nothing was changed."
+    compose up -d --wait --wait-timeout 90 postgres >/dev/null
+    sql=$(mktemp)
+    python3 - "$terms" "$privacy" "$wording" "$sql" <<'PY'
+import pathlib, secrets, sys
+terms, privacy, wording, dest = sys.argv[1:]
+tag = "L" + secrets.token_hex(8)
+def body(path):
+    text = pathlib.Path(path).read_bytes()
+    if b"\0" in text:
+        raise SystemExit("legal files must be text")
+    marker = f"${tag}$".encode()
+    if marker in text:
+        raise SystemExit("a legal file collides with the quote tag")
+    return (marker + text + marker).decode()
+pathlib.Path(dest).write_text(
+    "INSERT INTO customers.legal_document_revisions(document_id, version, edition, title, content) VALUES\n"
+    " ('DEP-LEG-001', :'version', 'final', 'Terms of Service', " + body(terms) + "),\n"
+    " ('DEP-LEG-002', :'version', 'final', 'Privacy Notice', " + body(privacy) + "),\n"
+    " ('DEP-LEG-003', :'version', 'final', 'Registration wording', " + body(wording) + ");\n"
+    "WITH release AS (\n"
+    "    INSERT INTO customers.registration_legal_releases(scope, terms_version, privacy_version, wording_version, approval_reference, published_at)\n"
+    "    VALUES ('published', :'version', :'version', :'version', :'approval', clock_timestamp())\n"
+    "    RETURNING id\n"
+    ")\n"
+    "INSERT INTO customers.current_registration_release(scope, release_id)\n"
+    "SELECT 'published', id FROM release\n"
+    "ON CONFLICT (scope) DO UPDATE SET release_id = EXCLUDED.release_id;\n"
+    "UPDATE customers.registration_activation SET scope = 'published';\n",
+    encoding="utf-8")
+PY
+    admin -v version="$version" -v approval="$approval" -f "$sql"
+    rm -f "$sql"
+    env_set CORE_DEYPAY_REGISTRATION_MODE=published
+    echo "Published registration is installed for version $version. Restart the API so the mode is read. Verification email is delivered only after the email lane has Brevo credentials."
+}
 provider_env() {
     require_config
     compose up -d --wait --wait-timeout 90 postgres >/dev/null
@@ -322,17 +380,23 @@ health() {
     echo "customer login: $code"
     [[ $code = 200 ]]
 }
+# OpenSSL enc does not implement AES-GCM. CMS password-based AES-256-GCM does.
+seal() { openssl cms -encrypt -aes-256-gcm -pwri_password -binary -outform DER -in "$1" -out "$2" -pass "file:$config/backup.key"; }
+unseal() { openssl cms -decrypt -binary -inform DER -in "$1" -out "$2" -pass "file:$config/backup.key"; }
 backup() {
     require_config
-    local stamp dest
+    local stamp dest plain
     stamp=$(date -u +%Y%m%dT%H%M%SZ)
     dest=$config/backups/deypay-$stamp.dump.enc
+    plain=$config/backups/$stamp.dump
     exec 8>>"$config/deploy.lock"
     flock -s -w 60 8 || fail "A deployment is in progress. The backup was not started."
-    ( set -C; pg pg_dump --format=custom > "$config/backups/$stamp.dump" )
-    openssl enc -aes-256-gcm -pbkdf2 -salt -in "$config/backups/$stamp.dump" -out "$dest" -pass "file:$config/backup.key"
-    rm -f "$config/backups/$stamp.dump"
-    pg pg_restore --list < <(openssl enc -d -aes-256-gcm -pbkdf2 -in "$dest" -pass "file:$config/backup.key") >/dev/null
+    ( set -C; pg pg_dump --format=custom > "$plain" )
+    if ! seal "$plain" "$dest"; then rm -f "$plain" "$dest"; fail "Backup encryption failed. The plaintext dump was removed."; fi
+    rm -f "$plain"
+    unseal "$dest" "$plain"
+    pg pg_restore --list < "$plain" >/dev/null
+    rm -f "$plain"
     if [[ ${DEYPAY_BACKUP_DEST:-} ]]; then
         mkdir -p "$DEYPAY_BACKUP_DEST"
         cp "$dest" "$DEYPAY_BACKUP_DEST/"
@@ -345,7 +409,7 @@ restore() {
     [[ $dest =~ ^deypay_restore_[a-z0-9_]{1,40}$ ]] || fail "Restore only creates a new deypay_restore_* database. The live database was not changed."
     plain=$(mktemp)
     chmod 0600 "$plain"
-    openssl enc -d -aes-256-gcm -pbkdf2 -in "$dump" -out "$plain" -pass "file:$config/backup.key"
+    unseal "$dump" "$plain"
     pg pg_restore --list < "$plain" >/dev/null
     admin -c "CREATE DATABASE $dest TEMPLATE template0 CONNECTION LIMIT 0"
     admin -c "REVOKE ALL ON DATABASE $dest FROM PUBLIC"
@@ -360,8 +424,8 @@ keys_backup() {
     [[ $dest != "$config/backups/"* ]] || fail "Keep key backups separate from database dumps."
     [[ ! -e $dest ]] || fail "Refusing to overwrite $dest"
     ( set -C; umask 077
-      awk -F= '$1=="CUSTODY_KEK" || $1=="ADMIN_MFA_KEY"' "$config/runtime.env" \
-        | openssl enc -aes-256-gcm -pbkdf2 -salt -out "$dest" -pass "file:$config/backup.key" )
+      awk -F= '$1=="CUSTODY_KEK" || $1=="ADMIN_MFA_KEY" || $1=="AUTH_SIGNING_KEY"' "$config/runtime.env" \
+        | openssl cms -encrypt -aes-256-gcm -pwri_password -binary -outform DER -out "$dest" -pass "file:$config/backup.key" )
     echo "Wrote an encrypted key backup. Store it offline. Losing it makes sealed custody keys and administrator authenticators unreadable."
 }
 hold_lock() {
@@ -386,7 +450,7 @@ deploy() {
     local line
     while IFS= read -r line; do
         case $line in
-            DEYPAY_API_IMAGE=*|DEYPAY_FRONTEND_IMAGE=*|POSTGRES_IMAGE=*|NGINX_IMAGE=*) docker pull "${line#*=}";;
+            DEYPAY_API_IMAGE=*|DEYPAY_FRONTEND_IMAGE=*|POSTGRES_IMAGE=*|NGINX_IMAGE=*) pull_image "${line#*=}";;
         esac
     done < "$incoming"
     cp "$config/images.env" "$config/images.env.previous"
@@ -439,7 +503,7 @@ rollback() {
         cp "$config/images.env.failed" "$config/images.env"
         fail "Refusing to roll back images until you confirm the live schema is still served by that image. The database was not restored. Set DEYPAY_ROLLBACK_SCHEMA_OK=yes only when no newer migration was applied."
     fi
-    docker pull "$DEYPAY_API_IMAGE" && docker pull "$DEYPAY_FRONTEND_IMAGE"
+    pull_image "$DEYPAY_API_IMAGE" && pull_image "$DEYPAY_FRONTEND_IMAGE"
     compose up -d --no-deps --wait --wait-timeout 180 frontend
     compose up -d --no-deps --wait --wait-timeout 180 api
     compose up -d --no-deps --wait --wait-timeout 120 ingress
@@ -490,7 +554,8 @@ case "$cmd" in
     set-env) require_config; env_set "$@";;
     screening) require_config; screening "$@";;
     auth-release) auth_release "$@";;
-    admin-key) admin_key;;
+    admin-key) case ${1:-} in rotate) shift; admin_key_rotate;; *) admin_key;; esac;;
+    registration) registration "$@";;
     custody-kek) case ${1:-} in init) shift; custody_init "$@";; *) fail "Expected custody-kek init APPROVAL";; esac;;
     admin-bootstrap)
         require_config; admin_key
@@ -514,6 +579,28 @@ PY
             --entrypoint /usr/local/bin/deypay-admin "$DEYPAY_API_IMAGE" \
             bootstrap --email "$email" --name "$name" --roles "$roles" --approval "$approval"
         rm -f "$envfile";;
+    admin-recover)
+        require_config
+        email=${1:?Expected an email} approval=${2:?Expected an approval reference}
+        network=$(docker network ls -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.network=database")
+        envfile=$(mktemp)
+        python3 - "$config/postgres/password" "$envfile" <<'PY'
+import sys
+secret = open(sys.argv[1], encoding="utf-8").read().strip()
+open(sys.argv[2], "w", encoding="utf-8").write(
+    "ADMIN_ORIGIN=https://admin.deypay.app\n"
+    "DEYPAY_ADMIN_BOOTSTRAP_DATABASE_URL=postgresql://postgres:"
+    + secret
+    + "@postgres/deypay?sslmode=verify-full&sslrootcert=/opt/deypay/ca.crt\n")
+PY
+        chmod 0600 "$envfile"
+        docker run --rm --user 10115:10115 --network "$network" \
+            --mount "type=bind,source=$config/ca.crt,target=/opt/deypay/ca.crt,readonly" \
+            --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --env-file "$envfile" \
+            --entrypoint /usr/local/bin/deypay-admin "$DEYPAY_API_IMAGE" \
+            recover --email "$email" --approval "$approval"
+        rm -f "$envfile";;
     provider-env) provider_env;;
     payments) payments "$@";;
     up) up;;
@@ -526,5 +613,5 @@ PY
     rollback) rollback "$@";;
     monitor) monitor;;
     stats) require_config; docker stats --no-stream $(compose ps -q);;
-    *) fail "Expected init, select, tls, provision, set-env, screening, auth-release, admin-key, admin-bootstrap, provider-env, payments, up, health, backup, restore, keys-backup, deploy, rollback, monitor or stats";;
+    *) fail "Expected init, select, tls, provision, set-env, screening, auth-release, registration, admin-key, admin-bootstrap, admin-recover, provider-env, payments, up, health, backup, restore, keys-backup, deploy, rollback, monitor or stats";;
 esac

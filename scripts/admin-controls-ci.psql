@@ -1,0 +1,179 @@
+-- Disposable checks for specialist customer fields, suspension coverage,
+-- risk cases, access reviews and emergency recovery. Runs as the database
+-- superuser against the production-shaped database. It does not move money.
+\set ON_ERROR_STOP on
+DO $$
+DECLARE
+    customer uuid;
+    detail jsonb;
+    actor uuid;
+    role text;
+    can_open boolean;
+    balances boolean;
+    wallets boolean;
+    reveal boolean;
+    compliance boolean;
+    transactions boolean;
+    notes boolean;
+    support boolean;
+    case_id uuid;
+    review_id uuid;
+    own_id uuid;
+    before_restrictions integer;
+    after_restrictions integer;
+    src uuid;
+    dst uuid;
+    recovered uuid;
+BEGIN
+    INSERT INTO identity.users(email, status, email_verified_at)
+    VALUES ('ci-detail@example.test', 'CONTACT_VERIFIED', clock_timestamp()) RETURNING id INTO customer;
+    INSERT INTO admin.customer_notes(customer_id, author_id, category, body)
+    VALUES (customer, customer, 'GENERAL', 'A note support may read.');
+    INSERT INTO compliance.account_restrictions(user_id, restriction_type, reason_code, active, created_by, note)
+    VALUES (customer, 'COMPLIANCE_REVIEW', 'OTHER', true, customer, 'A restriction support must not see.');
+
+    CREATE TEMP TABLE role_admin(role_code text PRIMARY KEY, user_id uuid NOT NULL) ON COMMIT DROP;
+    FOREACH role IN ARRAY ARRAY['PLATFORM_ADMINISTRATION','SECURITY_OPERATIONS','COMPLIANCE_OPERATIONS',
+        'FINANCE_OPERATIONS','TREASURY_OPERATIONS','CUSTOMER_SUPPORT','READ_ONLY_AUDITOR'] LOOP
+        actor := admin.bootstrap_administrator(lower(role) || '@example.test', 'CI ' || left(role, 20),
+            ARRAY[role], 'CI-DISPOSABLE-' || left(role, 12), gen_random_bytes(32));
+        UPDATE admin.administrators SET status = 'ACTIVE', activated_at = clock_timestamp() WHERE user_id = actor;
+        INSERT INTO role_admin VALUES (role, actor);
+    END LOOP;
+
+    INSERT INTO admin.operator_contexts(backend_pid, xact, user_id, session_id, step_up)
+    VALUES (pg_backend_pid(), pg_current_xact_id(), (SELECT user_id FROM role_admin WHERE role_code = 'CUSTOMER_SUPPORT'), NULL, true);
+
+    FOR role, can_open, balances, wallets, reveal, compliance, transactions, notes, support IN
+        SELECT * FROM (VALUES
+            ('PLATFORM_ADMINISTRATION', false, false, false, false, false, false, false, false),
+            ('SECURITY_OPERATIONS', true, false, false, false, false, false, false, false),
+            ('COMPLIANCE_OPERATIONS', true, false, false, true, true, true, true, true),
+            ('FINANCE_OPERATIONS', true, true, true, false, false, true, true, true),
+            ('TREASURY_OPERATIONS', false, false, false, false, false, false, false, false),
+            ('CUSTOMER_SUPPORT', true, false, false, false, false, true, true, true),
+            ('READ_ONLY_AUDITOR', true, true, true, false, true, true, false, true)
+        ) AS expected(role_code, can_open, balances, wallets, reveal, compliance, transactions, notes, support)
+    LOOP
+        UPDATE admin.operator_contexts SET user_id = (SELECT user_id FROM role_admin r WHERE r.role_code = role)
+        WHERE backend_pid = pg_backend_pid() AND xact = pg_current_xact_id();
+        BEGIN
+            detail := admin.customer_detail(customer);
+            IF NOT can_open THEN RAISE EXCEPTION '% opened a customer without CUSTOMER_VIEW', role; END IF;
+        EXCEPTION WHEN SQLSTATE 'LE013' THEN
+            IF can_open THEN RAISE EXCEPTION '% was refused CUSTOMER_VIEW', role; END IF;
+            CONTINUE;
+        END;
+        IF (detail->'permissions'->>'balances')::boolean IS DISTINCT FROM balances
+           OR (detail->'permissions'->>'wallets')::boolean IS DISTINCT FROM wallets
+           OR (detail->'permissions'->>'reveal')::boolean IS DISTINCT FROM reveal
+           OR (detail->'permissions'->>'compliance')::boolean IS DISTINCT FROM compliance
+           OR (detail->'permissions'->>'transactions')::boolean IS DISTINCT FROM transactions
+           OR (detail->'permissions'->>'note')::boolean IS DISTINCT FROM notes THEN
+            RAISE EXCEPTION '% permission flags were %', role, detail->'permissions';
+        END IF;
+        IF jsonb_array_length(detail->'notes') IS DISTINCT FROM CASE WHEN notes THEN 1 ELSE 0 END THEN
+            RAISE EXCEPTION '% saw the wrong notes', role;
+        END IF;
+        IF jsonb_array_length(detail->'restrictions') IS DISTINCT FROM CASE WHEN compliance THEN 1 ELSE 0 END THEN
+            RAISE EXCEPTION '% saw the wrong restrictions', role;
+        END IF;
+        IF NOT support AND detail->'support_cases' IS DISTINCT FROM '[]'::jsonb THEN
+            RAISE EXCEPTION '% received support cases', role;
+        END IF;
+        IF NOT balances AND detail->'balances' IS DISTINCT FROM '[]'::jsonb THEN
+            RAISE EXCEPTION '% received balances', role;
+        END IF;
+        IF NOT wallets AND detail->'wallets' IS DISTINCT FROM '[]'::jsonb THEN
+            RAISE EXCEPTION '% received wallets', role;
+        END IF;
+    END LOOP;
+
+    UPDATE admin.operator_contexts SET user_id = (SELECT user_id FROM role_admin WHERE role_code = 'CUSTOMER_SUPPORT')
+    WHERE backend_pid = pg_backend_pid() AND xact = pg_current_xact_id();
+    BEGIN
+        PERFORM admin.open_risk_case(customer, NULL, 'UNUSUAL_ACTIVITY', 'LOW', 'Support must not open this case.');
+        RAISE EXCEPTION 'support opened a risk case';
+    EXCEPTION WHEN SQLSTATE 'LE013' THEN NULL;
+    END;
+
+    UPDATE admin.operator_contexts SET user_id = (SELECT user_id FROM role_admin WHERE role_code = 'COMPLIANCE_OPERATIONS')
+    WHERE backend_pid = pg_backend_pid() AND xact = pg_current_xact_id();
+    case_id := admin.open_risk_case(customer, NULL, 'UNUSUAL_ACTIVITY', 'MEDIUM', 'Disposable investigation for the regression.');
+    PERFORM admin.attach_risk_evidence(case_id, 'OPERATOR', 'CI-NOTE', 'An operator observation, not a provider screening result.');
+    SELECT count(*) INTO before_restrictions FROM compliance.account_restrictions WHERE user_id = customer AND active;
+    PERFORM admin.transition_risk_case(case_id, 'RESOLVED', 'Closed without changing the customer standing.');
+    SELECT count(*) INTO after_restrictions FROM compliance.account_restrictions WHERE user_id = customer AND active;
+    IF before_restrictions IS DISTINCT FROM after_restrictions THEN
+        RAISE EXCEPTION 'resolving a risk case changed a restriction';
+    END IF;
+    IF position('ledger.' IN pg_get_functiondef('admin.transition_risk_case(uuid,text,text)'::regprocedure)) > 0 THEN
+        RAISE EXCEPTION 'risk-case resolution references the ledger';
+    END IF;
+
+    UPDATE admin.operator_contexts SET user_id = (SELECT user_id FROM role_admin WHERE role_code = 'PLATFORM_ADMINISTRATION')
+    WHERE backend_pid = pg_backend_pid() AND xact = pg_current_xact_id();
+    PERFORM admin.prepare_access_reviews();
+    SELECT id INTO review_id FROM admin.access_reviews
+    WHERE subject_id = (SELECT user_id FROM role_admin WHERE role_code = 'COMPLIANCE_OPERATIONS') AND decided_at IS NULL;
+    SELECT id INTO own_id FROM admin.access_reviews
+    WHERE subject_id = (SELECT user_id FROM role_admin WHERE role_code = 'PLATFORM_ADMINISTRATION') AND decided_at IS NULL;
+    IF review_id IS NULL OR own_id IS NULL THEN RAISE EXCEPTION 'due access reviews were not opened'; END IF;
+    PERFORM admin.decide_access_review(review_id, 'RETAIN', 'The other administrator keeps this access.');
+    BEGIN
+        PERFORM admin.decide_access_review(own_id, 'RETAIN', 'An administrator must not review themself.');
+        RAISE EXCEPTION 'self review was accepted';
+    EXCEPTION WHEN SQLSTATE 'AD403' THEN NULL;
+    END;
+    IF EXISTS (SELECT 1 FROM audit.admin_assignments s
+               JOIN role_admin r ON r.user_id = s.user_id
+               WHERE r.role_code = 'COMPLIANCE_OPERATIONS' AND s.revoked_at IS NOT NULL) THEN
+        RAISE EXCEPTION 'an access-review decision changed a role';
+    END IF;
+
+    INSERT INTO wallets.networks(code, name, chain_family) VALUES
+        ('ci-src', 'CI source', 'evm') RETURNING id INTO src;
+    INSERT INTO wallets.networks(code, name, chain_family) VALUES
+        ('ci-dst', 'CI destination', 'evm') RETURNING id INTO dst;
+    INSERT INTO admin.financial_suspensions(scope, network_id, reason, suspended_by)
+    VALUES ('CONVERSION', src, 'Suspend the source network only.', customer);
+    IF NOT admin.suspended('CONVERSION', src, NULL) OR admin.suspended('CONVERSION', dst, NULL)
+       OR admin.suspended('ONRAMP', src, NULL) THEN
+        RAISE EXCEPTION 'a source-network suspension matched the wrong operation';
+    END IF;
+    INSERT INTO admin.financial_suspensions(scope, network_id, reason, suspended_by)
+    VALUES ('CONVERSION', dst, 'Suspend the destination network only.', customer);
+    IF NOT admin.suspended('CONVERSION', dst, NULL) THEN
+        RAISE EXCEPTION 'the destination network was not suspended';
+    END IF;
+    IF position('v_destination' IN pg_get_functiondef('admin.refuse_suspended_initiation()'::regprocedure)) = 0 THEN
+        RAISE EXCEPTION 'initiation still checks only one network';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgname LIKE 'refuse_suspended%'
+               AND pg_get_triggerdef(oid) NOT LIKE '%BEFORE INSERT%') THEN
+        RAISE EXCEPTION 'a suspension trigger rewrites existing rows';
+    END IF;
+END $$;
+
+-- Recovery is a superuser action. The gateway login must not be able to call it.
+DO $$
+BEGIN
+    PERFORM admin.emergency_replace_access('compliance_operations@example.test', 'CI-RECOVERY-1', gen_random_bytes(32));
+    BEGIN
+        PERFORM admin.emergency_replace_access('compliance_operations@example.test', 'CI-RECOVERY-1', gen_random_bytes(32));
+        RAISE EXCEPTION 'the same recovery approval ran twice';
+    EXCEPTION WHEN unique_violation THEN NULL;
+    END;
+END $$;
+DO $$
+BEGIN
+    EXECUTE 'SET ROLE deypay_admin_gateway';
+    BEGIN
+        PERFORM admin.emergency_replace_access('finance_operations@example.test', 'CI-RECOVERY-2', gen_random_bytes(32));
+        RAISE EXCEPTION 'the gateway recovered an administrator';
+    EXCEPTION
+        WHEN insufficient_privilege THEN NULL;
+        WHEN SQLSTATE 'AD403' THEN NULL;
+    END;
+    RESET ROLE;
+END $$;

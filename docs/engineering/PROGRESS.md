@@ -2,7 +2,7 @@
 
 ## Production infrastructure (Batch 6) · 2026-12-10
 
-Branch `feat/grok-production-deployment`. DEC-049. Not deployed. No provider call, email or financial transaction.
+Branch `feat/grok-production-deployment`. DEC-049 and DEC-050. Not deployed. The production job uses fixture provider settings and does not call Brevo, Didit or OnSwitch. No financial transaction is activated.
 
 | Area | Status | Evidence |
 |---|---|---|

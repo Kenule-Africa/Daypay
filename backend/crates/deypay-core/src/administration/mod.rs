@@ -9,21 +9,21 @@
 //! without the existing evidence rules, forces a provider outcome, or
 //! replays a webhook.
 use axum::{
-    Router,
     body::to_bytes,
     extract::{Path, RawQuery, Request, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{header, HeaderMap, StatusCode},
     response::Response,
-    routing::{MethodRouter, get, post},
+    routing::{get, post, MethodRouter},
+    Router,
 };
 use deypay_auth::admin::{
-    Arg, call, failure, invalid_request, request_digest, routes::AdminAuth, token_digest,
-    unauthenticated, unavailable,
+    call, failure, invalid_request, request_digest, routes::AdminAuth, token_digest,
+    unauthenticated, unavailable, Arg,
 };
 use deypay_auth::sessions::postgres::SessionToken;
 use deypay_shared::errors::json_response;
 use percent_encoding::percent_decode_str;
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -79,6 +79,63 @@ endpoint!(
     ]
 );
 endpoint!(CUSTOMER, "SELECT admin.customer_detail($1)", id, []);
+endpoint!(
+    RISK_CASES,
+    "SELECT admin.risk_case_queue($1)",
+    [("status", Text)]
+);
+endpoint!(RISK_CASE, "SELECT admin.risk_case_detail($1)", id, []);
+endpoint!(
+    RISK_OPEN,
+    "SELECT to_jsonb(admin.open_risk_case($1, $2, $3, $4, $5))",
+    [
+        ("customer", Id),
+        ("transaction", Id),
+        ("category", Text),
+        ("severity", Text),
+        ("summary", Text)
+    ]
+);
+endpoint!(
+    RISK_TRANSITION,
+    "SELECT to_jsonb(admin.transition_risk_case($1, $2, $3))",
+    id,
+    [("status", Text), ("note", Text)]
+);
+endpoint!(
+    RISK_ASSIGN,
+    "SELECT to_jsonb(admin.assign_risk_case($1, $2))",
+    id,
+    [("assignee", Id)]
+);
+endpoint!(
+    RISK_NOTE,
+    "SELECT to_jsonb(admin.annotate_risk_case($1, $2))",
+    id,
+    [("note", Text)]
+);
+endpoint!(
+    RISK_EVIDENCE,
+    "SELECT to_jsonb(admin.attach_risk_evidence($1, $2, $3, $4))",
+    id,
+    [("source", Text), ("reference", Text), ("note", Text)]
+);
+endpoint!(ACCESS_REVIEWS, "SELECT admin.access_review_queue()", []);
+endpoint!(
+    ACCESS_PREPARE,
+    "SELECT to_jsonb(admin.prepare_access_reviews())",
+    []
+);
+endpoint!(
+    ACCESS_DECIDE,
+    "SELECT to_jsonb(admin.decide_access_review($1, $2, $3))",
+    [("review", Id), ("decision", Text), ("note", Text)]
+);
+endpoint!(
+    ACCESS_INTERVAL,
+    "SELECT to_jsonb(admin.set_access_review_interval($1))",
+    [("days", Int)]
+);
 endpoint!(
     CUSTOMER_REVEAL,
     "SELECT admin.reveal_customer($1, $2)",
@@ -543,6 +600,21 @@ pub fn routes(api: Api) -> Router {
             write(&ADMINISTRATOR_REMOVE_ROLE),
         )
         .route(&p("/emergency"), read(&SUSPENSIONS).merge(write(&SUSPEND)))
+        .route(
+            &p("/risk-cases"),
+            read(&RISK_CASES).merge(write(&RISK_OPEN)),
+        )
+        .route(&p("/risk-cases/{id}"), read(&RISK_CASE))
+        .route(&p("/risk-cases/{id}/status"), write(&RISK_TRANSITION))
+        .route(&p("/risk-cases/{id}/assignment"), write(&RISK_ASSIGN))
+        .route(&p("/risk-cases/{id}/notes"), write(&RISK_NOTE))
+        .route(&p("/risk-cases/{id}/evidence"), write(&RISK_EVIDENCE))
+        .route(
+            &p("/access-reviews"),
+            read(&ACCESS_REVIEWS).merge(write(&ACCESS_PREPARE)),
+        )
+        .route(&p("/access-reviews/decisions"), write(&ACCESS_DECIDE))
+        .route(&p("/access-reviews/interval"), write(&ACCESS_INTERVAL))
         .with_state(api)
 }
 
@@ -747,14 +819,12 @@ mod tests {
         );
         let mut decision = Map::new();
         decision.insert("approve".into(), json!("yes"));
-        assert!(
-            arguments(
-                Some(&Uuid::nil().to_string()),
-                &decision,
-                &CORRECTION_DECISION
-            )
-            .is_none()
-        );
+        assert!(arguments(
+            Some(&Uuid::nil().to_string()),
+            &decision,
+            &CORRECTION_DECISION
+        )
+        .is_none());
         decision.insert("approve".into(), json!(true));
         assert!(arguments(Some("not-a-uuid"), &decision, &CORRECTION_DECISION).is_none());
         assert_eq!(

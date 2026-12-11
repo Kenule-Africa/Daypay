@@ -109,9 +109,18 @@ bash scripts/production.sh provider-env
 
 - `provision` creates one login per lane, applies migrations, grants and `stablecoin-registry.psql`. A second run does not change an existing password. If a login exists and its password file is missing, it stops.
 - The screening file is the reviewed dataset. The deadline must be at least one day ahead. The workstation dataset is not a production approval.
-- `auth-release` installs one production release for `https://deypay.app` using the customer session policy (15-minute idle, 8-hour absolute, 30-day remember-me, Argon2id 19 MiB). It refuses workstation placeholder approvals. It does not turn on registration: production registration stays closed in the current runtime until a hosted registration mode exists.
+- `auth-release` installs one production release for `https://deypay.app` using the customer session policy (15-minute idle, 8-hour absolute, 30-day remember-me, Argon2id 19 MiB). It refuses workstation placeholder approvals. Registration is a separate command and stays off until you run it.
 - `custody-kek init` generates one software KEK, registers it, and writes `/var/lib/deypay/production/keys/custody-kek.txt`. Copy that file offline, verify the copy, then remove the server copy. A database dump does not contain it.
-- `admin-key` generates `ADMIN_MFA_KEY` once. Back it up with the custody key. Losing it means every administrator must be reset.
+- `admin-key` generates `ADMIN_MFA_KEY` once. Back it up with the custody key. If it is lost, `admin-key rotate` writes a new key, revokes authenticators and ends administrator sessions. Everyone enrolls again. There is no bypass.
+- Registration, after the approved documents exist:
+
+```sh
+bash scripts/production.sh registration /secure/terms.txt /secure/privacy.txt /secure/wording.txt <version> '<legal approval>'
+bash scripts/production.sh up
+```
+
+The three files are the final terms, privacy notice and checkbox wording. The version must be new. This does not create an owner-only account. Customers still verify email, sign in and pass the existing identity and financial gates. Email is delivered only after the email lane has Brevo credentials.
+- `admin-recover <email> '<change reference>'` is the database administrator's recovery when an administrator has lost access. It revokes that person's sessions, password and authenticators and prints one invitation. The same reference cannot be used twice. It does not approve a payment or change a balance.
 - `provider-env` inserts `production` once. A later run cannot change it.
 
 `runtime.env` holds the lane URLs. The template `infrastructure/production/runtime.env.example` lists every provider name with `CHANGE_ME` and is not loaded.
@@ -164,7 +173,7 @@ bash scripts/production.sh backup
 bash scripts/production.sh keys-backup /root/deypay-keys.enc
 ```
 
-Database backups are AES-256-GCM with `/var/lib/deypay/production/backup.key`. Copy the key offline with the custody and MFA backups. WAL segments accumulate in the `pgwal` volume (`archive_mode=on`, five-minute `archive_timeout`). A dump plus WAL is still not a custody recovery: the KEK and `ADMIN_MFA_KEY` are not in the database.
+Database backups and the key backup use OpenSSL CMS with password-based AES-256-GCM and `/var/lib/deypay/production/backup.key`. A dump that fails to encrypt is deleted. A tampered dump or the wrong key does not restore. Copy the backup key offline with the custody KEK, the authentication signing key and `ADMIN_MFA_KEY`; `keys-backup` seals those three and must not be stored in the database backup directory. WAL segments accumulate in the `pgwal` volume (`archive_mode=on`, five-minute `archive_timeout`). A dump plus WAL is still not a custody recovery: the KEK is not in the database. Restore only into a new `deypay_restore_*` database. A failed application deploy does not restore the live ledger.
 
 Optional copy destination, any directory the server can write:
 

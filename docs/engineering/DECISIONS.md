@@ -12,7 +12,21 @@ Delivered on `feat/grok-production-deployment`. No connection was made to `prod0
 3. Deploys take one host lock, pull while the old containers serve, migrate forward, then replace frontend, API and ingress one at a time. A health failure rolls the images back only when the schema version did not change. The database is not restored because a process failed.
 4. The public Nginx is the only published service. It sends the TCP client as `X-Real-IP` and discards client-supplied forwarding headers. The API trusts that header only from `172.30.10.8/32`. `deypay.app` returns 404 for `/admin` and `/api/v1/admin/`.
 5. Custody KEK and `ADMIN_MFA_KEY` are backed up separately from PostgreSQL. WAL archiving is on. A dump is not a wallet recovery.
-6. Memory caps assume the 2 GB host. Provider lanes stay disabled until their credentials exist, because the worker exits when its mode and settings disagree. Hosted registration stays closed: `RegistrationSettings::from_env` still returns none for production.
+6. Memory caps assume the 2 GB host. A lane starts only when its settings match its mode. Hosted registration is DEC-050, not a closed setting.
+
+## Batch 5 follow-up and hosted registration · 2026-12-11 (DEC-050)
+
+Delivered on `feat/grok-production-deployment` with the production stack. The host was not contacted and no live provider or financial product was activated.
+
+### DEC-050 — Published registration, specialist admin data, and emergency access recovery
+
+**Decision.**
+1. **Registration.** Local and test stay on the sandbox legal release. Staging and production accept `DEYPAY_REGISTRATION_MODE=published` or `off`. Published mode serves the current published legal release. `production.sh registration` installs owner-supplied final terms, privacy notice and wording under an approval reference, then sets the mode. It does not publish the draft placeholders. Verification email is queued; Brevo credentials are still required before a message is sent.
+2. **Customer detail.** `CUSTOMER_VIEW` is the masked summary. Phone and bank beneficiaries need `CUSTOMER_PII_VIEW`, balances `LEDGER_VIEW`, wallet addresses `TREASURY_VIEW`, identity and restrictions `COMPLIANCE_VIEW` or `KYC_REVIEW_VIEW`, transactions `TRANSACTION_VIEW`, support cases `SUPPORT_CASE_VIEW`, and notes `CUSTOMER_NOTE`. Unmasked contact remains the audited reveal.
+3. **Suspension.** A new quote or order is refused when the source network, the destination network, or a network-wide suspension matches. The trigger stays `BEFORE INSERT`, so in-flight settlement, deposits, refunds and reconciliation are not rewritten.
+4. **Risk cases and access reviews.** Compliance opens and resolves internal cases. Evidence is marked provider or operator. Resolution does not release a hold, approve identity, credit funds or lift a restriction. Access reviews are prepared on demand for active administrators. A reviewer cannot decide their own review. Retain, modify and revoke are recorded; role changes still use the existing two-person procedures. Customer identity stays one-time (DEC-043).
+5. **Emergency recovery.** `production.sh admin-recover` is a database-administrator action. It revokes that administrator's sessions, password and authenticators and prints one invitation. It does not move money. The same approval reference cannot run twice. `admin-key rotate` replaces a lost MFA key and forces enrollment again. There is no default credential and no standing bypass.
+6. **Backups.** Database and key backups use OpenSSL CMS password-based AES-256-GCM. `openssl enc` is not used. A failed encryption deletes the plaintext dump. Restore creates only a `deypay_restore_*` database.
 
 ## Batch 5 — Administrative platform · 2026-12-10 (DEC-044 – DEC-048)
 

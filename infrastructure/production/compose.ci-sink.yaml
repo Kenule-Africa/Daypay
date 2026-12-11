@@ -1,0 +1,9 @@
+# Disposable CI only. Production does not load this file.
+# Vendor hosts resolve inside the API container and nowhere else, so a
+# configured worker cannot reach Brevo, Didit or OnSwitch.
+services:
+  api:
+    extra_hosts:
+      - "api.brevo.com:127.0.0.1"
+      - "verification.didit.me:127.0.0.1"
+      - "api.onswitch.xyz:127.0.0.1"

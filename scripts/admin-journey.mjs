@@ -153,3 +153,8 @@ pending = r.issued;
 r = await call("/api/v1/admin/auth/recovery", { method: "POST", cookie: pending, json: { recovery_code: recovery[0] } });
 assert.equal(r.status, 401);
 ok("a recovery code completes one sign-in only");
+
+if (process.env.ADMIN_JOURNEY_STATE) {
+  const { writeFileSync } = await import("node:fs");
+  writeFileSync(process.env.ADMIN_JOURNEY_STATE, JSON.stringify({ email, password, secret }));
+}
