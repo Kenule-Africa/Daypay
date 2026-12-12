@@ -100,9 +100,11 @@ code=$(curl "${curl_args[@]}" --resolve deypay.app:443:127.0.0.1 -o "$RUNNER_TEM
     https://deypay.app/api/v1/auth/register)
 test "$code" = 202
 dc exec -T --user postgres postgres psql -At -d deypay -c "SELECT count(*) FROM integrations.outbox_events WHERE event_type = 'EMAIL_VERIFICATION_REQUESTED'" | grep -qx 1
-# Every production workload, with vendor names pointed at the container itself.
+# Every production workload except the chain observer, with vendor names
+# pointed at the container itself. The observer refuses to start until each RPC
+# source proves its chain, and this disposable run has no RPC to call.
 export DEYPAY_COMPOSE_FILE=$root/infrastructure/production/compose.ci-sink.yaml
-prod set-env DEYPAY_LANES=auth,webhooks,email,provider,deposits,withdrawals,chain,custody,admin,kyc \
+prod set-env DEYPAY_LANES=auth,webhooks,email,provider,deposits,withdrawals,custody,admin,kyc \
     EMAIL_EMAIL_PROVIDER=brevo EMAIL_BREVO_API_KEY=ci-disposable-brevo-key \
     EMAIL_BREVO_SECURITY_SENDER=security@deypay.app EMAIL_BREVO_TRANSACTION_SENDER=notifications@deypay.app \
     EMAIL_BREVO_SENDER_NAME=DeyPay EMAIL_EMAIL_VERIFY_TOKEN_KEY=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff \
@@ -114,7 +116,6 @@ prod set-env DEYPAY_LANES=auth,webhooks,email,provider,deposits,withdrawals,chai
     PROVIDER_WORKER_CONCURRENCY=1 \
     WITHDRAWALS_WITHDRAWAL_EXECUTION_ENABLED=true WITHDRAWALS_ONSWITCH_ENABLED=true \
     WITHDRAWALS_ONSWITCH_ENVIRONMENT=production WITHDRAWALS_ONSWITCH_SERVICE_KEY=ci-disposable-onswitch-key \
-    CHAIN_CHAIN_OBSERVER_ENABLED=true CHAIN_POLYGON_RPC_URL=https://127.0.0.1:9 CHAIN_CHAIN_RPC_TIMEOUT_SECONDS=5 \
     KYC_DIDIT_API_KEY=ci-disposable-didit-key KYC_DIDIT_WORKFLOW_ID=11111111-1111-4111-8111-111111111111 \
     KYC_DIDIT_ENVIRONMENT=production KYC_DIDIT_CALLBACK_URL=https://deypay.app/app/verification
 prod up
