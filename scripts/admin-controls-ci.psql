@@ -36,7 +36,7 @@ BEGIN
     FOREACH role IN ARRAY ARRAY['PLATFORM_ADMINISTRATION','SECURITY_OPERATIONS','COMPLIANCE_OPERATIONS',
         'FINANCE_OPERATIONS','TREASURY_OPERATIONS','CUSTOMER_SUPPORT','READ_ONLY_AUDITOR'] LOOP
         actor := admin.bootstrap_administrator(lower(role) || '@example.test', 'CI ' || left(role, 20),
-            ARRAY[role], 'CI-DISPOSABLE-' || left(role, 12), gen_random_bytes(32));
+            ARRAY[role], 'CI-DISPOSABLE-' || left(role, 12), sha256(gen_random_uuid()::text::bytea));
         UPDATE admin.administrators SET status = 'ACTIVE', activated_at = clock_timestamp() WHERE user_id = actor;
         INSERT INTO role_admin VALUES (role, actor);
     END LOOP;
@@ -72,10 +72,10 @@ BEGIN
            OR (detail->'permissions'->>'note')::boolean IS DISTINCT FROM notes THEN
             RAISE EXCEPTION '% permission flags were %', role, detail->'permissions';
         END IF;
-        IF jsonb_array_length(detail->'notes') IS DISTINCT FROM CASE WHEN notes THEN 1 ELSE 0 END THEN
+        IF jsonb_array_length(detail->'notes') IS DISTINCT FROM (CASE WHEN notes THEN 1 ELSE 0 END) THEN
             RAISE EXCEPTION '% saw the wrong notes', role;
         END IF;
-        IF jsonb_array_length(detail->'restrictions') IS DISTINCT FROM CASE WHEN compliance THEN 1 ELSE 0 END THEN
+        IF jsonb_array_length(detail->'restrictions') IS DISTINCT FROM (CASE WHEN compliance THEN 1 ELSE 0 END) THEN
             RAISE EXCEPTION '% saw the wrong restrictions', role;
         END IF;
         IF NOT support AND detail->'support_cases' IS DISTINCT FROM '[]'::jsonb THEN
@@ -131,10 +131,10 @@ BEGIN
         RAISE EXCEPTION 'an access-review decision changed a role';
     END IF;
 
-    INSERT INTO wallets.networks(code, name, chain_family) VALUES
-        ('ci-src', 'CI source', 'evm') RETURNING id INTO src;
-    INSERT INTO wallets.networks(code, name, chain_family) VALUES
-        ('ci-dst', 'CI destination', 'evm') RETURNING id INTO dst;
+    INSERT INTO wallets.networks(code, name, chain_family, chain_identifier) VALUES
+        ('ci-src', 'CI source', 'EVM', '900001') RETURNING id INTO src;
+    INSERT INTO wallets.networks(code, name, chain_family, chain_identifier) VALUES
+        ('ci-dst', 'CI destination', 'EVM', '900002') RETURNING id INTO dst;
     INSERT INTO admin.financial_suspensions(scope, network_id, reason, suspended_by)
     VALUES ('CONVERSION', src, 'Suspend the source network only.', customer);
     IF NOT admin.suspended('CONVERSION', src, NULL) OR admin.suspended('CONVERSION', dst, NULL)
@@ -158,9 +158,9 @@ END $$;
 -- Recovery is a superuser action. The gateway login must not be able to call it.
 DO $$
 BEGIN
-    PERFORM admin.emergency_replace_access('compliance_operations@example.test', 'CI-RECOVERY-1', gen_random_bytes(32));
+    PERFORM admin.emergency_replace_access('compliance_operations@example.test', 'CI-RECOVERY-1', sha256(gen_random_uuid()::text::bytea));
     BEGIN
-        PERFORM admin.emergency_replace_access('compliance_operations@example.test', 'CI-RECOVERY-1', gen_random_bytes(32));
+        PERFORM admin.emergency_replace_access('compliance_operations@example.test', 'CI-RECOVERY-1', sha256(gen_random_uuid()::text::bytea));
         RAISE EXCEPTION 'the same recovery approval ran twice';
     EXCEPTION WHEN unique_violation THEN NULL;
     END;
@@ -169,7 +169,7 @@ DO $$
 BEGIN
     EXECUTE 'SET ROLE deypay_admin_gateway';
     BEGIN
-        PERFORM admin.emergency_replace_access('finance_operations@example.test', 'CI-RECOVERY-2', gen_random_bytes(32));
+        PERFORM admin.emergency_replace_access('finance_operations@example.test', 'CI-RECOVERY-2', sha256(gen_random_uuid()::text::bytea));
         RAISE EXCEPTION 'the gateway recovered an administrator';
     EXCEPTION
         WHEN insufficient_privilege THEN NULL;
