@@ -58,7 +58,7 @@ try {
     await page.getByText("Your session ended").waitFor();
     await page.getByRole("heading", { name: "Sign in to administration" }).waitFor();
     await page.getByLabel("Work email").fill(state.email);
-    await page.getByLabel("Password").fill(state.password);
+    await page.getByLabel("Password", { exact: true }).fill(state.password);
     await page.getByRole("button", { name: "Continue" }).click();
     await page.getByRole("heading", { name: "Enter your authenticator code" }).waitFor();
     const step = Math.floor(Date.now() / 1000 / 30);
