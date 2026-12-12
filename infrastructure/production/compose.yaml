@@ -1,0 +1,182 @@
+# Production stack for the HarmonWeb host. Four containers, the same
+# boundaries as compose.yaml, with separate volumes, config and networks.
+# Images come from a verified images.env (immutable digests). Only ingress
+# publishes ports. Do not point this file at the local Docker config.
+name: deypay-production
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777"]
+  pids_limit: 128
+  stop_grace_period: 90s
+  logging: &jsonlog
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:?Load the verified release manifest}
+    restart: unless-stopped
+    logging: *jsonlog
+    # Hard cap for a 2 GB host. Raise it only after a measured stack exceeds it.
+    mem_limit: 384m
+    cpus: 0.50
+    shm_size: 64m
+    stop_grace_period: 90s
+    environment:
+      POSTGRES_DB: deypay
+      POSTGRES_PASSWORD_FILE: /bootstrap/password
+      POSTGRES_INITDB_ARGS: "--auth-local=peer --auth-host=scram-sha-256"
+    entrypoint: ["/bin/sh", "/opt/deypay/production-postgres.sh"]
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/run/postgres-tls/tls.crt
+      - -c
+      - ssl_key_file=/run/postgres-tls/tls.key
+      - -c
+      - hba_file=/opt/deypay/pg_hba.conf
+      - -c
+      - max_connections=${PG_CONNECTIONS:-48}
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=64MB
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_timeout=300
+      - -c
+      - archive_command=test ! -f /var/lib/postgresql/wal-archive/%f && cp %p /var/lib/postgresql/wal-archive/%f
+      - -c
+      - wal_compression=on
+    tmpfs: ["/run/postgres-tls:rw,noexec,nosuid,nodev,size=1m,mode=0700"]
+    networks: [database]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - pgwal:/var/lib/postgresql/wal-archive
+      - pgbackup:/var/lib/postgresql/backup
+      - ./postgres.sh:/opt/deypay/production-postgres.sh:ro
+      - ../runtime/postgres.sh:/opt/deypay/postgres.sh:ro
+      - ../runtime/pg_hba.conf:/opt/deypay/pg_hba.conf:ro
+      - type: bind
+        source: ${DEYPAY_DOCKER_CONFIG:?}/postgres
+        target: /bootstrap
+        read_only: true
+        bind: { create_host_path: false }
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q", "-d", "deypay", "-U", "postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 16
+  api:
+    <<: *hardened
+    image: ${DEYPAY_API_IMAGE:?Load the verified release manifest}
+    pull_policy: missing
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID, SETPCAP]
+    mem_limit: 560m
+    cpus: 1.25
+    pids_limit: 256
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777", "/run/deypay:rw,noexec,nosuid,nodev,size=16m,mode=0755"]
+    env_file:
+      - path: ${DEYPAY_DOCKER_CONFIG:?}/runtime.env
+        format: raw
+    environment:
+      PORT: "8000"
+    volumes:
+      - type: bind
+        source: ${DEYPAY_DOCKER_CONFIG:?}/ca.crt
+        target: /opt/deypay/ca.crt
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${DEYPAY_DOCKER_CONFIG:?}/screening
+        target: /opt/deypay/screening
+        read_only: true
+        bind: { create_host_path: false }
+    networks: [database, application, edge, egress]
+    depends_on:
+      postgres: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/probe.sh"]
+      interval: 10s
+      timeout: 6s
+      retries: 8
+      start_period: 20s
+  frontend:
+    <<: *hardened
+    image: ${DEYPAY_FRONTEND_IMAGE:?Load the verified release manifest}
+    pull_policy: missing
+    user: "10106:10106"
+    mem_limit: 280m
+    cpus: 0.50
+    environment:
+      API_BASE_URL: http://api:8000
+      HOSTNAME: 0.0.0.0
+    networks: [application]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login',{redirect:'manual'}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+  ingress:
+    <<: *hardened
+    image: ${NGINX_IMAGE:?Load the verified release manifest}
+    pull_policy: missing
+    user: "10108:10108"
+    mem_limit: 48m
+    cpus: 0.25
+    entrypoint: ["nginx", "-c", "/opt/deypay/nginx.conf", "-g", "daemon off;"]
+    ports:
+      - "${INGRESS_HTTP_BIND:-0.0.0.0:80}:8080"
+      - "${INGRESS_HTTPS_BIND:-0.0.0.0:443}:8443"
+    networks:
+      # Static address on edge is the only proxy the API trusts. The frontend
+      # is not on that network. Ingress still joins application so it can
+      # reach the frontend; that does not make the frontend a trusted proxy.
+      edge:
+        ipv4_address: 172.30.10.8
+      application: {}
+      ingress: {}
+    volumes:
+      - ./nginx.conf:/opt/deypay/nginx.conf:ro
+      - ./admin-allowlist.conf:/opt/deypay/admin-allowlist.conf:ro
+      - type: bind
+        source: ${DEYPAY_DOCKER_CONFIG:?}/ingress/live
+        target: /run/tls
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${DEYPAY_DOCKER_CONFIG:?}/acme
+        target: /var/www/acme
+        read_only: true
+        bind: { create_host_path: false }
+    depends_on:
+      api: { condition: service_healthy }
+      frontend: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/health/live"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+volumes:
+  pgdata:
+  pgwal:
+  pgbackup:
+networks:
+  database: { internal: true }
+  application: { internal: true }
+  egress: { internal: true }
+  edge:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.10.0/24
+  ingress: {}

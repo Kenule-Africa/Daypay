@@ -157,7 +157,14 @@ async fn supervise() -> Result<(), &'static str> {
             .map(|l| l.name),
     );
     children.spawn(health)?;
-    let config = include_str!("../routing/nginx.conf").replace("@PORT@", &port.to_string());
+    let trusted =
+        isolation::trusted_proxy_directives(std::env::var("DEYPAY_TRUSTED_PROXY").ok().as_deref())?;
+    let config = include_str!("../routing/nginx.conf")
+        .replace("@PORT@", &port.to_string())
+        .replace("@TRUSTED_PROXY@", &trusted);
+    if config.contains('@') {
+        return Err("Ingress configuration was not fully rendered");
+    }
     let path = Path::new(ROOT).join("nginx.conf");
     fs::write(&path, config).map_err(|_| "Cannot install ingress configuration")?;
     let mut nginx = isolation::restricted(GATEWAY, "/usr/sbin/nginx");

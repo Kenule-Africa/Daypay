@@ -1,0 +1,50 @@
+name: Production deployment
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full 40-character commit on main whose release and production jobs passed
+        required: true
+      action:
+        description: deploy the revision, or roll back only when its schema is unchanged
+        type: choice
+        options: [deploy, rollback]
+        default: deploy
+permissions:
+  contents: read
+  actions: read
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: production
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.revision }}
+          fetch-depth: 0
+      - name: Require the exact main commit and a successful production test
+        env:
+          REVISION: ${{ inputs.revision }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ $REVISION =~ ^[0-9a-f]{40}$ ]]
+          git fetch origin main
+          git merge-base --is-ancestor "$REVISION" origin/main
+          gh run list --commit "$REVISION" --workflow "Phase 1 verification" --status success --limit 1 --json databaseId --jq length | grep -qx 1
+      - name: Deploy or roll back over SSH
+        env:
+          REVISION: ${{ inputs.revision }}
+          ACTION: ${{ inputs.action }}
+          SSH_KEY: ${{ secrets.PRODUCTION_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.PRODUCTION_SSH_KNOWN_HOSTS }}
+          HOST: ${{ secrets.PRODUCTION_HOST }}
+          USER: ${{ secrets.PRODUCTION_USER }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/production-ship.sh

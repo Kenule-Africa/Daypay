@@ -38,7 +38,7 @@ function Cell({ name, value, row, linkFor }: { name: string; value: Json; row: J
     );
   }
   if (Array.isArray(value)) {
-    if (value.every(v => typeof v !== "object" || v === null)) return <span>{value.join(", ") || "—"}</span>;
+    if (value.every(v => typeof v !== "object" || v === null)) return <span className="[overflow-wrap:anywhere]">{value.join(", ") || "—"}</span>;
     return <span className="text-ink-500">{value.length} entries</span>;
   }
   if (isObject(value)) {
@@ -51,7 +51,7 @@ function Cell({ name, value, row, linkFor }: { name: string; value: Json; row: J
       </span>
     );
   }
-  return <span className="break-words">{String(value)}</span>;
+  return <span className="[overflow-wrap:anywhere]">{String(value)}</span>;
 }
 
 const STATUS_TONES: Record<string, string> = {
@@ -76,7 +76,7 @@ export function StatusTag({ value }: { value: string }) {
     (/REVIEW|PENDING|OPEN|QUEUED|UNCERTAIN|OVERDUE|EXPIRED|UNKNOWN/.test(value)
       ? "bg-caution-soft text-caution"
       : "bg-paper-2 text-ink-700");
-  return <span className={cn("inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium", tone)}>{statusLabel(value)}</span>;
+  return <span className={cn("inline-flex max-w-full rounded-full px-2.5 py-0.5 text-xs font-medium [overflow-wrap:anywhere]", tone)}>{statusLabel(value)}</span>;
 }
 
 export type LinkFor = (field: string, value: string, row: JsonObject) => string | undefined;
@@ -134,7 +134,7 @@ export function RecordTable({
       <ul className="grid gap-2 md:hidden">
         {objects.map((row, index) => (
           <li key={String(row.id ?? index)} className="rounded-panel bg-paper-2/70 p-4">
-            <dl className="grid grid-cols-[minmax(0,40%)_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-sm">
+            <dl className="grid grid-cols-[minmax(0,40%)_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-sm [overflow-wrap:anywhere]">
               {keys.map(key => (
                 <React.Fragment key={key}>
                   <dt className="text-ink-500">{humanize(key)}</dt>
@@ -161,7 +161,7 @@ export function RecordView({ value, linkFor, depth = 0 }: { value: Json; linkFor
   return (
     <div className="grid gap-6">
       {scalars.length > 0 && (
-        <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
+        <dl className="grid gap-x-6 gap-y-3 [overflow-wrap:anywhere] sm:grid-cols-2 xl:grid-cols-3">
           {scalars.map(([key, v]) => (
             <div key={key} className="min-w-0">
               <dt className="text-xs uppercase tracking-wide text-ink-500">{humanize(key)}</dt>
@@ -190,7 +190,7 @@ export function RecordView({ value, linkFor, depth = 0 }: { value: Json; linkFor
 export function listRows(data: unknown): Json[] {
   if (Array.isArray(data)) return data as Json[];
   if (isObject(data)) {
-    for (const key of ["rows", "items", "customers", "transactions", "deliveries", "entries", "events", "cases", "journals", "requests"]) {
+    for (const key of ["rows", "items", "customers", "transactions", "deliveries", "entries", "events", "cases", "journals", "requests", "reviews"]) {
       if (Array.isArray(data[key])) return data[key] as Json[];
     }
   }

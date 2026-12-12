@@ -40,9 +40,9 @@ pub fn routes(
     settings: Option<RegistrationSettings>,
 ) -> Router<DatabasePool> {
     use deypay_shared::config::Environment;
-    let settings =
-        settings.filter(|_| matches!(environment, Environment::Local | Environment::Test));
-    let scope = if settings.is_some() {
+    // Hosted registration reads the published legal release. Sandbox remains
+    // the local and test release. An absent setting leaves the endpoint closed.
+    let scope = if matches!(environment, Environment::Local | Environment::Test) {
         "sandbox"
     } else {
         "published"

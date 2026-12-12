@@ -1,5 +1,41 @@
 # Engineering progress
 
+## Production infrastructure (Batch 6) · 2026-12-10
+
+Branch `feat/grok-production-deployment`. DEC-049 and DEC-050. Not deployed. The production job uses fixture provider settings and does not call Brevo, Didit or OnSwitch. No financial transaction is activated.
+
+| Area | Status | Evidence |
+|---|---|---|
+| Production Compose, Nginx host split, log redaction, trusted client IP | Implemented | `infrastructure/production/`; `DEYPAY_TRUSTED_PROXY` rendered only for a /24–/32 |
+| Provisioning, auth release, KEK, MFA key, backups, WAL archive | Implemented | `scripts/production.sh`; live database restore is refused |
+| Digest deploy, lock, migration refusal, rollback without a dump restore | Implemented | `scripts/production-deploy.mjs`, `production-ship.sh`, `production-deploy.yml` |
+| Disposable stack test | Passed in CI | `scripts/production-stack-ci.sh` on the release image bundle |
+| Resource figures for the 2 GB host | Measured idle in CI | About 263 MiB in total under caps of 384+560+280+48 MB; see the CI remediation note |
+
+**CI remediation (Claude) · 2026-12-12.** Starting from `993d1e4`, these root causes were fixed on the branch:
+
+1. *Frontend.* The access-review decision `ActionForm` had no `submit` label.
+2. *Formatting.* `rustfmt` on three files.
+3. *Staging regression.* The installed SQLx versions are now compared with `backend/migrations/`, and every migration must have succeeded. This replaces a hardcoded count of 36.
+4. *Registration test.* Production without published settings must answer 503. This replaces the pre-Batch-6 expectation that hosted registration is always closed.
+5. *Registration install.* `production.sh registration` passed a host temp path to `psql` in the container. The SQL is now sent over stdin.
+6. *Backups.* `openssl cms` has no `-pass`, and password recipients cannot wrap under GCM. The CMS AuthEnvelopedData content is still AES-256-GCM, and the 32-byte `backup.key` now wraps the content key with AES-256 key wrap. Verified locally on OpenSSL 3.5.9: round trip, tamper refusal and wrong-key refusal.
+7. *Browser pass.*
+   - `playwright-core` is loaded from `frontend/`.
+   - Role and label locators match exactly.
+   - Each sign-in waits for a TOTP step after the journey's last accepted code.
+8. *Admin console UI.* Long values in phone record cards overflowed 390px, first seen on `/admin/administrators`. They now wrap.
+9. *Worker runtime.* The withdrawals lane's OnSwitch settings also started the provider worker, and the lane refused to start. The provider worker is now built only in the provider lane.
+10. *Withdrawal readiness.* The withdrawal worker's readiness check did not list `withdrawals.project_notifications` (Batch 4), so the lane refused to start once enabled. It is now listed.
+11. *Log checks.* `logs | grep -q` under `pipefail` could fail on a match. That made the release check flaky and could make `production.sh monitor` miss an exited worker. The logs are now captured before matching.
+12. *Admin controls fixture.* `scripts/admin-controls-ci.psql` had invalid PL/pgSQL (`IF ... CASE ... THEN`), used pgcrypto outside `auth_crypto`, and inserted networks without a chain identifier. It now passes locally against all 37 migrations and the grants on PostgreSQL 18.
+13. *Chain observer.* The observer refuses to start until every RPC source proves its chain. The disposable all-lanes run has no RPC, so it starts every other lane. Activating the chain observer remains an owner step.
+14. *Monitor.* The disposable job requires a clean `production.sh monitor`.
+
+CI evidence: all six required jobs passed on `feeed5b` (backend, frontend, release, staging-init-regression 16 and 18, production; publish skipped by branch rule). Push run [49023028835](https://github.com/Kenule-Africa/Daypay/actions/runs/49023028835), PR run [49023032920](https://github.com/Kenule-Africa/Daypay/actions/runs/49023032920). The documentation-only commit after it is verified separately in the PR.
+
+Measured by the production job (`docker stats`, idle, right after the rollback restart, no load): API 28.6 MiB/560, frontend 84.9 MiB/280, PostgreSQL 145.6 MiB/384, ingress 3.7 MiB/48, about 263 MiB in total. This is an idle floor, not peak usage. Watch it under real traffic on the host.
+
 ## Administrative platform (Batch 5) · 2026-12-10
 
 Branch `feat/deypay-admin-operations` (pending owner review). Decisions DEC-044 to DEC-048. Migrations `202612100001_administration.sql` and `202612100002_administration_operations.sql`. Not activated in any hosted environment. No provider was called, no email was sent, and no money moved.
@@ -15,7 +51,7 @@ Branch `feat/deypay-admin-operations` (pending owner review). Decisions DEC-044 
 | KYC review (IMP-P16-004), transactions and export (005), providers and jobs (006), reconciliation runs and cases (007/008), corrections (009), audit log (011) | Implemented as read models and wrappers around the existing routines | Existing domain suites (ledger, payments, withdrawals, deposits, identity verification) pass on the branch's migrations |
 | Admin lane isolation (uid 10115, key file, 503 when off) | Implemented | `the_admin_lane_holds_no_customer_provider_or_signing_secret`; release CI checks key-file readability and that Core cannot run `deypay-admin` |
 | Console (`/admin`): sign-in, invitation, enrollment, all screens, permission-filtered navigation, mobile layouts | Implemented | CI `frontend` (lint, typecheck, build, `tests/admin.test.mjs`) |
-| Browser test of the console at phone and desktop widths | **Not done** | Recorded in [Batch 6 requirements](../admin/BATCH6-REQUIREMENTS.md) §14 |
+| Browser test of the console at phone and desktop widths | Tested in CI (Batch 6 production job) | `scripts/admin-browser.mjs`: 17 screens at 390px and 1280px with an overflow check; see the Batch 6 CI evidence |
 
 ## Account security, email delivery and identity verification (Batch 3) · 2026-12-10
 

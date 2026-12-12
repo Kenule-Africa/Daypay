@@ -55,6 +55,13 @@ fn select_mode(requested: Option<&str>, enabled: [bool; 6]) -> Result<Mode, &'st
     Ok(actual)
 }
 
+/// The withdrawals lane needs the OnSwitch settings to execute payouts, and
+/// those settings also describe the provider worker. Only the provider lane,
+/// or a process with no lane assigned, constructs the provider worker.
+fn runs_provider_worker(requested: Option<&str>) -> bool {
+    matches!(requested, None | Some("provider"))
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let settings = Settings::from_env()?;
@@ -63,13 +70,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let verification = VerificationWorker::from_env(settings.environment)?;
     let recovery = RecoveryWorker::from_env(settings.environment)?;
     let mailer = NotificationMailer::from_env(settings.environment)?;
-    let providers = ProviderWorker::from_env(settings.environment, pool.clone())?;
+    let requested = std::env::var("WORKER_MODE").ok();
+    let providers = if runs_provider_worker(requested.as_deref()) {
+        ProviderWorker::from_env(settings.environment, pool.clone())?
+    } else {
+        None
+    };
     let deposits = DepositWorker::from_env(pool.clone())?;
     let withdrawals = WithdrawalWorker::from_env(settings.environment, pool.clone())?;
     let chain = ChainWorker::from_env(pool.clone())?;
     let kyc = KycWorker::from_env()?;
     let mode = select_mode(
-        std::env::var("WORKER_MODE").ok().as_deref(),
+        requested.as_deref(),
         [
             verification.is_some() || recovery.is_some() || mailer.is_some(),
             providers.is_some(),
@@ -319,5 +331,13 @@ mod tests {
         );
         assert!(select_mode(None, [true, false, false, false, false, true]).is_err());
         assert!(select_mode(None, [false, true, false, false, false, true]).is_err());
+    }
+
+    #[test]
+    fn only_the_provider_lane_builds_the_provider_worker() {
+        assert!(runs_provider_worker(None));
+        assert!(runs_provider_worker(Some("provider")));
+        assert!(!runs_provider_worker(Some("withdrawals")));
+        assert!(!runs_provider_worker(Some("email")));
     }
 }

@@ -1,0 +1,62 @@
+-- Production authentication release. Applied only by scripts/production.sh
+-- after the owner supplies Product, Security and audit approval references.
+-- It is not the workstation release: environment is production, the origin is
+-- https://deypay.app, and workstation-only approval text is refused.
+--
+-- Session shape matches the customer policy already in force (DEC-040):
+-- CONTACT_VERIFIED, KYC_REQUIRED, KYC_PENDING and KYC_APPROVED; 15-minute idle;
+-- 8-hour absolute; 30-day remember-me; Argon2id 19 MiB / 2 passes / 1 lane.
+-- The three references are the owner's change records. The script does not
+-- invent them and does not install a release when they are absent.
+--
+-- Idempotent: the active release is kept when its ID, origin and key match.
+-- A different active release, a retired ID or a different key is refused.
+BEGIN;
+SET LOCAL log_min_error_statement = panic;
+SET LOCAL log_statement = none;
+
+CREATE FUNCTION pg_temp.install_production_release(
+    rid uuid, browser text, secret bytea, security text, product text, audit text
+) RETURNS text
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    active identity.auth_policy;
+BEGIN
+    IF octet_length(secret) <> 32 OR browser <> 'https://deypay.app' THEN
+        RAISE EXCEPTION 'Invalid production release input';
+    END IF;
+    IF security !~ '^[[:graph:]]{8,128}$' OR product !~ '^[[:graph:]]{8,128}$' OR audit !~ '^[[:graph:]]{8,128}$'
+        OR security LIKE '%workstation-only%' OR product LIKE '%workstation-only%' OR audit LIKE '%workstation-only%'
+        OR security LIKE 'CHANGE_ME%' OR product LIKE 'CHANGE_ME%' OR audit LIKE 'CHANGE_ME%' THEN
+        RAISE EXCEPTION 'Production release approval references are missing or are workstation placeholders';
+    END IF;
+    SELECT * INTO active FROM identity.auth_policy WHERE enabled FOR UPDATE;
+    IF FOUND THEN
+        IF active.id <> rid OR active.environment <> 'production' OR active.origin <> browser THEN
+            RAISE EXCEPTION 'A different authentication release is active. Rotate it under change control; nothing was changed.';
+        ELSIF active.signing_key <> secret THEN
+            RAISE EXCEPTION 'AUTH_SIGNING_KEY does not match the active release. Nothing was changed.';
+        END IF;
+        RETURN 'Kept the active production authentication release.';
+    END IF;
+    IF EXISTS (SELECT FROM identity.auth_policy WHERE id = rid) THEN
+        RAISE EXCEPTION 'The configured release was retired. Nothing was changed.';
+    END IF;
+    INSERT INTO identity.auth_policy(id, enabled, environment, origin, security_ref, product_ref, audit_ref,
+        signing_key, allowed_states, idle_seconds, absolute_seconds, total_limit, identifier_limit,
+        memory_kib, passes, lanes, slots, assertion_seconds, remember_seconds)
+    VALUES (rid, true, 'production', browser, security, product, audit,
+        secret, ARRAY['CONTACT_VERIFIED','KYC_REQUIRED','KYC_PENDING','KYC_APPROVED'], 900, 28800, 120, 5,
+        19456, 2, 1, 2, 30, 2592000);
+    RETURN 'Installed the production authentication release.';
+END $$;
+
+SELECT pg_temp.install_production_release($1::uuid, $2, decode($3, 'hex'), $4, $5, $6)
+\bind :release :origin :key :security :product :audit \g
+
+INSERT INTO identity.admission_policy(operation, total_limit, subject_limit)
+SELECT operation, 30, CASE WHEN operation IN ('forgot_password', 'reset_password', 'username_availability') THEN 5 END
+FROM unnest(ARRAY['forgot_password', 'reset_password', 'username_availability',
+                  'refresh', 'logout', 'session_list', 'session_revoke']) AS operation
+ON CONFLICT (operation) DO NOTHING;
+COMMIT;

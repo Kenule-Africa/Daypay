@@ -139,6 +139,8 @@ impl WorkloadAccess {
                     "withdrawals.record_revenue_wallet(uuid,text,jsonb,bytea)",
                     "withdrawals.record_revenue_balances(uuid,jsonb,bytea)",
                     "withdrawals.record_revenue_receipts(uuid,jsonb,bytea)",
+                    // Customer notification projection (Batch 4), run by this worker.
+                    "withdrawals.project_notifications(integer)",
                     "integrations.environment_status()",
                 ],
             ),

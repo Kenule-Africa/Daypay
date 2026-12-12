@@ -1,6 +1,6 @@
 # Batch 6 requirements from the administrative platform
 
-Batch 5 builds and tests the administrative platform but does not route or activate it in any hosted environment. Batch 6 (production) must do the following before anyone uses it outside `APP_ENV=local`.
+Batch 5 builds and tests the administrative platform but does not route or activate it in any hosted environment. The production runbook is [HARMONWEB-PRODUCTION.md](../deployment/HARMONWEB-PRODUCTION.md). The requirements below remain the behaviour that runbook has to provide.
 
 ## Hosting and routing
 

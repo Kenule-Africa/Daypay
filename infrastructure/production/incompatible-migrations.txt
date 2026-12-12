@@ -1,0 +1,7 @@
+# Migration versions that the previous application image cannot run beside.
+# A version listed here (the filename timestamp, one per line) makes
+# `production.sh deploy` refuse to migrate while the old API is still serving.
+# Retry only with DEYPAY_MAINTENANCE=1, which drains the API first.
+# Do not list a version merely because it is new. Forward-only migrations
+# that the running image can ignore stay off this list.
+# The database is never restored automatically.
