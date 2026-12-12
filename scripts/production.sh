@@ -541,7 +541,10 @@ SQL
 ) || fail=1
     [[ ${counts[0]:-1} = 0 ]] || { echo "administrative lock or MFA replay events in the last 15 minutes"; fail=1; }
     echo "open reconciliation cases: ${counts[1]:-unknown}"
-    if compose logs --since 15m api 2>/dev/null | grep -q "A required process exited"; then echo "a worker exited"; fail=1; fi
+    # Read the logs first: grep -q closing the pipe early would fail the pipeline
+    # under pipefail and hide the very line it found.
+    local recent; recent=$(compose logs --since 15m api 2>/dev/null || true)
+    if grep -q "A required process exited" <<<"$recent"; then echo "a worker exited"; fail=1; fi
     if [[ $fail != 0 && -n ${DEYPAY_ALERT_WEBHOOK:-} ]]; then
         curl --silent --show-error --max-time 10 --data-binary 'deypay monitor failed' "$DEYPAY_ALERT_WEBHOOK" >/dev/null || true
     fi

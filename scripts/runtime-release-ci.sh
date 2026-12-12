@@ -143,7 +143,7 @@ dc restart api && dc up -d --wait --wait-timeout 120
 localstack health 2> "$RUNNER_TEMP/health.txt" && exit 1
 grep -q 'DEGRADED' "$RUNNER_TEMP/health.txt"
 journey --degraded
-dc logs api | grep -Eq 'screening.{1,4}degraded'
+grep -Eq 'screening.{1,4}degraded' <<<"$(dc logs api)"
 cp "$RUNNER_TEMP/passwords.saved" "$dataset"
 journey --restored
 localstack health
