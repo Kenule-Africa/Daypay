@@ -4,6 +4,8 @@
 
 Branch `feat/grok-production-deployment`. Decisions DEC-049 and DEC-050. Pull request 47. The host was not contacted and no live provider was called.
 
+**Status (2026-12-12).** The branch is implemented and tested in CI, but not accepted (the owner has not merged it) and not activated in production. CI remediation and evidence are in [PROGRESS.md](PROGRESS.md#production-infrastructure-batch-6--2026-12-10): all six required jobs passed on `feeed5b` (backend, frontend, release, staging-init-regression 16 and 18, production; publish skipped by branch rule). Push run [49023028835](https://github.com/Kenule-Africa/Daypay/actions/runs/49023028835), PR run [49023032920](https://github.com/Kenule-Africa/Daypay/actions/runs/49023032920). The documentation-only commit after it is verified separately in the PR.
+
 Published registration is `production.sh registration` plus `CORE_DEYPAY_REGISTRATION_MODE=published`. The disposable production job registers one customer against fixture legal text and expects HTTP 202. Brevo is still required to send the verification message.
 
 Specialist customer fields, both networks on a payment suspension, risk cases, access reviews and `admin-recover` are in migration `202612110001`. The production job checks them, walks the console in Chromium at 390px and 1280px, and records `docker stats` after the provider lanes are up with vendor names pointed at the container.
@@ -19,7 +21,7 @@ Specialist customer fields, both networks on a payment suspension, risk cases, a
 
 ## Administrative platform (Batch 5) · 2026-12-10
 
-Branch `feat/deypay-admin-operations` (pending owner review). Decisions DEC-044 to DEC-048. Migrations `202612100001_administration.sql` and `202612100002_administration_operations.sql`. Nothing is activated in a hosted environment, and no administrator exists until one is bootstrapped.
+Merged to `main` in PR #46. Its corrections (granular customer data, suspension of both networks, risk cases, access reviews, emergency recovery) are in migration `202612110001` on PR #47. Decisions DEC-044 to DEC-048. Migrations `202612100001_administration.sql` and `202612100002_administration_operations.sql`. Nothing is activated in a hosted environment, and no administrator exists until one is bootstrapped.
 
 - **Process.** A new `admin` lane (`deypay-admin`, uid 10115, pool 3) serves `/api/v1/admin/*`. It holds the MFA sealing key and nothing else secret, and nginx gives its credential steps their own rate limit. Disabled, it answers 503.
 - **Authentication (DEC-044/045).** Invitation-only accounts. Sign-in needs a password plus TOTP, with replay refusal and single-use recovery codes. Sessions are strict (10 min idle, 8 h absolute, no remember-me), and sensitive actions need a fresh code (5 min). The operator always comes from the session via `admin.bind`, never from a request.

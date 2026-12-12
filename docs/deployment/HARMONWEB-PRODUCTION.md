@@ -18,6 +18,8 @@ Containers: ingress (Nginx), frontend (Next.js), api (the Rust runtime and its l
 
 Memory caps, sized for this host: PostgreSQL 384 MB, API 560 MB, frontend 280 MB, ingress 48 MB (about 1.3 GB before the operating system). The production CI job writes `production-resources.txt` from `docker stats` of the disposable stack. Copy those figures into the change record for the first deployment. If the measured total approaches the caps, the host does not have room for every provider lane at once.
 
+Latest CI measurement (`feeed5b`, idle, no traffic): API 28.6 MiB, frontend 84.9 MiB, PostgreSQL 145.6 MiB, ingress 3.7 MiB, about 263 MiB in total. Re-measure on the host under real use. The chain observer is not part of that run, because it needs a live RPC source.
+
 Core is always on and must not be listed in `DEYPAY_LANES`. Lanes that call OnSwitch, Brevo, Didit or a chain RPC stay out of `DEYPAY_LANES` until their credentials exist. Starting them without credentials makes the worker exit and the API stop. Deposits can run without a provider. Email, provider, withdrawals, chain and KYC are the same worker binary with different settings.
 
 ## 1. Prepare the server
