@@ -3,7 +3,11 @@
 // only for these two hostnames.
 import { readFileSync } from "node:fs";
 import { createHmac as hmac } from "node:crypto";
-import { chromium } from "playwright-core";
+import { createRequire } from "node:module";
+
+// ES module resolution ignores NODE_PATH, so load the browser driver from the
+// frontend install that the workflow prepared.
+const { chromium } = createRequire(new URL("../frontend/package.json", import.meta.url))("playwright-core");
 
 const state = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const base = "https://admin.deypay.app";

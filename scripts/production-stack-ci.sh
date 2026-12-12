@@ -91,7 +91,7 @@ grep -q '^https://admin.deypay.app/admin/invitation#' "$RUNNER_TEMP/admin-invite
 if ! grep -q 'deypay.app' /etc/hosts; then echo '127.0.0.1 deypay.app admin.deypay.app' | sudo tee -a /etc/hosts >/dev/null; fi
 NODE_EXTRA_CA_CERTS="$DEYPAY_DOCKER_CONFIG/ca.crt" ADMIN_JOURNEY_STATE="$RUNNER_TEMP/admin-state.json" \
     node "$root/scripts/admin-journey.mjs" "$(grep invitation "$RUNNER_TEMP/admin-invite.txt" | tail -n 1)"
-NODE_PATH="$root/frontend/node_modules" node "$root/scripts/admin-browser.mjs" "$RUNNER_TEMP/admin-state.json"
+node "$root/scripts/admin-browser.mjs" "$RUNNER_TEMP/admin-state.json"
 rm -f "$RUNNER_TEMP/admin-state.json"
 # Registration uses the published release installed above. The email lane is
 # still off here, so the verification request is queued and not sent.
