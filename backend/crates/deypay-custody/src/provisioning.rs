@@ -172,6 +172,20 @@ impl<'a, P: KeyProtector> Provisioner<'a, P> {
         Ok(Step::Failed(code))
     }
 
+    async fn refuse_route(
+        &self,
+        request: Uuid,
+        claim: &Claim,
+        code: &'static str,
+    ) -> Result<Step, CustodyError> {
+        if claim.lease.is_some() {
+            // The credential contains the external identity. A sibling route
+            // can continue from it without creating or exporting another key.
+            self.outcome(claim, "UNKNOWN", code).await?;
+        }
+        self.fail(request, code).await
+    }
+
     pub async fn provision(&self, request: Uuid) -> Result<Step, CustodyError> {
         self.process(request, &mut HashMap::new()).await
     }
@@ -330,16 +344,25 @@ impl<'a, P: KeyProtector> Provisioner<'a, P> {
         }
         let addresses = serde_json::to_value(&verified.addresses)
             .map_err(|_| CustodyError::Unexpected("addresses"))?;
-        // Persist the independently read identity even when optional recovery
-        // on a legacy wallet fails. This never attaches an address.
-        sqlx::query("SELECT custody.record_provider_wallet($1,$2,$3,$4,$5)")
-            .bind(wallet_id)
-            .bind(claim.lease)
-            .bind(&external)
-            .bind(&addresses)
-            .bind(evidence.as_slice())
-            .execute(self.vault.pool())
-            .await?;
+        // Record only the lookup identity while recovery is unresolved. CREATED
+        // is visible to payment execution and must not be published by a lookup.
+        if claim.action == "RECOVER" && saved.is_none() {
+            sqlx::query("SELECT custody.remember_wallet_lookup($1,$2,$3)")
+                .bind(wallet_id)
+                .bind(claim.lease)
+                .bind(&external)
+                .execute(self.vault.pool())
+                .await?;
+        }
+        if claim.action == "ATTACH" {
+            sqlx::query("SELECT custody.record_provider_wallet($1,NULL,$2,$3,$4)")
+                .bind(wallet_id)
+                .bind(&external)
+                .bind(&addresses)
+                .bind(evidence.as_slice())
+                .execute(self.vault.pool())
+                .await?;
+        }
         let key = if claim.key_in_custody {
             None
         } else if let Some(c) = saved {
@@ -350,7 +373,7 @@ impl<'a, P: KeyProtector> Provisioner<'a, P> {
             match self.api.export(&external).await {
                 Ok(key) => {
                     self.vault
-                        .capture(wallet_id, None, &external, &digest, &key, capture)
+                        .capture(wallet_id, claim.lease, &external, &digest, &key, capture)
                         .await?;
                     Some(
                         self.vault
@@ -361,23 +384,38 @@ impl<'a, P: KeyProtector> Provisioner<'a, P> {
                     )
                 }
                 Err(ApiError::Refused(404 | 405 | 410)) => {
+                    if claim.lease.is_some() {
+                        self.outcome(claim, "PERMANENT", "RECOVERY_UNAVAILABLE")
+                            .await?;
+                        return self.fail(request, "RECOVERY_UNAVAILABLE").await;
+                    }
                     sqlx::query("SELECT custody.record_recovery_unavailable($1)")
                         .bind(wallet_id)
                         .execute(self.vault.pool())
                         .await?;
                     return self.fail(request, "RECOVERY_UNAVAILABLE").await;
                 }
+                Err(e) if claim.lease.is_some() => {
+                    return self.outcome(claim, "UNKNOWN", e.code()).await;
+                }
                 Err(e) => return Ok(Step::Deferred(e.code())),
             }
         };
-        let address = verified.addresses.get(&claim.address_key).cloned();
-        // The key must control this network's address before anything is attached.
-        let secret = match (&key, &address) {
-            (Some(text), Some(address)) => match controlling_key(claim.family, address, text) {
+        let Some(address) = verified.addresses.get(&claim.address_key) else {
+            return self
+                .refuse_route(request, claim, "PROVIDER_ADDRESS_MISSING")
+                .await;
+        };
+        let secret = match key.as_ref() {
+            Some(text) => match controlling_key(claim.family, address, text) {
                 Ok(secret) => Some(secret),
-                Err(_) => return self.fail(request, "INDEPENDENT_CONTROL_UNVERIFIED").await,
+                Err(_) => {
+                    return self
+                        .refuse_route(request, claim, "INDEPENDENT_CONTROL_UNVERIFIED")
+                        .await;
+                }
             },
-            _ => None,
+            None => None,
         };
         drop(key);
         let mut transaction = self.vault.begin().await?;

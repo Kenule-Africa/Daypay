@@ -463,7 +463,7 @@ async fn a_key_that_does_not_control_the_address_is_refused(pool: PgPool) {
     );
     // The provider wallet is recorded; the Solana address is never shown and
     // no key is stored for it.
-    assert_eq!(world.provider_wallet(carol).await.0, "CREATED");
+    assert_eq!(world.provider_wallet(carol).await, ("UNKNOWN".into(), None));
     let attached: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM wallets.wallet_addresses WHERE wallet_profile_id = $1",
     )
@@ -790,7 +790,11 @@ async fn lost_response_and_missing_export_keep_one_identity_and_stop_retrying(po
     signer.provision(request).await.unwrap();
     assert_eq!(signer.enqueue(50).await.unwrap(), 1);
     assert_eq!(signer.run_once(50).await.unwrap().failed, 1);
-    assert!(world.provider_wallet(customer).await.1.is_some());
+    assert_eq!(
+        world.provider_wallet(customer).await,
+        ("REVIEW".into(), None)
+    );
+    assert!(sqlx::query_scalar::<_,bool>("SELECT chosen_external_wallet_id IS NOT NULL FROM custody.provider_wallets WHERE customer_id=$1").bind(customer).fetch_one(&world.pool).await.unwrap());
     sqlx::query("UPDATE wallets.wallet_provisioning_requests SET completed_at=now()-interval '1 hour' WHERE id=$1")
         .bind(request).execute(&world.pool).await.unwrap();
     assert_eq!(signer.enqueue(50).await.unwrap(), 1);
@@ -834,4 +838,61 @@ async fn repeated_temporary_reads_back_off_and_exhaust_without_recreating(pool: 
     }
     let sim = sim.lock().unwrap();
     assert_eq!((sim.creations, sim.exports), (1, 0));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_legacy_created_wallet_without_a_key_stops_all_four_routes_after_one_export(
+    pool: PgPool,
+) {
+    let world = setup(pool).await;
+    let (sim, origin) = simulator().await;
+    let (vault, api) = provisioner_parts(&world, &origin).await;
+    let signer = Provisioner::new(&vault, &api, 60);
+    let (customer, _) = world.customer(11).await;
+    sqlx::query(
+        "UPDATE wallets.asset_networks m SET status='ENABLED', deposit_enabled=true
+        FROM wallets.assets a WHERE a.id=m.asset_id AND a.symbol='USDT'",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    // Reproduce the pre-upgrade CREATED row with the real historic SQL interface.
+    let (key, polygon, solana) = wallet_keys(77);
+    let external = format!("{:024x}", 77);
+    let name = format!("deypay-wal-{}", Uuid::new_v4());
+    let addresses = json!({"POLYGON":polygon,"SOLANA":solana});
+    let wallet: Uuid = sqlx::query_scalar("INSERT INTO custody.provider_wallets(provider_id,environment,customer_id,wallet_reference)
+        SELECT id,'sandbox',$1,$2 FROM integrations.providers WHERE provider_code='ONSWITCH' RETURNING id")
+        .bind(customer).bind(&name).fetch_one(&world.pool).await.unwrap();
+    let lease = Uuid::new_v4();
+    sqlx::query("UPDATE custody.provider_wallets SET status='SUBMITTING', lease_token=$2,locked_until=now()+interval '1 minute'
+        WHERE id=$1").bind(wallet).bind(lease).execute(&world.pool).await.unwrap();
+    sqlx::query("SELECT custody.record_provider_wallet($1,$2,$3,$4,$5)")
+        .bind(wallet)
+        .bind(lease)
+        .bind(&external)
+        .bind(&addresses)
+        .bind(vec![7u8; 32])
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    sim.lock().unwrap().wallets.push(SimulatedWallet {
+        id: external.clone(),
+        name: name.clone(),
+        key,
+        addresses,
+    });
+    sim.lock().unwrap().export_missing = true;
+    assert_eq!(signer.enqueue(50).await.unwrap(), 4);
+    assert_eq!(signer.run_once(50).await.unwrap().failed, 4);
+    assert_eq!(
+        setup_status(&world, customer).await,
+        ("ATTENTION".into(), 4, 0, false, None)
+    );
+    let unchanged:(String,String,String)=sqlx::query_as("SELECT status,external_wallet_id,wallet_reference FROM custody.provider_wallets WHERE id=$1")
+        .bind(wallet).fetch_one(&world.pool).await.unwrap();
+    assert_eq!(unchanged, ("CREATED".into(), external, name));
+    assert_eq!(signer.enqueue(50).await.unwrap(), 0);
+    let sim = sim.lock().unwrap();
+    assert_eq!((sim.creations, sim.exports), (0, 1));
 }

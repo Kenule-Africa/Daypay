@@ -75,6 +75,7 @@ REVOKE CREATE ON SCHEMA custody FROM deypay_custody_owner;
 GRANT USAGE ON SCHEMA custody TO deypay_custody_signer, deypay_custody_controller;
 GRANT EXECUTE ON FUNCTION
     custody.capture_provider_credential(uuid,uuid,text,bytea,bytea,bytea,bytea,uuid),
+    custody.remember_wallet_lookup(uuid,uuid,text),
     custody.record_recovery_unavailable(uuid),
     custody.provider_credential(uuid,uuid),
     custody.credential_rewrap_batch(uuid,integer),
@@ -279,6 +280,7 @@ BEGIN
     WITH allowed(role_name, routine) AS (VALUES
         ('deypay_custody_signer', 'custody.active_root_key()'::regprocedure),
         ('deypay_custody_signer', 'custody.capture_provider_credential(uuid,uuid,text,bytea,bytea,bytea,bytea,uuid)'),
+        ('deypay_custody_signer', 'custody.remember_wallet_lookup(uuid,uuid,text)'),
         ('deypay_custody_signer', 'custody.record_recovery_unavailable(uuid)'),
         ('deypay_custody_signer', 'custody.provider_credential(uuid,uuid)'),
         ('deypay_custody_signer', 'custody.credential_rewrap_batch(uuid,integer)'),

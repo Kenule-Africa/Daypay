@@ -78,7 +78,7 @@ export function setupMessage(setup: WalletSetup): { title: string; detail: strin
       return {
         title: "Your wallet needs a hand",
         detail:
-          "Part of your wallet setup couldn't be completed automatically. Contact DEYPAY support to finish it; you can keep using your account in the meantime.",
+          "Some wallet addresses are unavailable. You can keep using your account and contact DEYPAY support for an update.",
       };
     case "unavailable":
       return {

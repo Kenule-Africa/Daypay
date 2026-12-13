@@ -35,6 +35,22 @@ ALTER TABLE custody.provider_credentials ADD COLUMN provider_id uuid NOT NULL,
 CREATE TRIGGER no_provider_credential_delete BEFORE DELETE OR TRUNCATE ON custody.provider_credentials
     FOR EACH STATEMENT EXECUTE FUNCTION audit.reject_mutation();
 
+CREATE FUNCTION custody.guard_captured_wallet_identity() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF (OLD.chosen_external_wallet_id IS NOT NULL AND NEW.chosen_external_wallet_id IS DISTINCT FROM OLD.chosen_external_wallet_id)
+       OR EXISTS (SELECT 1 FROM custody.provider_credentials c WHERE c.provider_wallet_id = NEW.id
+           AND ((NEW.chosen_external_wallet_id IS NOT NULL AND NEW.chosen_external_wallet_id <> c.external_wallet_id)
+               OR (NEW.external_wallet_id IS NOT NULL AND NEW.external_wallet_id <> c.external_wallet_id))) THEN
+        RAISE EXCEPTION 'retained provider wallet identity is immutable' USING ERRCODE = 'CU005';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER guard_captured_wallet_identity BEFORE UPDATE OF chosen_external_wallet_id, external_wallet_id
+    ON custody.provider_wallets FOR EACH ROW EXECUTE FUNCTION custody.guard_captured_wallet_identity();
+REVOKE ALL ON FUNCTION custody.guard_captured_wallet_identity() FROM PUBLIC;
+
 CREATE FUNCTION custody.capture_provider_credential(p_wallet uuid, p_lease uuid, p_external text,
     p_digest bytea, p_nonce bytea, p_ciphertext bytea, p_wrapped bytea, p_root uuid) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -410,3 +426,20 @@ BEGIN
     RETURN v_opened;
 END;
 $$;
+
+-- Remember a unique matched identity without making a wallet financially eligible.
+CREATE FUNCTION custody.remember_wallet_lookup(p_wallet uuid, p_lease uuid, p_external text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    UPDATE custody.provider_wallets w SET chosen_external_wallet_id = p_external
+    WHERE w.id = p_wallet AND w.status = 'SUBMITTING' AND w.lease_token = p_lease
+      AND p_external ~ '^[a-f0-9]{24}$'
+      AND (w.chosen_external_wallet_id IS NULL OR w.chosen_external_wallet_id = p_external)
+      AND NOT EXISTS (SELECT 1 FROM custody.provider_wallets other_wallet
+        WHERE other_wallet.provider_id = w.provider_id AND other_wallet.environment = w.environment
+          AND other_wallet.id <> p_wallet AND other_wallet.external_wallet_id = p_external);
+    IF NOT FOUND THEN RAISE EXCEPTION 'wallet lookup conflict' USING ERRCODE = 'CU005'; END IF;
+    PERFORM custody.audit('SYSTEM',NULL,'PROVIDER_WALLET_IDENTIFIED','custody.provider_wallet',p_wallet,NULL,'{}');
+END;
+$$;
+REVOKE ALL ON FUNCTION custody.remember_wallet_lookup(uuid,uuid,text) FROM PUBLIC;
