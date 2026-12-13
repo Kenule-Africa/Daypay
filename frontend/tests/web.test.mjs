@@ -1105,11 +1105,11 @@ const setupAt = (stage, ready = 0, required = 2, visible = false) => ({
   stage, required_routes: required, ready_routes: ready, addresses_visible: visible, retry_at: null,
 });
 
-test("after sign-in, a wallet still being set up shows the setup screen first", async () => {
+test("after sign-in, wallet setup progress is accessible from the account overview", async () => {
   state.setup = setupAt("wallet");
   const overview = await get("/app", signedIn);
-  assert.equal(overview.status, 307);
-  assert.equal(new URL(overview.headers.get("location"), origin).pathname, "/app/setup");
+  assert.equal(overview.status, 200);
+  assert.match(await overview.text(), /View wallet setup/);
   // The customer may continue meanwhile; nothing is requested on their behalf.
   assert.equal((await get("/app?setup=later", signedIn)).status, 200);
   const html = await (await get("/app/setup", signedIn)).text();

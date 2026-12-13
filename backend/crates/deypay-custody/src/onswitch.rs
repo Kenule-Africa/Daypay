@@ -43,6 +43,19 @@ pub enum ApiError {
     Invalid(&'static str),
 }
 
+impl ApiError {
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::NotSent => "PROVIDER_UNREACHABLE",
+            Self::Refused(401 | 403) => "PROVIDER_AUTHORIZATION",
+            Self::Refused(404) => "PROVIDER_WALLET_NOT_FOUND",
+            Self::Refused(_) => "PROVIDER_REQUEST_REJECTED",
+            Self::Unknown => "PROVIDER_TEMPORARILY_UNAVAILABLE",
+            Self::Invalid(_) => "PROVIDER_RESPONSE_INVALID",
+        }
+    }
+}
+
 impl fmt::Display for ApiError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -215,12 +228,7 @@ impl WalletApi {
             .await?;
         let created: CreatedRecord =
             serde_json::from_slice(data.as_slice()).map_err(|_| ApiError::Invalid("wallet"))?;
-        let wallet = created.wallet.into_wallet()?;
-        Ok(WalletWithKey {
-            wallet,
-            private_key: SecretText::new(created.private_key.0)
-                .ok_or(ApiError::Invalid("private key"))?,
-        })
+        created.into_credential()
     }
 
     /// `GET /wallet/{wallet_id}`: the provider's current record of a wallet,
@@ -412,9 +420,28 @@ impl WalletRecord {
 
 #[derive(Deserialize)]
 struct CreatedRecord {
-    #[serde(flatten)]
-    wallet: WalletRecord,
+    id: String,
+    #[serde(default)]
+    address: serde_json::Value,
     private_key: KeyText,
+}
+
+impl CreatedRecord {
+    fn into_credential(self) -> Result<WalletWithKey, ApiError> {
+        if !valid_wallet_id(&self.id) {
+            return Err(ApiError::Invalid("wallet identifier"));
+        }
+        let wallet = ProviderWallet {
+            id: self.id,
+            name: None,
+            addresses: serde_json::from_value(self.address).unwrap_or_default(),
+        };
+        Ok(WalletWithKey {
+            wallet,
+            private_key: SecretText::new(self.private_key.0)
+                .ok_or(ApiError::Invalid("private key"))?,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -521,10 +548,7 @@ mod tests {
                 "private_key":"0x0000000000000000000000000000000000000000000000000000000000000001","note":"x"}"#,
         )
         .unwrap();
-        let with_key = WalletWithKey {
-            wallet: created.wallet.into_wallet().unwrap(),
-            private_key: SecretText::new(created.private_key.0).unwrap(),
-        };
+        let with_key = created.into_credential().unwrap();
         let printed = format!("{with_key:?}");
         assert!(printed.contains("redacted") && !printed.contains("0000000000000001"));
     }

@@ -8,6 +8,8 @@
 //! Work is claimed with row locks that end with the transaction: a crashed
 //! signer leaves nothing half-done, and only committed work counts.
 
+mod credential;
+
 pub use crate::envelope::Cipher;
 use crate::envelope::{self, EnvelopeError, KeyBinding, SealedKey};
 use crate::keys::{self, KeyError, KeyFormat};
@@ -672,6 +674,12 @@ impl<P: KeyProtector> Vault<P> {
         .fetch_all(&mut **transaction)
         .await?;
         if rows.is_empty() {
+            let count = self
+                .rewrap_credentials(transaction, approval, &root)
+                .await?;
+            if count > 0 {
+                return Ok(JobOutcome::Rewrapped { count });
+            }
             let finished: bool = sqlx::query_scalar("SELECT custody.finish_root_rewrap($1)")
                 .bind(approval)
                 .fetch_one(&mut **transaction)

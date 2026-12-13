@@ -63,11 +63,11 @@ export function setupMessage(setup: WalletSetup): { title: string; detail: strin
   switch (setup.stage) {
     case "ready":
       return setup.addresses_visible
-        ? { title: "Your wallet is ready", detail: "Your USDC and USDT deposit addresses are ready to use." }
+        ? { title: "Your wallet is ready", detail: "Open your wallet to see which deposit addresses are available to use." }
         : {
             title: "Your wallet is ready",
             detail:
-              "Your secure wallet and its addresses are set up. Deposit addresses appear in your wallet once your identity is verified.",
+              "Your secure wallet and its addresses are set up. Deposit addresses appear in your wallet once your identity is verified and deposits are enabled.",
           };
     case "retrying":
       return {
@@ -93,7 +93,7 @@ export function setupMessage(setup: WalletSetup): { title: string; detail: strin
     default:
       return {
         title: "Setting up your secure wallet",
-        detail: "This happens automatically and usually takes less than a minute. You can keep this page open.",
+        detail: "You can use your account while DEYPAY prepares your wallet. Check back here for progress.",
       };
   }
 }

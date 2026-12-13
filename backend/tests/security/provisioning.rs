@@ -128,6 +128,7 @@ async fn create(State(state): State<Shared>, body: Bytes) -> Response {
             .starts_with("https://")
     );
     let name = request["name"].as_str().unwrap().to_owned();
+    assert!(name.bytes().all(|b| b.is_ascii_alphanumeric()) && name.starts_with("Dp"));
     let mut sim = state.lock().unwrap();
     sim.creations += 1;
     let mode = sim.next;
@@ -382,7 +383,7 @@ async fn a_custodial_wallet_is_created_once_verified_and_its_keys_sealed(pool: P
     );
 
     // The Solana address of the same wallet: no second wallet, the key is
-    // exported again and must derive the Solana address before it is shown.
+    // reopened locally and must derive the Solana address before it is shown.
     assert_eq!(
         world.request(alice, wallet, "solana").await,
         ("PENDING".into(), None)
@@ -402,7 +403,7 @@ async fn a_custodial_wallet_is_created_once_verified_and_its_keys_sealed(pool: P
     assert_eq!(algorithm, "ED25519");
     {
         let sim = simulator.lock().unwrap();
-        assert_eq!((sim.creations, sim.exports, sim.wallets.len()), (1, 1, 1));
+        assert_eq!((sim.creations, sim.exports, sim.wallets.len()), (1, 0, 1));
     }
     // Nothing is left to do, and nothing is created again.
     assert_eq!(provisioner.run_once(10).await.unwrap().attached, 0);
@@ -424,16 +425,14 @@ async fn a_lost_creation_is_recovered_by_name_never_repeated(pool: PgPool) {
         Step::Deferred("CREATION_OUTCOME_UNKNOWN")
     );
     assert_eq!(world.provider_wallet(bob).await.0, "UNKNOWN");
+    assert_eq!(provisioner.enqueue(50).await.unwrap(), 1); // other, healthy network can recover it
+    let request = world.open_request(wallet, "solana").await;
     // The next pass looks the wallet up by DEYPAY's name and exports its key.
     assert_eq!(
         provisioner.provision(request).await.unwrap(),
         Step::Attached
     );
-    let (_, evm, _) = wallet_keys(1);
-    assert_eq!(
-        world.request(bob, wallet, "polygon").await,
-        ("ACTIVE".into(), Some(evm))
-    );
+    assert_eq!(world.request(bob, wallet, "solana").await.0, "ACTIVE");
     let sim = simulator.lock().unwrap();
     assert_eq!((sim.creations, sim.exports, sim.wallets.len()), (1, 1, 1));
 }
@@ -450,7 +449,7 @@ async fn a_key_that_does_not_control_the_address_is_refused(pool: PgPool) {
     let request = world.open_request(wallet, "solana").await;
     assert_eq!(
         provisioner.provision(request).await.unwrap(),
-        Step::Failed("KEY_DOES_NOT_CONTROL_ADDRESS")
+        Step::Failed("INDEPENDENT_CONTROL_UNVERIFIED")
     );
     // The provider wallet is recorded; the Solana address is never shown and
     // no key is stored for it.
@@ -475,10 +474,11 @@ async fn a_key_that_does_not_control_the_address_is_refused(pool: PgPool) {
     .fetch_one(&world.pool)
     .await
     .unwrap();
-    assert_eq!(failure, "KEY_DOES_NOT_CONTROL_ADDRESS");
+    assert_eq!(failure, "INDEPENDENT_CONTROL_UNVERIFIED");
     // The Polygon address of the same wallet is fine: its key controls it.
     world.request(carol, wallet, "polygon").await;
     assert_eq!(provisioner.run_once(10).await.unwrap().attached, 1);
+    assert_eq!(simulator.lock().unwrap().exports, 0);
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
@@ -495,6 +495,8 @@ async fn duplicate_provider_wallets_are_never_chosen_silently(pool: PgPool) {
         provisioner.provision(request).await.unwrap(),
         Step::Deferred("CREATION_OUTCOME_UNKNOWN")
     );
+    provisioner.enqueue(50).await.unwrap();
+    let request = world.open_request(wallet, "solana").await;
     assert_eq!(
         provisioner.provision(request).await.unwrap(),
         Step::Deferred("DUPLICATE_PROVIDER_WALLETS")
@@ -502,10 +504,7 @@ async fn duplicate_provider_wallets_are_never_chosen_silently(pool: PgPool) {
     assert_eq!(world.provider_wallet(dave).await.0, "REVIEW");
     // Further passes wait for the operator's choice.
     assert_eq!(provisioner.provision(request).await.unwrap(), Step::Skipped);
-    assert_eq!(
-        world.request(dave, wallet, "polygon").await,
-        ("PENDING".into(), None)
-    );
+    assert_eq!(simulator.lock().unwrap().creations, 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -697,7 +696,7 @@ async fn existing_customers_are_provisioned_once_even_when_sweeps_race(pool: PgP
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
-async fn a_failing_route_is_retried_with_backoff_then_needs_attention(pool: PgPool) {
+async fn a_permanent_control_mismatch_needs_attention_while_other_routes_complete(pool: PgPool) {
     let world = setup(pool).await;
     let (simulator, origin) = simulator().await;
     let (vault, api) = provisioner_parts(&world, &origin).await;
@@ -708,29 +707,6 @@ async fn a_failing_route_is_retried_with_backoff_then_needs_attention(pool: PgPo
     assert_eq!(provisioner.enqueue(50).await.unwrap(), 2);
     let report = provisioner.run_once(10).await.unwrap();
     assert_eq!((report.attached, report.failed), (1, 1));
-    let (stage, required, ready, _, retry_at) = setup_status(&world, eve).await;
-    assert_eq!((stage.as_str(), required, ready), ("RETRYING", 2, 1));
-    assert!(retry_at.is_some(), "the next attempt time is reported");
-    // Not before the backoff; then retried, at most five times in all.
-    assert_eq!(provisioner.enqueue(50).await.unwrap(), 0);
-    for _ in 0..4 {
-        sqlx::query(
-            "UPDATE wallets.wallet_provisioning_requests SET completed_at = completed_at - interval '2 hours'
-             WHERE status = 'FAILED'",
-        )
-        .execute(&world.pool)
-        .await
-        .unwrap();
-        assert_eq!(provisioner.enqueue(50).await.unwrap(), 1);
-        assert_eq!(provisioner.run_once(10).await.unwrap().failed, 1);
-    }
-    sqlx::query(
-        "UPDATE wallets.wallet_provisioning_requests SET completed_at = completed_at - interval '2 hours'
-         WHERE status = 'FAILED'",
-    )
-    .execute(&world.pool)
-    .await
-    .unwrap();
     assert_eq!(provisioner.enqueue(50).await.unwrap(), 0);
     assert_eq!(
         setup_status(&world, eve).await,

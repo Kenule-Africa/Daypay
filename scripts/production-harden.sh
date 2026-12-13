@@ -9,7 +9,7 @@ note "Host checks (nothing is changed in check mode):"
 note "- Ubuntu unattended-upgrades enabled"
 note "- time synchronized (timedatectl NTP)"
 note "- firewall allows 22, 80 and 443 only"
-note "- Docker networks database, application, edge and egress stay internal"
+note "- Docker networks database, application and edge stay internal; only the API joins the outbound egress bridge"
 note "- a deploy user with a key, not the root login, owns the deployment"
 if [[ $mode = check ]]; then exit 0; fi
 [[ $mode = apply ]] || { echo "Expected check or apply" >&2; exit 2; }

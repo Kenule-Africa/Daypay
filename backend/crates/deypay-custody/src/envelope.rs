@@ -176,17 +176,25 @@ pub fn seal(
     binding: &KeyBinding,
     secret: &SecretKey,
 ) -> Result<SealedKey, EnvelopeError> {
+    seal_bytes(
+        key,
+        &binding.associated_data_v2(Cipher::Aes256Gcm),
+        secret.expose(),
+    )
+}
+
+pub(crate) fn seal_bytes(
+    key: &DataKey,
+    context: &[u8],
+    plaintext: &[u8],
+) -> Result<SealedKey, EnvelopeError> {
     let nonce = random::<12>()?;
     let cipher = Aes256Gcm::new(aes_gcm::Key::<Aes256Gcm>::from_slice(key.expose()));
     // Sized for the tag, so the buffer never reallocates and leaves a copy.
-    let mut buffer = Zeroizing::new(Vec::with_capacity(32 + TAG_LENGTH));
-    buffer.extend_from_slice(secret.expose());
+    let mut buffer = Zeroizing::new(Vec::with_capacity(plaintext.len() + TAG_LENGTH));
+    buffer.extend_from_slice(plaintext);
     cipher
-        .encrypt_in_place(
-            aes_gcm::Nonce::from_slice(&nonce),
-            &binding.associated_data_v2(Cipher::Aes256Gcm),
-            &mut *buffer,
-        )
+        .encrypt_in_place(aes_gcm::Nonce::from_slice(&nonce), context, &mut *buffer)
         .map_err(|_| EnvelopeError::Authentication)?;
     Ok(SealedKey {
         cipher: Cipher::Aes256Gcm,
