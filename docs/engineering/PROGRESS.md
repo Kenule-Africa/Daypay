@@ -1,5 +1,10 @@
 # Engineering progress
 
+## IMP-P9-001 · production wallet incident · 2026-12-13
+
+Confirmed the loss window before the first address proof, export retry loop, incompatible names, dashboard redirect and internal-only egress. The correction captures the credential first and records a separate result for each route. The five focused frontend setup tests passed locally. The public OpenAPI example also failed a direct Ed25519 address comparison using Node crypto. All six required jobs passed on be4a37a278d53af0eb7534bd65cf30a4b80e648a in [run 49104729597](https://github.com/Kenule-Africa/Daypay/actions/runs/49104729597). Image publication was skipped by the main-only rule. The subsequent change adds retry, capture and recovery regressions. CI results are attached to the exact revision on [PR #48](https://github.com/Kenule-Africa/Daypay/pull/48). No production change or financial acceptance was performed.
+
+
 ## Production infrastructure (Batch 6) · 2026-12-10
 
 Branch `feat/grok-production-deployment`. DEC-049 and DEC-050. Not deployed. The production job uses fixture provider settings and does not call Brevo, Didit or OnSwitch. No financial transaction is activated.

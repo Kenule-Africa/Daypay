@@ -5,6 +5,10 @@ ALTER TABLE custody.provider_wallets ADD CONSTRAINT provider_wallets_wallet_refe
         OR wallet_reference ~ '^Dp[0-9a-f]{32}$') NOT VALID;
 ALTER TABLE custody.provider_wallets VALIDATE CONSTRAINT provider_wallets_wallet_reference_check;
 
+-- Only used for legacy pending identities first dispatched after this upgrade.
+-- Keep the historical reference itself immutable.
+ALTER TABLE custody.provider_wallets ADD COLUMN dispatch_name text CHECK (dispatch_name ~ '^Dp[0-9a-f]{32}$');
+
 -- This envelope carries the provider's opaque creation credential. It cannot be
 -- selected by any signing, spending or deposit authorization interface.
 CREATE TABLE custody.provider_credentials (
@@ -137,6 +141,7 @@ DECLARE
     v_lease uuid;
     v_action text;
     v_has_key boolean;
+    v_name text;
 BEGIN
     IF NOT coalesce(p_lease_seconds BETWEEN 30 AND 600, false) THEN
         RAISE EXCEPTION 'invalid provisioning lease' USING ERRCODE = 'CU001';
@@ -196,13 +201,18 @@ BEGIN
         RETURN;
     END IF;
     -- An expired lease may have sent the creation: it is resolved by lookup.
-    v_action := CASE WHEN v_wallet.status IN ('UNKNOWN','SUBMITTING') OR (v_wallet.wallet_reference LIKE 'deypay-wal-%' AND v_wallet.dispatched_at IS NOT NULL) OR (v_wallet.status = 'PENDING' AND v_wallet.dispatched_at IS NOT NULL) THEN 'RECOVER' ELSE 'CREATE' END;
+    v_action := CASE WHEN v_wallet.status IN ('UNKNOWN','SUBMITTING') OR (v_wallet.wallet_reference LIKE 'deypay-wal-%' AND v_wallet.dispatch_name IS NULL AND v_wallet.dispatched_at IS NOT NULL) OR (v_wallet.status = 'PENDING' AND v_wallet.dispatched_at IS NOT NULL) THEN 'RECOVER' ELSE 'CREATE' END;
     IF v_action = 'CREATE' AND v_wallet.attempt_count >= 5 THEN
         PERFORM wallets.record_provisioning_result(p_request, 'FAILED', NULL, NULL, NULL,
             'PROVIDER_WALLET_ATTEMPTS_EXHAUSTED');
         RETURN QUERY SELECT 'DONE'::text, v_wallet.id, NULL::text, NULL::text, v_request.user_id, v_request.network_id,
             v_request.code, v_request.chain_family, upper(v_label), NULL::text, false, NULL::uuid;
         RETURN;
+    END IF;
+    v_name := coalesce(v_wallet.dispatch_name, v_wallet.wallet_reference);
+    IF v_action = 'CREATE' AND v_name LIKE 'deypay-wal-%' THEN
+        v_name := 'Dp' || replace(substr(v_name,12), '-', '');
+        UPDATE custody.provider_wallets SET dispatch_name = v_name WHERE id = v_wallet.id;
     END IF;
     v_lease := gen_random_uuid();
     IF v_wallet.status = 'SUBMITTING' THEN
@@ -218,7 +228,7 @@ BEGIN
     WHERE pw.id = v_wallet.id;
     PERFORM custody.audit('SYSTEM', NULL, 'PROVIDER_WALLET_' || v_action, 'custody.provider_wallet', v_wallet.id,
         NULL, jsonb_build_object('component', 'custody-signer', 'request_id', p_request));
-    RETURN QUERY SELECT v_action, v_wallet.id, v_wallet.wallet_reference, v_wallet.chosen_external_wallet_id,
+    RETURN QUERY SELECT v_action, v_wallet.id, v_name, v_wallet.chosen_external_wallet_id,
         v_request.user_id, v_request.network_id, v_request.code, v_request.chain_family, upper(v_label), NULL::text,
         false, v_lease;
 END;
@@ -329,5 +339,74 @@ BEGIN
         NEW.status_changed_at := now();
     END IF;
     RETURN NEW;
+END;
+$$;
+
+-- Apply provider eligibility before limiting the sweep. Unroutable wallets
+-- must not repeatedly occupy all enqueue slots.
+CREATE OR REPLACE FUNCTION wallets.enqueue_automatic_provisioning(p_limit integer) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '10s' AS $$
+DECLARE
+    v_limit constant integer := least(greatest(coalesce(p_limit, 1), 1), 100);
+    v_customer uuid;
+    v_target record;
+    v_provider record;
+    v_request uuid;
+    v_opened integer := 0;
+BEGIN
+    FOR v_customer IN
+        SELECT u.id FROM identity.users u
+        WHERE u.email_verified_at IS NOT NULL
+          AND u.status IN ('CONTACT_VERIFIED','KYC_REQUIRED','KYC_PENDING','KYC_APPROVED')
+          AND EXISTS (SELECT 1 FROM wallets.assets a
+                      WHERE a.asset_type = 'STABLECOIN' AND a.symbol IN ('USDC','USDT') AND a.enabled
+                        AND a.suspended_at IS NULL
+                        AND NOT EXISTS (SELECT 1 FROM wallets.wallet_profiles w
+                                        WHERE w.user_id = u.id AND w.asset_id = a.id))
+        ORDER BY u.id
+        LIMIT v_limit
+    LOOP
+        PERFORM wallets.initialize_customer_wallets(v_customer);
+    END LOOP;
+
+    FOR v_target IN
+        SELECT w.id AS wallet_id, w.user_id, an.id AS asset_network_id, n.code AS network_code
+        FROM wallets.wallet_profiles w
+        JOIN wallets.asset_networks an ON an.asset_id = w.asset_id AND an.status = 'ENABLED'
+            AND an.verification_status = 'VERIFIED'
+        JOIN wallets.networks n ON n.id = an.network_id AND n.enabled
+        CROSS JOIN LATERAL wallets.provisioning_retry(w.id, an.id) retry
+        WHERE w.status IN ('ACTIVE','RESTRICTED')
+          AND NOT EXISTS (SELECT 1 FROM wallets.wallet_addresses a
+                          WHERE a.wallet_profile_id = w.id AND a.asset_network_id = an.id
+                            AND a.status IN ('ACTIVE','PENDING_VERIFICATION'))
+          AND NOT EXISTS (SELECT 1 FROM wallets.wallet_provisioning_requests r
+                          WHERE r.wallet_profile_id = w.id AND r.asset_network_id = an.id
+                            AND r.status IN ('PENDING','SUBMITTED','UNKNOWN','PROVISIONED'))
+          AND NOT retry.exhausted AND NOT coalesce(retry.unsupported, false)
+          AND (retry.retry_at IS NULL OR retry.retry_at <= clock_timestamp())
+          AND wallets.provisioning_blocker(w.id, an.id) IS NULL
+          AND EXISTS (SELECT 1 FROM wallets.select_address_provider(an.id))
+        ORDER BY w.created_at, w.id, an.id
+        LIMIT v_limit
+        FOR UPDATE OF w SKIP LOCKED
+    LOOP
+        SELECT * INTO v_provider FROM wallets.select_address_provider(v_target.asset_network_id);
+        CONTINUE WHEN NOT FOUND;
+        INSERT INTO wallets.wallet_provisioning_requests(wallet_profile_id, provider_id, request_reference, status,
+            asset_network_id)
+        VALUES (v_target.wallet_id, v_provider.provider_id, 'deypay-addr-' || gen_random_uuid()::text, 'PENDING',
+            v_target.asset_network_id)
+        ON CONFLICT DO NOTHING
+        RETURNING id INTO v_request;
+        IF v_request IS NOT NULL THEN
+            PERFORM wallets.audit('SYSTEM', NULL, 'DEPOSIT_ADDRESS_AUTO_REQUESTED', v_target.wallet_id, NULL,
+                jsonb_build_object('network', v_target.network_code, 'provider', v_provider.provider_code,
+                    'request_id', v_request, 'customer_id', v_target.user_id));
+            v_opened := v_opened + 1;
+        END IF;
+        v_request := NULL;
+    END LOOP;
+    RETURN v_opened;
 END;
 $$;

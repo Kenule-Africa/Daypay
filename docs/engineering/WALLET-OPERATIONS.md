@@ -84,18 +84,9 @@ The owner decided on 2026-12-03 to use DEYPAY's own software key-encryption key 
    - retries a failed route at most five times, with backoff.
 
    Addresses are created before KYC but shown, and deposits credited, only under the deposit gate (DECISIONS.md, 2026-12-05). `wallets.customer_wallet_setup` feeds the customer's setup screen. If the routing selects OnSwitch, the signer claims each request and runs `custody.begin_wallet_provisioning`.
-2. The signer takes one of two actions:
-   - **CREATE** calls `POST /wallet/create` with the name `deypay-wal-<uuid>`.
-   - **RECOVER** applies after an unknown outcome. The signer looks the wallet up by that name (`GET /wallets?name=`) and recovers the key with `POST /wallet/export`. OnSwitch has no idempotency, so this name lookup is the only safe way to recover.
-
-   One wallet per customer and environment serves every network.
-3. Before anything is attached:
-   - The addresses are confirmed by a second authenticated read (`GET /wallet/{id}`), and its digest is recorded.
-   - The key must derive the network's address: secp256k1 for EVM, an Ed25519 seed for Solana.
-   - The key is sealed, stored and attached in one transaction.
-
-   If the key does not control an address, that network fails with `KEY_DOES_NOT_CONTROL_ADDRESS` and no address is shown. Whether OnSwitch's key derives the Solana address is undocumented; the sandbox wallet acceptance (§10) settles it.
-4. **More than one wallet with the name** goes to REVIEW. A custody controller picks the right one with `custody.choose_provider_wallet(provider_wallet, external_wallet_id, reason, actor)` after checking it in the OnSwitch dashboard. Never create a second wallet manually.
+2. Under the customer/environment lease the signer creates one wallet with an alphanumeric name. It seals the exact creation credential before verification. A committed capture supplies the ID after interruption. If the response was lost, the signer looks up the persisted reference, including historical names. An ambiguous match requires operator review.
+3. A second authenticated read confirms the mapping. Each requested network must pass its own custody check before a customer address is attached. The signer reuses an existing verified key or a captured credential. Export is optional recovery for an uncaptured wallet. A permanent export refusal stops recovery attempts for the wallet.
+4. The setup page reports verified route counts, the next retry or support action. The overview stays accessible. Use the [incident and recovery procedure](ONSWITCH-WALLET-RECOVERY.md) for failure codes, production inventory, wallet replacement policy and the mandatory Solana acceptance cases.
 
 ## 5. Registry and provider mapping
 
@@ -378,7 +369,7 @@ The open items are tracked in [BLOCKERS.md](BLOCKERS.md):
 - Polygon `finalized` tag support depends on the RPC provider.
 - Token artwork sourced from CoinGecko is shipped without a visible credit at the owner's direction (2026-12-09); production distribution remains blocked pending confirmation of the applicable licence, attribution, caching/refresh conditions and issuer-mark permissions.
 - The sandbox cannot produce chain evidence.
-- The Solana key derivation is unconfirmed.
+- Direct Ed25519 derivation failed for the dedicated live diagnostic wallet. Independent Solana control and recovery remain unverified.
 - Notification delivery is unbuilt: outbox events only.
 - The software KEK carries residual risk.
 - No live transfer has been run.

@@ -202,13 +202,8 @@ What a signature is and is not:
 ## 6. OnSwitch boundaries
 
 - `/wallet/create` returns a private key, `/wallet/export` exists, and `/wallet/transfer` moves funds with the service key alone. OnSwitch therefore holds signing authority that no local control removes (SEC-CUS-007 needs contractual and technical evidence).
-- **OnSwitch key capture (implemented 2026-12-04, `feat/deypay-complete-wallet-onswitch`).** The custody signer itself calls `POST /wallet/create`, or after an unknown outcome `GET /wallets?name=` and `POST /wallet/export`, so the key never crosses another process.
-  - The key is read in the network family's form: a secp256k1 scalar for EVM, an Ed25519 seed for Solana.
-  - It must derive the provider-confirmed address.
-  - It is sealed (AES-256-GCM) and the address attached in one transaction. The record stays `IMPORTED_ENCRYPTED`.
-  - Whether OnSwitch's key derives the Solana address is undocumented. A mismatch fails that network with `KEY_DOES_NOT_CONTROL_ADDRESS`.
-
-  See [WALLET-OPERATIONS.md](WALLET-OPERATIONS.md) §4.
+- **Creation capture (DEC-051).** The signer prepares a fresh wrapped data key and commits the original provider credential under AES-256-GCM before its verification read. Only the signer can open a captured credential through a request-scoped or approved rewrap interface. Root retirement accounts for both credential and chain-key envelopes. Back up the entire database and the corresponding KEK versions together.
+- The provider credential has no signing lifecycle or chain algorithm. A network address enters the customer wallet only after provider confirmation and an exact independent control proof. Existing chain keys retain their original lifecycle. Repeated export 404 and the independent Solana mismatch are documented in the [recovery procedure](ONSWITCH-WALLET-RECOVERY.md).
 - **Route A** (local signing) needs verified transaction builders, a chain-state source, broadcast and reconciliation.
 - **Route B is implemented and not activated** (OnSwitch-executed withdrawals; the owner chose it over local signing). The customer authorizes the exact terms through the session-bound `WITHDRAWAL` challenge and single-use proof. Before any `POST /wallet/transfer`, the withdrawal executor calls `custody.lock_provider_execution`. It holds `custody.signing_control` shared, as a signing decision does, so a committed freeze stops the submission and a later freeze waits for the claim to commit. Uncertain outcomes are reconciled and never resent. Route A stays unbuilt.
 - Treat the service key as fund-moving.

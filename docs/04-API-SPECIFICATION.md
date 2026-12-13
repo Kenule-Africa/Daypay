@@ -1248,7 +1248,7 @@ The address is illustrative.
   - `wallet`: no address is verified yet;
   - `addresses`: some addresses are verified;
   - `retrying`: a failed route will be retried automatically at `retry_at`;
-  - `attention`: automatic retries are exhausted and support is needed;
+  - `attention`: a permanent custody/provider decision or exhausted retries requires support;
   - `ready`: every route has a verified, persisted address.
 - **Derivation.** Every value comes from persisted provisioning state, never from elapsed time.
 - **`addresses_visible`.** True only when the deposit gate allows the customer to see addresses (KYC approved, deposits enabled, credit activation).

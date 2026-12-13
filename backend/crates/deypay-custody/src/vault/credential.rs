@@ -186,3 +186,43 @@ impl<P: KeyProtector> Vault<P> {
         Ok(wallets.len())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_provider_credential_authenticates_its_wallet_id_and_address_map() {
+        let wallet = Uuid::from_u128(1);
+        let id = "123456789012345678901234";
+        let digest = [3; 32];
+        let dek = DataKey::generate().unwrap();
+        let context = credential_context(wallet, id, &digest);
+        let sealed = envelope::seal_bytes(&dek, &context, b"test-provider-credential").unwrap();
+        let cipher = Aes256Gcm::new(dek.expose().into());
+        for other in [
+            credential_context(Uuid::from_u128(2), id, &digest),
+            credential_context(wallet, "223456789012345678901234", &digest),
+            credential_context(wallet, id, &[0; 32]),
+        ] {
+            assert!(
+                cipher
+                    .decrypt_in_place(
+                        aes_gcm::Nonce::from_slice(&sealed.nonce),
+                        &other,
+                        &mut sealed.ciphertext.clone()
+                    )
+                    .is_err()
+            );
+        }
+        let mut opened = sealed.ciphertext;
+        cipher
+            .decrypt_in_place(
+                aes_gcm::Nonce::from_slice(&sealed.nonce),
+                &context,
+                &mut opened,
+            )
+            .unwrap();
+        assert_eq!(opened, b"test-provider-credential");
+    }
+}

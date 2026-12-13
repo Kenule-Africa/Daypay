@@ -102,6 +102,8 @@ struct Simulator {
     keys: u64,
     creations: u32,
     exports: u32,
+    read_failure: Option<StatusCode>,
+    export_missing: bool,
 }
 
 type Shared = Arc<Mutex<Simulator>>;
@@ -169,6 +171,9 @@ async fn create(State(state): State<Shared>, body: Bytes) -> Response {
 
 async fn wallet(State(state): State<Shared>, Path(id): Path<String>) -> Response {
     let sim = state.lock().unwrap();
+    if let Some(status) = sim.read_failure {
+        return status.into_response();
+    }
     match sim.wallets.iter().find(|w| w.id == id) {
         Some(wallet) => envelope(record(wallet)),
         None => (StatusCode::NOT_FOUND, "{}").into_response(),
@@ -198,6 +203,9 @@ async fn export(State(state): State<Shared>, body: Bytes) -> Response {
     let id = request["wallet_id"].as_str().unwrap().to_owned();
     let mut sim = state.lock().unwrap();
     sim.exports += 1;
+    if sim.export_missing {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let wallet = sim.wallets.iter().find(|w| w.id == id).cloned().unwrap();
     envelope(json!({"name": wallet.name, "private_key": wallet.key, "note": "export"}))
 }
@@ -209,6 +217,8 @@ async fn simulator() -> (Shared, String) {
         keys: 0,
         creations: 0,
         exports: 0,
+        read_failure: None,
+        export_missing: false,
     }));
     let app = Router::new()
         .route("/wallet/create", post(create))
@@ -715,4 +725,113 @@ async fn a_permanent_control_mismatch_needs_attention_while_other_routes_complet
     // One provider wallet throughout; the Solana address is never attached.
     assert_eq!(simulator.lock().unwrap().creations, 1);
     assert_eq!(shown(&world, eve, "solana").await.1, None);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn capture_survives_failed_verification_and_restarts_without_export(pool: PgPool) {
+    let world = setup(pool).await;
+    let (sim, origin) = simulator().await;
+    let (vault, api) = provisioner_parts(&world, &origin).await;
+    let signer = Provisioner::new(&vault, &api, 60);
+    let (customer, wallet) = world.customer(8).await;
+    world.request(customer, wallet, "polygon").await;
+    sim.lock().unwrap().read_failure = Some(StatusCode::SERVICE_UNAVAILABLE);
+    sim.lock().unwrap().export_missing = true;
+    assert_eq!(signer.run_once(1).await.unwrap().deferred, 1);
+    let (cipher, nonce, ciphertext): (String, i32, i32) = sqlx::query_as(
+        "SELECT cipher, length(nonce), length(ciphertext) FROM custody.provider_credentials",
+    )
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (cipher.as_str(), nonce, ciphertext),
+        ("AES256GCM", 12, wallet_keys(1).0.len() as i32 + 16)
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM wallets.wallet_addresses")
+            .fetch_one(&world.pool)
+            .await
+            .unwrap(),
+        0
+    );
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT has_table_privilege('deypay_app','custody.provider_credentials','SELECT')
+             OR has_function_privilege('deypay_withdrawal_executor','custody.provider_credential(uuid,uuid)','EXECUTE')")
+        .fetch_one(&world.pool).await.unwrap();
+    assert!(!allowed);
+    let signer = Provisioner::new(&vault, &api, 60);
+    let request = world.open_request(wallet, "polygon").await;
+    assert_eq!(signer.provision(request).await.unwrap(), Step::Skipped);
+    // The other route recovers by the captured external ID; no name lookup/export.
+    sim.lock().unwrap().read_failure = None;
+    assert_eq!(signer.enqueue(50).await.unwrap(), 1);
+    assert_eq!(signer.run_once(50).await.unwrap().attached, 1);
+    assert_eq!(signer.enqueue(50).await.unwrap(), 0);
+    sqlx::query("UPDATE wallets.wallet_provisioning_requests SET completed_at = now() - interval '6 minutes' WHERE id=$1")
+        .bind(request).execute(&world.pool).await.unwrap();
+    assert_eq!(signer.enqueue(50).await.unwrap(), 1);
+    assert_eq!(signer.run_once(50).await.unwrap().attached, 1);
+    let sim = sim.lock().unwrap();
+    assert_eq!((sim.creations, sim.exports), (1, 0));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn lost_response_and_missing_export_keep_one_identity_and_stop_retrying(pool: PgPool) {
+    let world = setup(pool).await;
+    let (sim, origin) = simulator().await;
+    let (vault, api) = provisioner_parts(&world, &origin).await;
+    let signer = Provisioner::new(&vault, &api, 60);
+    let (customer, wallet) = world.customer(9).await;
+    sim.lock().unwrap().next = NextCreate::CreateAndFail;
+    sim.lock().unwrap().export_missing = true;
+    world.request(customer, wallet, "polygon").await;
+    let request = world.open_request(wallet, "polygon").await;
+    signer.provision(request).await.unwrap();
+    assert_eq!(signer.enqueue(50).await.unwrap(), 1);
+    assert_eq!(signer.run_once(50).await.unwrap().failed, 1);
+    assert!(world.provider_wallet(customer).await.1.is_some());
+    sqlx::query("UPDATE wallets.wallet_provisioning_requests SET completed_at=now()-interval '1 hour' WHERE id=$1")
+        .bind(request).execute(&world.pool).await.unwrap();
+    assert_eq!(signer.enqueue(50).await.unwrap(), 1);
+    assert_eq!(signer.run_once(50).await.unwrap().failed, 1);
+    assert_eq!(setup_status(&world, customer).await.0, "ATTENTION");
+    assert_eq!(signer.enqueue(50).await.unwrap(), 0);
+    let sim = sim.lock().unwrap();
+    assert_eq!((sim.creations, sim.exports), (1, 1));
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn repeated_temporary_reads_back_off_and_exhaust_without_recreating(pool: PgPool) {
+    let world = setup(pool).await;
+    let (sim, origin) = simulator().await;
+    let (vault, api) = provisioner_parts(&world, &origin).await;
+    let signer = Provisioner::new(&vault, &api, 60);
+    let customer = registered(&world, 10).await;
+    sim.lock().unwrap().read_failure = Some(StatusCode::TOO_MANY_REQUESTS);
+    for attempt in 1..=5 {
+        assert_eq!(signer.enqueue(50).await.unwrap(), 2);
+        assert_eq!(signer.run_once(50).await.unwrap().deferred, 2);
+        let (stage, _, ready, _, retry_at) = setup_status(&world, customer).await;
+        assert_eq!(ready, 0);
+        assert_eq!(signer.enqueue(50).await.unwrap(), 0);
+        if attempt == 5 {
+            assert_eq!(stage, "ATTENTION");
+            assert!(retry_at.is_none());
+        } else {
+            assert_eq!(stage, "RETRYING");
+            assert!(retry_at.is_some());
+            let waits: Vec<i32> = sqlx::query_scalar(
+                "SELECT round(extract(epoch FROM (p.retry_at-r.completed_at))/60)::integer
+                 FROM wallets.wallet_provisioning_requests r CROSS JOIN LATERAL
+                   wallets.provisioning_retry(r.wallet_profile_id,r.asset_network_id) p
+                 WHERE r.last_error_code='PROVIDER_RATE_LIMITED' AND r.completed_at > now()-interval '1 minute'")
+                .fetch_all(&world.pool).await.unwrap();
+            assert_eq!(waits, vec![5 * (1 << (attempt - 1)); 2]);
+            sqlx::query("UPDATE wallets.wallet_provisioning_requests SET completed_at=completed_at-interval '2 hours' WHERE status='FAILED'")
+                .execute(&world.pool).await.unwrap();
+        }
+    }
+    let sim = sim.lock().unwrap();
+    assert_eq!((sim.creations, sim.exports), (1, 0));
 }

@@ -39,6 +39,8 @@ pub enum ApiError {
     /// The request may have reached the provider (timeout, 408, 429, 5xx,
     /// unreadable answer): its effect is unknown.
     Unknown,
+    /// A transient HTTP response, retained without its body.
+    Temporary(u16),
     /// The answer did not have the documented shape.
     Invalid(&'static str),
 }
@@ -50,7 +52,9 @@ impl ApiError {
             Self::Refused(401 | 403) => "PROVIDER_AUTHORIZATION",
             Self::Refused(404) => "PROVIDER_WALLET_NOT_FOUND",
             Self::Refused(_) => "PROVIDER_REQUEST_REJECTED",
-            Self::Unknown => "PROVIDER_TEMPORARILY_UNAVAILABLE",
+            Self::Temporary(429) => "PROVIDER_RATE_LIMITED",
+            Self::Temporary(408 | 504) => "PROVIDER_TIMEOUT",
+            Self::Temporary(_) | Self::Unknown => "PROVIDER_TEMPORARILY_UNAVAILABLE",
             Self::Invalid(_) => "PROVIDER_RESPONSE_INVALID",
         }
     }
@@ -61,6 +65,9 @@ impl fmt::Display for ApiError {
         match self {
             Self::NotSent => formatter.write_str("the OnSwitch request was not sent"),
             Self::Refused(status) => write!(formatter, "OnSwitch refused the request ({status})"),
+            Self::Temporary(status) => {
+                write!(formatter, "temporary OnSwitch HTTP status ({status})")
+            }
             Self::Unknown => formatter.write_str("the OnSwitch request outcome is unknown"),
             Self::Invalid(what) => write!(formatter, "OnSwitch answered with an invalid {what}"),
         }
@@ -321,13 +328,6 @@ impl WalletApi {
             }
         })?;
         let status = response.status();
-        let mut raw = Zeroizing::new(Vec::new());
-        while let Some(chunk) = response.chunk().await.map_err(|_| ApiError::Unknown)? {
-            if raw.len() + chunk.len() > MAX_BODY {
-                return Err(ApiError::Unknown);
-            }
-            raw.extend_from_slice(&chunk);
-        }
         if status.is_client_error()
             && status != StatusCode::REQUEST_TIMEOUT
             && status != StatusCode::TOO_MANY_REQUESTS
@@ -335,7 +335,14 @@ impl WalletApi {
             return Err(ApiError::Refused(status.as_u16()));
         }
         if !status.is_success() {
-            return Err(ApiError::Unknown);
+            return Err(ApiError::Temporary(status.as_u16()));
+        }
+        let mut raw = Zeroizing::new(Vec::new());
+        while let Some(chunk) = response.chunk().await.map_err(|_| ApiError::Unknown)? {
+            if raw.len() + chunk.len() > MAX_BODY {
+                return Err(ApiError::Unknown);
+            }
+            raw.extend_from_slice(&chunk);
         }
         // The documented envelope: { success, message, timestamp, data }.
         let mut envelope: serde_json::Value =

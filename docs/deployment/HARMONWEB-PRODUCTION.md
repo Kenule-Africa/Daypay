@@ -261,3 +261,41 @@ The invitation URL is printed once. The token is in the fragment. Deliver it on 
 - Approved legal text for published registration. Registration is implemented and tested in the disposable production job, but stays closed on the host until `production.sh registration` installs the approved documents and the API is restarted.
 
 The Batch 5 corrections (granular customer information permissions, emergency suspension on Polygon and Solana, emergency administrator recovery, risk cases and access reviews) are in migration `202612110001` on this branch. The production job checks them and walks the console in Chromium at 390px and 1280px. Owner-side items stay in [BLOCKERS.md](../engineering/BLOCKERS.md).
+
+## Wallet correction rollout
+
+PR #48 introduces forward migration `202612130001`. It adds a private credential table, widens the name check for future wallets and replaces provisioning and root-retirement routines. It does not backfill secrets, rewrite existing ciphertext, reassign addresses, post journals or grant an activation. Constraint validation and new indexes on provider wallets require short table locks. Verify the schema on a restored encrypted backup first. Budget a maintenance window to drain the old signer before migrating. Restore testing must include the matching KEK versions and restricted grants.
+
+After owner merge and environment approval, select the exact 40-character **merged** SHA. Verify that all required jobs including production and main-only image publication succeeded. On the production host, use the established backup environment and existing protected KEK. Save the read-only inventory in the [recovery runbook](../engineering/ONSWITCH-WALLET-RECOVERY.md#existing-customers-and-safe-diagnosis). As the authorized deploy operator:
+
+```bash
+cd /opt/deypay/app
+export DEYPAY_DOCKER_CONFIG=/var/lib/deypay/production
+bash scripts/production.sh backup
+install -d -m 700 "$HOME/deypay-key-backups"
+bash scripts/production.sh keys-backup "$HOME/deypay-key-backups/wallet-keys-$(date -u +%Y%m%dT%H%M%SZ).enc"
+docker compose -p deypay-production --env-file "$DEYPAY_DOCKER_CONFIG/images.env" \
+  -f infrastructure/production/compose.yaml stop api
+```
+
+From the authorized release workstation, enter the approved SHA when prompted. The dispatch promotes the verified digest manifest, applies migrations and restricted grants, then starts the services.
+
+```bash
+read -r -p 'Approved merged commit SHA: ' REVISION
+gh run list -R Kenule-Africa/Daypay --workflow phase-one.yml --commit "$REVISION"
+gh workflow run production-deploy.yml -R Kenule-Africa/Daypay --ref main -f revision="$REVISION" -f action=deploy
+gh run list -R Kenule-Africa/Daypay --workflow production-deploy.yml --limit 3
+```
+
+On the host after the deployment job succeeds:
+
+```bash
+cd /opt/deypay/app
+export DEYPAY_DOCKER_CONFIG=/var/lib/deypay/production
+bash scripts/production.sh health
+bash scripts/production.sh monitor
+docker network inspect deypay-production_provider_egress --format '{{.Internal}}'
+docker network inspect deypay-production_database --format '{{.Internal}}'
+```
+
+Expect false for the API outbound bridge and true for the database bridge. PostgreSQL joins only the database network. Validate host outbound firewall and DNS with the approved diagnostics. The dedicated bridge name also supports upgrading a host whose old egress bridge was created as internal. Preserve the backup and old KEK versions. Repeat the read-only inventory and compare the preserved records. On a migration or health failure keep processing stopped for investigation; schema-changing rollback uses a reviewed forward correction. Do not restore an old database over later financial activity. Financial testing follows separate sign-off and the [fourteen-case acceptance procedure](../engineering/ONSWITCH-WALLET-RECOVERY.md#controlled-production-acceptance).

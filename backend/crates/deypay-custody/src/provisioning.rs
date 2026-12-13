@@ -266,7 +266,12 @@ impl<'a, P: KeyProtector> Provisioner<'a, P> {
                         )
                         .await?;
                     // Reopen the committed envelope before using it on any network.
-                    saved = self.vault.captured(wallet_id, request).await?;
+                    saved = Some(
+                        self.vault
+                            .captured(wallet_id, request)
+                            .await?
+                            .ok_or(CustodyError::Unexpected("committed credential"))?,
+                    );
                     expected = Some(digest.to_vec());
                     created.wallet.id
                 }
@@ -347,7 +352,13 @@ impl<'a, P: KeyProtector> Provisioner<'a, P> {
                     self.vault
                         .capture(wallet_id, None, &external, &digest, &key, capture)
                         .await?;
-                    Some(key)
+                    Some(
+                        self.vault
+                            .captured(wallet_id, request)
+                            .await?
+                            .ok_or(CustodyError::Unexpected("committed recovery credential"))?
+                            .secret,
+                    )
                 }
                 Err(ApiError::Refused(404 | 405 | 410)) => {
                     sqlx::query("SELECT custody.record_recovery_unavailable($1)")
