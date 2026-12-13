@@ -223,7 +223,11 @@ impl<'a, P: KeyProtector> Provisioner<'a, P> {
         if claim.action == "KEY_UNAVAILABLE" {
             return self.fail(request, "RECOVERY_UNAVAILABLE").await;
         }
-        let mut saved = self.vault.captured(wallet_id, request).await?;
+        let mut saved = if claim.key_in_custody {
+            None
+        } else {
+            self.vault.captured(wallet_id, request).await?
+        };
         let mut expected = saved.as_ref().map(|c| c.digest.clone());
         let external = if let Some(c) = &saved {
             if claim
@@ -432,8 +436,12 @@ impl<'a, P: KeyProtector> Provisioner<'a, P> {
         .fetch_optional(&mut *transaction)
         .await?;
         let Some(attached) = attached else {
-            transaction.commit().await?;
-            return Ok(Step::Failed("PROVIDER_ADDRESS_MISSING"));
+            // The registry may change after the claim. Never publish a newly
+            // CREATED wallet if completion could not attach its verified route.
+            transaction.rollback().await?;
+            return self
+                .refuse_route(request, claim, "PROVIDER_ADDRESS_MISSING")
+                .await;
         };
         let canonical: String = attached.try_get("address")?;
         if !attached.try_get::<bool, _>("key_in_custody")? {

@@ -979,3 +979,38 @@ async fn a_legacy_polygon_key_survives_solana_recovery_and_serves_both_assets(po
     let sim = sim.lock().unwrap();
     assert_eq!((sim.creations, sim.exports), (0, 1));
 }
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_route_removed_during_attachment_keeps_the_captured_wallet_private(pool: PgPool) {
+    let world = setup(pool).await;
+    let (sim, origin) = simulator().await;
+    let (vault, api) = provisioner_parts(&world, &origin).await;
+    let signer = Provisioner::new(&vault, &api, 60);
+    let (customer, profile) = world.customer(13).await;
+    world.request(customer, profile, "polygon").await;
+    // Exercise the registry change precisely between the provider record and
+    // final address check, inside this disposable database only.
+    sqlx::raw_sql("CREATE FUNCTION public.retire_fixture_mapping() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+        SET search_path=pg_catalog,pg_temp AS $$ BEGIN
+            UPDATE integrations.provider_networks SET retired_at=now()
+            WHERE provider_id=NEW.provider_id AND upper(provider_network_code)='POLYGON' AND retired_at IS NULL;
+            RETURN NEW; END; $$;
+        CREATE TRIGGER fixture_registry_change AFTER UPDATE ON custody.provider_wallets
+        FOR EACH ROW WHEN (OLD.status <> 'CREATED' AND NEW.status='CREATED')
+        EXECUTE FUNCTION public.retire_fixture_mapping();").execute(&world.pool).await.unwrap();
+    assert_eq!(signer.run_once(1).await.unwrap().failed, 1);
+    assert_eq!(
+        world.provider_wallet(customer).await,
+        ("UNKNOWN".into(), None)
+    );
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM custody.provider_credentials),
+        (SELECT count(*) FROM wallets.wallet_addresses)",
+    )
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(counts, (1, 0));
+    let sim = sim.lock().unwrap();
+    assert_eq!((sim.creations, sim.exports), (1, 0));
+}
