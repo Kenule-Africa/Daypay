@@ -429,6 +429,8 @@ impl WalletRecord {
 struct CreatedRecord {
     id: String,
     #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
     address: serde_json::Value,
     private_key: KeyText,
 }
@@ -440,7 +442,7 @@ impl CreatedRecord {
         }
         let wallet = ProviderWallet {
             id: self.id,
-            name: None,
+            name: self.name,
             addresses: serde_json::from_value(self.address).unwrap_or_default(),
         };
         Ok(WalletWithKey {
