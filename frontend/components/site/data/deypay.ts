@@ -104,7 +104,6 @@ export const heroScreen: Screen = {
 /* ------------------------------------------------------------------ */
 
 export const hero = {
-  eyebrow: "From Kenule Africa",
   lead: "Hold USDC and USDT, spend in naira, and send money at home and abroad. All in one app.",
 };
 

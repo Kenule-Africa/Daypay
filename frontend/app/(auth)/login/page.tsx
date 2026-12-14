@@ -18,8 +18,10 @@ export default async function LoginPage({ searchParams }: { searchParams: Search
     params.reason === "expired" || params.reason === "signed_out" || params.reason === "reset"
       ? params.reason
       : null;
+  // Only a plain visit gets the phone introduction; a redirect with next or reason is a direct entry.
+  const plain = params.next === undefined && params.reason === undefined;
   return (
-    <AuthShell>
+    <AuthShell intro={plain ? "login" : undefined}>
       <LoginForm next={next} reason={reason} canResume={reason === "expired" && customer.state === "expired"} />
     </AuthShell>
   );

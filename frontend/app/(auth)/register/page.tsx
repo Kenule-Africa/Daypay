@@ -15,7 +15,7 @@ export default async function RegisterPage() {
   const terms = index?.documents.find(document => document.document_id === TERMS_ID);
   const privacy = index?.documents.find(document => document.document_id === PRIVACY_ID);
   return (
-    <AuthShell>
+    <AuthShell intro="register">
       <RegisterForm countries={countries()} legal={terms && privacy ? { terms, privacy } : null} />
     </AuthShell>
   );

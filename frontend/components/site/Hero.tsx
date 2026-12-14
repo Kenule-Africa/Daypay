@@ -3,7 +3,6 @@ import { ArrowDown, ArrowRight, ChartLine } from "lucide-react";
 import Link from "next/link";
 import { hero, heroScreen } from "@/components/site/data/deypay";
 import { markets } from "@/components/site/data/deypay-markets";
-import DeyPayLogo from "./DeyPayLogo";
 import { GiftCardArt } from "./GiftCardArt";
 import Phone from "./phone/Phone";
 import { Flag, TokenIcon } from "./ui";
@@ -28,17 +27,10 @@ export default function Hero({ signedIn = false }: { signedIn?: boolean }) {
       />
       <div className="relative mx-auto grid max-w-[76rem] items-center gap-14 px-5 pt-10 pb-20 sm:px-8 sm:pt-16 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] lg:gap-10 lg:pt-20 lg:pb-28">
         <div className="max-w-[40rem]">
-          <div className={`${s.rise} flex flex-wrap items-center gap-x-4 gap-y-3`} style={delay(0)}>
-            <DeyPayLogo className="hidden w-[176px] sm:block" priority />
-            <span className="inline-flex items-center gap-2 rounded-full border border-(--dp-line) bg-white px-3 py-1 text-[12px] font-medium whitespace-nowrap text-(--dp-ink-600)">
-              <span aria-hidden="true" className="size-1.5 rounded-full bg-(--dp-plum)" />
-              {hero.eyebrow}
-            </span>
-          </div>
 
           <h1
             id="hero-title"
-            className={`${s.rise} mt-8 text-[2.35rem] leading-[1.02] font-semibold tracking-[-0.045em] text-(--dp-ink) min-[380px]:text-[2.6rem] sm:text-[3.6rem] lg:text-[3.9rem]`}
+            className={`${s.rise} text-[2.35rem] leading-[1.02] font-semibold tracking-[-0.045em] text-(--dp-ink) min-[380px]:text-[2.6rem] sm:text-[3.6rem] lg:text-[3.9rem]`}
             style={delay(90)}
           >
             <span className="block">

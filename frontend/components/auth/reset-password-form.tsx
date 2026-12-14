@@ -3,7 +3,7 @@
 import { CircleCheckBig, KeyRound, ShieldAlert } from "lucide-react";
 import Link from "next/link";
 import * as React from "react";
-import { AuthHeading } from "@/components/auth/auth-shell";
+import { AuthHeading } from "@/components/auth/auth-heading";
 import { NewPasswordFields } from "@/components/auth/new-password-fields";
 import { useFragmentToken } from "@/components/auth/use-fragment-token";
 import { StateIcon } from "@/components/auth/verify-email";
