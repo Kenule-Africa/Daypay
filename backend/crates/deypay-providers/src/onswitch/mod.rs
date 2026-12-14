@@ -716,7 +716,7 @@ struct BalanceRecord {
 #[derive(Deserialize)]
 struct BalanceEntry {
     id: String,
-    balance: serde_json::Number,
+    balance: Box<serde_json::value::RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -912,12 +912,18 @@ impl TransferProvider for OnSwitch {
         let Payload::Present(record) = parse::<BalanceRecord>(&response)? else {
             return Err(invalid(&response));
         };
-        Ok(record
-            .breakdown
-            .into_iter()
-            .filter(|entry| graphic(&entry.id, 64))
-            .filter_map(|entry| Some((entry.id, decimal_text(&entry.balance)?)))
-            .collect())
+        let mut seen = std::collections::HashSet::new();
+        let mut entries = Vec::with_capacity(record.breakdown.len());
+        for entry in record.breakdown {
+            if !graphic(&entry.id, 64) || !seen.insert(entry.id.clone()) {
+                return Err(invalid(&response));
+            }
+            entries.push((
+                entry.id,
+                exact_amount(&entry.balance).ok_or_else(|| invalid(&response))?,
+            ));
+        }
+        Ok(entries)
     }
 
     /// `POST /wallet/transfer` with `wallet_id`, `asset`, `recipient` and the

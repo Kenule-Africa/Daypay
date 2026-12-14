@@ -233,6 +233,7 @@ GRANT EXECUTE ON FUNCTION withdrawals.record_email_event(text,text,timestamptz) 
 -- Withdrawal executor: provider submission, lookups and fee estimates.
 REVOKE EXECUTE ON FUNCTION withdrawals.record_submission(uuid,uuid,text,text,text,text,text,text,bytea) FROM deypay_withdrawal_executor;
 GRANT EXECUTE ON FUNCTION
+    withdrawals.funding_codes(uuid),
     withdrawals.executor_work(integer),
     withdrawals.expire_submission(uuid),
     withdrawals.begin_submission(uuid,text,integer),
@@ -512,6 +513,7 @@ BEGIN
         ('deypay_withdrawal_executor', 'withdrawals.record_revenue_receipts(uuid,jsonb,bytea)'),
         ('deypay_withdrawal_verifier', 'withdrawals.revenue_chain_work(integer)'),
         ('deypay_withdrawal_verifier', 'withdrawals.record_revenue_chain_result(uuid,text,text,text,text,bytea)'),
+        ('deypay_withdrawal_executor', 'withdrawals.funding_codes(uuid)'),
         ('deypay_withdrawal_executor', 'withdrawals.executor_work(integer)'),
         ('deypay_withdrawal_executor', 'withdrawals.expire_submission(uuid)'),
         ('deypay_withdrawal_executor', 'withdrawals.begin_submission(uuid,text,integer)'),

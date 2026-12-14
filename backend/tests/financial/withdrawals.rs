@@ -252,6 +252,17 @@ impl World {
     /// A KYC-approved customer with a live session, funded with `funds`
     /// USDC minor units, and (when `custodial`) a created OnSwitch wallet.
     async fn customer(&self, tag: u8, funds: u128, custodial: bool) -> Customer {
+        self.customer_with_routes(tag, funds, custodial, false)
+            .await
+    }
+
+    async fn customer_with_routes(
+        &self,
+        tag: u8,
+        funds: u128,
+        custodial: bool,
+        unified: bool,
+    ) -> Customer {
         let id = Uuid::from_u128(0x00C0_FFEE_0000 + u128::from(tag));
         let session = format!("{tag:02x}").repeat(32);
         sqlx::query(
@@ -320,7 +331,11 @@ impl World {
             .bind(id)
             .bind(lease)
             .bind(format!("{:024x}", 0x68d4_0000_u128 + u128::from(tag)))
-            .bind(serde_json::json!({"POLYGON": format!("0x{:040x}", 0x000A_11CE_u128 * 1000 + u128::from(tag))}))
+            .bind({
+                let mut addresses=serde_json::json!({"POLYGON": format!("0x{:040x}", 0x000A_11CE_u128 * 1000 + u128::from(tag))});
+                if unified {addresses["SOLANA"]=serde_json::json!("11111111111111111111111111111111");}
+                addresses
+            })
             .bind(vec![tag; 32])
             .execute(&self.pool)
             .await
@@ -3920,3 +3935,33 @@ async fn experience_roles_reach_only_their_interfaces(pool: PgPool) {
 // Batch 3 identity verification, delivery reports and security notices.
 #[path = "identity_verification.rs"]
 mod identity_verification;
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn unified_provider_observations_reconcile_once_per_asset(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    let alice = world.customer_with_routes(1, 100_000_000, true, true).await;
+    let wallet: Uuid =
+        sqlx::query_scalar("SELECT id FROM custody.provider_wallets WHERE customer_id=$1")
+            .bind(alice.id)
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    for (amount, shortfall) in [("100", false), ("100", false), ("99", true), ("100", false)] {
+        let entries = serde_json::json!([{"id":"polygon:usdc","balance":amount}]);
+        sqlx::query("SELECT withdrawals.record_provider_balances($1,$2,$3)")
+            .bind(wallet)
+            .bind(entries)
+            .bind(vec![if shortfall { 2u8 } else { 1u8 }; 32])
+            .execute(&acting_as(&world.pool, "deypay_withdrawal_executor"))
+            .await
+            .unwrap();
+        let held:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM payments.custody_shortfalls WHERE user_id=$1 AND resolved_at IS NULL)")
+            .bind(alice.id).fetch_one(&world.pool).await.unwrap();
+        assert_eq!(held, shortfall);
+    }
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("100000000".into(), "0".into())
+    );
+}

@@ -530,6 +530,7 @@ impl ExecutionStore for PgWithdrawalExecution {
             .0
             .call(
                 "SELECT withdrawal_id, kind, external_wallet_id, provider_asset_code, chain_family, recipient,
+                        withdrawals.funding_codes(withdrawal_id) AS funding_codes,
                         amount_minor, accounting_precision, network_fee_minor, provider_reference,
                         extract(epoch FROM submitted_at)::bigint AS submitted_at
                  FROM withdrawals.executor_work($1)",
@@ -542,6 +543,7 @@ impl ExecutionStore for PgWithdrawalExecution {
                     withdrawal: row.try_get("withdrawal_id").map_err(corrupt)?,
                     kind: TaskKind::parse(&text(row, "kind")?).ok_or(WithdrawalError::Corrupt)?,
                     external_wallet: text(row, "external_wallet_id")?,
+                    funding_codes: row.try_get("funding_codes").map_err(corrupt)?,
                     asset_code: text(row, "provider_asset_code")?,
                     chain_family: family(row)?,
                     recipient: text(row, "recipient")?,
