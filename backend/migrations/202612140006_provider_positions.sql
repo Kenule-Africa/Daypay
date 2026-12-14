@@ -212,11 +212,14 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
         AND (details#>>'{input,0,id}')=ANY(withdrawals.funding_codes(w.id)) AND details#>>'{output,0,id}'=w.provider_asset_code
         AND withdrawals.decimal_minor(details#>>'{input,0,amount}',a.accounting_precision,'EXACT')=w.amount_minor
         AND withdrawals.decimal_minor(details#>>'{output,0,amount}',a.accounting_precision,'EXACT')=w.amount_minor
+        AND (details->>'input_total' IS NULL OR withdrawals.decimal_minor(details->>'input_total',a.accounting_precision,'EXACT')=w.amount_minor)
+        AND (details->>'output_total' IS NULL OR withdrawals.decimal_minor(details->>'output_total',a.accounting_precision,'EXACT')=w.amount_minor)
         AND (details->>'asset' IS NULL OR details->>'asset'=w.provider_asset_code)
         AND (details->>'amount' IS NULL OR withdrawals.decimal_minor(details->>'amount',a.accounting_precision,'EXACT')=w.amount_minor)
         AND CASE jsonb_array_length(details->'fee') WHEN 0 THEN
                 withdrawals.decimal_minor(details->>'fee_total',a.accounting_precision,'EXACT')=0
             WHEN 1 THEN (details#>>'{fee,0,id}')=ANY(withdrawals.funding_codes(w.id))
+                AND (details->>'fee_total' IS NULL OR (details->>'fee_total')::numeric=(details#>>'{fee,0,amount}')::numeric)
                 AND (details#>>'{fee,0,amount}') ~ '^[0-9]{1,18}(\.[0-9]{1,18})?$'
             ELSE false END, false)
     FROM wallets.assets a JOIN wallets.networks n ON n.id=w.network_id WHERE a.id=w.asset_id
@@ -350,4 +353,25 @@ BEGIN
             'block_reference', p_block_reference, 'evidence_reference', p_evidence_reference));
     RETURN 'COMPLETED';
 END;
+$$;
+
+CREATE OR REPLACE FUNCTION withdrawals.custody_status(p_customer uuid)
+RETURNS TABLE(asset text, network_code text, observed_at text, synchronized boolean, under_review boolean)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT s.symbol, n.code, withdrawals.utc(o.observed_at),
+           coalesce(o.observed_at > clock_timestamp() - interval '30 minutes', false),
+           EXISTS (SELECT 1 FROM payments.custody_shortfalls f
+                   WHERE f.user_id = p_customer AND f.asset_id = s.id AND f.resolved_at IS NULL)
+    FROM custody.provider_wallets pw
+    JOIN integrations.provider_networks pn ON pn.provider_id = pw.provider_id AND pn.retired_at IS NULL
+    JOIN wallets.networks n ON n.id = pn.network_id
+    JOIN wallets.asset_networks an ON an.network_id = n.id AND an.status = 'ENABLED'
+    JOIN wallets.assets s ON s.id = an.asset_id
+    LEFT JOIN LATERAL (SELECT CASE WHEN pw.addresses ?& ARRAY['POLYGON','SOLANA']
+                       THEN (SELECT p.observed_at FROM withdrawals.provider_position(pw.id,s.id) p)
+                       ELSE (SELECT max(b.observed_at) FROM payments.custody_balance_observations b
+                             WHERE b.provider_wallet_id=pw.id AND b.asset_network_id=an.id) END AS observed_at) o ON true
+    WHERE p_customer IS NOT NULL AND pw.customer_id = p_customer AND pw.status = 'CREATED'
+      AND pw.environment = integrations.environment_status() AND pw.addresses ? upper(pn.provider_network_code)
+    ORDER BY s.symbol, n.code;
 $$;

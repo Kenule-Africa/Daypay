@@ -84,7 +84,7 @@ pub(super) async fn view(pool: &PgPool, customer: Uuid) -> Result<Option<Value>,
         let eligible = manual["eligible"] == true;
         let hosted_active = matches!(hosted_state.as_str(),
             "IN_PROGRESS" | "SUBMITTED" | "PENDING_REVIEW" | "ADDITIONAL_REVIEW");
-        let state = match account.as_str() {
+        let state: &str = match account.as_str() {
             "KYC_APPROVED" => "APPROVED",
             "SUSPENDED" | "RESTRICTED" | "CLOSED" => "SUSPENDED",
             _ if hosted_active => &hosted_state,
@@ -98,17 +98,23 @@ pub(super) async fn view(pool: &PgPool, customer: Uuid) -> Result<Option<Value>,
                 _ => &hosted_state,
             }
         };
+        let manual_case = !hosted_active && manual["case_id"].is_string()
+            && (account != "KYC_APPROVED" || manual["status"] == "APPROVED");
+        let (case_id, updated) = if manual_case {
+            (manual["case_id"].as_str().map(str::to_owned), manual["updated_at"].as_str().map(str::to_owned))
+        } else {
+            (row.get::<Option<Uuid>, _>("verification_id").map(|id|id.to_string()),row.get::<Option<String>, _>("updated"))
+        };
+        let reason = manual["reason"].as_str().filter(|_|manual_case);
         json!({
-            "manual": {"eligible":eligible,"document_types":manual["document_types"],"reason":manual["reason"]},
-            "kyc_case_id": manual["case_id"].as_str().filter(|_|!hosted_active).map(str::to_owned).or_else(||row
-                .get::<Option<Uuid>, _>("verification_id")
-                .map(|id| id.to_string())),
+            "manual": {"eligible": eligible, "document_types": manual["document_types"], "reason": reason},
+            "kyc_case_id": case_id,
             "status": state.to_ascii_lowercase(),
             "financial_access_enabled": account == "KYC_APPROVED",
             "session_url": row.get::<Option<String>, _>("session_url"),
             "session_expires_at": row.get::<Option<String>, _>("expires"),
-            "can_start": !eligible && state!="PENDING_REVIEW" && row.get::<bool, _>("can_start"),
-            "updated_at": manual["updated_at"].as_str().filter(|_| !hosted_active).map(str::to_owned).or_else(||row.get::<Option<String>, _>("updated")),
+            "can_start": !eligible && state != "PENDING_REVIEW" && row.get::<bool, _>("can_start"),
+            "updated_at": updated,
         })
     }))
 }
