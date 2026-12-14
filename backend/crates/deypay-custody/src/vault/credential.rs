@@ -35,12 +35,6 @@ fn credential_context(wallet: Uuid, external: &str, digest: &[u8]) -> Vec<u8> {
     .concat()
 }
 
-pub(crate) struct CapturedCredential {
-    pub external: String,
-    pub digest: Vec<u8>,
-    pub secret: SecretText,
-}
-
 impl<P: KeyProtector> Vault<P> {
     pub(crate) async fn prepare_capture(&self, wallet: Uuid) -> Result<CaptureKey, CustodyError> {
         let root = self.active_root(self.pool()).await?;
@@ -89,23 +83,12 @@ impl<P: KeyProtector> Vault<P> {
         Ok(())
     }
 
-    pub(crate) async fn captured(
-        &self,
-        wallet: Uuid,
-        request: Uuid,
-    ) -> Result<Option<CapturedCredential>, CustodyError> {
-        let mut tx = self.begin().await?;
-        let saved = self.open_credential(&mut tx, wallet, request).await?;
-        tx.commit().await?;
-        Ok(saved.map(|(credential, _)| credential))
-    }
-
     async fn open_credential(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         wallet: Uuid,
         scope: Uuid,
-    ) -> Result<Option<(CapturedCredential, DataKey)>, CustodyError> {
+    ) -> Result<Option<DataKey>, CustodyError> {
         let row = sqlx::query("SELECT * FROM custody.provider_credential($1,$2)")
             .bind(wallet)
             .bind(scope)
@@ -137,17 +120,7 @@ impl<P: KeyProtector> Vault<P> {
                 &mut *bytes,
             )
             .map_err(|_| EnvelopeError::Authentication)?;
-        let text = std::str::from_utf8(&bytes).map_err(|_| EnvelopeError::Malformed)?;
-        let secret =
-            SecretText::new(Zeroizing::new(text.to_owned())).ok_or(EnvelopeError::Malformed)?;
-        Ok(Some((
-            CapturedCredential {
-                external,
-                digest,
-                secret,
-            },
-            dek,
-        )))
+        Ok(Some(dek))
     }
 
     pub(super) async fn rewrap_credentials(
@@ -163,7 +136,7 @@ impl<P: KeyProtector> Vault<P> {
                 .fetch_all(&mut **tx)
                 .await?;
         for wallet in &wallets {
-            let (_, dek) = self
+            let dek = self
                 .open_credential(tx, *wallet, approval)
                 .await?
                 .ok_or(CustodyError::RootKey)?;

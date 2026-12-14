@@ -525,6 +525,8 @@ fn sent(n: u128, status: &str, tx: Option<String>) -> ProviderTransfer {
         amount: Some("10".into()),
         receiver: Some(RECIPIENT_CANONICAL.into()),
         transaction_hash: tx,
+        input: vec![("polygon:usdc".into(), "10".into())],
+        output: vec![("polygon:usdc".into(), "10".into())],
         fee: vec![("polygon:usdc".into(), "0.181067".into())],
         ..ProviderTransfer::default()
     }

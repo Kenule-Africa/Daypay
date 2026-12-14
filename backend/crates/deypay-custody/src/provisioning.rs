@@ -1,14 +1,11 @@
-//! The signer commits the provider credential before its independent wallet
-//! read or a chain-specific ownership test. Every customer route uses the same
-//! provider identity. Only a confirmed mapping with a controlling chain key
-//! may reach the existing address attachment and signing-key import path.
+//! Capture the opaque creation credential and verify provider-executed address bindings.
 
 use crate::keys::{self, KeyFormat};
 use crate::onswitch::{ApiError, ProviderWallet, WalletApi};
-use crate::policy::{CustomerId, KeyAlgorithm, NetworkId};
+use crate::policy::KeyAlgorithm;
 use crate::protector::KeyProtector;
 use crate::secret::SecretText;
-use crate::vault::{CustodyError, ImportRequest, Vault};
+use crate::vault::{CustodyError, Vault};
 use deypay_shared::types::wallet::ChainFamily;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
@@ -18,7 +15,7 @@ use uuid::Uuid;
 /// What one request's provisioning step did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
-    /// The address is attached (and its key sealed when it was not yet).
+    /// The authenticated provider address is attached.
     Attached,
     /// Nothing to do, or another signer holds the wallet.
     Skipped,
@@ -48,12 +45,9 @@ struct Claim {
     provider_wallet: Option<Uuid>,
     reference: Option<String>,
     external_wallet: Option<String>,
-    customer: Uuid,
-    network: Uuid,
     network_code: String,
     family: ChainFamily,
     address_key: String,
-    key_in_custody: bool,
     lease: Option<Uuid>,
 }
 
@@ -133,13 +127,10 @@ impl<'a, P: KeyProtector> Provisioner<'a, P> {
             provider_wallet: row.try_get("provider_wallet_id")?,
             reference: row.try_get("wallet_reference")?,
             external_wallet: row.try_get("external_wallet_id")?,
-            customer: row.try_get("customer_id")?,
-            network: row.try_get("network_id")?,
             network_code: row.try_get("network_code")?,
             family: ChainFamily::parse(row.try_get("chain_family")?)
                 .ok_or(CustodyError::Unexpected("chain family"))?,
             address_key: row.try_get("provider_address_key")?,
-            key_in_custody: row.try_get("key_in_custody")?,
             lease: row.try_get("lease")?,
         };
         transaction.commit().await?;
@@ -220,24 +211,23 @@ impl<'a, P: KeyProtector> Provisioner<'a, P> {
         if claim.action == "REVIEW" {
             return self.fail(request, "PROVIDER_WALLET_REVIEW").await;
         }
-        if claim.action == "KEY_UNAVAILABLE" {
-            return self.fail(request, "RECOVERY_UNAVAILABLE").await;
-        }
-        let mut saved = if claim.key_in_custody {
-            None
-        } else {
-            self.vault.captured(wallet_id, request).await?
-        };
-        let mut expected = saved.as_ref().map(|c| c.digest.clone());
-        let external = if let Some(c) = &saved {
+        let saved: Option<(String, Vec<u8>)> = sqlx::query_as(
+            "SELECT external_wallet_id,address_digest FROM custody.captured_wallet_identity($1,$2)",
+        )
+        .bind(wallet_id)
+        .bind(request)
+        .fetch_optional(self.vault.pool())
+        .await?;
+        let mut expected = saved.as_ref().map(|(_, digest)| digest.clone());
+        let external = if let Some((id, _)) = &saved {
             if claim
                 .external_wallet
                 .as_ref()
-                .is_some_and(|id| id != &c.external)
+                .is_some_and(|stored| stored != id)
             {
                 return self.fail(request, "PROVIDER_WALLET_INCONSISTENT").await;
             }
-            c.external.clone()
+            id.clone()
         } else {
             match claim.action.as_str() {
                 "CREATE" => {
@@ -283,13 +273,6 @@ impl<'a, P: KeyProtector> Provisioner<'a, P> {
                             capture,
                         )
                         .await?;
-                    // Reopen the committed envelope before using it on any network.
-                    saved = Some(
-                        self.vault
-                            .captured(wallet_id, request)
-                            .await?
-                            .ok_or(CustodyError::Unexpected("committed credential"))?,
-                    );
                     expected = Some(digest.to_vec());
                     created.wallet.id
                 }
@@ -338,7 +321,16 @@ impl<'a, P: KeyProtector> Provisioner<'a, P> {
             }
         };
         let digest = address_digest(&verified)?;
-        if verified.id != external || expected.as_deref().is_some_and(|d| d != digest) {
+        // Older envelopes used the exact (case-preserving) JSON map as AAD.
+        // Accept that original fingerprint too; never rewrite an envelope.
+        let raw = serde_json::to_vec(&verified.addresses)
+            .map_err(|_| CustodyError::Unexpected("address map"))?;
+        let original: [u8; 32] = Sha256::digest(raw).into();
+        if verified.id != external
+            || expected
+                .as_deref()
+                .is_some_and(|d| d != digest && d != original && claim.action != "ATTACH")
+        {
             if claim.lease.is_some() {
                 return self
                     .outcome(claim, "PERMANENT", "PROVIDER_WALLET_INCONSISTENT")
@@ -348,83 +340,19 @@ impl<'a, P: KeyProtector> Provisioner<'a, P> {
         }
         let addresses = serde_json::to_value(&verified.addresses)
             .map_err(|_| CustodyError::Unexpected("addresses"))?;
-        // Record only the lookup identity while recovery is unresolved. CREATED
-        // is visible to payment execution and must not be published by a lookup.
-        if claim.action == "RECOVER" && saved.is_none() {
-            sqlx::query("SELECT custody.remember_wallet_lookup($1,$2,$3)")
-                .bind(wallet_id)
-                .bind(claim.lease)
-                .bind(&external)
-                .execute(self.vault.pool())
-                .await?;
-        }
-        if claim.action == "ATTACH" {
-            sqlx::query("SELECT custody.record_provider_wallet($1,NULL,$2,$3,$4)")
-                .bind(wallet_id)
-                .bind(&external)
-                .bind(&addresses)
-                .bind(evidence.as_slice())
-                .execute(self.vault.pool())
-                .await?;
-        }
-        let key = if claim.key_in_custody {
-            None
-        } else if let Some(c) = saved {
-            Some(c.secret)
-        } else {
-            // Only uncaptured pre-upgrade wallets or a lost creation response.
-            let capture = self.vault.prepare_capture(wallet_id).await?;
-            match self.api.export(&external).await {
-                Ok(key) => {
-                    self.vault
-                        .capture(wallet_id, claim.lease, &external, &digest, &key, capture)
-                        .await?;
-                    Some(
-                        self.vault
-                            .captured(wallet_id, request)
-                            .await?
-                            .ok_or(CustodyError::Unexpected("committed recovery credential"))?
-                            .secret,
-                    )
-                }
-                Err(ApiError::Refused(404 | 405 | 410)) => {
-                    if claim.lease.is_some() {
-                        self.outcome(claim, "PERMANENT", "RECOVERY_UNAVAILABLE")
-                            .await?;
-                        return self.fail(request, "RECOVERY_UNAVAILABLE").await;
-                    }
-                    sqlx::query("SELECT custody.record_recovery_unavailable($1)")
-                        .bind(wallet_id)
-                        .execute(self.vault.pool())
-                        .await?;
-                    return self.fail(request, "RECOVERY_UNAVAILABLE").await;
-                }
-                Err(e) if claim.lease.is_some() => {
-                    return self.outcome(claim, "UNKNOWN", e.code()).await;
-                }
-                Err(e) => return Ok(Step::Deferred(e.code())),
-            }
-        };
         let Some(address) = verified.addresses.get(&claim.address_key) else {
             return self
                 .refuse_route(request, claim, "PROVIDER_ADDRESS_MISSING")
                 .await;
         };
-        let secret = match key.as_ref() {
-            Some(text) => match controlling_key(claim.family, address, text) {
-                Ok(secret) => Some(secret),
-                Err(_) => {
-                    return self
-                        .refuse_route(request, claim, "INDEPENDENT_CONTROL_UNVERIFIED")
-                        .await;
-                }
-            },
-            None => None,
-        };
-        drop(key);
+        if claim.family.canonical_address(address).is_none() {
+            return self
+                .refuse_route(request, claim, "PROVIDER_WALLET_INCONSISTENT")
+                .await;
+        }
         let mut transaction = self.vault.begin().await?;
         let attached = sqlx::query(
-            "SELECT address_id, network_id, address, key_in_custody
+            "SELECT address_id
              FROM custody.complete_wallet_provisioning($1, $2, $3, $4, $5, $6)",
         )
         .bind(request)
@@ -434,37 +362,23 @@ impl<'a, P: KeyProtector> Provisioner<'a, P> {
         .bind(&addresses)
         .bind(evidence.as_slice())
         .fetch_optional(&mut *transaction)
-        .await?;
-        let Some(attached) = attached else {
+        .await;
+        if let Err(sqlx::Error::Database(error)) = &attached
+            && matches!(error.code().as_deref(), Some("CU004" | "CU001" | "CU005"))
+        {
+            transaction.rollback().await?;
+            return self
+                .refuse_route(request, claim, "PROVIDER_WALLET_INCONSISTENT")
+                .await;
+        }
+        if attached?.is_none() {
             // The registry may change after the claim. Never publish a newly
             // CREATED wallet if completion could not attach its verified route.
             transaction.rollback().await?;
             return self
                 .refuse_route(request, claim, "PROVIDER_ADDRESS_MISSING")
                 .await;
-        };
-        let canonical: String = attached.try_get("address")?;
-        if !attached.try_get::<bool, _>("key_in_custody")? {
-            let secret = secret
-                .as_ref()
-                .ok_or(CustodyError::Unexpected("key material"))?;
-            let import_reference = format!("onswitch:{}:{}", verified.id, claim.network_code);
-            self.vault
-                .import_in(
-                    &mut transaction,
-                    &ImportRequest {
-                        customer: CustomerId::new(claim.customer),
-                        network: NetworkId::new(claim.network),
-                        family: claim.family,
-                        address: &canonical,
-                        import_reference: &import_reference,
-                    },
-                    key_format(claim.family),
-                    secret,
-                )
-                .await?;
         }
-        drop(secret);
         sqlx::query("SELECT custody.confirm_wallet_provisioning($1)")
             .bind(request)
             .execute(&mut *transaction)
@@ -477,8 +391,14 @@ impl<'a, P: KeyProtector> Provisioner<'a, P> {
 
 fn address_digest(wallet: &ProviderWallet) -> Result<[u8; 32], CustodyError> {
     // Sorted provider map; independent of JSON member order.
-    let bytes = serde_json::to_vec(&wallet.addresses)
-        .map_err(|_| CustodyError::Unexpected("address map"))?;
+    let mut canonical = wallet.addresses.clone();
+    for address in canonical.values_mut() {
+        if let Some(normalized) = ChainFamily::Evm.canonical_address(address) {
+            *address = normalized;
+        }
+    }
+    let bytes =
+        serde_json::to_vec(&canonical).map_err(|_| CustodyError::Unexpected("address map"))?;
     Ok(Sha256::digest(bytes).into())
 }
 

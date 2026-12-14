@@ -657,7 +657,13 @@ impl ExecutionStore for PgWithdrawalExecution {
                     Arg::Text(result.provider_status.clone()),
                     Arg::Text(result.transaction_hash.clone()),
                     Arg::Text(result.explorer_url.clone()),
-                    Arg::Json(amounts_json(&result.fee)),
+                    Arg::Json(result.transfer.as_ref().map_or(Value::Null, |transfer| json!({
+                        "reference": transfer.reference, "kind": transfer.kind, "receiver": transfer.receiver,
+                        "asset": transfer.asset, "amount": transfer.amount,
+                        "input": amounts_json(&transfer.input), "output": amounts_json(&transfer.output),
+                        "fee": amounts_json(&transfer.fee), "input_total": transfer.input_total,
+                        "output_total": transfer.output_total, "fee_total": transfer.fee_total
+                    }))),
                     Arg::Bytes(evidence.to_vec()),
                 ],
             )

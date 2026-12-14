@@ -676,7 +676,7 @@ struct WalletTransferRecord {
     #[serde(default)]
     asset: Option<String>,
     #[serde(default)]
-    amount: Option<serde_json::Number>,
+    amount: Option<Box<serde_json::value::RawValue>>,
     #[serde(default)]
     receiver: Option<String>,
     #[serde(default)]
@@ -689,10 +689,14 @@ struct WalletTransferRecord {
     fee: Option<AssetAmounts>,
     #[serde(default)]
     output: Option<AssetAmounts>,
+    #[serde(default)]
+    input: Option<AssetAmounts>,
 }
 
 #[derive(Deserialize)]
 struct AssetAmounts {
+    #[serde(default)]
+    amount: Option<Box<serde_json::value::RawValue>>,
     #[serde(default)]
     assets: Option<Vec<AssetAmount>>,
 }
@@ -700,7 +704,7 @@ struct AssetAmounts {
 #[derive(Deserialize)]
 struct AssetAmount {
     id: String,
-    amount: serde_json::Number,
+    amount: Box<serde_json::value::RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -802,31 +806,61 @@ fn decimal_text(number: &serde_json::Number) -> Option<String> {
     })
 }
 
-fn asset_amounts(amounts: Option<AssetAmounts>) -> Vec<(String, String)> {
-    amounts
-        .and_then(|amounts| amounts.assets)
+// Keep the original decimal digits. A binary float cannot represent a token debit exactly.
+fn exact_amount(value: &serde_json::value::RawValue) -> Option<String> {
+    let text = value.get();
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    (whole.len() <= 30
+        && fraction.len() <= 30
+        && !whole.is_empty()
+        && whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit()))
+    .then(|| text.to_owned())
+}
+
+type TransferAmounts = (Option<String>, Vec<(String, String)>);
+
+fn transfer_amounts(side: Option<AssetAmounts>) -> Option<TransferAmounts> {
+    let Some(side) = side else {
+        return Some((None, Vec::new()));
+    };
+    let total = match side.amount {
+        Some(value) => Some(exact_amount(&value)?),
+        None => None,
+    };
+    let entries = side
+        .assets
         .unwrap_or_default()
         .into_iter()
-        .filter(|entry| graphic(&entry.id, 64))
-        .filter_map(|entry| Some((entry.id, decimal_text(&entry.amount)?)))
-        .collect()
+        .map(|entry| Some((short(Some(entry.id), 64)?, exact_amount(&entry.amount)?)))
+        .collect::<Option<Vec<_>>>()?;
+    Some((total, entries))
 }
 
 impl WalletTransferRecord {
-    fn into_transfer(self) -> ProviderTransfer {
-        ProviderTransfer {
+    fn into_transfer(self) -> Option<ProviderTransfer> {
+        let (input_total, input) = transfer_amounts(self.input)?;
+        let (output_total, output) = transfer_amounts(self.output)?;
+        let (fee_total, fee) = transfer_amounts(self.fee)?;
+        Some(ProviderTransfer {
             reference: short(self.reference, 64),
             kind: short(self.kind, 32).map(|kind| kind.to_ascii_lowercase()),
             status: short(self.status, 32).map(|status| status.to_ascii_lowercase()),
             asset: short(self.asset, 64),
-            amount: self.amount.as_ref().and_then(decimal_text),
+            amount: self.amount.as_deref().and_then(exact_amount),
             receiver: short(self.receiver, 128),
             transaction_hash: short(self.transaction_hash, 128),
             explorer_url: short(self.explorer_url, 512).filter(|url| url.starts_with("https://")),
             date: self.date.as_deref().and_then(rfc3339_seconds),
-            fee: asset_amounts(self.fee),
-            output: asset_amounts(self.output),
-        }
+            input,
+            output,
+            fee,
+            input_total,
+            output_total,
+            fee_total,
+        })
     }
 }
 
@@ -948,7 +982,7 @@ impl TransferProvider for OnSwitch {
             ));
         };
         Ok(Evidenced {
-            value: record.into_transfer(),
+            value: record.into_transfer().ok_or_else(|| invalid(&response))?,
             sha256: response.sha256,
         })
     }
@@ -968,7 +1002,9 @@ impl TransferProvider for OnSwitch {
             .get(&format!("/wallet/{wallet}/transaction/{reference}"), &[])
             .await?;
         let value = match parse::<WalletTransferRecord>(&response)? {
-            Payload::Present(record) => Some(record.into_transfer()),
+            Payload::Present(record) => {
+                Some(record.into_transfer().ok_or_else(|| invalid(&response))?)
+            }
             Payload::Null => None,
             Payload::Missing => return Err(invalid(&response)),
         };
@@ -1005,7 +1041,8 @@ impl TransferProvider for OnSwitch {
                 records
                     .into_iter()
                     .map(WalletTransferRecord::into_transfer)
-                    .collect(),
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| invalid(&response))?,
                 more,
             ),
             sha256: response.sha256,

@@ -1252,6 +1252,8 @@ fn funding_send(status: &str, tx: Option<String>) -> ProviderTransfer {
         amount: Some("10".into()),
         receiver: Some(PROVIDER_DEPOSIT.into()),
         transaction_hash: tx,
+        input: vec![("polygon:usdc".into(), "10".into())],
+        output: vec![("polygon:usdc".into(), "10".into())],
         fee: vec![("polygon:usdc".into(), "0.181067".into())],
         ..ProviderTransfer::default()
     }

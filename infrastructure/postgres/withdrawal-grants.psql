@@ -26,6 +26,7 @@ GRANT SELECT ON payments.fee_schedules, payments.withdrawal_limits, payments.wit
     payments.internal_transfer_activations TO deypay_withdrawals_owner;
 -- Balance synchronization (202612090001): provider observations are
 -- append-only evidence; shortfalls open and close with the chain.
+GRANT SELECT, INSERT ON payments.withdrawal_provider_evidence TO deypay_withdrawals_owner;
 GRANT SELECT, INSERT ON payments.provider_balance_observations TO deypay_withdrawals_owner;
 GRANT SELECT, INSERT, UPDATE ON payments.provider_balance_syncs, payments.custody_shortfalls
     TO deypay_withdrawals_owner;

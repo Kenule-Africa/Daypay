@@ -642,7 +642,7 @@ pub struct StatusResult {
     pub provider_status: Option<String>,
     pub transaction_hash: Option<String>,
     pub explorer_url: Option<String>,
-    pub fee: Vec<(String, String)>,
+    pub transfer: Option<ProviderTransfer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -786,7 +786,7 @@ pub fn status_result(transfer: Option<&ProviderTransfer>) -> StatusResult {
             provider_status: None,
             transaction_hash: None,
             explorer_url: None,
-            fee: Vec::new(),
+            transfer: None,
         };
     };
     let status = transfer.status.as_deref().map(str::to_ascii_lowercase);
@@ -803,7 +803,7 @@ pub fn status_result(transfer: Option<&ProviderTransfer>) -> StatusResult {
         }),
         transaction_hash: transfer.transaction_hash.clone(),
         explorer_url: transfer.explorer_url.clone(),
-        fee: transfer.fee.clone(),
+        transfer: Some(transfer.clone()),
     }
 }
 

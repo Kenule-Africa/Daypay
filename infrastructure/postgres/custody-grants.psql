@@ -29,6 +29,8 @@ GRANT SELECT (id, wallet_profile_id, provider_id, status, asset_network_id, crea
     ON wallets.wallet_provisioning_requests TO deypay_custody_owner;
 -- Read-only views of the wallet, identity and withdrawal facts the checks need.
 GRANT SELECT (id, user_id, asset_id, status) ON wallets.wallet_profiles TO deypay_custody_owner;
+GRANT SELECT, INSERT ON wallets.provider_binding_quarantines TO deypay_custody_owner;
+GRANT SELECT (verification_status,evidence_reference,evidence_sha256) ON wallets.wallet_addresses TO deypay_custody_owner;
 GRANT SELECT (id, wallet_profile_id, asset_network_id, network_id, provider_id, address, memo_tag, status, created_at,
     provisioning_request_id) ON wallets.wallet_addresses TO deypay_custody_owner;
 GRANT SELECT (id, code, chain_family, chain_identifier, enabled, withdrawals_enabled, memo_required) ON wallets.networks
@@ -77,6 +79,7 @@ GRANT EXECUTE ON FUNCTION
     custody.capture_provider_credential(uuid,uuid,text,bytea,bytea,bytea,bytea,uuid),
     custody.remember_wallet_lookup(uuid,uuid,text),
     custody.record_recovery_unavailable(uuid),
+    custody.captured_wallet_identity(uuid,uuid),
     custody.provider_credential(uuid,uuid),
     custody.credential_rewrap_batch(uuid,integer),
     custody.record_credential_rewrap(uuid,uuid,bytea),
@@ -282,6 +285,7 @@ BEGIN
         ('deypay_custody_signer', 'custody.capture_provider_credential(uuid,uuid,text,bytea,bytea,bytea,bytea,uuid)'),
         ('deypay_custody_signer', 'custody.remember_wallet_lookup(uuid,uuid,text)'),
         ('deypay_custody_signer', 'custody.record_recovery_unavailable(uuid)'),
+        ('deypay_custody_signer', 'custody.captured_wallet_identity(uuid,uuid)'),
         ('deypay_custody_signer', 'custody.provider_credential(uuid,uuid)'),
         ('deypay_custody_signer', 'custody.credential_rewrap_batch(uuid,integer)'),
         ('deypay_custody_signer', 'custody.record_credential_rewrap(uuid,uuid,bytea)'),
