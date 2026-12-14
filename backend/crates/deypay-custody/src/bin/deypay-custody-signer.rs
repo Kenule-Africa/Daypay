@@ -181,6 +181,11 @@ async fn start(check_only: bool) -> ExitCode {
             }
         };
         if let Some(provisioner) = &provisioner {
+            match provisioner.recover_approved().await {
+                Ok(true) => tracing::info!("approved EVM recovery sealed"),
+                Ok(false) => {}
+                Err(_) => tracing::warn!("approved EVM recovery needs review"),
+            }
             // Customers never request addresses: the sweep opens them first.
             match provisioner.enqueue(50).await {
                 Ok(opened) if opened > 0 => {

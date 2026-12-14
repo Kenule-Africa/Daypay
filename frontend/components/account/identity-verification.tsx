@@ -4,6 +4,7 @@ import { ArrowRight, BadgeCheck, CircleAlert, Clock, IdCard, RotateCw, ScanFace,
 import Link from "next/link";
 import * as React from "react";
 import { PageHeader, Section } from "@/components/account/page-header";
+import { ManualVerification } from "./manual-verification";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
@@ -126,7 +127,7 @@ export function IdentityVerification({ returned }: { returned: boolean }) {
       <PageHeader
         eyebrow="Identity verification"
         title="Verify your identity"
-        description="Regulations require us to confirm who you are before you can move money. Verification is handled by our identity partner, Didit."
+        description="Verify your identity before sending, converting or withdrawing funds. You can receive and hold eligible stablecoin deposits while you wait."
       />
       <div className="grid gap-5 lg:grid-cols-[1.15fr_0.85fr] lg:gap-6">
         <Section title="Your verification" description="Your status updates here automatically.">
@@ -181,6 +182,8 @@ export function IdentityVerification({ returned }: { returned: boolean }) {
                   </Button>
                 )}
               </div>
+              {kyc.manual?.reason && <p className="mt-3 text-sm">{kyc.manual.reason.toLowerCase().replaceAll("_", " ")}</p>}
+              {kyc.manual?.eligible && <ManualVerification types={kyc.manual.document_types} onDone={refresh} />}
               {kyc.session_expires_at && kyc.session_url && (
                 <p className="mt-3 text-sm text-ink-500">This session link works until {formatMoment(kyc.session_expires_at)}.</p>
               )}
@@ -199,7 +202,11 @@ export function IdentityVerification({ returned }: { returned: boolean }) {
         </Section>
         <Section title="What you'll need" description="Use your phone or a device with a camera, in good light.">
           <ul className="grid gap-4">
-            {checks.map(({ icon: Icon, title, text }) => (
+            {(kyc?.can_start || kyc?.session_url ? checks : [
+              {icon: IdCard, title: "Identity document", text: "Use one accepted, legible and unexpired identity document."},
+              {icon: ScanFace, title: "Recent selfie", text: "Take a clear photo of your face in good light."},
+              {icon: UserRoundCheck, title: "Personal details", text: "Use the legal name and date of birth on your document."},
+            ]).map(({ icon: Icon, title, text }) => (
               <li key={title} className="flex items-start gap-3">
                 <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-brand-50 text-brand-600">
                   <Icon aria-hidden className="size-[1.1rem]" />
@@ -213,7 +220,7 @@ export function IdentityVerification({ returned }: { returned: boolean }) {
           </ul>
           <p className="mt-5 flex items-start gap-2 text-sm text-ink-500">
             <ShieldCheck aria-hidden className="mt-0.5 size-4 shrink-0 text-positive" />
-            Didit processes your document and selfie. DeyPay keeps only the outcome of each check, never your document images.
+            {kyc?.session_url || kyc?.can_start ? "Didit processes your document and selfie for this hosted verification." : "DeyPay encrypts submitted evidence. Only authorized reviewers can open it."}
           </p>
         </Section>
       </div>

@@ -301,6 +301,17 @@ endpoint!(
 );
 
 // KYC review (DEC-043 and the PR #45 evidence rules are enforced in SQL).
+endpoint!(
+    MANUAL_QUEUE,
+    "SELECT admin.manual_kyc_queue($1)",
+    [("after", Id)]
+);
+endpoint!(
+    MANUAL_DECISION,
+    "SELECT admin.manual_kyc_decision($1,$2,$3,$4)",
+    id,
+    [("decision", Text), ("reason", Text), ("checks", Json)]
+);
 endpoint!(KYC_QUEUE, "SELECT admin.kyc_queue()", []);
 endpoint!(
     KYC_DECISION,
@@ -560,6 +571,9 @@ pub fn routes(api: Api) -> Router {
             &p("/payment-resolutions/{id}/decision"),
             write(&PAYMENT_RESOLUTION_DECISION),
         )
+        .route(&p("/kyc/manual"), read(&MANUAL_QUEUE))
+        .route(&p("/kyc/manual/{id}/evidence"), post(manual_evidence))
+        .route(&p("/kyc/manual/{id}/decision"), write(&MANUAL_DECISION))
         .route(&p("/kyc"), read(&KYC_QUEUE))
         .route(&p("/kyc/{id}/decision"), write(&KYC_DECISION))
         .route(&p("/support"), read(&SUPPORT_QUEUE))
@@ -712,6 +726,50 @@ fn arguments(
         args.push(convert(fields.get(*name), *kind)?);
     }
     Some(args)
+}
+
+async fn manual_evidence(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Ok(id) = Uuid::parse_str(&id) else {
+        return invalid_request();
+    };
+    let Some(digest) = request_digest(&headers) else {
+        return unauthenticated();
+    };
+    let Ok(path) = std::env::var("DEYPAY_KYC_EVIDENCE_KEYS_FILE") else {
+        return unavailable();
+    };
+    let Ok(keys) = std::fs::read_to_string(path).map(zeroize::Zeroizing::new) else {
+        return unavailable();
+    };
+    let record = match call(
+        api.pool(),
+        &digest,
+        false,
+        "SELECT admin.manual_kyc_evidence($1)",
+        vec![Arg::Uuid(Some(id))],
+    )
+    .await
+    {
+        Ok(packet) => packet,
+        Err(e) => return failure(&e),
+    };
+    let Some(data) = crate::compliance::manual::open_evidence(&record, &keys) else {
+        return unavailable();
+    };
+    let mut response = respond(data);
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("private, no-store"),
+    );
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    response
 }
 
 fn respond(value: Value) -> Response {

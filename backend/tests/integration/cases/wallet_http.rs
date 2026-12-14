@@ -213,11 +213,13 @@ async fn customers_see_only_their_own_ledger_backed_wallets(pool: PgPool) -> sql
                 "capabilities",
                 "created_at",
                 "id",
+                "ngn_rate",
                 "restrictions",
                 "status",
                 "updated_at"
             ]
         );
+        assert!(wallet["ngn_rate"].is_null());
         assert_eq!(wallet["status"], "active");
         assert_eq!(
             wallet["balance"],
@@ -233,6 +235,24 @@ async fn customers_see_only_their_own_ledger_backed_wallets(pool: PgPool) -> sql
         );
     }
     let usdc = wallets[0]["id"].as_str().unwrap().to_owned();
+
+    // The display rate is optional and expires independently of ledger balances.
+    sqlx::raw_sql(
+        "INSERT INTO integrations.provider_environment(environment) VALUES ('sandbox');
+        SELECT integrations.record_wallet_rate('1582.441');",
+    )
+    .execute(&pool)
+    .await?;
+    let (_, priced) = get(&app, "/api/v1/wallets", Some(&alice_cookie)).await;
+    for wallet in priced["data"].as_array().unwrap() {
+        assert_eq!(wallet["ngn_rate"], "1582.441");
+        assert_eq!(wallet["balance"]["total"], "0.000000");
+    }
+    sqlx::query(
+        "UPDATE integrations.wallet_display_rates SET observed_at=now()-interval '11 minutes'",
+    )
+    .execute(&pool)
+    .await?;
 
     // The balance is the ledger's, as exact decimal strings.
     deposit(&pool, alice, "USDC", "12500000").await;
@@ -256,6 +276,7 @@ async fn customers_see_only_their_own_ledger_backed_wallets(pool: PgPool) -> sql
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["data"]["balance"]["total"], "12.500000");
+    assert!(body["data"]["ngn_rate"].is_null());
     assert_eq!(
         body["data"]["networks"],
         json!([]),

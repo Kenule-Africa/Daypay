@@ -1,4 +1,9 @@
 # DEYPAY (DP)
+
+## IMP-P9-001 · DEC-052 amendment
+
+Core seals manual identity packets with a policy public key. Only the administrative workload receives protected review keys. Custody captures the EVM key. OnSwitch supplies the wallet, Solana deposit addresses and provider execution. FinOps owns ledger posting and reconciliation. The existing provider worker refreshes the NGN estimate every five minutes. Core reads the current environment’s rate through the wallet interface. [Current operating procedure](engineering/ONSWITCH-WALLET-RECOVERY.md)
+
 # SYSTEM ARCHITECTURE DOCUMENT (SAD)
 ## Backend Architecture, Financial Infrastructure, System Components and Engineering Design
 

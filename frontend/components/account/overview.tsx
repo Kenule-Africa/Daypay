@@ -1,20 +1,14 @@
 "use client";
 
 import {
-  ArrowLeftRight,
   ArrowRight,
-  Banknote,
   CircleCheck,
   CircleDashed,
   Clock,
   ImageIcon,
-  Landmark,
   MailCheck,
   ScanFace,
-  Send,
   Smartphone,
-  Wallet,
-  Zap,
 } from "lucide-react";
 import Link from "next/link";
 import { useAccount } from "@/components/account/account-context";
@@ -31,16 +25,10 @@ const statusToneClass = {
   neutral: "bg-paper-2 text-ink-600",
 };
 
-const upcoming = [
-  { icon: Wallet, title: "Deposit stablecoins", text: "Receive USDC and USDT on networks DEYPAY has confirmed." },
-  { icon: Send, title: "Send and receive", text: "Transfer to other DEYPAY customers by username." },
-  { icon: ArrowLeftRight, title: "Convert", text: "Move between stablecoins and naira with a quote first." },
-  { icon: Landmark, title: "Fund and withdraw in naira", text: "Use supported Nigerian payment methods and banks." },
-  { icon: Banknote, title: "Pay Anyone", text: "Pay any Nigerian bank account from your stablecoins." },
-  { icon: Zap, title: "Auto-Settlement", text: "Settle confirmed USDC deposits to your bank automatically." },
-];
+import type { Wallet } from "@/lib/contracts";
+import { combinedEstimate, displayAmount, nairaEstimate } from "@/lib/wallets";
 
-export function Overview() {
+export function Overview({ wallets }: { wallets: Wallet[] }) {
   const { profile } = useAccount();
   const status = accountStatus[profile.account_status];
   const steps = [
@@ -73,7 +61,7 @@ export function Overview() {
           ? "Your identity is verified."
           : profile.account_status === "kyc_pending"
             ? "Your verification is in progress."
-            : "Needed to add money, send, convert and cash out.",
+            : "Needed to send, convert and withdraw funds.",
       href: "/app/verification",
     },
   ];
@@ -172,38 +160,19 @@ export function Overview() {
           </ul>
         </section>
 
-        {/* Financial features: honest unavailable state */}
-        <section aria-labelledby="money-title" className="relative isolate overflow-hidden rounded-feature bg-ink-950 p-5 text-paper shadow-pop sm:p-7">
-          <div aria-hidden className="absolute -bottom-24 -right-20 -z-10 size-64 rounded-full bg-brand-600/30 blur-[80px]" />
-          <div className="flex items-center justify-between gap-3">
-            <h2 id="money-title" className="font-display text-lg font-semibold text-white">
-              Money features
-            </h2>
-            <Badge tone="dark">Not yet available</Badge>
-          </div>
-          <p className="mt-2 text-[0.9375rem] leading-relaxed text-ink-300">
-            Your USDC and USDT wallets are ready to view, with balances straight from DEYPAY&apos;s ledger. Deposits and
-            payments open once they&apos;re approved.
-          </p>
-          <Link
-            href="/app/wallets"
-            className="mt-4 inline-flex items-center gap-1.5 rounded-control bg-white/[0.08] px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-white/[0.12]"
-          >
-            View wallets <ArrowRight aria-hidden className="size-4" />
-          </Link>
-          <ul className="mt-5 grid grid-cols-1 gap-1">
-            {upcoming.map(({ icon: Icon, title, text }) => (
-              <li key={title} className="flex items-start gap-3.5 rounded-panel p-2.5">
-                <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-white/[0.07] text-brand-300">
-                  <Icon aria-hidden className="size-[1.05rem]" />
-                </span>
-                <span>
-                  <span className="block text-[0.9375rem] font-medium text-white">{title}</span>
-                  <span className="block text-sm leading-snug text-ink-400">{text}</span>
-                </span>
-              </li>
-            ))}
-          </ul>
+        <section className="min-w-0 rounded-feature bg-ink-950 p-5 text-white sm:p-7">
+          <h2 className="text-sm text-ink-300">Total holdings including reserved funds</h2>
+          <p className="mt-2 break-words font-display text-3xl font-semibold">{combinedEstimate(wallets)}</p>
+          {wallets.map(wallet => (
+            <Link key={wallet.id} href={"/app/wallets/" + wallet.id} className="mt-5 block border-t border-white/15 pt-4">
+              <span className="text-sm">{wallet.asset}</span>
+              <span className="block break-words text-2xl font-semibold tabular-nums">
+                {wallet.balance ? "$" + displayAmount(wallet.balance.total) : "Balance unavailable"}
+              </span>
+              <span className="text-sm text-ink-300">{nairaEstimate([wallet])}</span>
+            </Link>
+          ))}
+          <Link className="mt-4 inline-flex min-h-11 items-center underline" href="/app/wallets">View wallets</Link>
         </section>
       </div>
 

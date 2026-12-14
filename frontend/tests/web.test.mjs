@@ -37,6 +37,7 @@ const legalDocuments = [
 ];
 
 const usdcWallet = {
+  ngn_rate: "1500",
   id: "6f1c0e2a-1b2c-4d3e-8f90-0123456789ab",
   asset: "USDC",
   asset_name: "USD Coin",
@@ -518,7 +519,8 @@ test("a valid session renders the customer's own profile and is never cached", a
   const html = await response.text();
   assert.ok(html.includes("Ada"));
   assert.ok(html.includes("@adaokafor"));
-  assert.ok(html.includes("Not yet available"));
+  assert.ok(html.includes("₦1,851,854,250.00"));
+  assert.ok(html.includes("$1,234,569.50"));
   const lookups = state.seen.filter(entry => entry.url === "/api/v1/me");
   assert.ok(lookups.length >= 1);
   for (const lookup of lookups) assert.equal(lookup.cookie, signedIn, "only the session cookie is forwarded");
@@ -1157,7 +1159,7 @@ test("the setup screen follows confirmed backend progress, then opens the wallet
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(overflow <= 0, `wallet setup overflows at ${width}px`);
     }
-    await page.getByText("1 of 2 addresses ready").waitFor();
+    await page.getByText("1 of 2 routes ready").waitFor();
     assert.equal(await step("ready").getAttribute("data-state"), "pending", "never ready early");
     await page.locator('[data-step="addresses"][data-state="retrying"]').waitFor();
     await page.getByRole("heading", { name: "Your wallet is ready" }).waitFor();

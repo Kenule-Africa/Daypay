@@ -597,6 +597,7 @@ pub struct ExecutionTask {
     pub withdrawal: Uuid,
     pub kind: TaskKind,
     pub external_wallet: String,
+    pub funding_codes: Vec<String>,
     pub asset_code: String,
     pub chain_family: ChainFamily,
     pub recipient: String,
@@ -642,7 +643,7 @@ pub struct StatusResult {
     pub provider_status: Option<String>,
     pub transaction_hash: Option<String>,
     pub explorer_url: Option<String>,
-    pub fee: Vec<(String, String)>,
+    pub transfer: Option<ProviderTransfer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -671,6 +672,7 @@ pub trait ExecutionStore: Sync {
         withdrawal: Uuid,
         lease: Uuid,
         result: &SubmissionResult,
+        observed: Option<&ProviderTransfer>,
         evidence: [u8; 32],
     ) -> impl Future<Output = Result<String, WithdrawalError>> + Send;
     fn record_status(
@@ -786,7 +788,7 @@ pub fn status_result(transfer: Option<&ProviderTransfer>) -> StatusResult {
             provider_status: None,
             transaction_hash: None,
             explorer_url: None,
-            fee: Vec::new(),
+            transfer: None,
         };
     };
     let status = transfer.status.as_deref().map(str::to_ascii_lowercase);
@@ -803,7 +805,7 @@ pub fn status_result(transfer: Option<&ProviderTransfer>) -> StatusResult {
         }),
         transaction_hash: transfer.transaction_hash.clone(),
         explorer_url: transfer.explorer_url.clone(),
-        fee: transfer.fee.clone(),
+        transfer: Some(transfer.clone()),
     }
 }
 
@@ -989,14 +991,9 @@ impl<S: ExecutionStore, P: TransferProvider> WithdrawalExecutor<S, P> {
         task: &ExecutionTask,
         report: &mut ExecutionReport,
     ) -> Result<(), WithdrawalError> {
-        // Pre-flight only: the provider's balance of this token on this
-        // network. Unknown balance means no submission now.
+        // One provider read across catalog-verified routes of the authorized stablecoin.
         let balance = match self.provider.balance(&task.external_wallet).await {
-            Ok(entries) => entries
-                .iter()
-                .find(|(code, _)| code == &task.asset_code)
-                .map(|(_, amount)| provider_amount_floor(amount, task.precision))
-                .unwrap_or(Some(MinorUnits::ZERO)),
+            Ok(entries) => funding_balance(task, &entries),
             Err(_) => {
                 report.provider_errors += 1;
                 None
@@ -1019,7 +1016,7 @@ impl<S: ExecutionStore, P: TransferProvider> WithdrawalExecutor<S, P> {
             SubmissionDecision::Done => return Ok(()),
         };
         let amount = provider_decimal(task.amount, task.precision);
-        let (result, evidence) = match self
+        let (result, observed, evidence) = match self
             .provider
             .transfer(
                 &task.external_wallet,
@@ -1038,10 +1035,11 @@ impl<S: ExecutionStore, P: TransferProvider> WithdrawalExecutor<S, P> {
                 Some(reference) => (
                     SubmissionResult::Accepted {
                         reference,
-                        status: answer.value.status.map(|s| s.to_ascii_lowercase()),
-                        transaction_hash: answer.value.transaction_hash,
-                        explorer_url: answer.value.explorer_url,
+                        status: answer.value.status.as_ref().map(|s| s.to_ascii_lowercase()),
+                        transaction_hash: answer.value.transaction_hash.clone(),
+                        explorer_url: answer.value.explorer_url.clone(),
                     },
+                    Some(answer.value),
                     answer.sha256,
                 ),
                 // Accepted without a usable reference: the outcome is unknown.
@@ -1049,10 +1047,11 @@ impl<S: ExecutionStore, P: TransferProvider> WithdrawalExecutor<S, P> {
                     SubmissionResult::Unknown {
                         code: "PROVIDER_REFERENCE_MISSING".into(),
                     },
+                    Some(answer.value),
                     answer.sha256,
                 ),
             },
-            Err(error) => (submission_failure(&error), [0u8; 32]),
+            Err(error) => (submission_failure(&error), None, [0u8; 32]),
         };
         let evidence = if evidence == [0u8; 32] {
             failure_digest(task.withdrawal, &result)
@@ -1064,7 +1063,7 @@ impl<S: ExecutionStore, P: TransferProvider> WithdrawalExecutor<S, P> {
             _ => report.uncertain += 1,
         }
         self.store
-            .record_submission(task.withdrawal, lease, &result, evidence)
+            .record_submission(task.withdrawal, lease, &result, observed.as_ref(), evidence)
             .await?;
         Ok(())
     }
@@ -1202,6 +1201,20 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
 /// learned, bound to the withdrawal.
 fn failure_digest(withdrawal: Uuid, result: &SubmissionResult) -> [u8; 32] {
     sha256(format!("deypay/withdrawal/submission/{withdrawal}/{result:?}").as_bytes())
+}
+
+fn funding_balance(task: &ExecutionTask, entries: &[(String, String)]) -> Option<MinorUnits> {
+    let mut seen = std::collections::HashSet::new();
+    let mut total = MinorUnits::ZERO;
+    for (code, value) in entries {
+        if task.funding_codes.contains(code) {
+            if !seen.insert(code) {
+                return None;
+            }
+            total = total.checked_add(provider_amount_floor(value, task.precision)?)?;
+        }
+    }
+    Some(total)
 }
 
 /// The provider balance rounded down to accounting units (a pre-flight only).
@@ -1500,11 +1513,26 @@ mod tests {
         assert_eq!(provider_amount_floor("7", SIX), Some(units(7_000_000)));
     }
 
+    #[test]
+    fn unified_preflight_counts_only_verified_asset_routes_once() {
+        let mut t = task();
+        t.funding_codes.push("solana:usdc".into());
+        let mut balances = vec![
+            ("polygon:usdc".into(), "2".into()),
+            ("solana:usdc".into(), "1".into()),
+            ("polygon:usdt".into(), "8".into()),
+        ];
+        assert_eq!(funding_balance(&t, &balances), Some(units(3_000_000)));
+        balances.push(balances[0].clone());
+        assert_eq!(funding_balance(&t, &balances), None);
+    }
+
     fn task() -> ExecutionTask {
         ExecutionTask {
             withdrawal: Uuid::from_u128(1),
             kind: TaskKind::Reconcile,
             external_wallet: "68d4f2a91eb37c15b8e3a4f7".into(),
+            funding_codes: vec!["polygon:usdc".into()],
             asset_code: "polygon:usdc".into(),
             chain_family: ChainFamily::Evm,
             recipient: "0x2c7536e3605d9c16a7a3d7b1898e529396a65c23".into(),

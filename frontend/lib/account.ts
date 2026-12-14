@@ -18,12 +18,12 @@ export const accountStatus: Record<AccountStatus, { label: string; tone: StatusT
     label: "Active",
     tone: "positive",
     detail:
-      "Your email is verified and your account is ready for profile and security features. Financial features will ask for identity verification when they open.",
+      "Your email is verified. You can receive eligible deposits when your wallet is ready.",
   },
   kyc_required: {
     label: "Identity verification needed",
     tone: "caution",
-    detail: "Verify your identity to use financial features. It takes about three minutes.",
+    detail: "Verify your identity to send, convert or withdraw funds.",
   },
   kyc_pending: {
     label: "Identity verification in review",

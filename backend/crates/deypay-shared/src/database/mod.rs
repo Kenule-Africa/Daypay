@@ -99,6 +99,7 @@ impl WorkloadAccess {
                     "integrations.provider_status_target(uuid,uuid)",
                     "integrations.record_provider_status_check(uuid,uuid,text,text,text,bytea,integer)",
                     "integrations.expire_provider_submissions(integer)",
+                    "integrations.record_wallet_rate(text)",
                     "integrations.reconcile_provider_catalog(text,jsonb,bytea)",
                     "integrations.environment_status()",
                 ],
@@ -114,10 +115,11 @@ impl WorkloadAccess {
             Self::Withdrawals => (
                 vec!["deypay_withdrawal_executor"],
                 vec![
+                    "withdrawals.funding_codes(uuid)",
                     "withdrawals.executor_work(integer)",
                     "withdrawals.expire_submission(uuid)",
                     "withdrawals.begin_submission(uuid,text,integer)",
-                    "withdrawals.record_submission(uuid,uuid,text,text,text,text,text,text,bytea)",
+                    "withdrawals.record_submission(uuid,uuid,text,text,text,text,text,text,bytea,jsonb)",
                     "withdrawals.record_provider_status(uuid,text,text,text,text,jsonb,bytea)",
                     "withdrawals.record_reconciliation(uuid,text[],bytea)",
                     "withdrawals.fee_estimate_targets()",

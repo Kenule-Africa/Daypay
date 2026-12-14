@@ -19,6 +19,12 @@ pub struct ProviderTransfer {
     pub date: Option<i64>,
     /// Fee assets: `(provider asset code, decimal amount)`.
     pub fee: Vec<(String, String)>,
+    /// Debits by provider network-qualified asset code, at the provider's precision.
+    pub input: Vec<(String, String)>,
+    /// Provider-reported aggregate amounts, kept separately from per-token units.
+    pub input_total: Option<String>,
+    pub output_total: Option<String>,
+    pub fee_total: Option<String>,
     /// Output assets: `(provider asset code, decimal amount)`.
     pub output: Vec<(String, String)>,
 }

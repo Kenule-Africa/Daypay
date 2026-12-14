@@ -1216,3 +1216,119 @@ async fn an_approved_identity_does_not_expire_or_need_renewal(pool: PgPool) {
     .unwrap();
     assert_eq!(row, ("APPROVED".into(), 1));
 }
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn manual_kyc_opens_only_by_policy_and_two_reviewers_can_revoke(pool: PgPool) {
+    let world = setup(pool).await;
+    let customer = applicant(&world, "Test", "Applicant").await;
+    let app = acting_as(&world.pool, "deypay_app");
+    let submit = |case: Uuid, policy: Uuid, db: PgPool| async move {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT kyc.manual_submit($1,$2,$3,'PASSPORT',decode(repeat('ab',100),'hex'))",
+        )
+        .bind(customer)
+        .bind(case)
+        .bind(policy)
+        .fetch_one(&db)
+        .await
+    };
+    let mut case = fresh_id();
+    let mut policy = fresh_id();
+    assert!(submit(case, policy, app.clone()).await.is_err());
+    sqlx::query("INSERT INTO compliance.manual_kyc_policies VALUES($1,true,ARRAY['PASSPORT'],ARRAY['AML','AGE'],18,5,
+        'test retention','test compliance','test legal',decode(repeat('12',32),'hex'))")
+        .bind(policy).execute(&world.pool).await.unwrap();
+    assert_eq!(submit(case, policy, app.clone()).await.unwrap(), case);
+    assert_eq!(submit(fresh_id(), policy, app.clone()).await.unwrap(), case);
+    assert_eq!(account_status(&world, customer).await, "KYC_PENDING");
+    assert!(
+        sqlx::query("SELECT sealed_evidence FROM compliance.kyc_documents")
+            .execute(&app)
+            .await
+            .is_err()
+    );
+    // Exercise the inner review interface with the existing operator-bound fixture sessions.
+    sqlx::raw_sql("INSERT INTO audit.role_permissions(role_id,permission_id)
+        SELECT r.id,p.id FROM audit.admin_roles r,audit.admin_permissions p WHERE r.role_code='WITHDRAWAL_OPERATIONS'
+        AND p.permission_code IN ('KYC_REVIEW_VIEW','KYC_REVIEW_DECIDE');
+        GRANT EXECUTE ON FUNCTION kyc.manual_evidence(uuid,uuid),kyc.manual_decision(uuid,uuid,text,text,jsonb)
+        TO deypay_ledger_controller;").execute(&world.pool).await.unwrap();
+    let maker = session_as(&world.pool, MAKER);
+    let checker = session_as(&world.pool, CHECKER);
+    assert!(
+        sqlx::query("SELECT kyc.manual_evidence($1,$2)")
+            .bind(world.maker)
+            .bind(case)
+            .execute(&app)
+            .await
+            .is_err()
+    );
+    enable_kyc(&world).await;
+    assert!(
+        sqlx::query("SELECT * FROM kyc.request_verification($1)")
+            .bind(customer)
+            .execute(&app)
+            .await
+            .is_err()
+    );
+    for (decision, reason, status) in [
+        ("CORRECTIONS", "UNREADABLE_DOCUMENT", "KYC_REQUIRED"),
+        ("REJECT", "DOCUMENT_INVALID", "KYC_REQUIRED"),
+        ("APPROVE", "CHECKS_PASSED", "KYC_APPROVED"),
+        ("REVOKE", "COMPLIANCE_REVIEW", "KYC_REQUIRED"),
+    ] {
+        for (actor, db) in [
+            (world.maker, &maker),
+            (world.maker, &maker),
+            (world.checker, &checker),
+        ] {
+            sqlx::query("SELECT kyc.manual_evidence($1,$2)")
+                .bind(actor)
+                .bind(case)
+                .execute(db)
+                .await
+                .unwrap();
+            if decision == "APPROVE" {
+                assert!(
+                    sqlx::query("SELECT kyc.manual_decision($1,$2,'APPROVE','CHECKS_PASSED','{}')")
+                        .bind(actor)
+                        .bind(case)
+                        .execute(db)
+                        .await
+                        .is_err()
+                );
+            }
+            let outcome: String = sqlx::query_scalar(
+                "SELECT kyc.manual_decision($1,$2,$3,$4,jsonb_build_object('AGE',true,'AML',true))",
+            )
+            .bind(actor)
+            .bind(case)
+            .bind(decision)
+            .bind(reason)
+            .fetch_one(db)
+            .await
+            .unwrap();
+            if matches!(decision, "APPROVE" | "REJECT") {
+                assert_ne!(outcome, "PROPOSED");
+                break;
+            }
+            assert_eq!(outcome == "PROPOSED", actor == world.maker);
+        }
+        assert_eq!(account_status(&world, customer).await, status);
+        if matches!(decision, "CORRECTIONS" | "REJECT") {
+            if decision == "CORRECTIONS" {
+                sqlx::query("UPDATE compliance.manual_kyc_policies SET enabled=false")
+                    .execute(&world.pool)
+                    .await
+                    .unwrap();
+                policy = fresh_id();
+                sqlx::query("INSERT INTO compliance.manual_kyc_policies VALUES($1,true,ARRAY['PASSPORT'],ARRAY['AML','AGE'],18,5,
+                    'test retention','test compliance','test legal',decode(repeat('12',32),'hex'),'test ordinary reviewer')")
+                    .bind(policy).execute(&world.pool).await.unwrap();
+            }
+            let previous = case;
+            case = submit(fresh_id(), policy, app.clone()).await.unwrap();
+            assert_ne!(case, previous);
+        }
+    }
+}

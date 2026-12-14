@@ -676,7 +676,7 @@ struct WalletTransferRecord {
     #[serde(default)]
     asset: Option<String>,
     #[serde(default)]
-    amount: Option<serde_json::Number>,
+    amount: Option<Box<serde_json::value::RawValue>>,
     #[serde(default)]
     receiver: Option<String>,
     #[serde(default)]
@@ -689,10 +689,14 @@ struct WalletTransferRecord {
     fee: Option<AssetAmounts>,
     #[serde(default)]
     output: Option<AssetAmounts>,
+    #[serde(default)]
+    input: Option<AssetAmounts>,
 }
 
 #[derive(Deserialize)]
 struct AssetAmounts {
+    #[serde(default)]
+    amount: Option<Box<serde_json::value::RawValue>>,
     #[serde(default)]
     assets: Option<Vec<AssetAmount>>,
 }
@@ -700,7 +704,7 @@ struct AssetAmounts {
 #[derive(Deserialize)]
 struct AssetAmount {
     id: String,
-    amount: serde_json::Number,
+    amount: Box<serde_json::value::RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -712,7 +716,7 @@ struct BalanceRecord {
 #[derive(Deserialize)]
 struct BalanceEntry {
     id: String,
-    balance: serde_json::Number,
+    balance: Box<serde_json::value::RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -802,31 +806,97 @@ fn decimal_text(number: &serde_json::Number) -> Option<String> {
     })
 }
 
-fn asset_amounts(amounts: Option<AssetAmounts>) -> Vec<(String, String)> {
-    amounts
-        .and_then(|amounts| amounts.assets)
+#[derive(Deserialize)]
+struct DisplayRate {
+    currency: String,
+    rate: Box<serde_json::value::RawValue>,
+}
+
+fn ngn_rate(rows: &[DisplayRate]) -> Option<String> {
+    let mut rates = rows.iter().filter(|r| r.currency == "NGN");
+    let value = exact_amount(&rates.next()?.rate)?;
+    (rates.next().is_none() && value.bytes().any(|b| matches!(b, b'1'..=b'9'))).then_some(value)
+}
+
+impl OnSwitch {
+    pub async fn ngn_display_rate(&self) -> Result<String, ProviderError> {
+        let response = self.http.get("/rates", &[("direction", "OFFRAMP")]).await?;
+        let Payload::Present(rows) = parse::<Vec<DisplayRate>>(&response)? else {
+            return Err(invalid(&response));
+        };
+        ngn_rate(&rows).ok_or_else(|| invalid(&response))
+    }
+}
+
+#[test]
+fn display_rates_require_one_positive_exact_ngn_value() {
+    let rate = |body: &str| ngn_rate(&serde_json::from_str::<Vec<DisplayRate>>(body).unwrap());
+    assert_eq!(
+        rate(r#"[{"currency":"NGN","rate":1582.441}]"#).as_deref(),
+        Some("1582.441")
+    );
+    assert_eq!(rate(r#"[{"currency":"NGN","rate":0}]"#), None);
+    assert_eq!(
+        rate(r#"[{"currency":"NGN","rate":1},{"currency":"NGN","rate":2}]"#),
+        None
+    );
+}
+
+// Keep the original decimal digits. A binary float cannot represent a token debit exactly.
+fn exact_amount(value: &serde_json::value::RawValue) -> Option<String> {
+    let text = value.get();
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    (whole.len() <= 30
+        && fraction.len() <= 30
+        && !whole.is_empty()
+        && whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit()))
+    .then(|| text.to_owned())
+}
+
+type TransferAmounts = (Option<String>, Vec<(String, String)>);
+
+fn transfer_amounts(side: Option<AssetAmounts>) -> Option<TransferAmounts> {
+    let Some(side) = side else {
+        return Some((None, Vec::new()));
+    };
+    let total = match side.amount {
+        Some(value) => Some(exact_amount(&value)?),
+        None => None,
+    };
+    let entries = side
+        .assets
         .unwrap_or_default()
         .into_iter()
-        .filter(|entry| graphic(&entry.id, 64))
-        .filter_map(|entry| Some((entry.id, decimal_text(&entry.amount)?)))
-        .collect()
+        .map(|entry| Some((short(Some(entry.id), 64)?, exact_amount(&entry.amount)?)))
+        .collect::<Option<Vec<_>>>()?;
+    Some((total, entries))
 }
 
 impl WalletTransferRecord {
-    fn into_transfer(self) -> ProviderTransfer {
-        ProviderTransfer {
+    fn into_transfer(self) -> Option<ProviderTransfer> {
+        let (input_total, input) = transfer_amounts(self.input)?;
+        let (output_total, output) = transfer_amounts(self.output)?;
+        let (fee_total, fee) = transfer_amounts(self.fee)?;
+        Some(ProviderTransfer {
             reference: short(self.reference, 64),
             kind: short(self.kind, 32).map(|kind| kind.to_ascii_lowercase()),
             status: short(self.status, 32).map(|status| status.to_ascii_lowercase()),
             asset: short(self.asset, 64),
-            amount: self.amount.as_ref().and_then(decimal_text),
+            amount: self.amount.as_deref().and_then(exact_amount),
             receiver: short(self.receiver, 128),
             transaction_hash: short(self.transaction_hash, 128),
             explorer_url: short(self.explorer_url, 512).filter(|url| url.starts_with("https://")),
             date: self.date.as_deref().and_then(rfc3339_seconds),
-            fee: asset_amounts(self.fee),
-            output: asset_amounts(self.output),
-        }
+            input,
+            output,
+            fee,
+            input_total,
+            output_total,
+            fee_total,
+        })
     }
 }
 
@@ -878,12 +948,18 @@ impl TransferProvider for OnSwitch {
         let Payload::Present(record) = parse::<BalanceRecord>(&response)? else {
             return Err(invalid(&response));
         };
-        Ok(record
-            .breakdown
-            .into_iter()
-            .filter(|entry| graphic(&entry.id, 64))
-            .filter_map(|entry| Some((entry.id, decimal_text(&entry.balance)?)))
-            .collect())
+        let mut seen = std::collections::HashSet::new();
+        let mut entries = Vec::with_capacity(record.breakdown.len());
+        for entry in record.breakdown {
+            if !graphic(&entry.id, 64) || !seen.insert(entry.id.clone()) {
+                return Err(invalid(&response));
+            }
+            entries.push((
+                entry.id,
+                exact_amount(&entry.balance).ok_or_else(|| invalid(&response))?,
+            ));
+        }
+        Ok(entries)
     }
 
     /// `POST /wallet/transfer` with `wallet_id`, `asset`, `recipient` and the
@@ -948,7 +1024,7 @@ impl TransferProvider for OnSwitch {
             ));
         };
         Ok(Evidenced {
-            value: record.into_transfer(),
+            value: record.into_transfer().ok_or_else(|| invalid(&response))?,
             sha256: response.sha256,
         })
     }
@@ -968,7 +1044,9 @@ impl TransferProvider for OnSwitch {
             .get(&format!("/wallet/{wallet}/transaction/{reference}"), &[])
             .await?;
         let value = match parse::<WalletTransferRecord>(&response)? {
-            Payload::Present(record) => Some(record.into_transfer()),
+            Payload::Present(record) => {
+                Some(record.into_transfer().ok_or_else(|| invalid(&response))?)
+            }
             Payload::Null => None,
             Payload::Missing => return Err(invalid(&response)),
         };
@@ -1005,7 +1083,8 @@ impl TransferProvider for OnSwitch {
                 records
                     .into_iter()
                     .map(WalletTransferRecord::into_transfer)
-                    .collect(),
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| invalid(&response))?,
                 more,
             ),
             sha256: response.sha256,
@@ -1302,6 +1381,45 @@ mod tests {
             );
             assert_eq!(event.data, serde_json::json!({}));
         }
+    }
+
+    #[tokio::test]
+    async fn wallet_execution_uses_the_service_key_and_preserves_each_network_and_decimal() {
+        let response = answer(
+            "200 OK",
+            r#"{"success":true,"data":{
+            "reference":"12345678-1234-1234-1234-123456789abc","type":"transfer","status":"processing",
+            "input":{"amount":10,"assets":[{"id":"polygon:usdc","amount":10.000000000000000001}]},
+            "output":{"amount":10,"assets":[{"id":"solana:usdt","amount":10}]},
+            "fee":{"amount":0.05,"assets":[{"id":"polygon:usdc","amount":0.05}]}}}"#,
+        );
+        let (origin, server) = serve_once(Some(response));
+        let client = OnSwitch::on_loopback(origin, &key());
+        let transfer = client
+            .transfer(
+                "68d4f2a91eb37c15b8e3a4f7",
+                "solana:usdt",
+                "586Z7H2vpX9qNhN2T4e9Utugie3ogjbxzGaMtM3E6HR5",
+                "10",
+            )
+            .await
+            .unwrap()
+            .value;
+        assert_eq!(
+            transfer.input,
+            vec![("polygon:usdc".into(), "10.000000000000000001".into())]
+        );
+        assert_eq!(transfer.output, vec![("solana:usdt".into(), "10".into())]);
+        assert_eq!(transfer.fee, vec![("polygon:usdc".into(), "0.05".into())]);
+        assert_eq!(transfer.fee_total.as_deref(), Some("0.05"));
+        let request = server.join().unwrap();
+        assert!(
+            request.contains("POST /wallet/transfer")
+                && request
+                    .to_ascii_lowercase()
+                    .contains("x-service-key: test-service-key")
+        );
+        assert!(!request.contains("private_key") && !request.contains("signature"));
     }
 
     #[test]

@@ -38,7 +38,7 @@ GRANT SELECT (id, source, disposition, evidence_sha256, observed_at, recorded_at
 GRANT USAGE ON SCHEMA custody TO deypay_ledger_owner;
 GRANT SELECT (id, status, status_reason, asset_id, amount_minor, total_minor, provider_reference, created_at,
     completed_at, settlement_journal_id) ON payments.withdrawals TO deypay_ledger_owner;
-GRANT SELECT (id, provider_id, status) ON custody.provider_wallets TO deypay_ledger_owner;
+GRANT SELECT (id, provider_id, status, addresses) ON custody.provider_wallets TO deypay_ledger_owner;
 GRANT SELECT (provider_wallet_id, asset_network_id, balance_base_units, observed_at)
     ON payments.custody_balance_observations TO deypay_ledger_owner;
 GRANT SELECT (provider_id, network_id, retired_at) ON integrations.provider_networks TO deypay_ledger_owner;

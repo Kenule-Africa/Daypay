@@ -514,6 +514,15 @@ fn amounts_json(entries: &[(String, String)]) -> Value {
     )
 }
 
+fn transfer_evidence(observed: Option<&ProviderTransfer>) -> Value {
+    observed.map_or(Value::Null, |t| json!({
+        "reference": t.reference, "kind": t.kind, "receiver": t.receiver, "asset": t.asset, "amount": t.amount,
+        "input": amounts_json(&t.input), "output": amounts_json(&t.output), "fee": amounts_json(&t.fee),
+        "input_total": t.input_total, "output_total": t.output_total, "fee_total": t.fee_total,
+        "status": t.status, "transaction_hash": t.transaction_hash, "explorer_url": t.explorer_url
+    }))
+}
+
 impl ExecutionStore for PgWithdrawalExecution {
     async fn work(&self, limit: u32) -> Result<Vec<ExecutionTask>, WithdrawalError> {
         let limit = i32::try_from(limit).map_err(|_| WithdrawalError::InvalidRequest)?;
@@ -521,6 +530,7 @@ impl ExecutionStore for PgWithdrawalExecution {
             .0
             .call(
                 "SELECT withdrawal_id, kind, external_wallet_id, provider_asset_code, chain_family, recipient,
+                        withdrawals.funding_codes(withdrawal_id) AS funding_codes,
                         amount_minor, accounting_precision, network_fee_minor, provider_reference,
                         extract(epoch FROM submitted_at)::bigint AS submitted_at
                  FROM withdrawals.executor_work($1)",
@@ -533,6 +543,7 @@ impl ExecutionStore for PgWithdrawalExecution {
                     withdrawal: row.try_get("withdrawal_id").map_err(corrupt)?,
                     kind: TaskKind::parse(&text(row, "kind")?).ok_or(WithdrawalError::Corrupt)?,
                     external_wallet: text(row, "external_wallet_id")?,
+                    funding_codes: row.try_get("funding_codes").map_err(corrupt)?,
                     asset_code: text(row, "provider_asset_code")?,
                     chain_family: family(row)?,
                     recipient: text(row, "recipient")?,
@@ -595,6 +606,7 @@ impl ExecutionStore for PgWithdrawalExecution {
         withdrawal: Uuid,
         lease: Uuid,
         result: &SubmissionResult,
+        observed: Option<&ProviderTransfer>,
         evidence: [u8; 32],
     ) -> Result<String, WithdrawalError> {
         let (kind, reference, status, hash, explorer, code) = match result {
@@ -624,7 +636,7 @@ impl ExecutionStore for PgWithdrawalExecution {
         let row = self
             .0
             .one(
-                "SELECT withdrawals.record_submission($1, $2, $3, $4, $5, $6, $7, $8, $9) AS outcome",
+                "SELECT withdrawals.record_submission($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS outcome",
                 vec![
                     Arg::Id(Some(withdrawal)),
                     Arg::Id(Some(lease)),
@@ -635,6 +647,7 @@ impl ExecutionStore for PgWithdrawalExecution {
                     Arg::Text(explorer),
                     Arg::Text(code),
                     Arg::Bytes(evidence.to_vec()),
+                    Arg::Json(transfer_evidence(observed)),
                 ],
             )
             .await?;
@@ -657,7 +670,7 @@ impl ExecutionStore for PgWithdrawalExecution {
                     Arg::Text(result.provider_status.clone()),
                     Arg::Text(result.transaction_hash.clone()),
                     Arg::Text(result.explorer_url.clone()),
-                    Arg::Json(amounts_json(&result.fee)),
+                    Arg::Json(transfer_evidence(result.transfer.as_ref())),
                     Arg::Bytes(evidence.to_vec()),
                 ],
             )

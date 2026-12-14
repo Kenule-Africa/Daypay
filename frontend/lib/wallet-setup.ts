@@ -51,10 +51,10 @@ export function setupSteps(setup: WalletSetup): SetupStep[] {
   });
 }
 
-/** "2 of 4 addresses ready", or null when there is nothing to count. */
+/** "2 of 4 routes ready", or null when there is nothing to count. */
 export function addressProgress(setup: WalletSetup): string | null {
   if (setup.required_routes <= 0) return null;
-  const noun = setup.required_routes === 1 ? "address" : "addresses";
+  const noun = setup.required_routes === 1 ? "route" : "routes";
   return `${Math.min(setup.ready_routes, setup.required_routes)} of ${setup.required_routes} ${noun} ready`;
 }
 
@@ -67,7 +67,7 @@ export function setupMessage(setup: WalletSetup): { title: string; detail: strin
         : {
             title: "Your wallet is ready",
             detail:
-              "Your secure wallet and its addresses are set up. Deposit addresses appear in your wallet once your identity is verified and deposits are enabled.",
+              "Your secure wallet and its addresses are set up. Available deposit routes appear in your wallet when receiving is enabled for your account. Identity approval is required to spend.",
           };
     case "retrying":
       return {

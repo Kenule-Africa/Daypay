@@ -366,7 +366,9 @@ pub fn command(
             "admin" => Some(("ADMIN_MFA_KEY", "DEYPAY_ADMIN_MFA_KEY_FILE")),
             _ => None,
         };
-        if let Some((source, key)) = file {
+        let review_file = (lane.name == "admin" && env::var_os("KYC_EVIDENCE_KEYS").is_some())
+            .then_some(("KYC_EVIDENCE_KEYS", "DEYPAY_KYC_EVIDENCE_KEYS_FILE"));
+        for (source, key) in file.into_iter().chain(review_file) {
             use std::io::Write;
             use std::os::unix::fs::OpenOptionsExt;
             let value = env::var(source).map_err(|_| "Missing protected workload secret")?;

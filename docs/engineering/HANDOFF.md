@@ -1,5 +1,10 @@
 # Engineering handoff
 
+## IMP-P9-001 · 14 December 2026 · [PR #49](https://github.com/Kenule-Africa/Daypay/pull/49)
+
+Review migrations 202612140001 through 202612140009 and restricted grants together. Compare original wallet IDs, four verified bindings and two existing encrypted keys after remediation. Require signed intake policy and approved financial acceptance before launch. [Current runbook](ONSWITCH-WALLET-RECOVERY.md) Use the merged digest only after Actions and owner review. Verify original identifiers before recovery, then run the NGN acceptance procedure.
+
+
 ## IMP-P9-001 · existing-wallet correction · 2026-12-13
 
 Owner-assigned branch `fix/onswitch-wallet-provisioning`, PR #48. Compare production state with the redacted twelve-route baseline in the [incident, financial impact and acceptance procedure](ONSWITCH-WALLET-RECOVERY.md). Preserve all three external wallet IDs and both encrypted Polygon keys. Review the forward-only migration, custody grants, and recovery and deployment steps before any rollout. Solana and unified execution acceptance remain open.

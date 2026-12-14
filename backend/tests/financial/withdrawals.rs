@@ -252,6 +252,17 @@ impl World {
     /// A KYC-approved customer with a live session, funded with `funds`
     /// USDC minor units, and (when `custodial`) a created OnSwitch wallet.
     async fn customer(&self, tag: u8, funds: u128, custodial: bool) -> Customer {
+        self.customer_with_routes(tag, funds, custodial, false)
+            .await
+    }
+
+    async fn customer_with_routes(
+        &self,
+        tag: u8,
+        funds: u128,
+        custodial: bool,
+        unified: bool,
+    ) -> Customer {
         let id = Uuid::from_u128(0x00C0_FFEE_0000 + u128::from(tag));
         let session = format!("{tag:02x}").repeat(32);
         sqlx::query(
@@ -320,7 +331,11 @@ impl World {
             .bind(id)
             .bind(lease)
             .bind(format!("{:024x}", 0x68d4_0000_u128 + u128::from(tag)))
-            .bind(serde_json::json!({"POLYGON": format!("0x{:040x}", 0x000A_11CE_u128 * 1000 + u128::from(tag))}))
+            .bind({
+                let mut addresses=serde_json::json!({"POLYGON": format!("0x{:040x}", 0x000A_11CE_u128 * 1000 + u128::from(tag))});
+                if unified {addresses["SOLANA"]=serde_json::json!("11111111111111111111111111111111");}
+                addresses
+            })
             .bind(vec![tag; 32])
             .execute(&self.pool)
             .await
@@ -342,7 +357,7 @@ impl World {
 
     async fn platform(&self, chart: &str) -> String {
         sqlx::query_scalar(
-            "SELECT coalesce(b.balance_minor, 0)::text FROM ledger.accounts a
+            "SELECT coalesce(sum(b.balance_minor), 0)::text FROM ledger.accounts a
              LEFT JOIN ledger.balances b ON b.account_id = a.id
              WHERE a.owner_type = 'PLATFORM' AND a.chart_code = $1",
         )
@@ -405,6 +420,7 @@ type HistoryPage = Option<(Vec<ProviderTransfer>, bool)>;
 /// The provider: OnSwitch's documented answers, scripted per test.
 #[derive(Default)]
 struct Provider {
+    solana_balance: Option<String>,
     balance: Mutex<Option<String>>,
     transfer: Mutex<Option<Result<ProviderTransfer, ProviderError>>>,
     lookup: Mutex<Option<Option<ProviderTransfer>>>,
@@ -420,7 +436,13 @@ struct Provider {
 impl TransferProvider for Provider {
     async fn balance(&self, _: &str) -> Result<Vec<(String, String)>, ProviderError> {
         match self.balance.lock().unwrap().clone() {
-            Some(amount) => Ok(vec![("polygon:usdc".into(), amount)]),
+            Some(amount) => {
+                let mut entries = vec![("polygon:usdc".into(), amount)];
+                if let Some(value) = &self.solana_balance {
+                    entries.push(("solana:usdc".into(), value.clone()));
+                }
+                Ok(entries)
+            }
             None => Err(ProviderError::new(
                 ProviderErrorKind::Unavailable,
                 Delivery::Answered,
@@ -525,6 +547,8 @@ fn sent(n: u128, status: &str, tx: Option<String>) -> ProviderTransfer {
         amount: Some("10".into()),
         receiver: Some(RECIPIENT_CANONICAL.into()),
         transaction_hash: tx,
+        input: vec![("polygon:usdc".into(), "10".into())],
+        output: vec![("polygon:usdc".into(), "10".into())],
         fee: vec![("polygon:usdc".into(), "0.181067".into())],
         ..ProviderTransfer::default()
     }
@@ -745,9 +769,38 @@ async fn quotes_fail_closed_until_every_approval_exists(pool: PgPool) {
 
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn a_withdrawal_settles_once_on_final_chain_evidence_and_books_its_fees(pool: PgPool) {
+    settle_and_check(pool, false).await;
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn polygon_withdrawal_can_consume_backing_from_both_routes(pool: PgPool) {
+    settle_and_check(pool, true).await;
+}
+
+async fn settle_and_check(pool: PgPool, split: bool) {
     let world = setup(pool).await;
     world.configure().await;
-    let alice = world.customer(1, 100_000_000, true).await;
+    let alice = world
+        .customer_with_routes(1, 100_000_000, true, split)
+        .await;
+    if split {
+        sqlx::raw_sql("UPDATE wallets.networks SET enabled=true,deposits_enabled=true,withdrawals_enabled=true WHERE code='solana';
+            UPDATE wallets.asset_networks m SET status='ENABLED',deposit_enabled=true,withdrawal_enabled=true
+            FROM wallets.assets a,wallets.networks n WHERE a.id=m.asset_id AND n.id=m.network_id AND a.symbol='USDC' AND n.code='solana';
+            INSERT INTO ledger.accounts(chart_code,account_type,normal_balance,negative_allowed,asset_id,owner_type,instance_key)
+            SELECT chart_code,account_type,normal_balance,negative_allowed,asset_id,owner_type,'onswitch.solana'
+            FROM ledger.accounts WHERE chart_code='1100' AND instance_key='onswitch.polygon';
+            SELECT ledger.post_journal('TEST_FUNDING','split-backing','TEST_FUNDING',NULL,
+            ARRAY[s.id,p.id],ARRAY[s.asset_id,p.asset_id],ARRAY['DEBIT','CREDIT'],ARRAY['95000000','95000000'],
+            'fixture','SYSTEM',NULL,NULL) FROM ledger.accounts s,ledger.accounts p
+            WHERE s.chart_code='1100' AND p.chart_code='1100' AND s.instance_key='onswitch.solana' AND p.instance_key='onswitch.polygon';")
+            .execute(&world.pool).await.unwrap();
+        sqlx::query("SELECT * FROM integrations.reconcile_provider_catalog('ONSWITCH',$1,$2)")
+            .bind(serde_json::json!([
+                {"id":"polygon:usdc","address":POLYGON_USDC,"decimals":6,"chain_id":"137","wallet_supported":true},
+                {"id":"solana:usdc","address":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","decimals":6,"chain_id":"10000","wallet_supported":true}
+            ])).bind(vec![8u8;32]).execute(&acting_as(&world.pool,"deypay_provider_worker")).await.unwrap();
+    }
     let accepted = world
         .accepted(&alice, "10", "withdrawal-key-001")
         .await
@@ -772,10 +825,21 @@ async fn a_withdrawal_settles_once_on_final_chain_evidence_and_books_its_fees(po
         Some("PROVIDER_BALANCE_UNKNOWN")
     );
 
-    let provider = Provider::default();
-    *provider.balance.lock().unwrap() = Some("10.2".into());
+    let provider = Provider {
+        solana_balance: split.then(|| "95".into()),
+        ..Provider::default()
+    };
+    *provider.balance.lock().unwrap() = Some(if split { "5" } else { "10.2" }.into());
     *provider.transfer.lock().unwrap() = Some(Ok(sent(77, "processing", None)));
-    *provider.lookup.lock().unwrap() = Some(Some(sent(77, "successful", Some(hash(0xab)))));
+    let mut confirmed = sent(77, "successful", Some(hash(0xab)));
+    if split {
+        confirmed.input = vec![
+            ("solana:usdc".into(), "6".into()),
+            ("polygon:usdc".into(), "4".into()),
+        ];
+        confirmed.input_total = Some("10".into());
+    }
+    *provider.lookup.lock().unwrap() = Some(Some(confirmed));
     let executor = WithdrawalExecutor::new(world.execution.clone(), provider, 60);
     sqlx::query("UPDATE payments.withdrawals SET next_check_at = now() WHERE id = $1")
         .bind(accepted.id)
@@ -1238,6 +1302,7 @@ async fn failures_release_only_when_nothing_moved(pool: PgPool) {
                         transaction_hash: None,
                         explorer_url: None,
                     },
+                    None,
                     [1; 32],
                 )
                 .await
@@ -1336,6 +1401,37 @@ async fn failures_release_only_when_nothing_moved(pool: PgPool) {
     // Only the two released withdrawals returned their funds.
     assert_eq!(world.balance(alice.id).await.1, "20520000");
     assert_eq!(world.violations().await, 0);
+    // One unmapped cross-chain provider debit and one cross-asset debit with full output
+    // are both retained as evidence. Neither may charge the Polygon USDC reservation.
+    for (n, source) in [(5, "solana:usdc"), (6, "polygon:usdt"), (7, "")] {
+        let (id, lease) = start(match n {
+            5 => "cross-chain-hold",
+            6 => "cross-asset-hold",
+            _ => "missing-input-hold",
+        })
+        .await;
+        accept(id, lease, n).await;
+        let mut record = sent(n, "successful", Some(hash(n as u8)));
+        record.input.clear();
+        if !source.is_empty() {
+            record.input.push((source.into(), "10".into()));
+        }
+        let status = status_result(Some(&record));
+        for _ in 0..2 {
+            assert_eq!(
+                world
+                    .execution
+                    .record_status(id, &status, [2; 32])
+                    .await
+                    .unwrap(),
+                "UNDER_REVIEW"
+            );
+        }
+        let observations:i64=sqlx::query_scalar("SELECT count(*) FROM payments.withdrawal_provider_evidence
+            WHERE withdrawal_id=$1 AND source='LOOKUP' AND coalesce(details#>>'{input,0,id}','')=$2")
+            .bind(id).bind(source).fetch_one(&world.pool).await.unwrap();
+        assert_eq!(observations, 1);
+    }
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
@@ -1632,6 +1728,7 @@ async fn reconciliation_reports_settlements_stalls_and_custody_backing(pool: PgP
                 transaction_hash: None,
                 explorer_url: None,
             },
+            None,
             [1; 32],
         )
         .await
@@ -2016,6 +2113,7 @@ async fn an_internal_transfer_settles_on_chain_and_only_hints_the_recipient_cred
                 transaction_hash: None,
                 explorer_url: None,
             },
+            None,
             [1; 32],
         )
         .await
@@ -3266,6 +3364,7 @@ async fn a_payment_request_is_paid_once_by_an_ordinary_confirmed_transfer(pool: 
                 transaction_hash: None,
                 explorer_url: None,
             },
+            None,
             [1; 32],
         )
         .await
@@ -3389,6 +3488,7 @@ async fn settle_internal(world: &World, transfer: Uuid, address: &str, n: u8) {
                 transaction_hash: None,
                 explorer_url: None,
             },
+            None,
             [n; 32],
         )
         .await
@@ -3882,3 +3982,56 @@ async fn experience_roles_reach_only_their_interfaces(pool: PgPool) {
 // Batch 3 identity verification, delivery reports and security notices.
 #[path = "identity_verification.rs"]
 mod identity_verification;
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn unified_provider_observations_reconcile_once_per_asset(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    let alice = world.customer_with_routes(1, 100_000_000, true, true).await;
+    let wallet: Uuid =
+        sqlx::query_scalar("SELECT id FROM custody.provider_wallets WHERE customer_id=$1")
+            .bind(alice.id)
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    for (amount, shortfall) in [("100", false), ("100", false), ("99", true), ("100", false)] {
+        let entries = serde_json::json!([{"id":"polygon:usdc","balance":amount}]);
+        sqlx::query("SELECT withdrawals.record_provider_balances($1,$2,$3)")
+            .bind(wallet)
+            .bind(entries)
+            .bind(vec![if shortfall { 2u8 } else { 1u8 }; 32])
+            .execute(&acting_as(&world.pool, "deypay_withdrawal_executor"))
+            .await
+            .unwrap();
+        let held:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM payments.custody_shortfalls WHERE user_id=$1 AND resolved_at IS NULL)")
+            .bind(alice.id).fetch_one(&world.pool).await.unwrap();
+        assert_eq!(held, shortfall);
+    }
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("100000000".into(), "0".into())
+    );
+    let operator = session_as(&world.pool, MAKER);
+    let run: Uuid = sqlx::query_scalar(
+        "SELECT operations.start_reconciliation('PROVIDER_BALANCE', NULL, now() - interval '1 day', now() + interval '1 minute', $1)",
+    )
+    .bind(world.maker)
+    .fetch_one(&operator)
+    .await
+    .unwrap();
+    let custody: i32 =
+        sqlx::query_scalar("SELECT operations.reconcile_custody_balances($1, interval '1 day')")
+            .bind(run)
+            .fetch_one(&operator)
+            .await
+            .unwrap();
+    assert_eq!(custody, 0);
+    let matches: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM operations.reconciliation_items WHERE reconciliation_run_id=$1 AND match_status='MATCHED'",
+    )
+    .bind(run)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(matches, 1, "one authoritative same-asset position");
+}

@@ -1,3 +1,4 @@
+import { combinedEstimate, nairaEstimate } from "@/lib/wallets";
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, Clock, ExternalLink, Info, Network, ServerCrash } from "lucide-react";
 import Link from "next/link";
 import { CopyAddress } from "@/components/account/wallet-actions";
@@ -28,7 +29,7 @@ function Amount({ value, asset, className }: { value: string; asset: string; cla
   const shown = displayAmount(value);
   return (
     <span className={cn("tabular-nums", className)}>
-      {shown ?? "—"} <span className="text-[0.7em] font-medium text-ink-500">{asset}</span>
+      {shown ? "$" + shown : "—"} <span className="text-[0.7em] font-medium text-ink-500">{asset}</span>
     </span>
   );
 }
@@ -74,6 +75,11 @@ export function WalletList({ wallets }: { wallets: Wallet[] }) {
     );
   }
   return (
+    <>
+    <div className="mb-5 rounded-feature bg-surface p-5 shadow-soft">
+      <p className="text-sm text-ink-500">Total holdings including reserved funds</p>
+      <p className="break-words font-display text-3xl font-semibold">{combinedEstimate(wallets)}</p>
+    </div>
     <ul className="grid gap-5 md:grid-cols-2">
       {wallets.map(wallet => (
         <li key={wallet.id}>
@@ -99,6 +105,7 @@ export function WalletList({ wallets }: { wallets: Wallet[] }) {
                   asset={wallet.asset}
                   className="mt-1 block font-display text-3xl font-semibold text-ink-950"
                 />
+                <p className="text-sm text-ink-500">{nairaEstimate([wallet], "available")}</p>
               </div>
             ) : (
               <p className="text-[0.9375rem] text-ink-600">This wallet is still being set up.</p>
@@ -112,6 +119,7 @@ export function WalletList({ wallets }: { wallets: Wallet[] }) {
         </li>
       ))}
     </ul>
+    </>
   );
 }
 
@@ -180,6 +188,7 @@ export function WalletDetailView({ wallet }: { wallet: WalletDetail }) {
             <p className="mt-1 font-display text-4xl font-semibold text-white sm:text-5xl">
               <Amount value={wallet.balance.available} asset={wallet.asset} />
             </p>
+            <p className="text-sm text-ink-300">{nairaEstimate([wallet], "available")}</p>
           </>
         ) : (
           <p className="mt-6 text-ink-300">This wallet is still being set up.</p>

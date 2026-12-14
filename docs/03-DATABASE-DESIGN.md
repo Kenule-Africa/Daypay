@@ -1,4 +1,9 @@
 # DEYPAY (DP)
+
+## IMP-P9-001 · DEC-052 amendment
+
+Migrations 202612140001–009 extend the existing wallet, custody, payment and compliance schemas. Reassessment preserves request history. Each manual submission references an immutable policy and sealed evidence. Review events, retention holds and approved disposal preserve audit history. An optional immutable single_reviewer_approval records authority for ordinary decisions. The environment-specific display rate expires after ten minutes. [Current operating procedure](engineering/ONSWITCH-WALLET-RECOVERY.md)
+
 # DATABASE DESIGN SPECIFICATION (DDS)
 ## PostgreSQL Data Architecture, Entity Relationships, Financial Integrity and Persistence Design
 

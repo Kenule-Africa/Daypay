@@ -24,6 +24,10 @@ GRANT INSERT (actor_type, actor_id, action, resource_type, resource_id, reason, 
     TO deypay_compliance_owner;
 GRANT EXECUTE ON FUNCTION ledger.authenticated_operator(uuid,text) TO deypay_compliance_owner;
 
+GRANT SELECT ON compliance.manual_kyc_policies TO deypay_compliance_owner;
+GRANT SELECT, INSERT, UPDATE ON compliance.kyc_cases TO deypay_compliance_owner;
+GRANT SELECT, INSERT ON compliance.kyc_documents, compliance.manual_kyc_reviews TO deypay_compliance_owner;
+GRANT USAGE ON SEQUENCE compliance.manual_kyc_reviews_id_seq TO deypay_compliance_owner;
 GRANT CREATE ON SCHEMA kyc TO deypay_compliance_owner;
 DO $$
 DECLARE
@@ -38,6 +42,8 @@ REVOKE ALL ON ALL FUNCTIONS IN SCHEMA kyc FROM PUBLIC;
 
 GRANT USAGE ON SCHEMA kyc TO deypay_app, deypay_kyc_worker, deypay_provider_webhooks, deypay_ledger_controller;
 GRANT EXECUTE ON FUNCTION
+    kyc.manual_status(uuid),
+    kyc.manual_submit(uuid,uuid,uuid,text,bytea),
     kyc.customer_status(uuid),
     kyc.request_verification(uuid),
     kyc.customer_returned(uuid)
@@ -107,6 +113,8 @@ BEGIN
 
     -- Every runtime role executes exactly its kyc interface.
     WITH allowed(role_name, routine) AS (VALUES
+        ('deypay_app', 'kyc.manual_status(uuid)'),
+        ('deypay_app', 'kyc.manual_submit(uuid,uuid,uuid,text,bytea)'),
         ('deypay_app', 'kyc.customer_status(uuid)'),
         ('deypay_app', 'kyc.request_verification(uuid)'),
         ('deypay_app', 'kyc.customer_returned(uuid)'),

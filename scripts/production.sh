@@ -432,7 +432,7 @@ keys_backup() {
     [[ $dest != "$config/backups/"* ]] || fail "Keep key backups separate from database dumps."
     [[ ! -e $dest ]] || fail "Refusing to overwrite $dest"
     ( set -C; umask 077
-      awk -F= '$1=="CUSTODY_KEK" || $1=="ADMIN_MFA_KEY" || $1=="AUTH_SIGNING_KEY"' "$config/runtime.env" \
+      awk -F= '$1=="CUSTODY_KEK" || $1=="KYC_EVIDENCE_KEYS" || $1=="ADMIN_MFA_KEY" || $1=="AUTH_SIGNING_KEY"' "$config/runtime.env" \
         | openssl cms -encrypt -aes-256-gcm -binary -outform DER -out "$dest" -secretkey "$(backup_key)" -secretkeyid 01 )
     echo "Wrote an encrypted key backup. Store it offline. Losing it makes sealed custody keys and administrator authenticators unreadable."
 }

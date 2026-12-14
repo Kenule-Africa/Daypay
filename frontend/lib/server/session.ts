@@ -239,7 +239,7 @@ export async function loadWithdrawal(id: string): Promise<WithdrawalState> {
 }
 
 /**
- * Whether each custodial balance has been read from the chain recently and
+ * Whether each custodial balance has been synchronized recently and
  * whether a shortfall holds it for review. Never a balance; an unreadable
  * answer is reported as unavailable, not as synchronized.
  */

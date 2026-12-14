@@ -1,4 +1,9 @@
 # DEYPAY (DP)
+
+## IMP-P9-001 · DEC-052 amendment
+
+One customer liability per asset spans approved routes. Final screened deposit credits are idempotent. Match provider reference, verified input, exact recipient/output, fees and chain receipt before settling reservations. Wallet balance snapshots support reconciliation only. Provider-internal movements create no customer journal. Settle against open OnSwitch backing accounts for the same token across both routes in one reservation settlement. Record retained fees separately. Compare the sum of backing and uncollected fees to the latest provider position once per wallet and token. NGN estimates have no posting effect. [Current operating procedure](engineering/ONSWITCH-WALLET-RECOVERY.md)
+
 # FINANCIAL LEDGER AND ACCOUNTING DESIGN SPECIFICATION
 ## Double-Entry Accounting, Customer Balances, Stablecoin Custody, Payment Settlement and Financial Integrity
 

@@ -18,6 +18,7 @@ GRANT SELECT, INSERT, UPDATE ON integrations.provider_operations, integrations.w
 GRANT SELECT, INSERT ON integrations.provider_operation_transitions TO deypay_provider_owner;
 -- Catalog reconciliation records only the verdict on each DEYPAY provider
 -- asset mapping; the DBA writes the mappings themselves.
+GRANT SELECT, INSERT, UPDATE ON integrations.wallet_display_rates TO deypay_provider_owner;
 GRANT SELECT ON integrations.provider_assets TO deypay_provider_owner;
 GRANT UPDATE (status, catalog_detail, catalog_checked_at, catalog_evidence_sha256, updated_at)
     ON integrations.provider_assets TO deypay_provider_owner;
@@ -56,6 +57,7 @@ ALTER FUNCTION integrations.provider_status_target(uuid,uuid) OWNER TO deypay_pr
 ALTER FUNCTION integrations.record_provider_status_check(uuid,uuid,text,text,text,bytea,integer)
     OWNER TO deypay_provider_owner;
 ALTER FUNCTION integrations.guard_provider_asset() OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.record_wallet_rate(text) OWNER TO deypay_provider_owner;
 ALTER FUNCTION integrations.reconcile_provider_catalog(text,jsonb,bytea) OWNER TO deypay_provider_owner;
 ALTER FUNCTION integrations.environment_status() OWNER TO deypay_provider_owner;
 REVOKE CREATE ON SCHEMA integrations FROM deypay_provider_owner;
@@ -69,6 +71,7 @@ GRANT EXECUTE ON FUNCTION
     integrations.provider_status_target(uuid,uuid),
     integrations.record_provider_status_check(uuid,uuid,text,text,text,bytea,integer),
     integrations.expire_provider_submissions(integer),
+    integrations.record_wallet_rate(text),
     integrations.reconcile_provider_catalog(text,jsonb,bytea)
 TO deypay_provider_worker;
 -- Readiness probe of the financial workers: the declared provider
@@ -105,6 +108,7 @@ DECLARE
         'integrations.provider_status_target(uuid,uuid)',
         'integrations.record_provider_status_check(uuid,uuid,text,text,text,bytea,integer)',
         'integrations.guard_provider_asset()',
+        'integrations.record_wallet_rate(text)',
         'integrations.reconcile_provider_catalog(text,jsonb,bytea)',
         'integrations.environment_status()']::regprocedure[];
     v_routine_oids oid[];
@@ -224,6 +228,7 @@ BEGIN
         ('deypay_deposit_observer', 'integrations.environment_status()'::regprocedure),
         ('deypay_withdrawal_executor', 'integrations.environment_status()'::regprocedure),
         ('deypay_withdrawal_verifier', 'integrations.environment_status()'::regprocedure),
+        ('deypay_provider_worker', 'integrations.record_wallet_rate(text)'::regprocedure),
         ('deypay_provider_worker', 'integrations.reconcile_provider_catalog(text,jsonb,bytea)'::regprocedure))
     SELECT string_agg(r.name || ' → ' || p.oid::regprocedure::text, ', ') INTO v_offending
     FROM pg_proc p CROSS JOIN unnest(v_runtime) AS r(name)

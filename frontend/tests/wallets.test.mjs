@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { displayAmount, isWalletId, restrictionText, walletStatus } from "../lib/wallets.ts";
+import { combinedEstimate, displayAmount, isWalletId, restrictionText, walletStatus } from "../lib/wallets.ts";
 
 test("ledger amounts are displayed exactly, never rounded", () => {
   for (const [value, shown] of [
@@ -35,5 +35,19 @@ test("every status and restriction has customer wording", () => {
     "kyc_required", "asset_unavailable", "asset_on_hold", "financial_activity_not_enabled",
   ]) {
     assert.ok(restrictionText[code].endsWith("."), code);
+  }
+});
+
+test("the verification reminder describes spending without blocking eligible deposits", () => {
+  assert.match(restrictionText.kyc_required, /send.*convert.*withdraw/i);
+  assert.doesNotMatch(restrictionText.kyc_required, /deposit|receive/i);
+});
+
+test("wallet valuation combines both holdings once and never guesses missing data", () => {
+  const a = { asset: "USDC", balance: { total: "40.000003" }, ngn_rate: "1582.441" };
+  const b = { ...a, asset: "USDT", balance: { total: "60.000003" } };
+  assert.equal(combinedEstimate([a,b]), "≈ ₦158,244.11");
+  for (const pair of [[a], [a,a], [a,{ ...b, ngn_rate: null }], [a,{ ...b, balance: null }]]) {
+    assert.equal(combinedEstimate(pair), "Naira estimate unavailable");
   }
 });

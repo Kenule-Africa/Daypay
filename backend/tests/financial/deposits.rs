@@ -1545,6 +1545,113 @@ async fn customer_restrictions_ceilings_and_rejections_hold_deposits(pool: PgPoo
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn deposit_before_kyc_respects_route_ceiling_and_replay(pool: PgPool) {
+    let world = setup(pool).await;
+    let customer = world
+        .creditable_customer("receive@customer.test", ALICE_EVM)
+        .await;
+    world.activate_credit(world.usdc, 50 * UNIT).await;
+    world
+        .open_custody("1100", world.usdc, "onswitch.polygon")
+        .await;
+    sqlx::query("UPDATE identity.users SET status='KYC_REQUIRED' WHERE id=$1")
+        .bind(customer)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO wallets.deposit_first_limits SELECT a.asset_network_id,1000000,'test decision',true
+        FROM wallets.wallet_addresses a WHERE a.address=$1")
+        .bind(ALICE_EVM).execute(&world.pool).await.unwrap();
+    let permitted = world.ready_deposit(51, ALICE_EVM, "1000000").await;
+    let above_limit = world.ready_deposit(52, ALICE_EVM, "1000001").await;
+    assert_eq!(
+        world.credits.credit(permitted).await.unwrap(),
+        CreditOutcome::Credited
+    );
+    assert_eq!(
+        world.credits.credit(permitted).await.unwrap(),
+        CreditOutcome::AlreadyCredited
+    );
+    assert_eq!(
+        world.credits.credit(above_limit).await.unwrap(),
+        CreditOutcome::Review("PRE_KYC_DEPOSIT_LIMIT".into())
+    );
+    assert_eq!(world.credit_journals().await, 1);
+    assert_eq!(world.available(customer, world.usdc).await, UNIT);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_screened_solana_deposit_can_credit_once_during_manual_review(pool: PgPool) {
+    let world = setup(pool).await;
+    let alice = world.customer("receiving@customer.test").await;
+    world
+        .address(alice, "USDC", "solana", ALICE_SOLANA, "ACTIVE")
+        .await;
+    world.activate_credit(world.usdc, 100 * UNIT).await;
+    world
+        .open_custody("1100", world.usdc, "onswitch.solana")
+        .await;
+    sqlx::query("UPDATE identity.users SET status='KYC_PENDING' WHERE id=$1")
+        .bind(alice)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO wallets.deposit_first_limits SELECT a.asset_network_id,60000000,'test decision',true
+        FROM wallets.wallet_addresses a WHERE a.address=$1").bind(ALICE_SOLANA).execute(&world.pool).await.unwrap();
+    let receipt = world
+        .chain(
+            "solana",
+            &solana_tx('2'),
+            chain_transfer(
+                "ix:2.1",
+                SOLANA_USDC,
+                ALICE_SOLANA,
+                "40000000",
+                "250000000",
+                40,
+                true,
+            ),
+            9,
+        )
+        .await;
+    let deposit = receipt.deposit.unwrap();
+    world
+        .decide(COMPLIANCE_LOGIN, world.compliance, deposit, "CLEARED")
+        .await
+        .unwrap();
+    assert_eq!(
+        world.credits.credit(deposit).await.unwrap(),
+        CreditOutcome::Credited
+    );
+    assert_eq!(
+        world.credits.credit(deposit).await.unwrap(),
+        CreditOutcome::AlreadyCredited
+    );
+    assert_eq!(world.credit_journals().await, 1);
+    assert_eq!(world.available(alice, world.usdc).await, 40 * UNIT);
+
+    world
+        .address(alice, "USDC", "polygon", ALICE_EVM, "ACTIVE")
+        .await;
+    world
+        .open_custody("1100", world.usdc, "onswitch.polygon")
+        .await;
+    sqlx::query("INSERT INTO wallets.deposit_first_limits SELECT a.asset_network_id,60000000,'test decision',true
+        FROM wallets.wallet_addresses a WHERE a.address=$1").bind(ALICE_EVM).execute(&world.pool).await.unwrap();
+    let polygon = world.ready_deposit(51, ALICE_EVM, "60000000").await;
+    assert_eq!(
+        world.credits.credit(polygon).await.unwrap(),
+        CreditOutcome::Credited
+    );
+    assert_eq!(
+        world.credits.credit(polygon).await.unwrap(),
+        CreditOutcome::AlreadyCredited
+    );
+    assert_eq!(world.credit_journals().await, 2);
+    assert_eq!(world.available(alice, world.usdc).await, 100 * UNIT);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn a_wallet_suspension_racing_a_credit_is_honoured(pool: PgPool) {
     let world = setup(pool).await;
     let alice = world.customer("alice@customer.test").await;

@@ -209,6 +209,7 @@ fn wallet_json(wallet: &Wallet, policy_approved: bool) -> Value {
         "asset_name": wallet.asset_name,
         "status": wallet.effective_status().public_name(),
         "balance": balance_json(wallet),
+        "ngn_rate": wallet.ngn_rate,
         "restrictions": restrictions(wallet, policy_approved),
         "capabilities": {
             "deposit": wallet.deposit_networks > 0,
