@@ -26,7 +26,7 @@ const START: &str = "/api/v1/kyc/start";
 const SUBMIT: &str = "/api/v1/kyc/submit";
 
 pub struct VerificationApi {
-    pool: PgPool,
+    pub(super) pool: PgPool,
 }
 
 impl VerificationApi {
@@ -36,27 +36,28 @@ impl VerificationApi {
     }
 }
 
-type Api = State<Arc<VerificationApi>>;
+pub(super) type Api = State<Arc<VerificationApi>>;
 
 pub fn routes(api: Arc<VerificationApi>) -> Router {
     Router::new()
         .route(STATUS, get(status))
         .route(START, post(start))
         .route(SUBMIT, post(submit))
+        .route("/api/v1/kyc/manual", post(super::manual::submit))
         .with_state(api)
 }
 
 /// Mounted instead of [`routes`] when customer authentication is disabled.
 pub fn unavailable() -> Router {
     let closed = any(|| async { unavailable_response() });
-    [STATUS, START, SUBMIT]
+    [STATUS, START, SUBMIT, "/api/v1/kyc/manual"]
         .into_iter()
         .fold(Router::new(), |router, path| {
             router.route(path, closed.clone())
         })
 }
 
-fn unavailable_response() -> Response {
+pub(super) fn unavailable_response() -> Response {
     error(
         StatusCode::SERVICE_UNAVAILABLE,
         "SERVICE_UNAVAILABLE",
@@ -65,35 +66,49 @@ fn unavailable_response() -> Response {
     )
 }
 
-async fn view(pool: &PgPool, customer: Uuid) -> Result<Option<Value>, sqlx::Error> {
+pub(super) async fn view(pool: &PgPool, customer: Uuid) -> Result<Option<Value>, sqlx::Error> {
     let row = sqlx::query(
         "SELECT state, verification_id, session_url,
                 to_char(url_expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS expires,
                 can_start, account_status,
                 to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS updated
-         FROM kyc.customer_status($1)",
+         , kyc.manual_status($1) AS manual FROM kyc.customer_status($1)",
     )
     .bind(customer)
     .fetch_optional(pool)
     .await?;
     Ok(row.map(|row| {
-        let state: String = row.get("state");
+        let hosted_state: String = row.get("state");
         let account: String = row.get("account_status");
+        let manual: Value=row.get("manual");
+        let eligible=manual["eligible"]==true;
+        let hosted_active=matches!(hosted_state.as_str(),"IN_PROGRESS"|"SUBMITTED"|"PENDING_REVIEW"|"ADDITIONAL_REVIEW");
+        let state=if account=="KYC_APPROVED" { "APPROVED" } else if hosted_active { &hosted_state } else {
+            match manual["status"].as_str() {
+                Some("SUBMITTED"|"MANUAL_REVIEW")=>"PENDING_REVIEW",Some("INFORMATION_REQUESTED")=>"CORRECTIONS",
+                Some("REJECTED")=>"UNSUCCESSFUL",Some("EXPIRED")=>"EXPIRED", _ if eligible=>"NOT_STARTED",
+                _ if hosted_state=="APPROVED"=>"UNAVAILABLE", _=>&hosted_state
+            }
+        };
         json!({
-            "kyc_case_id": row
+            "manual": {"eligible":eligible,"document_types":manual["document_types"],"reason":manual["reason"]},
+            "kyc_case_id": manual["case_id"].as_str().filter(|_|!hosted_active).map(str::to_owned).or_else(||row
                 .get::<Option<Uuid>, _>("verification_id")
-                .map(|id| id.to_string()),
+                .map(|id| id.to_string())),
             "status": state.to_ascii_lowercase(),
             "financial_access_enabled": account == "KYC_APPROVED",
             "session_url": row.get::<Option<String>, _>("session_url"),
             "session_expires_at": row.get::<Option<String>, _>("expires"),
-            "can_start": row.get::<bool, _>("can_start"),
-            "updated_at": row.get::<Option<String>, _>("updated"),
+            "can_start": !eligible && state!="PENDING_REVIEW" && row.get::<bool, _>("can_start"),
+            "updated_at": manual["updated_at"].as_str().filter(|_| !hosted_active).map(str::to_owned).or_else(||row.get::<Option<String>, _>("updated")),
         })
     }))
 }
 
-fn respond_view(result: Result<Option<Value>, sqlx::Error>, status: StatusCode) -> Response {
+pub(super) fn respond_view(
+    result: Result<Option<Value>, sqlx::Error>,
+    status: StatusCode,
+) -> Response {
     match result {
         Ok(Some(data)) => json_response(status, json!({ "data": data })),
         Ok(None) => error(

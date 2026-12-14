@@ -2,6 +2,7 @@
 
 import { useParams } from "next/navigation";
 import * as React from "react";
+import { ManualReviews } from "./manual-reviews";
 import { ActionForm } from "@/components/admin/action-form";
 import { AdminPage, Panel, useCan } from "@/components/admin/console-shell";
 import { ListScreen } from "@/components/admin/list-screen";
@@ -185,11 +186,12 @@ export function KycReview() {
   const { resource, reload } = useAdminResource<Dict>("/api/v1/admin/kyc");
   const [open, setOpen] = React.useState<string | null>(null);
   return (
-    <AdminPage title="Identity review" description="Verifications waiting for a manual decision. There is no override: approval requires correlated evidence for the verification's own session.">
+    <AdminPage title="Identity review" description="Review submitted evidence and verification decisions.">
+      <ManualReviews />
       <ResourceState resource={resource} reload={reload}>
         {data => {
-          const items = (data.verifications as Dict[]) ?? [];
-          if (items.length === 0) return <Panel><p className="text-sm text-ink-500">No verifications are waiting for review.</p></Panel>;
+          const items = ((data.verifications as Dict[]) ?? []).map((item): Dict => ({ ...item, id: item.id ?? item.verification_id }));
+          if (items.length === 0) return <Panel><p className="text-sm text-ink-500">No hosted verification cases are waiting for review.</p></Panel>;
           return (
             <div className="grid gap-4">
               {items.map(item => {

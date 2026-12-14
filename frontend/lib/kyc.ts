@@ -11,6 +11,7 @@ export type KycState =
   | "in_progress"
   | "submitted"
   | "pending_review"
+  | "corrections"
   | "additional_review"
   | "approved"
   | "unsuccessful"
@@ -23,6 +24,7 @@ export type KycStatus = {
   /** Didit's hosted page, only while it can still be used. */
   session_url: string | null;
   session_expires_at: string | null;
+  manual?: { eligible: boolean; document_types: string[]; reason: string | null };
   can_start: boolean;
   updated_at: string | null;
 };
@@ -82,7 +84,7 @@ export const kycCopy: Record<KycState, { label: string; tone: "positive" | "caut
   not_started: {
     label: "Not started",
     tone: "caution",
-    text: "Verify your identity to add money, send, convert and cash out. It takes about three minutes.",
+    text: "Verify your identity to send, convert or withdraw your funds.",
   },
   in_progress: {
     label: "In progress",
@@ -99,6 +101,7 @@ export const kycCopy: Record<KycState, { label: string; tone: "positive" | "caut
     tone: "neutral",
     text: "Your verification is being reviewed. We'll notify you when it's complete. You don't need to do anything now.",
   },
+  corrections: { label: "Corrections requested", tone: "caution", text: "Review the reason below and submit updated details and photos." },
   additional_review: {
     label: "Additional review",
     tone: "neutral",
