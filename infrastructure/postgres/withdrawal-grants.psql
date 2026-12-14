@@ -231,11 +231,12 @@ GRANT EXECUTE ON FUNCTION withdrawals.project_notifications(integer) TO deypay_w
 GRANT USAGE ON SCHEMA withdrawals TO deypay_provider_webhooks;
 GRANT EXECUTE ON FUNCTION withdrawals.record_email_event(text,text,timestamptz) TO deypay_provider_webhooks;
 -- Withdrawal executor: provider submission, lookups and fee estimates.
+REVOKE EXECUTE ON FUNCTION withdrawals.record_submission(uuid,uuid,text,text,text,text,text,text,bytea) FROM deypay_withdrawal_executor;
 GRANT EXECUTE ON FUNCTION
     withdrawals.executor_work(integer),
     withdrawals.expire_submission(uuid),
     withdrawals.begin_submission(uuid,text,integer),
-    withdrawals.record_submission(uuid,uuid,text,text,text,text,text,text,bytea),
+    withdrawals.record_submission(uuid,uuid,text,text,text,text,text,text,bytea,jsonb),
     withdrawals.record_provider_status(uuid,text,text,text,text,jsonb,bytea),
     withdrawals.record_reconciliation(uuid,text[],bytea),
     withdrawals.fee_estimate_targets(),
@@ -514,7 +515,7 @@ BEGIN
         ('deypay_withdrawal_executor', 'withdrawals.executor_work(integer)'),
         ('deypay_withdrawal_executor', 'withdrawals.expire_submission(uuid)'),
         ('deypay_withdrawal_executor', 'withdrawals.begin_submission(uuid,text,integer)'),
-        ('deypay_withdrawal_executor', 'withdrawals.record_submission(uuid,uuid,text,text,text,text,text,text,bytea)'),
+        ('deypay_withdrawal_executor', 'withdrawals.record_submission(uuid,uuid,text,text,text,text,text,text,bytea,jsonb)'),
         ('deypay_withdrawal_executor', 'withdrawals.record_provider_status(uuid,text,text,text,text,jsonb,bytea)'),
         ('deypay_withdrawal_executor', 'withdrawals.record_reconciliation(uuid,text[],bytea)'),
         ('deypay_withdrawal_executor', 'withdrawals.fee_estimate_targets()'),

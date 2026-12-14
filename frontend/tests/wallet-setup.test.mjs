@@ -36,8 +36,8 @@ test("a wallet is never shown ready before every address is verified", () => {
   for (const stage of ["account", "wallet", "addresses", "retrying", "attention"]) {
     assert.notEqual(states(at(stage, 3))[3], "done", stage);
   }
-  assert.equal(addressProgress(at("addresses", 3)), "3 of 4 addresses ready");
-  assert.equal(addressProgress(at("wallet", 0, 1)), "0 of 1 address ready");
+  assert.equal(addressProgress(at("addresses", 3)), "3 of 4 routes ready");
+  assert.equal(addressProgress(at("wallet", 0, 1)), "0 of 1 route ready");
   assert.equal(addressProgress(at("unavailable", 0, 0)), null);
 });
 

@@ -117,7 +117,7 @@ impl WorkloadAccess {
                     "withdrawals.executor_work(integer)",
                     "withdrawals.expire_submission(uuid)",
                     "withdrawals.begin_submission(uuid,text,integer)",
-                    "withdrawals.record_submission(uuid,uuid,text,text,text,text,text,text,bytea)",
+                    "withdrawals.record_submission(uuid,uuid,text,text,text,text,text,text,bytea,jsonb)",
                     "withdrawals.record_provider_status(uuid,text,text,text,text,jsonb,bytea)",
                     "withdrawals.record_reconciliation(uuid,text[],bytea)",
                     "withdrawals.fee_estimate_targets()",

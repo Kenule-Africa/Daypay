@@ -671,6 +671,7 @@ pub trait ExecutionStore: Sync {
         withdrawal: Uuid,
         lease: Uuid,
         result: &SubmissionResult,
+        observed: Option<&ProviderTransfer>,
         evidence: [u8; 32],
     ) -> impl Future<Output = Result<String, WithdrawalError>> + Send;
     fn record_status(
@@ -1019,7 +1020,7 @@ impl<S: ExecutionStore, P: TransferProvider> WithdrawalExecutor<S, P> {
             SubmissionDecision::Done => return Ok(()),
         };
         let amount = provider_decimal(task.amount, task.precision);
-        let (result, evidence) = match self
+        let (result, observed, evidence) = match self
             .provider
             .transfer(
                 &task.external_wallet,
@@ -1038,10 +1039,11 @@ impl<S: ExecutionStore, P: TransferProvider> WithdrawalExecutor<S, P> {
                 Some(reference) => (
                     SubmissionResult::Accepted {
                         reference,
-                        status: answer.value.status.map(|s| s.to_ascii_lowercase()),
-                        transaction_hash: answer.value.transaction_hash,
-                        explorer_url: answer.value.explorer_url,
+                        status: answer.value.status.as_ref().map(|s| s.to_ascii_lowercase()),
+                        transaction_hash: answer.value.transaction_hash.clone(),
+                        explorer_url: answer.value.explorer_url.clone(),
                     },
+                    Some(answer.value),
                     answer.sha256,
                 ),
                 // Accepted without a usable reference: the outcome is unknown.
@@ -1049,10 +1051,11 @@ impl<S: ExecutionStore, P: TransferProvider> WithdrawalExecutor<S, P> {
                     SubmissionResult::Unknown {
                         code: "PROVIDER_REFERENCE_MISSING".into(),
                     },
+                    Some(answer.value),
                     answer.sha256,
                 ),
             },
-            Err(error) => (submission_failure(&error), [0u8; 32]),
+            Err(error) => (submission_failure(&error), None, [0u8; 32]),
         };
         let evidence = if evidence == [0u8; 32] {
             failure_digest(task.withdrawal, &result)
@@ -1064,7 +1067,7 @@ impl<S: ExecutionStore, P: TransferProvider> WithdrawalExecutor<S, P> {
             _ => report.uncertain += 1,
         }
         self.store
-            .record_submission(task.withdrawal, lease, &result, evidence)
+            .record_submission(task.withdrawal, lease, &result, observed.as_ref(), evidence)
             .await?;
         Ok(())
     }

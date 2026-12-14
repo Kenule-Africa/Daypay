@@ -51,10 +51,10 @@ export function setupSteps(setup: WalletSetup): SetupStep[] {
   });
 }
 
-/** "2 of 4 addresses ready", or null when there is nothing to count. */
+/** "2 of 4 routes ready", or null when there is nothing to count. */
 export function addressProgress(setup: WalletSetup): string | null {
   if (setup.required_routes <= 0) return null;
-  const noun = setup.required_routes === 1 ? "address" : "addresses";
+  const noun = setup.required_routes === 1 ? "route" : "routes";
   return `${Math.min(setup.ready_routes, setup.required_routes)} of ${setup.required_routes} ${noun} ready`;
 }
 

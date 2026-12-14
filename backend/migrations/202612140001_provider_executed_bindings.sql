@@ -5,13 +5,13 @@ CREATE TABLE wallets.provider_binding_reassessments (
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     recorded_by name NOT NULL DEFAULT session_user
 );
-CREATE TABLE wallets.provider_binding_quarantines (
+CREATE TABLE custody.provider_binding_quarantines (
     provider_wallet_id uuid PRIMARY KEY REFERENCES custody.provider_wallets,
     customer_id uuid NOT NULL REFERENCES identity.users,
     request_id uuid NOT NULL REFERENCES wallets.wallet_provisioning_requests,
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
-CREATE INDEX provider_binding_quarantine_customer ON wallets.provider_binding_quarantines(customer_id);
+CREATE INDEX provider_binding_quarantine_customer ON custody.provider_binding_quarantines(customer_id);
 
 CREATE FUNCTION custody.captured_wallet_identity(p_wallet uuid,p_request uuid)
 RETURNS TABLE(external_wallet_id text,address_digest bytea)
@@ -137,7 +137,7 @@ BEGIN
           AND pw.environment=integrations.declared_environment() AND pw.status='CREATED' AND pn.retired_at IS NULL
           AND pw.addresses->>upper(pn.provider_network_code)=a.address
           AND a.evidence_reference='onswitch:GET /wallet/' || pw.external_wallet_id AND length(a.evidence_sha256)=32
-          AND NOT EXISTS (SELECT 1 FROM wallets.provider_binding_quarantines q WHERE q.provider_wallet_id=pw.id)) THEN
+          AND NOT EXISTS (SELECT 1 FROM custody.provider_binding_quarantines q WHERE q.provider_wallet_id=pw.id)) THEN
         RAISE EXCEPTION 'authenticated address binding required' USING ERRCODE='CU003';
     END IF;
     RETURN 'PROVISIONED';
@@ -159,7 +159,7 @@ BEGIN
     END IF;
     IF p_error_code='PROVIDER_WALLET_INCONSISTENT' THEN
         PERFORM 1 FROM custody.signing_control WHERE singleton FOR UPDATE;
-        INSERT INTO wallets.provider_binding_quarantines(provider_wallet_id,customer_id,request_id)
+        INSERT INTO custody.provider_binding_quarantines(provider_wallet_id,customer_id,request_id)
         SELECT pw.id,w.user_id,q.id FROM wallets.wallet_provisioning_requests q
         JOIN wallets.wallet_profiles w ON w.id=q.wallet_profile_id
         JOIN custody.provider_wallets pw ON pw.customer_id=w.user_id AND pw.provider_id=q.provider_id
@@ -173,13 +173,19 @@ BEGIN
 END;
 $$;
 
+CREATE FUNCTION custody.binding_quarantined(p_customer uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+    SELECT EXISTS (SELECT 1 FROM custody.provider_binding_quarantines q WHERE q.customer_id=p_customer)
+$$;
+REVOKE ALL ON FUNCTION custody.binding_quarantined(uuid) FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION wallets.restrictions(p_wallet uuid) RETURNS text[]
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT array_remove(ARRAY[
         CASE w.status WHEN 'PROVISIONING' THEN 'WALLET_PROVISIONING' WHEN 'RESTRICTED' THEN 'WALLET_RESTRICTED'
                       WHEN 'SUSPENDED' THEN 'WALLET_SUSPENDED' WHEN 'CLOSED' THEN 'WALLET_CLOSED' END,
         CASE WHEN u.status IN ('RESTRICTED','SUSPENDED','CLOSED','KYC_REJECTED')
-                  OR EXISTS (SELECT 1 FROM wallets.provider_binding_quarantines q WHERE q.customer_id=u.id)
+                  OR custody.binding_quarantined(u.id)
                   OR EXISTS (SELECT 1 FROM compliance.account_restrictions r WHERE r.user_id = u.id AND r.active)
              THEN 'ACCOUNT_RESTRICTED' END,
         CASE WHEN u.status <> 'KYC_APPROVED' THEN 'KYC_REQUIRED' END,
@@ -201,7 +207,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock
 BEGIN
     PERFORM 1 FROM custody.signing_control c WHERE c.singleton FOR SHARE;
     RETURN coalesce(custody.blocking_freeze(p_customer, NULL, p_network, p_asset_network),
-        (SELECT q.provider_wallet_id FROM wallets.provider_binding_quarantines q WHERE q.customer_id=p_customer LIMIT 1));
+        (SELECT q.provider_wallet_id FROM custody.provider_binding_quarantines q WHERE q.customer_id=p_customer LIMIT 1));
 END;
 $$;
 
@@ -221,7 +227,7 @@ BEGIN
           AND (pw.status IN ('CREATED','UNKNOWN') OR (pw.status='REVIEW' AND pw.last_error_code='RECOVERY_UNAVAILABLE'))
           AND (coalesce(pw.external_wallet_id,pw.chosen_external_wallet_id) IS NOT NULL OR EXISTS
             (SELECT 1 FROM custody.provider_credentials c WHERE c.provider_wallet_id=pw.id))
-          AND NOT EXISTS (SELECT 1 FROM wallets.provider_binding_quarantines q WHERE q.provider_wallet_id=pw.id)
+          AND NOT EXISTS (SELECT 1 FROM custody.provider_binding_quarantines q WHERE q.provider_wallet_id=pw.id)
     ), added AS (
         INSERT INTO wallets.provider_binding_reassessments(request_id)
         SELECT id FROM eligible ON CONFLICT DO NOTHING RETURNING request_id
@@ -252,4 +258,15 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
           FROM wallets.wallet_provisioning_requests r
           WHERE r.wallet_profile_id = p_wallet AND r.asset_network_id = p_asset_network
             AND NOT EXISTS (SELECT 1 FROM wallets.provider_binding_reassessments m WHERE m.request_id=r.id)) f;
+$$;
+
+CREATE OR REPLACE FUNCTION custody.provider_credential(p_wallet uuid, p_scope uuid)
+RETURNS TABLE(external_wallet_id text, address_digest bytea, nonce bytea, ciphertext bytea,
+    wrapped_dek bytea, root_key_id uuid, protector text, key_reference text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT c.external_wallet_id,c.address_digest,c.nonce,c.ciphertext,c.wrapped_dek,r.id,r.protector,r.key_reference
+    FROM custody.provider_credentials c JOIN custody.root_keys r ON r.id = c.root_key_id
+    WHERE c.provider_wallet_id = p_wallet AND r.status IN ('ACTIVE','DECRYPT_ONLY')
+        AND EXISTS (SELECT 1 FROM custody.approvals a WHERE a.id = p_scope AND a.action = 'REWRAP_ROOT_KEY'
+            AND a.status = 'APPROVED' AND a.expires_at > statement_timestamp() AND a.target_id = c.root_key_id);
 $$;

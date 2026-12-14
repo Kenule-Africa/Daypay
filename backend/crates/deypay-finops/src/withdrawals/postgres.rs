@@ -514,6 +514,15 @@ fn amounts_json(entries: &[(String, String)]) -> Value {
     )
 }
 
+fn transfer_evidence(observed: Option<&ProviderTransfer>) -> Value {
+    observed.map_or(Value::Null, |t| json!({
+        "reference": t.reference, "kind": t.kind, "receiver": t.receiver, "asset": t.asset, "amount": t.amount,
+        "input": amounts_json(&t.input), "output": amounts_json(&t.output), "fee": amounts_json(&t.fee),
+        "input_total": t.input_total, "output_total": t.output_total, "fee_total": t.fee_total,
+        "status": t.status, "transaction_hash": t.transaction_hash, "explorer_url": t.explorer_url
+    }))
+}
+
 impl ExecutionStore for PgWithdrawalExecution {
     async fn work(&self, limit: u32) -> Result<Vec<ExecutionTask>, WithdrawalError> {
         let limit = i32::try_from(limit).map_err(|_| WithdrawalError::InvalidRequest)?;
@@ -595,6 +604,7 @@ impl ExecutionStore for PgWithdrawalExecution {
         withdrawal: Uuid,
         lease: Uuid,
         result: &SubmissionResult,
+        observed: Option<&ProviderTransfer>,
         evidence: [u8; 32],
     ) -> Result<String, WithdrawalError> {
         let (kind, reference, status, hash, explorer, code) = match result {
@@ -624,7 +634,7 @@ impl ExecutionStore for PgWithdrawalExecution {
         let row = self
             .0
             .one(
-                "SELECT withdrawals.record_submission($1, $2, $3, $4, $5, $6, $7, $8, $9) AS outcome",
+                "SELECT withdrawals.record_submission($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS outcome",
                 vec![
                     Arg::Id(Some(withdrawal)),
                     Arg::Id(Some(lease)),
@@ -635,6 +645,7 @@ impl ExecutionStore for PgWithdrawalExecution {
                     Arg::Text(explorer),
                     Arg::Text(code),
                     Arg::Bytes(evidence.to_vec()),
+                    Arg::Json(transfer_evidence(observed)),
                 ],
             )
             .await?;
@@ -657,13 +668,7 @@ impl ExecutionStore for PgWithdrawalExecution {
                     Arg::Text(result.provider_status.clone()),
                     Arg::Text(result.transaction_hash.clone()),
                     Arg::Text(result.explorer_url.clone()),
-                    Arg::Json(result.transfer.as_ref().map_or(Value::Null, |transfer| json!({
-                        "reference": transfer.reference, "kind": transfer.kind, "receiver": transfer.receiver,
-                        "asset": transfer.asset, "amount": transfer.amount,
-                        "input": amounts_json(&transfer.input), "output": amounts_json(&transfer.output),
-                        "fee": amounts_json(&transfer.fee), "input_total": transfer.input_total,
-                        "output_total": transfer.output_total, "fee_total": transfer.fee_total
-                    }))),
+                    Arg::Json(transfer_evidence(result.transfer.as_ref())),
                     Arg::Bytes(evidence.to_vec()),
                 ],
             )

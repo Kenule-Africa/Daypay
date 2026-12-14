@@ -1157,7 +1157,7 @@ test("the setup screen follows confirmed backend progress, then opens the wallet
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(overflow <= 0, `wallet setup overflows at ${width}px`);
     }
-    await page.getByText("1 of 2 addresses ready").waitFor();
+    await page.getByText("1 of 2 routes ready").waitFor();
     assert.equal(await step("ready").getAttribute("data-state"), "pending", "never ready early");
     await page.locator('[data-step="addresses"][data-state="retrying"]').waitFor();
     await page.getByRole("heading", { name: "Your wallet is ready" }).waitFor();

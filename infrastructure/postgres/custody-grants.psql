@@ -29,7 +29,7 @@ GRANT SELECT (id, wallet_profile_id, provider_id, status, asset_network_id, crea
     ON wallets.wallet_provisioning_requests TO deypay_custody_owner;
 -- Read-only views of the wallet, identity and withdrawal facts the checks need.
 GRANT SELECT (id, user_id, asset_id, status) ON wallets.wallet_profiles TO deypay_custody_owner;
-GRANT SELECT, INSERT ON wallets.provider_binding_quarantines TO deypay_custody_owner;
+GRANT SELECT, INSERT ON custody.provider_binding_quarantines TO deypay_custody_owner;
 GRANT SELECT (verification_status,evidence_reference,evidence_sha256) ON wallets.wallet_addresses TO deypay_custody_owner;
 GRANT SELECT (id, wallet_profile_id, asset_network_id, network_id, provider_id, address, memo_tag, status, created_at,
     provisioning_request_id) ON wallets.wallet_addresses TO deypay_custody_owner;
@@ -74,6 +74,8 @@ BEGIN
 END $$;
 REVOKE CREATE ON SCHEMA custody FROM deypay_custody_owner;
 
+GRANT USAGE ON SCHEMA custody TO deypay_wallet_owner;
+GRANT EXECUTE ON FUNCTION custody.binding_quarantined(uuid) TO deypay_wallet_owner;
 GRANT USAGE ON SCHEMA custody TO deypay_custody_signer, deypay_custody_controller;
 GRANT EXECUTE ON FUNCTION
     custody.capture_provider_credential(uuid,uuid,text,bytea,bytea,bytea,bytea,uuid),
@@ -282,6 +284,7 @@ BEGIN
     -- Every runtime role executes exactly its custody interface.
     WITH allowed(role_name, routine) AS (VALUES
         ('deypay_custody_signer', 'custody.active_root_key()'::regprocedure),
+        ('deypay_wallet_owner', 'custody.binding_quarantined(uuid)'),
         ('deypay_custody_signer', 'custody.capture_provider_credential(uuid,uuid,text,bytea,bytea,bytea,bytea,uuid)'),
         ('deypay_custody_signer', 'custody.remember_wallet_lookup(uuid,uuid,text)'),
         ('deypay_custody_signer', 'custody.record_recovery_unavailable(uuid)'),

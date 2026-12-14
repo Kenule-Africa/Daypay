@@ -249,3 +249,21 @@ BEGIN
     RETURN 'COMPLETED';
 END;
 $$;
+
+
+CREATE FUNCTION withdrawals.record_submission(p_withdrawal uuid,p_lease uuid,p_result text,p_reference text,
+    p_status text,p_hash text,p_explorer text,p_error text,p_digest bytea,p_details jsonb) RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE result text;
+BEGIN
+    result := withdrawals.record_submission(p_withdrawal,p_lease,p_result,p_reference,p_status,p_hash,
+        p_explorer,p_error,p_digest);
+    IF result IN ('ACCEPTED','UNKNOWN') AND jsonb_typeof(p_details)='object' THEN
+        INSERT INTO payments.withdrawal_provider_evidence(withdrawal_id,source,evidence_sha256,provider_reference,
+            provider_status,transaction_hash,details)
+        VALUES(p_withdrawal,'SUBMISSION',p_digest,p_reference,p_status,p_hash,p_details) ON CONFLICT DO NOTHING;
+    END IF;
+    RETURN result;
+END;
+$$;
+REVOKE ALL ON FUNCTION withdrawals.record_submission(uuid,uuid,text,text,text,text,text,text,bytea,jsonb) FROM PUBLIC;

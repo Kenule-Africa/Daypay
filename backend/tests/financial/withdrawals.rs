@@ -1240,6 +1240,7 @@ async fn failures_release_only_when_nothing_moved(pool: PgPool) {
                         transaction_hash: None,
                         explorer_url: None,
                     },
+                    None,
                     [1; 32],
                 )
                 .await
@@ -1338,6 +1339,37 @@ async fn failures_release_only_when_nothing_moved(pool: PgPool) {
     // Only the two released withdrawals returned their funds.
     assert_eq!(world.balance(alice.id).await.1, "20520000");
     assert_eq!(world.violations().await, 0);
+    // One cross-chain provider debit and one cross-asset debit with full output
+    // are both retained as evidence. Neither may charge the Polygon USDC reservation.
+    for (n, source) in [(5, "solana:usdc"), (6, "polygon:usdt"), (7, "")] {
+        let (id, lease) = start(match n {
+            5 => "cross-chain-hold",
+            6 => "cross-asset-hold",
+            _ => "missing-input-hold",
+        })
+        .await;
+        accept(id, lease, n).await;
+        let mut record = sent(n, "successful", Some(hash(n as u8)));
+        record.input.clear();
+        if !source.is_empty() {
+            record.input.push((source.into(), "10".into()));
+        }
+        let status = status_result(Some(&record));
+        for _ in 0..2 {
+            assert_eq!(
+                world
+                    .execution
+                    .record_status(id, &status, [2; 32])
+                    .await
+                    .unwrap(),
+                "UNDER_REVIEW"
+            );
+        }
+        let observations:i64=sqlx::query_scalar("SELECT count(*) FROM payments.withdrawal_provider_evidence
+            WHERE withdrawal_id=$1 AND source='LOOKUP' AND coalesce(details#>>'{input,0,id}','')=$2")
+            .bind(id).bind(source).fetch_one(&world.pool).await.unwrap();
+        assert_eq!(observations, 1);
+    }
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
@@ -1634,6 +1666,7 @@ async fn reconciliation_reports_settlements_stalls_and_custody_backing(pool: PgP
                 transaction_hash: None,
                 explorer_url: None,
             },
+            None,
             [1; 32],
         )
         .await
@@ -2018,6 +2051,7 @@ async fn an_internal_transfer_settles_on_chain_and_only_hints_the_recipient_cred
                 transaction_hash: None,
                 explorer_url: None,
             },
+            None,
             [1; 32],
         )
         .await
@@ -3268,6 +3302,7 @@ async fn a_payment_request_is_paid_once_by_an_ordinary_confirmed_transfer(pool: 
                 transaction_hash: None,
                 explorer_url: None,
             },
+            None,
             [1; 32],
         )
         .await
@@ -3391,6 +3426,7 @@ async fn settle_internal(world: &World, transfer: Uuid, address: &str, n: u8) {
                 transaction_hash: None,
                 explorer_url: None,
             },
+            None,
             [n; 32],
         )
         .await

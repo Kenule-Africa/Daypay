@@ -1341,6 +1341,45 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn wallet_execution_uses_the_service_key_and_preserves_each_network_and_decimal() {
+        let response = answer(
+            "200 OK",
+            r#"{"success":true,"data":{
+            "reference":"12345678-1234-1234-1234-123456789abc","type":"transfer","status":"processing",
+            "input":{"amount":10,"assets":[{"id":"polygon:usdc","amount":10.000000000000000001}]},
+            "output":{"amount":10,"assets":[{"id":"solana:usdt","amount":10}]},
+            "fee":{"amount":0.05,"assets":[{"id":"polygon:usdc","amount":0.05}]}}}"#,
+        );
+        let (origin, server) = serve_once(Some(response));
+        let client = OnSwitch::on_loopback(origin, &key());
+        let transfer = client
+            .transfer(
+                "68d4f2a91eb37c15b8e3a4f7",
+                "solana:usdt",
+                "586Z7H2vpX9qNhN2T4e9Utugie3ogjbxzGaMtM3E6HR5",
+                "10",
+            )
+            .await
+            .unwrap()
+            .value;
+        assert_eq!(
+            transfer.input,
+            vec![("polygon:usdc".into(), "10.000000000000000001".into())]
+        );
+        assert_eq!(transfer.output, vec![("solana:usdt".into(), "10".into())]);
+        assert_eq!(transfer.fee, vec![("polygon:usdc".into(), "0.05".into())]);
+        assert_eq!(transfer.fee_total.as_deref(), Some("0.05"));
+        let request = server.join().unwrap();
+        assert!(
+            request.contains("POST /wallet/transfer")
+                && request
+                    .to_ascii_lowercase()
+                    .contains("x-service-key: test-service-key")
+        );
+        assert!(!request.contains("private_key") && !request.contains("signature"));
+    }
+
     #[test]
     fn payment_statuses_settle_only_when_final() {
         for (status, observation) in [
