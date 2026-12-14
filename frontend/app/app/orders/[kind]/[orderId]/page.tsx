@@ -26,7 +26,7 @@ export default async function OrderPage({ params }: { params: Promise<{ kind: st
       ) : (
         <ActivityUnavailable
           title="We can't load this payment right now"
-          text="Payment details come from DEYPAY's records, and they aren't responding. Nothing is shown rather than an outdated status. Please try again in a moment."
+          text="Payment details come from DeyPay's records, and they aren't responding. Nothing is shown rather than an outdated status. Please try again in a moment."
         />
       )}
     </>

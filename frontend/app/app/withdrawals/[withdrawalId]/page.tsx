@@ -25,7 +25,7 @@ export default async function WithdrawalPage({ params }: { params: Promise<{ wit
       ) : (
         <ActivityUnavailable
           title="We can't load this withdrawal right now"
-          text="Withdrawal details come from DEYPAY's records, and they aren't responding. Nothing is shown rather than an outdated status. Please try again in a moment."
+          text="Withdrawal details come from DeyPay's records, and they aren't responding. Nothing is shown rather than an outdated status. Please try again in a moment."
         />
       )}
     </>

@@ -25,7 +25,7 @@ export default async function DepositPage({ params }: { params: Promise<{ deposi
       ) : (
         <DepositsUnavailable
           title="We can't load this deposit right now"
-          text="Deposit details come from DEYPAY's records, and they aren't responding. Please try again in a moment."
+          text="Deposit details come from DeyPay's records, and they aren't responding. Please try again in a moment."
         />
       )}
     </>

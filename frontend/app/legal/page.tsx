@@ -14,7 +14,7 @@ export default async function LegalIndexPage() {
     <LegalFrame>
       <h1 className="font-display text-4xl font-semibold text-ink-950 sm:text-5xl">Legal documents</h1>
       <p className="mt-4 text-lg leading-relaxed text-ink-600">
-        The documents that apply when you create a DEYPAY account, at the exact versions you are asked to accept.
+        The documents that apply when you create a DeyPay account, at the exact versions you are asked to accept.
       </p>
       {!index ? (
         <Notice tone="warning" className="mt-10" title="Documents are temporarily unavailable">

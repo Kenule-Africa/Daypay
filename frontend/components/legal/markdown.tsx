@@ -1,6 +1,6 @@
 import * as React from "react";
 
-// A small Markdown renderer for DEYPAY's legal documents. It builds React
+// A small Markdown renderer for DeyPay's legal documents. It builds React
 // elements directly (never raw HTML), so document text cannot inject markup.
 // Supported: headings, paragraphs with hard line breaks, bullet and numbered
 // lists, block quotes, pipe tables, rules, **bold**, *italic* and `code`.

@@ -1,5 +1,5 @@
 // Display rules for deposits and the deposit-address QR code. Statuses come
-// from the DEYPAY API; nothing here decides whether a deposit is credited, and
+// from the DeyPay API; nothing here decides whether a deposit is credited, and
 // no wording reveals review or screening reasons.
 import { encode } from "uqr";
 import type { Deposit, DepositStage } from "./contracts";
@@ -25,7 +25,7 @@ export const depositStage: Record<DepositStage, { label: string; tone: Tone; det
   checking: {
     label: "Final checks",
     tone: "caution",
-    detail: "Confirmed on the network. DEYPAY is completing its checks before crediting your wallet.",
+    detail: "Confirmed on the network. DeyPay is completing its checks before crediting your wallet.",
   },
   credited: {
     label: "Credited",
@@ -35,7 +35,7 @@ export const depositStage: Record<DepositStage, { label: string; tone: Tone; det
   under_review: {
     label: "Under review",
     tone: "caution",
-    detail: "DEYPAY is reviewing this deposit. It isn't in your balance yet. Contact support with the reference if you have questions.",
+    detail: "DeyPay is reviewing this deposit. It isn't in your balance yet. Contact support with the reference if you have questions.",
   },
   failed: {
     label: "Not credited",

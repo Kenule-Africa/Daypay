@@ -57,7 +57,7 @@ export function PaymentsUnavailable() {
       </span>
       <h2 className="mt-5 font-display text-xl font-semibold text-ink-950">We can&apos;t load your payments right now</h2>
       <p className="mt-2 max-w-xl text-[0.9375rem] leading-relaxed text-ink-600">
-        Your payment history comes from DEYPAY&apos;s records, and they aren&apos;t responding. Nothing is shown rather
+        Your payment history comes from DeyPay&apos;s records, and they aren&apos;t responding. Nothing is shown rather
         than an incomplete history. Please try again in a moment.
       </p>
     </section>
@@ -70,7 +70,7 @@ export function TransactionList({ transactions, next }: { transactions: Transact
       <section className="rounded-feature bg-surface p-6 shadow-soft sm:p-8">
         <h2 className="font-display text-xl font-semibold text-ink-950">No payments yet</h2>
         <p className="mt-2 max-w-xl text-[0.9375rem] leading-relaxed text-ink-600">
-          Money you send to or receive from other DEYPAY users will appear here, with the same reference both of you
+          Money you send to or receive from other DeyPay users will appear here, with the same reference both of you
           see.
         </p>
       </section>

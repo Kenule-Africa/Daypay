@@ -29,18 +29,18 @@ export default async function SendPage({ searchParams }: { searchParams: Promise
       </Link>
       <PageHeader
         eyebrow="Payments"
-        title="Send to a DEYPAY user"
-        description="Enter their exact DEYPAY username. You'll see who they are, the network and the fees before you confirm."
+        title="Send to a DeyPay user"
+        description="Enter their exact DeyPay username. You'll see who they are, the network and the fees before you confirm."
       />
       {review.length > 0 && (
         <Notice tone="warning" title="Sending is paused for review" className="mb-6">
-          {`DEYPAY is reviewing your ${[...new Set(review)].join(" and ")} balance against the network.`} Your funds
+          {`DeyPay is reviewing your ${[...new Set(review)].join(" and ")} balance against the network.`} Your funds
           stay in your wallet and you can still receive; sending resumes once the review is resolved.
         </Notice>
       )}
       {review.length === 0 && syncing && (
         <Notice tone="info" title="Balances are synchronising" className="mb-6">
-          DEYPAY is confirming your balances with the network. If a quote is refused, try again in a minute.
+          DeyPay is confirming your balances with the network. If a quote is refused, try again in a minute.
         </Notice>
       )}
       {wallets.state !== "ok" ? (
@@ -53,7 +53,7 @@ export default async function SendPage({ searchParams }: { searchParams: Promise
         />
       ) : (
         <Notice tone="info" title="Sending isn't open yet">
-          Sending money on DEYPAY opens once your account and wallet are eligible and DEYPAY has completed its
+          Sending money on DeyPay opens once your account and wallet are eligible and DeyPay has completed its
           approvals. Your balance stays safe in the meantime.
         </Notice>
       )}

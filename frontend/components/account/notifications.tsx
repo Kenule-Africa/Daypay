@@ -11,7 +11,7 @@ import type { AppNotification } from "@/lib/contracts";
 import { notificationHref, unreadBadge, when } from "@/lib/experience";
 import { cn } from "@/lib/utils";
 
-const POLL_MS = 60_000;
+const POLL_MS = 30_000;
 
 // One unread count shared by every bell on the page (the desktop rail and the
 // phone header), refreshed by a single poller while any bell is mounted.
@@ -25,7 +25,7 @@ function publishUnread(value: number | null) {
 }
 
 /** Lowers the shared count after the customer reads notifications here. */
-function lowerUnread(by: number | "all") {
+export function lowerUnread(by: number | "all") {
   if (by === "all") publishUnread(0);
   else if (unreadCount !== null) publishUnread(Math.max(0, unreadCount - by));
 }
@@ -44,7 +44,7 @@ function refreshWhenShown() {
   if (document.visibilityState === "visible") void refreshUnread();
 }
 
-function subscribeUnread(listener: (value: number | null) => void) {
+export function subscribeUnread(listener: (value: number | null) => void) {
   listeners.add(listener);
   if (listeners.size === 1) {
     poller = window.setInterval(refreshUnread, POLL_MS);
@@ -61,9 +61,9 @@ function subscribeUnread(listener: (value: number | null) => void) {
 
 /**
  * The unread count beside the account navigation. The server supplies it with
- * each account render; the page then asks every minute while visible and when
- * it becomes visible again. There is no socket or push channel. Without an
- * answer it shows the plain bell.
+ * each account render; the page then asks every 30 seconds while visible and
+ * when it becomes visible again. The same count drives the in-app toasts. There
+ * is no socket or push channel. Without an answer it shows the plain bell.
  */
 export function NotificationBell({
   initial,

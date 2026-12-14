@@ -8,7 +8,7 @@ import { loadTransactions, requireCustomer } from "@/lib/server/session";
 export const metadata: Metadata = { title: "Payments" };
 
 const actions = [
-  { href: "/app/payments/send", label: "Send to a DEYPAY user", icon: Send },
+  { href: "/app/payments/send", label: "Send to a DeyPay user", icon: Send },
   { href: "/app/requests/new", label: "Request money", icon: HandCoins },
   { href: "/app/receive", label: "Receive with QR", icon: QrCode },
   { href: "/app/scan", label: "Scan a QR code", icon: ScanLine },
@@ -28,7 +28,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
       <PageHeader
         eyebrow="Payments"
         title="Send, receive and convert"
-        description="Pay DEYPAY users instantly, add money from your bank, convert between stablecoins and pay naira to any Nigerian bank account."
+        description="Pay DeyPay users instantly, add money from your bank, convert between stablecoins and pay naira to any Nigerian bank account."
       />
       <nav aria-label="Payment options" className="mb-6">
         <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">

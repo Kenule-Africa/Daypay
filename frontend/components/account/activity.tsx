@@ -137,6 +137,7 @@ export function ActivityList({
   moreHref,
   empty,
   query = "",
+  compact = false,
 }: {
   items: ActivityItem[];
   next: ActivityCursor | null;
@@ -146,6 +147,8 @@ export function ActivityList({
   empty?: ReactNode;
   /** The page's filter query, kept on the next-page link. */
   query?: string;
+  /** The short list on the wallet home: the phone layout at every width, title link in the header. */
+  compact?: boolean;
 }) {
   const refreshing = items.some(activityInProgress);
   const nextHref = next
@@ -157,16 +160,23 @@ export function ActivityList({
         <h2 id="activity-title" className="font-display text-lg font-semibold text-ink-900">
           {title}
         </h2>
-        <DepositRefresh active={refreshing} />
+        <span className="flex items-center gap-2">
+          <DepositRefresh active={refreshing} quiet={compact} />
+          {compact && moreHref && items.length > 0 && (
+            <Link href={moreHref.href} className="inline-flex h-9 items-center gap-1 rounded-full px-3 text-sm font-medium text-brand-600 hover:bg-brand-50">
+              {moreHref.label} <ArrowRight aria-hidden className="size-4" />
+            </Link>
+          )}
+        </span>
       </div>
       {items.length === 0 ? (
-        <div className="px-3 pb-4 pt-2 text-[0.9375rem] leading-relaxed text-ink-600 sm:px-4">
-          {empty ?? "No activity yet. Deposits, withdrawals and transfers appear here as soon as they start."}
+        <div className="px-3 pb-5 pt-2 text-[0.9375rem] leading-relaxed text-ink-500 sm:px-4">
+          {empty ?? "Your money moves will show here."}
         </div>
       ) : (
         <>
           {/* Phones and tablets: a compact list. */}
-          <ul className="grid grid-cols-1 lg:hidden">
+          <ul className={cn("grid grid-cols-1", !compact && "lg:hidden")}>
             {items.map(item => {
               const status = activityStatusText(item.status);
               const href = activityHref(item);
@@ -200,7 +210,7 @@ export function ActivityList({
             })}
           </ul>
           {/* Desktop: a structured table. */}
-          <table className="hidden w-full text-left text-sm lg:table">
+          <table className={cn("hidden w-full text-left text-sm", !compact && "lg:table")}>
             <thead className="text-xs uppercase tracking-[0.08em] text-ink-500">
               <tr>
                 <th scope="col" className="px-4 py-3 font-semibold">Activity</th>
@@ -229,7 +239,7 @@ export function ActivityList({
                               ? `To ${shortValue(item.counterparty)}`
                               : item.network
                                 ? item.network.charAt(0).toUpperCase() + item.network.slice(1)
-                                : "DEYPAY transfer"}
+                                : "DeyPay transfer"}
                           </span>
                         </span>
                       </span>
@@ -259,7 +269,7 @@ export function ActivityList({
           </table>
         </>
       )}
-      {(moreHref || nextHref) && items.length > 0 && (
+      {!compact && (moreHref || nextHref) && items.length > 0 && (
         <div className="flex justify-center p-3">
           <Link
             href={moreHref?.href ?? nextHref!}
@@ -314,11 +324,11 @@ export function WithdrawalDetailView({ withdrawal }: { withdrawal: Withdrawal })
       </span>,
     ],
     withdrawal.type === "internal_transfer"
-      ? ["To", `@${withdrawal.recipient_username ?? "a DEYPAY user"}`]
+      ? ["To", `@${withdrawal.recipient_username ?? "a DeyPay user"}`]
       : ["To address", <span key="to" className="break-all font-mono text-[0.8125rem]">{withdrawal.destination_address}</span>],
     ["Amount sent", money(withdrawal.amount, withdrawal.asset)],
     ["Network fee", money(withdrawal.network_fee, withdrawal.asset)],
-    ["DEYPAY fee", money(withdrawal.service_fee, withdrawal.asset)],
+    ["DeyPay fee", money(withdrawal.service_fee, withdrawal.asset)],
     ["Total from your balance", money(withdrawal.total, withdrawal.asset)],
     ["Requested", when(withdrawal.created_at)],
     ["Sent", withdrawal.submitted_at ? when(withdrawal.submitted_at) : "—"],
@@ -382,7 +392,7 @@ export function WithdrawalDetailView({ withdrawal }: { withdrawal: Withdrawal })
         ))}
       </dl>
       <p className="mt-4 text-sm text-ink-500">
-        Keep the reference for support. DEYPAY never asks for your password or a confirmation code to fix a withdrawal.
+        Keep the reference for support. DeyPay never asks for your password or a confirmation code to fix a withdrawal.
       </p>
     </ReceiptFrame>
   );

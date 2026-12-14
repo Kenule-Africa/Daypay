@@ -1,12 +1,10 @@
 "use client";
 
-import { ArrowRight, ScanFace, X } from "lucide-react";
+import { ScanFace, X } from "lucide-react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import * as React from "react";
 import { useAccount } from "@/components/account/account-context";
-import { Button } from "@/components/ui/button";
-import { ConfirmAction, ConfirmCancel, ConfirmContent, ConfirmDialog } from "@/components/ui/dialog";
 import type { AccountStatus } from "@/lib/contracts";
 import { KYC_PATH } from "@/lib/kyc";
 
@@ -33,46 +31,6 @@ function writeFlag(store: Storage | undefined, key: string) {
   }
 }
 
-/** Shown once per customer on this device, on the dashboard. */
-export function KycWelcome() {
-  const { profile } = useAccount();
-  const router = useRouter();
-  const [open, setOpen] = React.useState(false);
-  const key = `deypay:kyc-welcome:${profile.id}`;
-
-  React.useEffect(() => {
-    if (invited(profile.account_status) && !readFlag(window.localStorage, key)) setOpen(true);
-  }, [profile.account_status, key]);
-
-  function close(next: boolean) {
-    if (!next) writeFlag(window.localStorage, key);
-    setOpen(next);
-  }
-
-  return (
-    <ConfirmDialog open={open} onOpenChange={close}>
-      <ConfirmContent
-        title="Verify your identity"
-        description="You can receive and hold eligible stablecoins now. Verify your identity to send, convert or withdraw funds."
-      >
-        <ConfirmCancel asChild>
-          <Button variant="quiet">Not now</Button>
-        </ConfirmCancel>
-        <ConfirmAction asChild>
-          <Button
-            onClick={() => {
-              writeFlag(window.localStorage, key);
-              router.push(KYC_PATH);
-            }}
-          >
-            Verify now <ArrowRight aria-hidden />
-          </Button>
-        </ConfirmAction>
-      </ConfirmContent>
-    </ConfirmDialog>
-  );
-}
-
 /** A quiet reminder across the account, dismissible for this browser session. */
 export function KycReminder() {
   const { profile } = useAccount();
@@ -90,7 +48,7 @@ export function KycReminder() {
     <div className="mb-5 flex items-start gap-3 rounded-panel bg-brand-50 p-3.5 text-brand-800 sm:items-center sm:p-4 lg:mb-7">
       <ScanFace aria-hidden className="mt-0.5 size-5 shrink-0 sm:mt-0" />
       <p className="min-w-0 flex-1 text-sm leading-relaxed">
-        Verify your identity to send, convert or withdraw funds.{" "}
+        Verify your identity to send, convert and cash out.{" "}
         <Link href={KYC_PATH} className="font-semibold underline underline-offset-2">
           Verify now
         </Link>

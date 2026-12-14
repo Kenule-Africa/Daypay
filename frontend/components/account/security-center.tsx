@@ -186,7 +186,7 @@ function Sessions() {
                       Sign out
                     </Button>
                   </ConfirmTrigger>
-                  <ConfirmContent title="Sign out of this device?" description="You'll need to sign in again to use DEYPAY here.">
+                  <ConfirmContent title="Sign out of this device?" description="You'll need to sign in again to use DeyPay here.">
                     <ConfirmCancel asChild>
                       <Button variant="quiet">Cancel</Button>
                     </ConfirmCancel>
@@ -464,7 +464,7 @@ function SignOutSection() {
     <Section title="Sign out" description="End your session on this device.">
       <div className="flex flex-wrap items-center gap-3">
         <Button variant="ink" onClick={signOut} loading={pending}>
-          <LogOut aria-hidden /> Sign out of DEYPAY
+          <LogOut aria-hidden /> Sign out of DeyPay
         </Button>
         <span className="flex items-center gap-2 text-sm text-ink-500">
           <ShieldCheck aria-hidden className="size-4 text-positive" /> Your session ends on our servers, not just in this browser.

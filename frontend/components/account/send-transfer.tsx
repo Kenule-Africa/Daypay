@@ -24,7 +24,7 @@ const lookupFailure = (result: ApiFailure) => transferFailure(result.code, resul
 const sendFailure = (result: ApiFailure) => withdrawalFailure(result.code, result.status);
 
 /**
- * Pay a DEYPAY user (FRS §16.4). The money moves on chain from your custodial
+ * Pay a DeyPay user (FRS §16.4). The money moves on chain from your custodial
  * wallet to theirs: find the recipient by exact username, enter the amount,
  * review the route and actual fees the server quoted for this session,
  * confirm, then send once. A retry after an uncertain outcome reuses the same
@@ -187,11 +187,11 @@ export function SendTransfer({
           {row("Network", terms.network_name)}
           {row("They receive", `${displayAmount(terms.receive)} ${terms.asset}`)}
           {row("Network fee", `${displayAmount(terms.network_fee)} ${terms.asset}`)}
-          {row("DEYPAY fee", `${displayAmount(terms.service_fee)} ${terms.asset}`)}
+          {row("DeyPay fee", `${displayAmount(terms.service_fee)} ${terms.asset}`)}
           {row("Total from your balance", `${displayAmount(terms.total)} ${terms.asset}`, true)}
         </dl>
         <p className="mt-4 text-sm text-ink-500">
-          Sent on {terms.network_name} from your DEYPAY wallet to theirs. It can&apos;t be reversed once sent.
+          Sent on {terms.network_name} from your DeyPay wallet to theirs. It can&apos;t be reversed once sent.
           {left !== null && !step.token && (expired ? " This quote has expired." : ` Quote valid for ${countdown(left)}.`)}
         </p>
         {error && (
@@ -223,7 +223,7 @@ export function SendTransfer({
   return (
     <form onSubmit={review} noValidate className="grid gap-5 rounded-feature bg-surface p-6 shadow-soft sm:p-8">
       <Field
-        label="Recipient's DEYPAY username"
+        label="Recipient's DeyPay username"
         error={fieldError.username}
         status={
           recipient && (

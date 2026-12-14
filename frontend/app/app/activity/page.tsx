@@ -60,7 +60,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
       ) : (
         <ActivityUnavailable
           title="We can't load your activity right now"
-          text="Your history comes from DEYPAY's records, and they aren't responding. Nothing is shown rather than an incomplete history. Please try again in a moment."
+          text="Your history comes from DeyPay's records, and they aren't responding. Nothing is shown rather than an incomplete history. Please try again in a moment."
         />
       )}
     </>

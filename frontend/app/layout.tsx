@@ -19,10 +19,10 @@ const heading = localFont({
 });
 
 export const metadata: Metadata = {
-  title: { default: "DEYPAY — Digital dollars for everyday Nigerian money", template: "%s · DEYPAY" },
+  title: { default: "DeyPay — Digital dollars for everyday Nigerian money", template: "%s · DeyPay" },
   description:
-    "DEYPAY is a stablecoin-first account built for Nigeria. Create your account today; wallets and payments are in development.",
-  applicationName: "DEYPAY",
+    "DeyPay is a stablecoin-first account built for Nigeria. Create your account today; wallets and payments are in development.",
+  applicationName: "DeyPay",
   formatDetection: { telephone: false, email: false, address: false },
 };
 

@@ -54,7 +54,7 @@ export const withdrawalStage: Record<WithdrawalStage, { label: string; tone: Ton
     label: "Under review",
     tone: "caution",
     detail:
-      "DEYPAY is confirming this withdrawal's outcome. The amount remains unavailable while we check. Contact support with the reference if you have questions.",
+      "DeyPay is confirming this withdrawal's outcome. The amount remains unavailable while we check. Contact support with the reference if you have questions.",
   },
   completed: {
     label: "Successful",
@@ -93,7 +93,7 @@ export function withdrawalFailure(code: string, status = 0): string {
     case "INVALID_ADDRESS":
       return "That isn't a valid address for the selected network.";
     case "INTERNAL_ADDRESS":
-      return "This address belongs to DEYPAY. To pay a DEYPAY user, send to their username instead.";
+      return "This address belongs to DeyPay. To pay a DeyPay user, send to their username instead.";
     case "WITHDRAWALS_NOT_ENABLED":
     case "WITHDRAWALS_NOT_CONFIGURED":
       return "Withdrawals on this network aren't open yet. Your balance is safe.";
@@ -118,7 +118,7 @@ export function withdrawalFailure(code: string, status = 0): string {
     case "BALANCES_SYNCING":
       return "Your balances are being synchronised with the network. Try again in a minute.";
     case "BALANCE_UNDER_REVIEW":
-      return "Sending is paused while DEYPAY reviews this balance. Your funds stay in your wallet; contact support if this persists.";
+      return "Sending is paused while DeyPay reviews this balance. Your funds stay in your wallet; contact support if this persists.";
     case "RECIPIENT_UNAVAILABLE":
       return "This user can't receive this stablecoin yet.";
     case "SELF_TRANSFER_NOT_PERMITTED":
@@ -132,7 +132,7 @@ export function withdrawalFailure(code: string, status = 0): string {
     case "SESSION_INVALID":
       return "Sign in again to continue.";
     case "NETWORK_ERROR":
-      return "We couldn't reach DEYPAY. Check your connection and try again.";
+      return "We couldn't reach DeyPay. Check your connection and try again.";
     default:
       return status >= 500
         ? "Withdrawals are temporarily unavailable. Please try again shortly."
@@ -193,7 +193,7 @@ export function activityTitle(item: Pick<ActivityItem, "type" | "direction" | "c
   const kind = activityKind[item.type]?.[item.direction] ?? "Activity";
   if (item.type === "conversion" && item.counterparty) return `${kind} to ${item.counterparty}`;
   if (!PERSON_TO_PERSON.includes(item.type)) return kind;
-  if (!item.counterparty) return item.direction === "in" ? `${kind} from a DEYPAY user` : "Sent to a DEYPAY user";
+  if (!item.counterparty) return item.direction === "in" ? `${kind} from a DeyPay user` : "Sent to a DeyPay user";
   return `${kind} ${item.direction === "in" ? "from" : "to"} @${item.counterparty}`;
 }
 

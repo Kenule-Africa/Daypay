@@ -80,7 +80,7 @@ test("activity entries are titled, linked and labelled from the API's own fields
   assert.equal(activityTitle({ type: "deposit", direction: "in", counterparty: null }), "Deposit");
   assert.equal(activityTitle({ type: "internal_transfer", direction: "out", counterparty: "bob" }), "Sent to @bob");
   assert.equal(activityTitle({ type: "internal_transfer", direction: "in", counterparty: "ada" }), "Received from @ada");
-  assert.equal(activityTitle({ type: "internal_transfer", direction: "in", counterparty: null }), "Received from a DEYPAY user");
+  assert.equal(activityTitle({ type: "internal_transfer", direction: "in", counterparty: null }), "Received from a DeyPay user");
   const id = "2d1c0e2a-1b2c-4d3e-8f90-0123456789ab";
   assert.equal(activityHref({ type: "deposit", id }), `/app/deposits/${id}`);
   assert.equal(activityHref({ type: "withdrawal", id }), `/app/withdrawals/${id}`);

@@ -1,5 +1,5 @@
 // Display rules for wallet data. Amounts arrive as exact decimal strings from
-// the DEYPAY ledger; display only groups digits and drops trailing zeros
+// the DeyPay ledger; display only groups digits and drops trailing zeros
 // beyond two decimals, so nothing is ever rounded.
 import type { Wallet, AddressStatus, WalletRestriction, WalletStatus } from "./contracts";
 
@@ -37,7 +37,7 @@ export const restrictionText: Record<WalletRestriction, string> = {
   account_restricted: "Your account has a restriction, so some features are unavailable.",
   kyc_required: "Identity verification is needed to send, convert or withdraw funds.",
   asset_unavailable: "This asset is temporarily unavailable.",
-  asset_on_hold: "This asset is on hold while DEYPAY completes a review.",
+  asset_on_hold: "This asset is on hold while DeyPay completes a review.",
   financial_activity_not_enabled: "Deposits, transfers and withdrawals aren't open yet.",
 };
 
@@ -68,7 +68,25 @@ export function nairaEstimate(wallets: Wallet[], field: "total" | "available" = 
   return "≈ ₦" + displayAmount(kobo.slice(0, -2) + "." + kobo.slice(-2));
 }
 
-export function combinedEstimate(wallets: Wallet[]): string {
+export function combinedEstimate(wallets: Wallet[], field: "total" | "available" = "total"): string {
   return wallets.length === 2 && ["USDC", "USDT"].every(asset => wallets.some(w => w.asset === asset))
-    ? nairaEstimate(wallets) : "Naira estimate unavailable";
+    ? nairaEstimate(wallets, field) : "Naira estimate unavailable";
+}
+
+/**
+ * The combined dollar value of USDC and USDT, added exactly in microdollars from the ledger's
+ * decimal strings. Each stablecoin is counted at one US dollar for display only; it is not a
+ * conversion quote. Null when any balance is missing or malformed.
+ */
+export function stablecoinTotal(wallets: Wallet[], field: "total" | "available" = "available"): string | null {
+  if (wallets.length === 0) return null;
+  let micros = BigInt(0);
+  for (const wallet of wallets) {
+    const amount = wallet.balance?.[field];
+    if (!amount || !/^\d+(\.\d{1,6})?$/.test(amount)) return null;
+    const [units, digits = ""] = amount.split(".");
+    micros += BigInt(units + digits.padEnd(6, "0"));
+  }
+  const text = micros.toString().padStart(7, "0");
+  return displayAmount(`${text.slice(0, -6)}.${text.slice(-6)}`);
 }

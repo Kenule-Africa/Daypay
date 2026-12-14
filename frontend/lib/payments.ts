@@ -112,7 +112,7 @@ export const paymentStage: Record<PaymentStage, { label: string; tone: Tone; det
   pending: {
     label: "Pending",
     tone: "caution",
-    detail: "DEYPAY has accepted this payment and is starting it with its payment partner.",
+    detail: "DeyPay has accepted this payment and is starting it with its payment partner.",
   },
   awaiting_payment: {
     label: "Awaiting your transfer",
@@ -122,19 +122,19 @@ export const paymentStage: Record<PaymentStage, { label: string; tone: Tone; det
   processing: {
     label: "Processing",
     tone: "caution",
-    detail: "The payment is moving. It completes once DEYPAY's payment partner confirms it.",
+    detail: "The payment is moving. It completes once DeyPay's payment partner confirms it.",
   },
   finalizing: {
     label: "Finalizing",
     tone: "caution",
     detail:
-      "DEYPAY's payment partner reports this payment sent. It completes once the stablecoin is confirmed on the network and credited to your wallet.",
+      "DeyPay's payment partner reports this payment sent. It completes once the stablecoin is confirmed on the network and credited to your wallet.",
   },
   under_review: {
     label: "Being confirmed",
     tone: "caution",
     detail:
-      "DEYPAY is confirming this payment's outcome with its payment partner. It is never sent twice. Contact support with the reference if you have questions.",
+      "DeyPay is confirming this payment's outcome with its payment partner. It is never sent twice. Contact support with the reference if you have questions.",
   },
   completed: { label: "Successful", tone: "positive", detail: "This payment is complete." },
   failed: {
@@ -175,7 +175,7 @@ export const refundStage: Record<RefundStatus, { label: string; tone: Tone; deta
     label: "Refund expected",
     tone: "caution",
     detail:
-      "The stablecoin sent for this payment is due back to your wallet from DEYPAY's payment partner. It appears in your balance once it's confirmed on the network.",
+      "The stablecoin sent for this payment is due back to your wallet from DeyPay's payment partner. It appears in your balance once it's confirmed on the network.",
   },
   detected: {
     label: "Refund on its way",
@@ -191,25 +191,25 @@ export const refundStage: Record<RefundStatus, { label: string; tone: Tone; deta
   partial: {
     label: "Partly refunded",
     tone: "caution",
-    detail: "Part of the amount has been returned to your balance. DEYPAY is following up on the rest.",
+    detail: "Part of the amount has been returned to your balance. DeyPay is following up on the rest.",
   },
   under_investigation: {
     label: "Refund being checked",
     tone: "caution",
     detail:
-      "DEYPAY is investigating this refund with its payment partner. Contact support with the reference if you have questions.",
+      "DeyPay is investigating this refund with its payment partner. Contact support with the reference if you have questions.",
   },
   resolved: {
     label: "Refund closed",
     tone: "neutral",
-    detail: "DEYPAY has closed this refund case. Contact support with the reference for its details.",
+    detail: "DeyPay has closed this refund case. Contact support with the reference for its details.",
   },
 };
 
 /**
  * Whether a failed payment's funds are back: null while the payment hasn't
  * failed, or for an add-money payment (its NGN transfer is returned by the
- * payment partner, outside DEYPAY's records).
+ * payment partner, outside DeyPay's records).
  */
 export function refundState(order: Pick<PaymentOrder, "refund">) {
   if (!order.refund) return null;
@@ -219,7 +219,7 @@ export function refundState(order: Pick<PaymentOrder, "refund">) {
 /** Whether an add-money or conversion delivery is in the customer's balance. */
 export function creditedText(order: Pick<PaymentOrder, "credited" | "status" | "settlement_status">): string {
   if (order.credited) return "Yes";
-  if (order.settlement_status === "delayed") return "Delayed: DEYPAY is checking the network";
+  if (order.settlement_status === "delayed") return "Delayed: DeyPay is checking the network";
   if (order.status === "finalizing") return "Awaiting network confirmation";
   return "Not yet";
 }
@@ -235,8 +235,8 @@ const PROVIDER_STATUS: Record<string, string> = {
 };
 
 /**
- * The payment partner's own status, shown apart from DEYPAY's. A partner's
- * "complete" is not DEYPAY's: an add-money payment or conversion completes
+ * The payment partner's own status, shown apart from DeyPay's. A partner's
+ * "complete" is not DeyPay's: an add-money payment or conversion completes
  * only once the stablecoin is credited to the wallet.
  */
 export function providerStatusText(status: string | null): string | null {
@@ -303,13 +303,13 @@ export function paymentFailure(code: string, status = 0): string {
     case "WALLET_NOT_READY":
       return "Your wallet isn't ready yet. Request a deposit address for this stablecoin first.";
     case "BALANCE_UNDER_REVIEW":
-      return "Payments are paused while DEYPAY reviews this balance. Your funds stay in your wallet; contact support if this persists.";
+      return "Payments are paused while DeyPay reviews this balance. Your funds stay in your wallet; contact support if this persists.";
     case "TRANSACTION_NOT_FOUND":
       return "We couldn't find this payment.";
     case "SESSION_INVALID":
       return "Sign in again to continue.";
     case "NETWORK_ERROR":
-      return "We couldn't reach DEYPAY. Check your connection and try again.";
+      return "We couldn't reach DeyPay. Check your connection and try again.";
     default:
       return status >= 500
         ? "This service is temporarily unavailable. Please try again shortly."

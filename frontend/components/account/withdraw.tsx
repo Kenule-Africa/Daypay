@@ -232,7 +232,7 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
             </dd>
           </div>
           <div>
-            <dt className="text-ink-500">DEYPAY fee</dt>
+            <dt className="text-ink-500">DeyPay fee</dt>
             <dd className="mt-0.5 font-medium text-ink-900">
               <Amount value={terms.service_fee} asset={terms.asset} />
             </dd>
@@ -303,7 +303,7 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
           </Button>
         </div>
         <p className="mt-4 text-xs leading-relaxed text-ink-500">
-          Once accepted, the total comes out of your available balance. You can cancel until DEYPAY sends it.
+          Once accepted, the total comes out of your available balance. You can cancel until DeyPay sends it.
         </p>
       </section>
     );
@@ -387,7 +387,7 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
       <section aria-label="Withdrawal details" className="grid min-w-0 content-start gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-7">
         {!network ? (
           <Notice tone="info" title={`${wallet.asset} withdrawals aren't open yet`} live={false}>
-            Withdrawals open per network once DEYPAY has completed its approvals. Your balance stays safe in the
+            Withdrawals open per network once DeyPay has completed its approvals. Your balance stays safe in the
             meantime.
           </Notice>
         ) : (

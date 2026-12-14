@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { loadCustomer, loadUnreadCount } from "@/lib/server/session";
 
 export const metadata: Metadata = {
-  title: { default: "Your account", template: "%s · DEYPAY" },
+  title: { default: "Your account", template: "%s · DeyPay" },
   robots: { index: false, follow: false },
 };
 
@@ -40,7 +40,7 @@ function AccountUnavailable() {
         </span>
         <h1 className="mt-7 font-display text-3xl font-semibold text-ink-950">We can&apos;t load your account right now</h1>
         <p className="mt-3 text-[1.0625rem] leading-relaxed text-ink-600">
-          DEYPAY&apos;s account service isn&apos;t responding. Your account is safe; please try again in a moment.
+          DeyPay&apos;s account service isn&apos;t responding. Your account is safe; please try again in a moment.
         </p>
         <div className="mt-8 grid gap-3">
           <Button asChild size="lg">

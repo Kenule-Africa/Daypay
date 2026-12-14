@@ -15,10 +15,13 @@ export function DepositRefresh({
   active,
   intervalMs = 20_000,
   limit = 30,
+  quiet = false,
 }: {
   active: boolean;
   intervalMs?: number;
   limit?: number;
+  /** Icon only, with the wording kept for screen readers (tight headers). */
+  quiet?: boolean;
 }) {
   const router = useRouter();
   const [stopped, setStopped] = React.useState(false);
@@ -40,9 +43,11 @@ export function DepositRefresh({
 
   if (!active) return null;
   return (
-    <p className="inline-flex items-center gap-1.5 text-xs text-ink-500">
-      <RefreshCw aria-hidden className="size-3.5" />
-      {stopped ? "Refresh the page for the latest status." : "This page updates automatically."}
+    <p className="inline-flex items-center gap-1.5 text-xs text-ink-500" title={quiet ? "Updates automatically" : undefined}>
+      <RefreshCw aria-hidden className={`size-3.5 ${stopped ? "" : "motion-safe:animate-[spin_3s_linear_infinite]"}`} />
+      <span className={quiet ? "sr-only" : undefined}>
+        {stopped ? "Refresh the page for the latest status." : "This page updates automatically."}
+      </span>
     </p>
   );
 }

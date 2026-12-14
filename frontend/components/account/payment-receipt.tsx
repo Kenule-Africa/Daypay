@@ -171,7 +171,7 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
     ]);
   }
   if (order.rate) rows.push(["Rate", <span key="rate" className="tabular-nums">{order.rate}</span>]);
-  rows.push(["DEYPAY fee", fee]);
+  rows.push(["DeyPay fee", fee]);
   if (kind !== "onramp") {
     rows.push(
       order.actual_execution_cost !== null
@@ -240,7 +240,7 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
         ))}
       </dl>
       <p className="mt-4 text-sm text-ink-500">
-        Keep the reference for support. DEYPAY never asks for your password or a confirmation code to fix a payment.
+        Keep the reference for support. DeyPay never asks for your password or a confirmation code to fix a payment.
       </p>
     </ReceiptFrame>
   );

@@ -121,7 +121,7 @@ export function QuoteTerms({ quote }: { quote: PaymentQuote }) {
       <Row label="Rate">
         <span className="tabular-nums">{terms.rate}</span>
       </Row>
-      <Row label="DEYPAY fee" testId="quote-fee">
+      <Row label="DeyPay fee" testId="quote-fee">
         {fee}
       </Row>
       {!isZero(terms.provider_fee) && (
@@ -521,7 +521,7 @@ function FlowLayout({ picker, children, onSubmit }: { picker: React.ReactNode; c
 }
 
 // ---------------------------------------------------------------------------
-// Convert (USDC ↔ USDT, no DEYPAY fee)
+// Convert (USDC ↔ USDT, no DeyPay fee)
 // ---------------------------------------------------------------------------
 
 export function ConvertFlow({ wallets, initialAsset }: { wallets: WalletDetail[]; initialAsset?: string }) {
@@ -567,7 +567,7 @@ export function ConvertFlow({ wallets, initialAsset }: { wallets: WalletDetail[]
       ) : (
         <>
           <p className="text-[0.9375rem] leading-relaxed text-ink-600">
-            {`Convert ${route.asset} to ${to} on ${route.network.name}. DEYPAY charges no conversion fee; you see the exact rate and network cost before you confirm.`}
+            {`Convert ${route.asset} to ${to} on ${route.network.name}. DeyPay charges no conversion fee; you see the exact rate and network cost before you confirm.`}
           </p>
           <AmountSide
             value={side}
@@ -643,7 +643,7 @@ export function AddMoneyFlow({ wallets, initialAsset }: { wallets: WalletDetail[
       ) : (
         <>
           <p className="text-[0.9375rem] leading-relaxed text-ink-600">
-            {`Pay in naira by bank transfer and receive ${route.asset} on ${route.network.name} in your DEYPAY wallet. Nothing leaves your balance.`}
+            {`Pay in naira by bank transfer and receive ${route.asset} on ${route.network.name} in your DeyPay wallet. Nothing leaves your balance.`}
           </p>
           <AmountSide
             value={side}

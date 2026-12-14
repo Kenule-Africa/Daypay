@@ -109,7 +109,7 @@ function NetworkChoice({ wallet, selected }: { wallet: WalletDetail; selected: W
   if (wallet.networks.length === 0) {
     return (
       <p className="text-[0.9375rem] leading-relaxed text-ink-600">
-        {`No network is available for ${wallet.asset} deposits yet. Supported networks appear here once DEYPAY has confirmed them.`}
+        {`No network is available for ${wallet.asset} deposits yet. Supported networks appear here once DeyPay has confirmed them.`}
       </p>
     );
   }
@@ -193,7 +193,7 @@ function AddressPanel({ wallet, network }: { wallet: WalletDetail; network: Wall
         </span>
         <h2 className="mt-4 font-display text-lg font-semibold text-ink-950">{`${wallet.asset} deposits aren't available yet`}</h2>
         <p className="mt-2 max-w-lg text-[0.9375rem] leading-relaxed text-ink-600">
-          Deposit addresses appear only once DEYPAY has confirmed a network and verified your address. Nothing is shown
+          Deposit addresses appear only once DeyPay has confirmed a network and verified your address. Nothing is shown
           before then.
         </p>
         <Restrictions wallet={wallet} />
@@ -205,8 +205,8 @@ function AddressPanel({ wallet, network }: { wallet: WalletDetail; network: Wall
   if (deposit.address_status === "active" && deposit.address) {
     const { address, memo } = deposit.address;
     const confirmations = network.required_confirmations
-      ? `after ${network.required_confirmations} network confirmations and DEYPAY's checks`
-      : "after the network confirms the transfer and DEYPAY completes its checks";
+      ? `after ${network.required_confirmations} network confirmations and DeyPay's checks`
+      : "after the network confirms the transfer and DeyPay completes its checks";
     return (
       <div>
         <p className="text-sm text-ink-500">Your deposit address</p>
@@ -251,7 +251,7 @@ function AddressPanel({ wallet, network }: { wallet: WalletDetail; network: Wall
         </span>
         <h2 className="mt-4 font-display text-lg font-semibold text-ink-950">{`Your ${title} address is being prepared`}</h2>
         <p className="mt-2 max-w-lg text-[0.9375rem] leading-relaxed text-ink-600">
-          It appears here once the provider has assigned it and DEYPAY has verified it. Don&apos;t send funds until you
+          It appears here once the provider has assigned it and DeyPay has verified it. Don&apos;t send funds until you
           see the address.
         </p>
         <div className="mt-3">
@@ -268,7 +268,7 @@ function AddressPanel({ wallet, network }: { wallet: WalletDetail; network: Wall
         </span>
         <h2 className="mt-4 font-display text-lg font-semibold text-ink-950">{`Your ${title} address is on its way`}</h2>
         <p className="mt-2 max-w-lg text-[0.9375rem] leading-relaxed text-ink-600">
-          DEYPAY sets up your addresses automatically. This one appears here as soon as it has been verified. Don&apos;t
+          DeyPay sets up your addresses automatically. This one appears here as soon as it has been verified. Don&apos;t
           send funds until you see it.
         </p>
         <div className="mt-3">
@@ -337,7 +337,7 @@ export function DepositHistory({ deposits, next }: { deposits: Deposit[]; next: 
       </div>
       {deposits.length === 0 ? (
         <p className="px-3 pb-4 pt-2 text-[0.9375rem] leading-relaxed text-ink-600 sm:px-4">
-          No deposits yet. Transfers to your DEYPAY addresses appear here as soon as they are detected, and move to your
+          No deposits yet. Transfers to your DeyPay addresses appear here as soon as they are detected, and move to your
           balance only once they are credited.
         </p>
       ) : (
