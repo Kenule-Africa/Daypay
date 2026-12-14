@@ -1232,7 +1232,7 @@ async fn manual_kyc_opens_only_by_policy_and_two_reviewers_can_revoke(pool: PgPo
         .fetch_one(&db)
         .await
     };
-    let case = fresh_id();
+    let mut case = fresh_id();
     let policy = fresh_id();
     assert!(submit(case, policy, app.clone()).await.is_err());
     sqlx::query("INSERT INTO compliance.manual_kyc_policies VALUES($1,true,ARRAY['PASSPORT'],ARRAY['AML','AGE'],18,5,
@@ -1255,7 +1255,25 @@ async fn manual_kyc_opens_only_by_policy_and_two_reviewers_can_revoke(pool: PgPo
         TO deypay_ledger_controller;").execute(&world.pool).await.unwrap();
     let maker = session_as(&world.pool, MAKER);
     let checker = session_as(&world.pool, CHECKER);
+    assert!(
+        sqlx::query("SELECT kyc.manual_evidence($1,$2)")
+            .bind(world.maker)
+            .bind(case)
+            .execute(&app)
+            .await
+            .is_err()
+    );
+    enable_kyc(&world).await;
+    assert!(
+        sqlx::query("SELECT * FROM kyc.request_verification($1)")
+            .bind(customer)
+            .execute(&app)
+            .await
+            .is_err()
+    );
     for (decision, reason, status) in [
+        ("CORRECTIONS", "UNREADABLE_DOCUMENT", "KYC_REQUIRED"),
+        ("REJECT", "DOCUMENT_INVALID", "KYC_REQUIRED"),
         ("APPROVE", "CHECKS_PASSED", "KYC_APPROVED"),
         ("REVOKE", "COMPLIANCE_REVIEW", "KYC_REQUIRED"),
     ] {
@@ -1270,6 +1288,16 @@ async fn manual_kyc_opens_only_by_policy_and_two_reviewers_can_revoke(pool: PgPo
                 .execute(db)
                 .await
                 .unwrap();
+            if decision == "APPROVE" {
+                assert!(
+                    sqlx::query("SELECT kyc.manual_decision($1,$2,'APPROVE','CHECKS_PASSED','{}')")
+                        .bind(actor)
+                        .bind(case)
+                        .execute(db)
+                        .await
+                        .is_err()
+                );
+            }
             let outcome: String = sqlx::query_scalar(
                 "SELECT kyc.manual_decision($1,$2,$3,$4,jsonb_build_object('AGE',true,'AML',true))",
             )
@@ -1283,5 +1311,10 @@ async fn manual_kyc_opens_only_by_policy_and_two_reviewers_can_revoke(pool: PgPo
             assert_eq!(outcome == "PROPOSED", actor == world.maker);
         }
         assert_eq!(account_status(&world, customer).await, status);
+        if matches!(decision, "CORRECTIONS" | "REJECT") {
+            let previous = case;
+            case = submit(fresh_id(), policy, app.clone()).await.unwrap();
+            assert_ne!(case, previous);
+        }
     }
 }

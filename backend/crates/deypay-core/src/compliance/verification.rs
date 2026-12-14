@@ -71,8 +71,8 @@ pub(super) async fn view(pool: &PgPool, customer: Uuid) -> Result<Option<Value>,
         "SELECT state, verification_id, session_url,
                 to_char(url_expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS expires,
                 can_start, account_status,
-                to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS updated
-         , kyc.manual_status($1) AS manual FROM kyc.customer_status($1)",
+                to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS updated,
+                kyc.manual_status($1) AS manual FROM kyc.customer_status($1)",
     )
     .bind(customer)
     .fetch_optional(pool)
@@ -80,14 +80,22 @@ pub(super) async fn view(pool: &PgPool, customer: Uuid) -> Result<Option<Value>,
     Ok(row.map(|row| {
         let hosted_state: String = row.get("state");
         let account: String = row.get("account_status");
-        let manual: Value=row.get("manual");
-        let eligible=manual["eligible"]==true;
-        let hosted_active=matches!(hosted_state.as_str(),"IN_PROGRESS"|"SUBMITTED"|"PENDING_REVIEW"|"ADDITIONAL_REVIEW");
-        let state=if account=="KYC_APPROVED" { "APPROVED" } else if hosted_active { &hosted_state } else {
-            match manual["status"].as_str() {
-                Some("SUBMITTED"|"MANUAL_REVIEW")=>"PENDING_REVIEW",Some("INFORMATION_REQUESTED")=>"CORRECTIONS",
-                Some("REJECTED")=>"UNSUCCESSFUL",Some("EXPIRED")=>"EXPIRED", _ if eligible=>"NOT_STARTED",
-                _ if hosted_state=="APPROVED"=>"UNAVAILABLE", _=>&hosted_state
+        let manual: Value = row.get("manual");
+        let eligible = manual["eligible"] == true;
+        let hosted_active = matches!(hosted_state.as_str(),
+            "IN_PROGRESS" | "SUBMITTED" | "PENDING_REVIEW" | "ADDITIONAL_REVIEW");
+        let state = match account.as_str() {
+            "KYC_APPROVED" => "APPROVED",
+            "SUSPENDED" | "RESTRICTED" | "CLOSED" => "SUSPENDED",
+            _ if hosted_active => &hosted_state,
+            _ => match manual["status"].as_str() {
+                Some("SUBMITTED" | "MANUAL_REVIEW") => "PENDING_REVIEW",
+                Some("INFORMATION_REQUESTED") => "CORRECTIONS",
+                Some("REJECTED") => "UNSUCCESSFUL",
+                Some("EXPIRED") => "REVOKED",
+                _ if eligible => "NOT_STARTED",
+                _ if hosted_state == "APPROVED" => "UNAVAILABLE",
+                _ => &hosted_state,
             }
         };
         json!({

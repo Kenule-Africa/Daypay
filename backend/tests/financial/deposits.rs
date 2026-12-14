@@ -1581,6 +1581,57 @@ async fn deposit_before_kyc_respects_route_ceiling_and_replay(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn a_screened_solana_deposit_can_credit_once_during_manual_review(pool: PgPool) {
+    let world = setup(pool).await;
+    let alice = world.customer("receiving@customer.test").await;
+    world
+        .address(alice, "USDC", "solana", ALICE_SOLANA, "ACTIVE")
+        .await;
+    world.activate_credit(world.usdc, 50 * UNIT).await;
+    world
+        .open_custody("1100", world.usdc, "onswitch.solana")
+        .await;
+    sqlx::query("UPDATE identity.users SET status='KYC_PENDING' WHERE id=$1")
+        .bind(alice)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO wallets.deposit_first_limits SELECT a.asset_network_id,1000000,'test decision',true
+        FROM wallets.wallet_addresses a WHERE a.address=$1").bind(ALICE_SOLANA).execute(&world.pool).await.unwrap();
+    let receipt = world
+        .chain(
+            "solana",
+            &solana_tx('2'),
+            chain_transfer(
+                "ix:2.1",
+                SOLANA_USDC,
+                ALICE_SOLANA,
+                "300000",
+                "250000000",
+                40,
+                true,
+            ),
+            9,
+        )
+        .await;
+    let deposit = receipt.deposit.unwrap();
+    world
+        .decide(COMPLIANCE_LOGIN, world.compliance, deposit, "CLEARED")
+        .await
+        .unwrap();
+    assert_eq!(
+        world.credits.credit(deposit).await.unwrap(),
+        CreditOutcome::Credited
+    );
+    assert_eq!(
+        world.credits.credit(deposit).await.unwrap(),
+        CreditOutcome::AlreadyCredited
+    );
+    assert_eq!(world.credit_journals().await, 1);
+    assert_eq!(world.available(alice, world.usdc).await, 300000);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn a_wallet_suspension_racing_a_credit_is_honoured(pool: PgPool) {
     let world = setup(pool).await;
     let alice = world.customer("alice@customer.test").await;

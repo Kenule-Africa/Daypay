@@ -35,7 +35,7 @@ export const restrictionText: Record<WalletRestriction, string> = {
   wallet_suspended: "This wallet is suspended. Contact support for help.",
   wallet_closed: "This wallet is closed. Its history stays available.",
   account_restricted: "Your account has a restriction, so some features are unavailable.",
-  kyc_required: "Identity verification is needed before you can move money.",
+  kyc_required: "Verify your identity to send, convert or withdraw funds.",
   asset_unavailable: "This asset is temporarily unavailable.",
   asset_on_hold: "This asset is on hold while DEYPAY completes a review.",
   financial_activity_not_enabled: "Deposits, transfers and withdrawals aren't open yet.",

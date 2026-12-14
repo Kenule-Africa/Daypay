@@ -11,6 +11,8 @@ export type KycState =
   | "in_progress"
   | "submitted"
   | "pending_review"
+  | "revoked"
+  | "suspended"
   | "corrections"
   | "additional_review"
   | "approved"
@@ -101,6 +103,8 @@ export const kycCopy: Record<KycState, { label: string; tone: "positive" | "caut
     tone: "neutral",
     text: "Your verification is being reviewed. We'll notify you when it's complete. You don't need to do anything now.",
   },
+  revoked: { label: "Verification revoked", tone: "danger", text: "Spending is paused. Review the reason below or contact support." },
+  suspended: { label: "Account restricted", tone: "danger", text: "Contact support for help with your account restriction." },
   corrections: { label: "Corrections requested", tone: "caution", text: "Review the reason below and submit updated details and photos." },
   additional_review: {
     label: "Additional review",

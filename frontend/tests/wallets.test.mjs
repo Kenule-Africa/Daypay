@@ -37,3 +37,8 @@ test("every status and restriction has customer wording", () => {
     assert.ok(restrictionText[code].endsWith("."), code);
   }
 });
+
+test("the verification reminder describes spending without blocking eligible deposits", () => {
+  assert.match(restrictionText.kyc_required, /send.*convert.*withdraw/i);
+  assert.doesNotMatch(restrictionText.kyc_required, /deposit|receive/i);
+});

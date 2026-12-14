@@ -1,5 +1,10 @@
 # Engineering decisions
 
+## DEC-052 · provider execution and deposit-first access
+
+The owner confirmed OnSwitch manages Solana deposits and execution. This supersedes the independent address derivation requirement of DEC-051 for OnSwitch. AES-256-GCM protects the returned EVM credential. Bind all four routes through the authenticated provider wallet. Only customer transactions with final evidence affect the existing ledger. Verified email and an approved route policy permit eligible receipts. Approved identity remains mandatory for spending. Manual review is primary, with separate two-person review and encrypted evidence. The proposed document list, checks, minimum age and five-year post-termination schedule await Compliance and Legal approval. [Policy and operations](ONSWITCH-WALLET-RECOVERY.md)
+
+
 ## Wallet creation credential and independent control · DEC-051 · 2026-12-13
 
 Owner-directed correction, pending review. Keep one opaque OnSwitch creation credential in custody, separate from independently verified chain keys. Commit it before another provider call or an address proof. Recover by existing ID or exact name. A lookup miss after uncertain dispatch cannot authorize another creation. Provider-managed Solana custody and any change to unified-balance accounting require separate owner approval. See the [incident, financial impact and acceptance procedure](ONSWITCH-WALLET-RECOVERY.md).

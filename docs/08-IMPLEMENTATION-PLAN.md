@@ -1,4 +1,9 @@
 # DEYPAY (DP)
+
+## IMP-P9-001 · DEC-052 amendment
+
+IMP-P9-001 extends through provider bindings, recovery, pre-KYC deposits, manual review and unified stablecoin reconciliation. Controlled financial acceptance remains an owner release gate. [Current operating procedure](engineering/ONSWITCH-WALLET-RECOVERY.md)
+
 # SOFTWARE IMPLEMENTATION PLAN AND ENGINEERING EXECUTION ROADMAP
 ## Development Strategy, Technical Work Breakdown, Milestones, Dependencies, Delivery Governance and Production Readiness
 

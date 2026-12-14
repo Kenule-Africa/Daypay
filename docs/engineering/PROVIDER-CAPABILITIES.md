@@ -157,8 +157,8 @@ This branch implements the OnSwitch operations below from the documentation (rea
 
 | Operation | How DEYPAY uses it | What is still unverified |
 |---|---|---|
-| `POST /wallet/create` | Production diagnostic HTTP 200. One alphanumeric name, one wallet ID, one encrypted provider credential. Each network needs separate address evidence. | No documented independent Solana derivation or exit path. Sandbox creation is unsupported. |
-| `GET /wallets?name=` and `POST /wallet/export` | Exact-name reconciliation after a lost response. A retained credential removes export from normal onboarding. | Export returned HTTP 404 for a known live diagnostic wallet. Recovery access is unproven. |
+| `POST /wallet/create` | Production diagnostic HTTP 200. One alphanumeric name, one wallet ID, one encrypted provider credential. Each network needs separate address evidence. | OnSwitch confirmed EVM key scope and Solana deposit addresses. Sandbox creation is unsupported. |
+| `GET /wallets?name=` and `POST /wallet/export` | Exact-name reconciliation after a lost response. A retained credential removes export from normal onboarding. | OnSwitch reports the previous 404 fixed. Witness one approved existing-wallet recovery. |
 | `GET /wallet/{id}` | A second, authenticated read confirms the addresses before any is shown; its digest is recorded. | — |
 | `GET /asset` | Checked every 30 minutes against `integrations.provider_assets`. Duplicate catalog IDs: identical entries verify; conflicting ones become CATALOG_AMBIGUOUS. | Why the catalog lists some IDs more than once. |
 | `GET /wallet/{id}/balance` | Executor pre-flight: never submits more than the wallet holds for that token. The withdrawal worker also records each custodial wallet's balances (`withdrawals.record_provider_balances`, with a SHA-256 evidence digest) for reconciliation against the chain observation and the ledger (`operations.reconcile_customer_custody`). A provider balance never changes the ledger and never opens or closes a shortfall; only chain observations do. | The units of `breakdown` amounts (read as decimal token units). |

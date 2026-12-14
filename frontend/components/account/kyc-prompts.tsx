@@ -53,7 +53,7 @@ export function KycWelcome() {
     <ConfirmDialog open={open} onOpenChange={close}>
       <ConfirmContent
         title="Verify your identity"
-        description="Before you add money, send, convert or cash out, we need to confirm who you are. You'll need a valid ID document and your phone's camera. It takes about three minutes."
+        description="You can receive and hold eligible stablecoins now. Verify your identity to send, convert or withdraw funds."
       >
         <ConfirmCancel asChild>
           <Button variant="quiet">Not now</Button>
@@ -90,7 +90,7 @@ export function KycReminder() {
     <div className="mb-5 flex items-start gap-3 rounded-panel bg-brand-50 p-3.5 text-brand-800 sm:items-center sm:p-4 lg:mb-7">
       <ScanFace aria-hidden className="mt-0.5 size-5 shrink-0 sm:mt-0" />
       <p className="min-w-0 flex-1 text-sm leading-relaxed">
-        Verify your identity to add money, send, convert and cash out.{" "}
+        Verify your identity to send, convert or withdraw funds.{" "}
         <Link href={KYC_PATH} className="font-semibold underline underline-offset-2">
           Verify now
         </Link>

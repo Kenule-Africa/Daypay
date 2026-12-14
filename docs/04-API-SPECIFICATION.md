@@ -1,4 +1,9 @@
 # DEYPAY (DP)
+
+## IMP-P9-001 · DEC-052 amendment
+
+Authenticated GET /api/v1/kyc/status includes manual eligibility, document_types and reason. POST /api/v1/kyc/manual takes legal_name, date_of_birth (YYYY-MM-DD), residential_address, country (two uppercase letters), document_type, document and selfie (base64 JPEG, 768 KiB each). Admin GET /api/v1/admin/kyc/manual accepts after. POST /api/v1/admin/kyc/manual/{id}/evidence returns private review data. POST /api/v1/admin/kyc/manual/{id}/decision accepts decision, reason and checks. APPROVE, REJECT, CORRECTIONS and REVOKE require a second reviewer. [Current operating procedure](engineering/ONSWITCH-WALLET-RECOVERY.md)
+
 # API SPECIFICATION AND CONTRACT DESIGN
 ## REST API Architecture, Authentication, Wallet Operations, Payment Orchestration, Provider Integration and Administrative Interfaces
 

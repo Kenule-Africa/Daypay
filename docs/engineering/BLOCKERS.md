@@ -1,9 +1,8 @@
 # Blockers and release gates
 
-## Mandatory Solana launch and unified funding · 2026-12-13
+## IMP-P9-001 · production acceptance
 
-The owner's read-only inventory found eight submitted routes across three existing wallets. The diagnostic wallet's creation credential failed direct Solana address derivation and export returned HTTP 404. Independent Solana authority, recovery on loss, migration from OnSwitch and deterministic source-debit evidence for unified execution remain open. The change is eligible for engineering review only. Keep existing financial gates closed. See the [incident, financial impact and acceptance procedure](ONSWITCH-WALLET-RECOVERY.md).
-
+OnSwitch confirmed EVM key scope, Solana receipt support and the export fix. Both stablecoins on both networks require controlled live acceptance. The existing-wallet export, deposit replay, post-approval spending, revenue and reconciliation checks await operator authorization. Manual intake awaits recorded Compliance and Legal approval, the signed schedule and the protected reviewer key. Pre-verification receipt requires approved route limits. Didit is optional. [Procedures](ONSWITCH-WALLET-RECOVERY.md)
 
 ## Batch 6 — production infrastructure · 2026-12-10 (`feat/grok-production-deployment`)
 

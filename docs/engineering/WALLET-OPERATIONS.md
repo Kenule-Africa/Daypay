@@ -1,5 +1,10 @@
 # Wallet, custody and withdrawal operations
 
+## IMP-P9-001 · 14 December 2026 · [PR #49](https://github.com/Kenule-Africa/Daypay/pull/49)
+
+Unified OnSwitch wallets use the latest provider breakdown for same-asset coverage. Preserve final chain evidence for customer transfers, separate USDC and USDT liabilities, and every spending and screening gate. See DEC-052 for the current model. [Current runbook](ONSWITCH-WALLET-RECOVERY.md)
+
+
 Operational guide for the complete wallet and OnSwitch integration (owner assignment of 2026-12-03, branch `feat/deypay-complete-wallet-onswitch`). It covers custodial OnSwitch wallets, AES-256-GCM key custody, the stablecoin registry, chain verification, withdrawals, fees, limits, reconciliation and incident handling.
 
 **Nothing in this guide is switched on by a deployment.** Every capability below stays closed until its owner records the approval named in its step. Customer-facing pages show "not available yet" until then.
@@ -369,7 +374,7 @@ The open items are tracked in [BLOCKERS.md](BLOCKERS.md):
 - Polygon `finalized` tag support depends on the RPC provider.
 - Token artwork sourced from CoinGecko is shipped without a visible credit at the owner's direction (2026-12-09); production distribution remains blocked pending confirmation of the applicable licence, attribution, caching/refresh conditions and issuer-mark permissions.
 - The sandbox cannot produce chain evidence.
-- Direct Ed25519 derivation failed for the dedicated live diagnostic wallet. Independent Solana control and recovery remain unverified.
+- Verify live Solana receipts for both stablecoins under the [approved procedure](ONSWITCH-WALLET-RECOVERY.md).
 - Notification delivery is unbuilt: outbox events only.
 - The software KEK carries residual risk.
 - No live transfer has been run.

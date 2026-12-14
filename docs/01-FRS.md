@@ -1,4 +1,9 @@
 # DEYPAY (DP)
+
+## IMP-P9-001 · DEC-052 amendment
+
+Verified customers can enter the dashboard while wallet setup progresses. Eligible email-verified customers can receive and hold approved stablecoins and view activity before full KYC. Sending, conversion, Pay Anyone, bank payout and other spending require approved KYC. [Current operating procedure](engineering/ONSWITCH-WALLET-RECOVERY.md)
+
 # FUNCTIONAL REQUIREMENTS SPECIFICATION (FRS)
 ## Complete Product, Business, Financial, Technical and Operational Requirements
 

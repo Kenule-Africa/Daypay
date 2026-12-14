@@ -1,4 +1,9 @@
 # DEYPAY (DP)
+
+## IMP-P9-001 · DEC-052 amendment
+
+One customer liability per asset spans approved routes. Final screened deposit credits are idempotent. Match provider reference, verified input, exact recipient/output, fees and chain receipt before settling reservations. Wallet balance snapshots support reconciliation only. Provider-internal movements create no customer journal. [Current operating procedure](engineering/ONSWITCH-WALLET-RECOVERY.md)
+
 # FINANCIAL LEDGER AND ACCOUNTING DESIGN SPECIFICATION
 ## Double-Entry Accounting, Customer Balances, Stablecoin Custody, Payment Settlement and Financial Integrity
 

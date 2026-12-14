@@ -1,5 +1,10 @@
 # Roadmap task register
 
+## IMP-P9-001 · 14 December 2026 · [PR #49](https://github.com/Kenule-Africa/Daypay/pull/49)
+
+Codex owns the wallet, provider, deposit, KYC, admin, customer, migration, grant, release and regression work on fix/onswitch-provider-wallet-execution. [Current runbook](ONSWITCH-WALLET-RECOVERY.md)
+
+
 ## Current IMP-P9-001 correction
 
 Codex owns the 13 December incident correction in the assigned `DeyPay-codex` worktree on `fix/onswitch-wallet-provisioning`. Scope covers the custody signer, provisioning migration and grants, account setup, production egress, regression tests and associated operating documents. Existing roadmap statuses and activation decisions continue to apply. [PR #48](https://github.com/Kenule-Africa/Daypay/pull/48).

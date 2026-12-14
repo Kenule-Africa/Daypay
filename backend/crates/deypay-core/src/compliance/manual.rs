@@ -211,6 +211,34 @@ pub(crate) fn open_evidence(record: &Value, keys: &str) -> Option<Value> {
 mod tests {
     use super::*;
     #[test]
+    fn evidence_requires_the_right_key_customer_and_case() {
+        let secret = SecretKey::generate(&mut OsRng);
+        let key = hex::encode(secret.to_bytes());
+        let public = hex::encode(secret.public_key().as_bytes());
+        let policy = json!({"public_key":public,"latest_birth_date":"2008-12-14","document_types":["PASSPORT"]});
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+            .encode_image(&image::RgbImage::new(32, 32))
+            .unwrap();
+        let photo = STANDARD.encode(bytes);
+        let mut form = json!({"legal_name":"Test Applicant","date_of_birth":"2000-01-01","country":"NG",
+            "residential_address":"Test address","document_type":"PASSPORT","document":photo,"selfie":photo});
+        let id = Uuid::from_u128(10);
+        let user = Uuid::from_u128(20);
+        let (packet, _) = seal(&serde_json::to_vec(&form).unwrap(), &policy, id, user).unwrap();
+        let mut record = json!({"public_key":public,"case_id":id.to_string(),"customer":user.to_string(),"packet":STANDARD.encode(&packet)});
+        assert_eq!(
+            open_evidence(&record, &key).unwrap()["legal_name"],
+            "Test Applicant"
+        );
+        assert!(open_evidence(&record, &"01".repeat(32)).is_none());
+        record["case_id"] = json!(user.to_string());
+        assert!(open_evidence(&record, &key).is_none());
+        form["document"] = json!("bm90LWEtanBlZw==");
+        assert!(seal(&serde_json::to_vec(&form).unwrap(), &policy, id, user).is_none());
+    }
+
+    #[test]
     fn date_of_birth_must_be_real_and_meet_the_policy_cutoff() {
         assert!(valid_dob("2008-02-29", "2008-02-29"));
         for date in [

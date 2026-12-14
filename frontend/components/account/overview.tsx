@@ -73,7 +73,7 @@ export function Overview() {
           ? "Your identity is verified."
           : profile.account_status === "kyc_pending"
             ? "Your verification is in progress."
-            : "Needed to add money, send, convert and cash out.",
+            : "Needed to send, convert and withdraw funds.",
       href: "/app/verification",
     },
   ];
