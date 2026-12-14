@@ -77,6 +77,7 @@ pub struct Wallet {
     pub status: WalletStatus,
     /// `None` only while the wallet's ledger accounts are being opened.
     pub balance: Option<WalletBalance>,
+    pub ngn_rate: Option<String>,
     pub restrictions: Vec<Restriction>,
     /// Networks on which this wallet can currently receive deposits.
     pub deposit_networks: u32,
@@ -600,6 +601,7 @@ mod tests {
             asset_name: "USD Coin".into(),
             precision: Precision::new(6).unwrap(),
             status,
+            ngn_rate: None,
             balance: WalletBalance::new(units(1_500_000), units(250_000), units(1_750_000)),
             restrictions,
             deposit_networks: 0,

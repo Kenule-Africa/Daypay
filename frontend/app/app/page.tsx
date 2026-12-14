@@ -1,14 +1,14 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Overview } from "@/components/account/overview";
-import { loadWalletSetup, requireCustomer } from "@/lib/server/session";
+import { loadWallets, loadWalletSetup, requireCustomer } from "@/lib/server/session";
 import { addressProgress, setupMessage } from "@/lib/wallet-setup";
 
 export const metadata: Metadata = { title: "Overview" };
 
 export default async function AccountOverviewPage() {
   await requireCustomer("/app");
-  const result = await loadWalletSetup("/app");
+  const [result, wallets] = await Promise.all([loadWalletSetup("/app"), loadWallets()]);
   const setup = result.state === "ok" ? result.setup : null;
   return (
     <>
@@ -19,7 +19,7 @@ export default async function AccountOverviewPage() {
           <Link href="/app/setup" className="inline-flex min-h-11 items-center underline">View wallet setup</Link>
         </aside>
       )}
-      <Overview />
+      <Overview wallets={wallets.state === "ok" ? wallets.wallets : []} />
     </>
   );
 }

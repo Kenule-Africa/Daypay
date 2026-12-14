@@ -228,6 +228,7 @@ pub struct ProviderWorker {
     /// Checks DEYPAY's provider asset mappings against the live catalog.
     catalog: OnSwitch,
     pool: PgPool,
+    rate_checked: std::sync::Mutex<Option<std::time::Instant>>,
     catalog_checked: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
@@ -251,6 +252,7 @@ impl ProviderWorker {
             runner: ProviderJobRunner::new(jobs, vec![OnSwitch::new(&config)?]),
             catalog: OnSwitch::new(&config)?,
             pool,
+            rate_checked: std::sync::Mutex::new(None),
             catalog_checked: std::sync::Mutex::new(None),
         }))
     }
@@ -309,9 +311,33 @@ impl ProviderWorker {
         }
     }
 
+    async fn refresh_rate(&self) {
+        {
+            let Ok(mut last) = self.rate_checked.lock() else {
+                return;
+            };
+            if last.is_some_and(|at| at.elapsed().as_secs() < 300) {
+                return;
+            }
+            *last = Some(std::time::Instant::now());
+        }
+        if let Ok(rate) = self.catalog.ngn_display_rate().await {
+            if sqlx::query("SELECT integrations.record_wallet_rate($1)")
+                .bind(rate)
+                .execute(&self.pool)
+                .await
+                .is_ok()
+            {
+                return;
+            }
+        }
+        tracing::warn!("Wallet display rate unavailable");
+    }
+
     /// Processes at most one job; returns whether there was work.
     pub async fn tick(&self) -> Result<bool, ProviderStoreError> {
         self.check_catalog().await;
+        self.refresh_rate().await;
         let report = self.runner.tick().await?;
         if report.expired_submissions > 0 {
             tracing::warn!(

@@ -117,6 +117,7 @@ export type Wallet = {
   status: WalletStatus;
   /** Null only while the wallet's ledger accounts are being opened. */
   balance: WalletBalance | null;
+  ngn_rate?: string | null;
   restrictions: WalletRestriction[];
   capabilities: { deposit: boolean; send: boolean };
   created_at: string;

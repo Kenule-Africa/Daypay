@@ -357,7 +357,7 @@ impl World {
 
     async fn platform(&self, chart: &str) -> String {
         sqlx::query_scalar(
-            "SELECT coalesce(b.balance_minor, 0)::text FROM ledger.accounts a
+            "SELECT coalesce(sum(b.balance_minor), 0)::text FROM ledger.accounts a
              LEFT JOIN ledger.balances b ON b.account_id = a.id
              WHERE a.owner_type = 'PLATFORM' AND a.chart_code = $1",
         )
@@ -762,9 +762,28 @@ async fn quotes_fail_closed_until_every_approval_exists(pool: PgPool) {
 
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn a_withdrawal_settles_once_on_final_chain_evidence_and_books_its_fees(pool: PgPool) {
+    settle_and_check(pool, false).await;
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn polygon_withdrawal_can_consume_backing_from_both_routes(pool: PgPool) {
+    settle_and_check(pool, true).await;
+}
+
+async fn settle_and_check(pool: PgPool, split: bool) {
     let world = setup(pool).await;
     world.configure().await;
     let alice = world.customer(1, 100_000_000, true).await;
+    if split {
+        sqlx::raw_sql("INSERT INTO ledger.accounts(chart_code,account_type,normal_balance,negative_allowed,asset_id,owner_type,instance_key)
+            SELECT chart_code,account_type,normal_balance,negative_allowed,asset_id,owner_type,'onswitch.solana'
+            FROM ledger.accounts WHERE chart_code='1100' AND instance_key='onswitch.polygon';
+            SELECT ledger.post_journal('TEST_FUNDING','split-backing','TEST_FUNDING',NULL,
+            ARRAY[s.id,p.id],ARRAY[s.asset_id,p.asset_id],ARRAY['DEBIT','CREDIT'],ARRAY['95000000','95000000'],
+            'fixture','SYSTEM',NULL,NULL) FROM ledger.accounts s,ledger.accounts p
+            WHERE s.chart_code='1100' AND p.chart_code='1100' AND s.instance_key='onswitch.solana' AND p.instance_key='onswitch.polygon';")
+            .execute(&world.pool).await.unwrap();
+    }
     let accepted = world
         .accepted(&alice, "10", "withdrawal-key-001")
         .await

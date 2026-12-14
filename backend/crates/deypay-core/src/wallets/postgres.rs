@@ -148,6 +148,7 @@ fn wallet(row: &PgRow) -> Result<Wallet, WalletError> {
             .ok_or(WalletError::Corrupt)?,
         status,
         balance,
+        ngn_rate: row.try_get("ngn_rate").map_err(corrupt)?,
         restrictions: restrictions
             .iter()
             .map(|code| Restriction::parse(code).ok_or(WalletError::Corrupt))
@@ -229,7 +230,7 @@ impl WalletStore for PgWallets {
         self.0
             .call(
                 "SELECT wallet_id, asset, asset_name, accounting_precision, status, provisioning_status, created_at,
-                    updated_at, available_minor, reserved_minor, total_minor, restrictions, deposit_networks
+                    updated_at, available_minor, reserved_minor, total_minor, restrictions, deposit_networks, wallets.ngn_display_rate() AS ngn_rate
                  FROM wallets.customer_wallets($1, $2)",
                 vec![Arg::Id(Some(customer)), Arg::Id(wallet_id)],
             )

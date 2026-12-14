@@ -155,6 +155,8 @@ BEGIN
     END LOOP;
 END $$;
 REVOKE CREATE ON SCHEMA withdrawals FROM deypay_withdrawals_owner;
+GRANT USAGE ON SCHEMA withdrawals TO deypay_ledger_owner;
+GRANT EXECUTE ON FUNCTION withdrawals.provider_position(uuid,uuid) TO deypay_ledger_owner;
 
 GRANT USAGE ON SCHEMA withdrawals TO deypay_auth, deypay_app, deypay_withdrawal_executor, deypay_withdrawal_verifier,
     deypay_ledger_controller;

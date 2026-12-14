@@ -8,7 +8,7 @@ import { Notice } from "@/components/ui/notice";
 import { adminRequest } from "@/lib/admin-api";
 import { humanize } from "@/lib/admin-format";
 
-type Review = { id: string; customer_id: string; status: string; review_checks: string[];
+type Review = { id: string; customer_id: string; status: string; review_checks: string[]; single_reviewer: boolean;
   document_type: string; history: { decision: string; reviewer_id: string; at: string; reason: string }[] | null };
 type Evidence = { legal_name: string; date_of_birth: string; residential_address: string; country: string; document: string; selfie: string };
 const reasons: Record<string, string[]> = { APPROVE: ["CHECKS_PASSED"], REJECT: ["IDENTITY_UNVERIFIED","DOCUMENT_INVALID","COMPLIANCE_REVIEW"],
@@ -42,6 +42,8 @@ function ReviewCase({ item, reload }: { item: Review; reload: () => void }) {
   }
   return <Panel><h3 className="font-semibold">{humanize(item.document_type)} · {humanize(item.status)}</h3>
     <p className="break-all text-sm">Case {item.id} · Customer {item.customer_id}</p>
+    <p className="text-sm">{item.single_reviewer && item.status !== "APPROVED"
+      ? "You can complete this review directly." : "A second authorized reviewer must confirm the decision."}</p>
     {item.history?.map((h,i) => <p key={i} className="break-words text-sm">{humanize(h.decision)} · {humanize(h.reason)} · {h.at} · {h.reviewer_id}</p>)}
     <Button variant="soft" className="mt-3" loading={busy} onClick={evidence ? () => setEvidence(null) : reveal}>{evidence ? "Close evidence" : "View evidence"}</Button>
     {evidence && <div className="mt-3 grid gap-3"><p>{evidence.legal_name} · {evidence.date_of_birth}</p><p>{evidence.residential_address}, {evidence.country}</p>

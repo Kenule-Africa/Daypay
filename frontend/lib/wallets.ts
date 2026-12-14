@@ -1,7 +1,7 @@
 // Display rules for wallet data. Amounts arrive as exact decimal strings from
 // the DEYPAY ledger; display only groups digits and drops trailing zeros
 // beyond two decimals, so nothing is ever rounded.
-import type { AddressStatus, WalletRestriction, WalletStatus } from "./contracts";
+import type { Wallet, AddressStatus, WalletRestriction, WalletStatus } from "./contracts";
 
 const WALLET_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -47,3 +47,28 @@ export const addressStatus: Record<AddressStatus, string> = {
   not_requested: "Not requested",
   unavailable: "Not available",
 };
+
+// Add exact microdollars first, then round the estimate once to the nearest kobo.
+export function nairaEstimate(wallets: Wallet[], field: "total" | "available" = "total"): string {
+  const unavailable = "Naira estimate unavailable";
+  const rate = wallets[0]?.ngn_rate;
+  if (!rate || !/^\d{1,30}(\.\d{1,30})?$/.test(rate)) return unavailable;
+  const [whole, fraction = ""] = rate.split(".");
+  const numerator = BigInt(whole + fraction);
+  if (!numerator) return unavailable;
+  let micros = BigInt(0);
+  for (const wallet of wallets) {
+    const amount = wallet.balance?.[field];
+    if (wallet.ngn_rate !== rate || !amount || !/^\d+(\.\d{1,6})?$/.test(amount)) return unavailable;
+    const [units, digits = ""] = amount.split(".");
+    micros += BigInt(units + digits.padEnd(6, "0"));
+  }
+  const divisor = BigInt("1" + "0".repeat(fraction.length + 4));
+  const kobo = ((micros * numerator + divisor / BigInt(2)) / divisor).toString().padStart(3, "0");
+  return "≈ ₦" + displayAmount(kobo.slice(0, -2) + "." + kobo.slice(-2));
+}
+
+export function combinedEstimate(wallets: Wallet[]): string {
+  return wallets.length === 2 && ["USDC", "USDT"].every(asset => wallets.some(w => w.asset === asset))
+    ? nairaEstimate(wallets) : "Naira estimate unavailable";
+}

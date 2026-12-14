@@ -99,6 +99,7 @@ impl WorkloadAccess {
                     "integrations.provider_status_target(uuid,uuid)",
                     "integrations.record_provider_status_check(uuid,uuid,text,text,text,bytea,integer)",
                     "integrations.expire_provider_submissions(integer)",
+                    "integrations.record_wallet_rate(text)",
                     "integrations.reconcile_provider_catalog(text,jsonb,bytea)",
                     "integrations.environment_status()",
                 ],

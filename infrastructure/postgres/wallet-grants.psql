@@ -19,6 +19,7 @@ GRANT SELECT, INSERT, UPDATE ON wallets.wallet_profiles, wallets.wallet_addresse
     wallets.wallet_provisioning_requests TO deypay_wallet_owner;
 GRANT SELECT, INSERT ON wallets.wallet_status_history, wallets.registry_changes TO deypay_wallet_owner;
 GRANT SELECT (id, provider_code, enabled, lifecycle_status) ON integrations.providers TO deypay_wallet_owner;
+GRANT SELECT ON integrations.wallet_display_rates TO deypay_wallet_owner;
 GRANT SELECT ON integrations.provider_capabilities, integrations.provider_environment TO deypay_wallet_owner;
 GRANT SELECT (id, status, email_verified_at) ON identity.users TO deypay_wallet_owner;
 GRANT SELECT (user_id, active) ON compliance.account_restrictions TO deypay_wallet_owner;
@@ -52,6 +53,7 @@ GRANT USAGE ON SCHEMA wallets TO deypay_app, deypay_wallet_provisioner, deypay_l
 -- Customer API: always called with the authenticated customer's identifier.
 GRANT EXECUTE ON FUNCTION
     wallets.initialize_customer_wallets(uuid),
+    wallets.ngn_display_rate(),
     wallets.customer_wallets(uuid,uuid),
     wallets.customer_wallet_networks(uuid,uuid),
     wallets.supported_networks(text),
@@ -162,6 +164,7 @@ BEGIN
     -- Every runtime role executes exactly its wallet interface.
     WITH allowed(role_name, routine) AS (VALUES
         ('deypay_app', 'wallets.initialize_customer_wallets(uuid)'::regprocedure),
+        ('deypay_app', 'wallets.ngn_display_rate()'),
         ('deypay_app', 'wallets.customer_wallets(uuid,uuid)'),
         ('deypay_app', 'wallets.customer_wallet_networks(uuid,uuid)'),
         ('deypay_app', 'wallets.supported_networks(text)'),

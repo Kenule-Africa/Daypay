@@ -1233,7 +1233,7 @@ async fn manual_kyc_opens_only_by_policy_and_two_reviewers_can_revoke(pool: PgPo
         .await
     };
     let mut case = fresh_id();
-    let policy = fresh_id();
+    let mut policy = fresh_id();
     assert!(submit(case, policy, app.clone()).await.is_err());
     sqlx::query("INSERT INTO compliance.manual_kyc_policies VALUES($1,true,ARRAY['PASSPORT'],ARRAY['AML','AGE'],18,5,
         'test retention','test compliance','test legal',decode(repeat('12',32),'hex'))")
@@ -1308,10 +1308,24 @@ async fn manual_kyc_opens_only_by_policy_and_two_reviewers_can_revoke(pool: PgPo
             .fetch_one(db)
             .await
             .unwrap();
+            if matches!(decision, "APPROVE" | "REJECT") {
+                assert_ne!(outcome, "PROPOSED");
+                break;
+            }
             assert_eq!(outcome == "PROPOSED", actor == world.maker);
         }
         assert_eq!(account_status(&world, customer).await, status);
         if matches!(decision, "CORRECTIONS" | "REJECT") {
+            if decision == "CORRECTIONS" {
+                sqlx::query("UPDATE compliance.manual_kyc_policies SET enabled=false")
+                    .execute(&world.pool)
+                    .await
+                    .unwrap();
+                policy = fresh_id();
+                sqlx::query("INSERT INTO compliance.manual_kyc_policies VALUES($1,true,ARRAY['PASSPORT'],ARRAY['AML','AGE'],18,5,
+                    'test retention','test compliance','test legal',decode(repeat('12',32),'hex'),'test ordinary reviewer')")
+                    .bind(policy).execute(&world.pool).await.unwrap();
+            }
             let previous = case;
             case = submit(fresh_id(), policy, app.clone()).await.unwrap();
             assert_ne!(case, previous);

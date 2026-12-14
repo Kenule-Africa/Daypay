@@ -806,6 +806,42 @@ fn decimal_text(number: &serde_json::Number) -> Option<String> {
     })
 }
 
+#[derive(Deserialize)]
+struct DisplayRate {
+    currency: String,
+    rate: Box<serde_json::value::RawValue>,
+}
+
+fn ngn_rate(rows: &[DisplayRate]) -> Option<String> {
+    let mut rates = rows.iter().filter(|r| r.currency == "NGN");
+    let value = exact_amount(&rates.next()?.rate)?;
+    (rates.next().is_none() && value.bytes().any(|b| matches!(b, b'1'..=b'9'))).then_some(value)
+}
+
+impl OnSwitch {
+    pub async fn ngn_display_rate(&self) -> Result<String, ProviderError> {
+        let response = self.http.get("/rates", &[("direction", "OFFRAMP")]).await?;
+        let Payload::Present(rows) = parse::<Vec<DisplayRate>>(&response)? else {
+            return Err(invalid(&response));
+        };
+        ngn_rate(&rows).ok_or_else(|| invalid(&response))
+    }
+}
+
+#[test]
+fn display_rates_require_one_positive_exact_ngn_value() {
+    let rate = |body: &str| ngn_rate(&serde_json::from_str::<Vec<DisplayRate>>(body).unwrap());
+    assert_eq!(
+        rate(r#"[{"currency":"NGN","rate":1582.441}]"#).as_deref(),
+        Some("1582.441")
+    );
+    assert_eq!(rate(r#"[{"currency":"NGN","rate":0}]"#), None);
+    assert_eq!(
+        rate(r#"[{"currency":"NGN","rate":1},{"currency":"NGN","rate":2}]"#),
+        None
+    );
+}
+
 // Keep the original decimal digits. A binary float cannot represent a token debit exactly.
 fn exact_amount(value: &serde_json::value::RawValue) -> Option<String> {
     let text = value.get();
