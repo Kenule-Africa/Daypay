@@ -420,6 +420,7 @@ type HistoryPage = Option<(Vec<ProviderTransfer>, bool)>;
 /// The provider: OnSwitch's documented answers, scripted per test.
 #[derive(Default)]
 struct Provider {
+    solana_balance: Option<String>,
     balance: Mutex<Option<String>>,
     transfer: Mutex<Option<Result<ProviderTransfer, ProviderError>>>,
     lookup: Mutex<Option<Option<ProviderTransfer>>>,
@@ -435,7 +436,13 @@ struct Provider {
 impl TransferProvider for Provider {
     async fn balance(&self, _: &str) -> Result<Vec<(String, String)>, ProviderError> {
         match self.balance.lock().unwrap().clone() {
-            Some(amount) => Ok(vec![("polygon:usdc".into(), amount)]),
+            Some(amount) => {
+                let mut entries = vec![("polygon:usdc".into(), amount)];
+                if let Some(value) = &self.solana_balance {
+                    entries.push(("solana:usdc".into(), value.clone()));
+                }
+                Ok(entries)
+            }
             None => Err(ProviderError::new(
                 ProviderErrorKind::Unavailable,
                 Delivery::Answered,
@@ -773,9 +780,14 @@ async fn polygon_withdrawal_can_consume_backing_from_both_routes(pool: PgPool) {
 async fn settle_and_check(pool: PgPool, split: bool) {
     let world = setup(pool).await;
     world.configure().await;
-    let alice = world.customer(1, 100_000_000, true).await;
+    let alice = world
+        .customer_with_routes(1, 100_000_000, true, split)
+        .await;
     if split {
-        sqlx::raw_sql("INSERT INTO ledger.accounts(chart_code,account_type,normal_balance,negative_allowed,asset_id,owner_type,instance_key)
+        sqlx::raw_sql("UPDATE wallets.networks SET enabled=true,deposits_enabled=true,withdrawals_enabled=true WHERE code='solana';
+            UPDATE wallets.asset_networks m SET status='ENABLED',deposit_enabled=true,withdrawal_enabled=true
+            FROM wallets.assets a,wallets.networks n WHERE a.id=m.asset_id AND n.id=m.network_id AND a.symbol='USDC' AND n.code='solana';
+            INSERT INTO ledger.accounts(chart_code,account_type,normal_balance,negative_allowed,asset_id,owner_type,instance_key)
             SELECT chart_code,account_type,normal_balance,negative_allowed,asset_id,owner_type,'onswitch.solana'
             FROM ledger.accounts WHERE chart_code='1100' AND instance_key='onswitch.polygon';
             SELECT ledger.post_journal('TEST_FUNDING','split-backing','TEST_FUNDING',NULL,
@@ -783,6 +795,11 @@ async fn settle_and_check(pool: PgPool, split: bool) {
             'fixture','SYSTEM',NULL,NULL) FROM ledger.accounts s,ledger.accounts p
             WHERE s.chart_code='1100' AND p.chart_code='1100' AND s.instance_key='onswitch.solana' AND p.instance_key='onswitch.polygon';")
             .execute(&world.pool).await.unwrap();
+        sqlx::query("SELECT * FROM integrations.reconcile_provider_catalog('ONSWITCH',$1,$2)")
+            .bind(serde_json::json!([
+                {"id":"polygon:usdc","address":POLYGON_USDC,"decimals":6,"chain_id":"137","wallet_supported":true},
+                {"id":"solana:usdc","address":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","decimals":6,"chain_id":"10000","wallet_supported":true}
+            ])).bind(vec![8u8;32]).execute(&acting_as(&world.pool,"deypay_provider_worker")).await.unwrap();
     }
     let accepted = world
         .accepted(&alice, "10", "withdrawal-key-001")
@@ -808,10 +825,21 @@ async fn settle_and_check(pool: PgPool, split: bool) {
         Some("PROVIDER_BALANCE_UNKNOWN")
     );
 
-    let provider = Provider::default();
-    *provider.balance.lock().unwrap() = Some("10.2".into());
+    let provider = Provider {
+        solana_balance: split.then(|| "95".into()),
+        ..Provider::default()
+    };
+    *provider.balance.lock().unwrap() = Some(if split { "5" } else { "10.2" }.into());
     *provider.transfer.lock().unwrap() = Some(Ok(sent(77, "processing", None)));
-    *provider.lookup.lock().unwrap() = Some(Some(sent(77, "successful", Some(hash(0xab)))));
+    let mut confirmed = sent(77, "successful", Some(hash(0xab)));
+    if split {
+        confirmed.input = vec![
+            ("solana:usdc".into(), "6".into()),
+            ("polygon:usdc".into(), "4".into()),
+        ];
+        confirmed.input_total = Some("10".into());
+    }
+    *provider.lookup.lock().unwrap() = Some(Some(confirmed));
     let executor = WithdrawalExecutor::new(world.execution.clone(), provider, 60);
     sqlx::query("UPDATE payments.withdrawals SET next_check_at = now() WHERE id = $1")
         .bind(accepted.id)
@@ -1373,7 +1401,7 @@ async fn failures_release_only_when_nothing_moved(pool: PgPool) {
     // Only the two released withdrawals returned their funds.
     assert_eq!(world.balance(alice.id).await.1, "20520000");
     assert_eq!(world.violations().await, 0);
-    // One cross-chain provider debit and one cross-asset debit with full output
+    // One unmapped cross-chain provider debit and one cross-asset debit with full output
     // are both retained as evidence. Neither may charge the Polygon USDC reservation.
     for (n, source) in [(5, "solana:usdc"), (6, "polygon:usdt"), (7, "")] {
         let (id, lease) = start(match n {

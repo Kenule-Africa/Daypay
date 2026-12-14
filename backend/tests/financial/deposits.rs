@@ -1587,7 +1587,7 @@ async fn a_screened_solana_deposit_can_credit_once_during_manual_review(pool: Pg
     world
         .address(alice, "USDC", "solana", ALICE_SOLANA, "ACTIVE")
         .await;
-    world.activate_credit(world.usdc, 50 * UNIT).await;
+    world.activate_credit(world.usdc, 100 * UNIT).await;
     world
         .open_custody("1100", world.usdc, "onswitch.solana")
         .await;
@@ -1596,7 +1596,7 @@ async fn a_screened_solana_deposit_can_credit_once_during_manual_review(pool: Pg
         .execute(&world.pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO wallets.deposit_first_limits SELECT a.asset_network_id,1000000,'test decision',true
+    sqlx::query("INSERT INTO wallets.deposit_first_limits SELECT a.asset_network_id,60000000,'test decision',true
         FROM wallets.wallet_addresses a WHERE a.address=$1").bind(ALICE_SOLANA).execute(&world.pool).await.unwrap();
     let receipt = world
         .chain(
@@ -1606,7 +1606,7 @@ async fn a_screened_solana_deposit_can_credit_once_during_manual_review(pool: Pg
                 "ix:2.1",
                 SOLANA_USDC,
                 ALICE_SOLANA,
-                "300000",
+                "40000000",
                 "250000000",
                 40,
                 true,
@@ -1628,7 +1628,27 @@ async fn a_screened_solana_deposit_can_credit_once_during_manual_review(pool: Pg
         CreditOutcome::AlreadyCredited
     );
     assert_eq!(world.credit_journals().await, 1);
-    assert_eq!(world.available(alice, world.usdc).await, 300000);
+    assert_eq!(world.available(alice, world.usdc).await, 40 * UNIT);
+
+    world
+        .address(alice, "USDC", "polygon", ALICE_EVM, "ACTIVE")
+        .await;
+    world
+        .open_custody("1100", world.usdc, "onswitch.polygon")
+        .await;
+    sqlx::query("INSERT INTO wallets.deposit_first_limits SELECT a.asset_network_id,60000000,'test decision',true
+        FROM wallets.wallet_addresses a WHERE a.address=$1").bind(ALICE_EVM).execute(&world.pool).await.unwrap();
+    let polygon = world.ready_deposit(51, ALICE_EVM, "60000000").await;
+    assert_eq!(
+        world.credits.credit(polygon).await.unwrap(),
+        CreditOutcome::Credited
+    );
+    assert_eq!(
+        world.credits.credit(polygon).await.unwrap(),
+        CreditOutcome::AlreadyCredited
+    );
+    assert_eq!(world.credit_journals().await, 2);
+    assert_eq!(world.available(alice, world.usdc).await, 100 * UNIT);
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

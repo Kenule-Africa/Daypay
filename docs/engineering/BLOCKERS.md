@@ -2,7 +2,7 @@
 
 ## IMP-P9-001 · production acceptance
 
-OnSwitch confirmed EVM key scope, Solana receipt support and the export fix. Both stablecoins on both networks require controlled live acceptance. The existing-wallet export, deposit replay, post-approval spending, revenue and reconciliation checks await operator authorization. Manual intake awaits recorded Compliance and Legal approval, the signed schedule and the protected reviewer key. Pre-verification receipt requires approved route limits. Didit is optional. [Procedures](ONSWITCH-WALLET-RECOVERY.md)
+OnSwitch confirmed EVM key scope, Solana receipt support and the export fix. Both stablecoins on both networks require controlled live acceptance. The existing-wallet export, deposit replay, post-approval spending, revenue and reconciliation checks await operator authorization. Manual intake awaits recorded Compliance and Legal approval, the signed schedule and the protected reviewer key. Pre-verification receipt requires approved route limits. Didit is optional. [Procedures](ONSWITCH-WALLET-RECOVERY.md) One reviewer requires recorded authority for that policy version. Verify corporate recipient freshness and the approved pricing before the first NGN order.
 
 ## Batch 6 — production infrastructure · 2026-12-10 (`feat/grok-production-deployment`)
 

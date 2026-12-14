@@ -66,7 +66,12 @@ The signer sweep resumes eligible routes when the existing provisioning gate is 
 For Customer 1 first verify the unique missing-credential target privately against the approved inventory. Obtain explicit export approval. The command queues a single attempt for that existing internal wallet UUID. An authorized operator supplies the UUID at the private prompt. The database owns the identity and no key enters the console. Run once per approval with the signer online.
 
 ```bash
-psql -X -v ON_ERROR_STOP=1 service=deypay_approved_admin <<'SQL'
+psql -X -v ON_ERROR_STOP=1 service=deypay_approved_admin
+```
+
+At the interactive psql prompt, enter each command and answer both prompts before continuing.
+
+```sql
 \prompt 'Approved internal wallet UUID: ' wallet
 \prompt 'Approved recovery change reference: ' change
 BEGIN;
@@ -78,7 +83,6 @@ WHERE w.id=:'wallet'::uuid AND w.environment='production' AND w.status='CREATED'
  AND NOT EXISTS(SELECT FROM custody.provider_binding_quarantines q WHERE q.provider_wallet_id=w.id)
 ON CONFLICT DO NOTHING;
 COMMIT;
-SQL
 ```
 
 Expect one insert. After a signer poll, use the reporting session for the following query.
@@ -117,6 +121,10 @@ DeyPay's ledger owns each customer's available and reserved liability per asset.
 
 The controlling code includes `withdrawals.begin_submission`, `withdrawals.evaluate_custody_position`, `withdrawals.record_provider_balances`, `operations.reconcile_customer_custody`, `operations.reconcile_payment_orders` and `operations.reconcile_revenue`. Later migrations replace earlier function bodies. See [wallet operations](../../backend/migrations/202612090001_provider_backed_wallet_operations.sql), [payments and revenue](../../backend/migrations/202612090002_payments_and_conversion.sql), [ledger specification](../05-LEDGER-ACCOUNTING.md) and [security sections 16-18](../06-SECURITY-COMPLIANCE.md).
 
+The provider’s [balance](../providers/Switch-Docs/api-reference/wallet/get-balance.md), [fee](../providers/Switch-Docs/api-reference/wallet/estimate-fee.md) and [transfer](../providers/Switch-Docs/api-reference/wallet/transfer-funds.md) contracts require no source-network selection. The network on the request is the output. A confirmed transfer can have distinct same-token input codes whose exact amounts sum to the authorized principal. Missing, duplicate or conflicting inputs, wrong outputs and ambiguous fees require review. Backing accounts 1100 or 1110 can fund one settlement across OnSwitch routes. The provider-managed wallet contributes once per token to reconciliation, including earned but uncollected fees in 1170. No network rebalancing journal is needed.
+
+The dashboard values total holdings including reserved amounts. Wallet availability excludes reservations. GET /rates with direction OFFRAMP supplies the indicative NGN rate. Refresh is every five minutes and estimates become unavailable after ten minutes. Obtain a separate executable quote for each order.
+
 ## Manual verification and deposit policy
 
 Install no production settings until Compliance and Legal sign the versioned policy and retention schedule. Didit has a separate activation and stays off. The proposed category is the encrypted manual identity submission, including its two photographs. Generate an independent X25519 key on a protected operator system. Use restricted files and a private, encrypted working directory outside Git. This example writes the key material directly to files.
@@ -136,17 +144,18 @@ Install the private hex value as KYC_EVIDENCE_KEYS through the protected supervi
 \prompt 'Retention schedule reference: ' schedule
 \prompt 'Compliance approval: ' compliance
 \prompt 'Legal approval: ' legal
+\prompt 'Single reviewer approval reference (blank for dual control): ' ordinary
 BEGIN;
 UPDATE compliance.manual_kyc_policies SET enabled=false WHERE enabled;
 INSERT INTO compliance.manual_kyc_policies(enabled,document_types,review_checks,minimum_age,retention_years,
-    schedule_reference,compliance_approval,legal_approval,public_key)
+    schedule_reference,compliance_approval,legal_approval,public_key,single_reviewer_approval)
 VALUES(true,ARRAY['NATIONAL_ID_CARD','VERIFIABLE_NIN_SLIP','INTERNATIONAL_PASSPORT','DRIVERS_LICENCE','VERIFIABLE_PERMANENT_VOTERS_CARD'],
  ARRAY['DOCUMENT_AUTHENTICITY','VALIDITY','NAME_MATCH','MINIMUM_AGE','RECENT_SELFIE','FACE_MATCH','READABILITY',
- 'DUPLICATE_IDENTITY_CLEAR','AML_CLEAR','SANCTIONS_CLEAR'],18,5,:'schedule',:'compliance',:'legal',decode(:'public_key','hex'));
+ 'DUPLICATE_IDENTITY_CLEAR','AML_CLEAR','SANCTIONS_CLEAR'],18,5,:'schedule',:'compliance',:'legal',decode(:'public_key','hex'),NULLIF(btrim(:'ordinary'),''));
 COMMIT;
 ```
 
-The age check uses the configured cutoff. Each reviewer independently verifies the underlying evidence, including authoritative duplicate and screening checks, before recording an attestation. Reject unverifiable documents. Use the admin case history for corrections and second-person confirmation. For a legal hold, an authorized DBA sets compliance.kyc_cases.legal_hold=true for the identified case under an audited change. Only after disposal approval, run SELECT compliance.dispose_manual_kyc(100,:'disposal_approval') as the records administrator with the approved reference. This clears expired evidence after relationship closure and skips holds. Apply the approved schedule to backups and restored copies. Suspend new intake with UPDATE compliance.manual_kyc_policies SET enabled=false WHERE enabled.
+The values above are proposed only. Substitute the approved document list, checks, minimum age and retention schedule before intake. Supply the ordinary review reference only for an approved single-reviewer policy. A disabled or unapproved version retains two reviewers. Revocation always needs two. The age check uses the configured cutoff. Each reviewer independently verifies the underlying evidence, including authoritative duplicate and screening checks, before recording an attestation. Reject unverifiable documents. Use the admin case history for corrections and second-person confirmation. For a legal hold, an authorized DBA sets compliance.kyc_cases.legal_hold=true for the identified case under an audited change. Only after disposal approval, run SELECT compliance.dispose_manual_kyc(100,:'disposal_approval') as the records administrator with the approved reference. This clears expired evidence after relationship closure and skips holds. Apply the approved schedule to backups and restored copies. Suspend new intake with UPDATE compliance.manual_kyc_policies SET enabled=false WHERE enabled.
 
 Pre-KYC receipt needs its own approved per-deposit ceiling for each route. Run separately per authorized asset-network UUID. The limit is in accounting minor units. Existing screening, network and ledger activations still apply.
 
@@ -162,13 +171,13 @@ Disable this exception with UPDATE wallets.deposit_first_limits SET enabled=fals
 
 ## Controlled activation commands
 
-After deployment, in the approved reporting session, require six successful migrations and four distinct active verified routes for every original customer in scope. Inspect the counts against the original cohort using the private wallet UUID prompt once per wallet.
+After deployment, in the approved reporting session, require nine successful migrations and four distinct active verified routes for every original customer in scope. Inspect the counts against the original cohort using the private wallet UUID prompt once per wallet.
 
 ```sql
 \set ON_ERROR_STOP on
 \prompt 'Original internal wallet UUID: ' wallet
 BEGIN READ ONLY;
-SELECT version,success FROM _sqlx_migrations WHERE version BETWEEN 202612140001 AND 202612140006 ORDER BY version;
+SELECT version,success FROM _sqlx_migrations WHERE version BETWEEN 202612140001 AND 202612140009 ORDER BY version;
 SELECT w.asset_symbol,n.code,count(*) AS bindings
 FROM custody.provider_wallets pw JOIN wallets.wallet_profiles w ON w.user_id=pw.customer_id
 JOIN wallets.wallet_addresses a ON a.wallet_profile_id=w.id AND a.provider_id=pw.provider_id
@@ -243,11 +252,62 @@ UPDATE wallets.deposit_first_limits SET enabled=false WHERE approval_reference=:
 COMMIT;
 ```
 
+## First controlled NGN on-ramp
+
+1. After the [deployment and health checks](../deployment/HARMONWEB-PRODUCTION.md#wallet-correction-rollout), complete the authorized recovery above. Verify email on a dedicated new account. Open /app during preparation. Require one CREATED wallet, four verified route bindings, one sealed EVM credential and no export for that account. Verify spending denial before KYC. Use a KYC-approved, unrestricted customer for Add Money because the existing quote path checks payment eligibility. Keep normal pre-KYC receipt subject to deposit limits.
+2. Verify the protected service configuration on the provider, webhook, custody and withdrawal lanes against production. Confirm the signer callback and provider registration point to the public HTTPS host at /api/v1/webhooks/onswitch. Check the raw-body signature at ingress through the existing webhook listener. A legitimate delivery must be accepted once. Use provider redelivery for replay and authenticated status lookup for delayed notifications. Never paste the service key or signed payload into a shell.
+3. Require a verified asset mapping, active address, enabled deposit network, approved screening, finality, open ledger accounts and fresh corporate recipient verification. If V1 pricing and the existing corporate wallet are approved but missing, start this private DBA session from the checked-out release directory. Skip any unapproved network prompt entirely so its variable stays unset. The script installs 50 bps for on-ramp, off-ramp and Pay Anyone, zero conversion service fee and the approved V1 funding ceiling. Review the whole script before applying. It does not enable products.
+
+```bash
+cd /opt/deypay/app
+psql -X -v ON_ERROR_STOP=1 service=deypay_approved_admin
+```
+
+```sql
+\prompt 'Approved V1 configuration reference: ' approval_reference
+\prompt 'Corporate provider wallet ID: ' revenue_wallet_id
+\prompt 'Corporate Polygon recipient: ' revenue_polygon_address
+\prompt 'Corporate Solana recipient: ' revenue_solana_address
+\i infrastructure/postgres/payments-v1-configuration.psql
+```
+
+4. Under the restricted acceptance window, start the approved chain, deposit and withdrawal lanes above. The payment executor shares the withdrawal worker. Drain unrelated work first. Use the gate SQL above for CUSTOMER_CREDIT on the asset and ONRAMP on the selected route only. Preserve other gates. Verify the requested route returns one eligible corporate recipient after the executor checks it.
+
+```sql
+\prompt 'Approved route UUID: ' route
+BEGIN READ ONLY;
+SELECT count(*) AS verified_recipients
+FROM payments.revenue_wallets w JOIN payments.revenue_recipients r ON r.revenue_wallet_id=w.id
+JOIN wallets.asset_networks a ON a.id=r.asset_network_id
+JOIN integrations.provider_networks n ON n.provider_id=w.provider_id AND n.network_id=a.network_id
+WHERE w.environment='production' AND w.retired_at IS NULL AND r.retired_at IS NULL AND n.retired_at IS NULL
+ AND r.asset_network_id=:'route'::uuid AND w.verification_status='VERIFIED'
+ AND w.verified_at>now()-interval '2 days' AND w.reported_addresses->>upper(n.provider_network_code)=r.address;
+ROLLBACK;
+```
+
+5. Record starting balances and UTC time. At /app/add-money select the approved stablecoin and route. Enter the smallest approved eligible NGN amount. Compare the returned quote, rate, expiry, fees and net delivery before confirming once. Pay only against current AWAITING_PAYMENT instructions, exactly once, for the exact NGN amount using the authorized bank account. Never pay expired instructions or initiate a second order to resolve uncertainty. Inspect the same order in /app/activity. Keep SETTLING pending until the screened, final delivery credits once.
+
+```sql
+\prompt 'Internal order UUID: ' order_id
+BEGIN READ ONLY;
+SELECT o.status,o.provider_status,o.instructions_expire_at,o.delivered_amount_minor,
+       d.amount_minor AS credited_minor,d.credit_journal_id IS NOT NULL AS posted,
+       o.reservation_id IS NULL AS no_spending_reservation,
+       (SELECT sum(CASE WHEN direction='DEBIT' THEN amount_minor ELSE -amount_minor END)
+        FROM ledger.entries WHERE journal_id=d.credit_journal_id) AS journal_difference
+FROM payments.payment_orders o LEFT JOIN payments.deposits d ON d.id=o.settlement_deposit_id AND d.user_id=o.user_id
+WHERE o.id=:'order_id'::uuid AND o.operation_type='ONRAMP' AND o.environment='production';
+ROLLBACK;
+```
+
+6. Require one COMPLETED order, matching net credit, zero journal difference, no spending reservation, one receipt and the expected balance increase. Compare the corporate fee receipt separately. Repeat the query after redelivery and polling. Unpaid expiry and confirmed unpaid failure must leave balances unchanged. A late receipt, funded failure or uncertain result requires review. Stop further funding, reconcile as below and close only the window’s gates. Repeat separately for each approved route.
+
 ## Controlled production acceptance
 
 Use two dedicated authorized customer accounts plus approved treasury, bank and external-wallet recipients. Record the change reference, per-case maximum value, assets, networks, owners, observation window and stop authority before any funding. Security, Finance and the owner must approve each applicable gate. Use routine product entry points and idempotency keys. For each monetary case retain the quote, reserved and available balances, provider references, chain finality, fee units, journal IDs, and final receipt in the restricted acceptance record. Stop on an unexplained difference, missing authority or ambiguous provider response.
 
-Verify A’s email and visit /app before approval. Use /app/wallets to obtain each approved deposit address. Verify displayed ledger balances and /app/activity after each case. Confirm pre-KYC send, withdrawal, conversion and payout fail before any reservation. Submit /app/verification, have two distinct reviewers request corrections, resubmit, verify an incomplete checklist and self-confirmation cannot approve, then have both reviewers approve. Confirm notification, access and preserved balance. After monetary cases revoke with two reviewers and verify spending closes again. Test suspension through the existing customer restrictions screen. Use the existing [activation procedures](WALLET-OPERATIONS.md) for the separately authorized amounts. Run in a restricted acceptance window because activations apply beyond the test accounts.
+Verify A’s email and visit /app before approval. Use /app/wallets to obtain each approved deposit address. Verify displayed ledger balances and /app/activity after each case. Confirm pre-KYC send, withdrawal, conversion and payout fail before any reservation. Submit /app/verification, request corrections, resubmit and verify an incomplete checklist cannot approve. On an authorized single-reviewer version confirm that one stepped-up reviewer can complete an ordinary decision. Under dual control verify self-confirmation fails and a second authorized reviewer must agree. Confirm notification, access and preserved balance. After monetary cases revoke with two reviewers and verify spending closes again. Test suspension through the existing customer restrictions screen. Use the existing [activation procedures](WALLET-OPERATIONS.md) for the separately authorized amounts. Run in a restricted acceptance window because activations apply beyond the test accounts.
 
 | Case | Acceptance evidence |
 |---|---|

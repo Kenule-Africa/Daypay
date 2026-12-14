@@ -2,7 +2,7 @@
 
 ## IMP-P9-001 · 14 December 2026 · [PR #49](https://github.com/Kenule-Africa/Daypay/pull/49)
 
-Codex owns the wallet, provider, deposit, KYC, admin, customer, migration, grant, release and regression work on fix/onswitch-provider-wallet-execution. [Current runbook](ONSWITCH-WALLET-RECOVERY.md)
+Codex owns the wallet, provider, deposit, KYC, admin, customer, migration, grant, release and regression work on fix/onswitch-provider-wallet-execution. [Current runbook](ONSWITCH-WALLET-RECOVERY.md) Scope includes the ledger backing correction, display estimates, ordinary reviewer policy and first on-ramp acceptance.
 
 
 ## Current IMP-P9-001 correction

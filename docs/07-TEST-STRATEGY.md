@@ -2,7 +2,7 @@
 
 ## IMP-P9-001 · DEC-052 amendment
 
-Run the GitHub Actions suite on the exact PR revision. Cover lost creation, all four bindings, export replay and mismatch, pre-KYC Solana and Polygon credits, duplicate observations, reviewer separation, corrections, revocation, unified balance shortfalls and held ambiguous settlements. Live scenarios require separate approval. [Current operating procedure](engineering/ONSWITCH-WALLET-RECOVERY.md)
+Run the GitHub Actions suite on the exact PR revision. Cover lost creation, all four bindings, export replay and mismatch, pre-KYC Solana and Polygon credits, duplicate observations, reviewer separation, corrections, revocation, unified balance shortfalls and held ambiguous settlements. Live scenarios require separate approval. Exercise mixed-network funding, exact input and output totals, fee recovery, duplicate evidence, authorized single review, dual revocation and decimal valuation. [Current operating procedure](engineering/ONSWITCH-WALLET-RECOVERY.md)
 
 # SOFTWARE TEST STRATEGY AND QUALITY ASSURANCE SPECIFICATION
 

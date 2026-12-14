@@ -264,7 +264,7 @@ The Batch 5 corrections (granular customer information permissions, emergency su
 
 ## Wallet correction rollout
 
-PR #49 requires migrations 202612140001 through 202612140006 after 202612130001. Apply the custody, wallet, deposit, compliance, admin and withdrawal grants from the same revision. Verify all migrations against a restored encrypted backup first. Drain the old signer before migration and retain all KEK versions. Apply the [approved remediation and separate intake settings](../engineering/ONSWITCH-WALLET-RECOVERY.md) after health checks. No financial activation is part of deployment.
+PR #49 requires migrations 202612140001 through 202612140009 after 202612130001. Apply the ledger, provider, custody, wallet, deposit, compliance, admin and withdrawal grants from the same revision. Verify all migrations against a restored encrypted backup first. Drain the old signer before migration and retain all KEK versions. Apply the [approved remediation and separate intake settings](../engineering/ONSWITCH-WALLET-RECOVERY.md) after health checks. No financial activation is part of deployment.
 
 After owner merge and environment approval, select the exact 40-character **merged** SHA. Verify that all required jobs including production and main-only image publication succeeded. On the production host, use the established backup environment and existing protected KEK. Save the read-only inventory in the [recovery runbook](../engineering/ONSWITCH-WALLET-RECOVERY.md#existing-customers-and-safe-diagnosis). As the authorized deploy operator:
 

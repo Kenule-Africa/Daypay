@@ -2,7 +2,7 @@
 
 ## IMP-P9-001 · 14 December 2026 · [PR #49](https://github.com/Kenule-Africa/Daypay/pull/49)
 
-Implemented automatic authenticated route binding, one-shot EVM recovery, screened deposit limits, encrypted manual review with two-person confirmation, and exact provider transfer evidence. GitHub Actions on 504c327 recorded 535 backend passes and three ignored tests. Check the latest revision separately. [Current runbook](ONSWITCH-WALLET-RECOVERY.md)
+Implemented automatic authenticated route binding, one-shot EVM recovery, screened deposit limits, encrypted manual review with policy-controlled confirmation, and exact provider transfer evidence. GitHub Actions on 504c327 recorded 535 backend passes and three ignored tests. Check the latest revision separately. [Current runbook](ONSWITCH-WALLET-RECOVERY.md) PR #49 adds unified settlement and reconciliation, an optional approved single reviewer and NGN estimates. Verify the current head through the PR checks.
 
 
 ## IMP-P9-001 · production wallet incident · 2026-12-13

@@ -2,7 +2,7 @@
 
 ## IMP-P9-001 · 14 December 2026 · [PR #49](https://github.com/Kenule-Africa/Daypay/pull/49)
 
-Unified OnSwitch wallets use the latest provider breakdown for same-asset coverage. Preserve final chain evidence for customer transfers, separate USDC and USDT liabilities, and every spending and screening gate. See DEC-052 for the current model. [Current runbook](ONSWITCH-WALLET-RECOVERY.md)
+Unified OnSwitch wallets use the latest provider breakdown for same-asset coverage. Preserve final chain evidence for customer transfers, separate USDC and USDT liabilities, and every spending and screening gate. See DEC-052 for the current model. [Current runbook](ONSWITCH-WALLET-RECOVERY.md) The destination code selects output only. Settle against the same asset across existing backing accounts and reconcile once per asset. The provider worker reads GET /rates?direction=OFFRAMP for display only.
 
 
 Operational guide for the complete wallet and OnSwitch integration (owner assignment of 2026-12-03, branch `feat/deypay-complete-wallet-onswitch`). It covers custodial OnSwitch wallets, AES-256-GCM key custody, the stablecoin registry, chain verification, withdrawals, fees, limits, reconciliation and incident handling.

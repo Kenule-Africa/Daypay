@@ -232,3 +232,29 @@ BEGIN
     RETURN found_count;
 END;
 $$;
+
+-- Distinct, exact same-token input lines can fund one requested output.
+CREATE OR REPLACE FUNCTION withdrawals.evidence_matches(w payments.withdrawals, details jsonb) RETURNS boolean
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+    SELECT coalesce(details->>'reference'=w.provider_reference
+        AND details->>'kind' IN ('send','transfer')
+        AND wallets.canonical_address(n.chain_family, details->>'receiver')=w.recipient
+        AND jsonb_array_length(details->'output')=1 AND details#>>'{output,0,id}'=w.provider_asset_code
+        AND (SELECT count(*)=count(DISTINCT e->>'id')
+                AND bool_and(coalesce((e->>'id')=ANY(withdrawals.funding_codes(w.id))
+                    AND withdrawals.decimal_minor(e->>'amount',a.accounting_precision,'EXACT')>0,false))
+                AND sum(withdrawals.decimal_minor(e->>'amount',a.accounting_precision,'EXACT'))=w.amount_minor
+             FROM jsonb_array_elements(details->'input') e)
+        AND withdrawals.decimal_minor(details#>>'{output,0,amount}',a.accounting_precision,'EXACT')=w.amount_minor
+        AND (details->>'input_total' IS NULL OR withdrawals.decimal_minor(details->>'input_total',a.accounting_precision,'EXACT')=w.amount_minor)
+        AND (details->>'output_total' IS NULL OR withdrawals.decimal_minor(details->>'output_total',a.accounting_precision,'EXACT')=w.amount_minor)
+        AND (details->>'asset' IS NULL OR details->>'asset'=w.provider_asset_code)
+        AND (details->>'amount' IS NULL OR withdrawals.decimal_minor(details->>'amount',a.accounting_precision,'EXACT')=w.amount_minor)
+        AND CASE jsonb_array_length(details->'fee') WHEN 0 THEN
+                withdrawals.decimal_minor(details->>'fee_total',a.accounting_precision,'EXACT')=0
+            WHEN 1 THEN (details#>>'{fee,0,id}')=ANY(withdrawals.funding_codes(w.id))
+                AND (details->>'fee_total' IS NULL OR (details->>'fee_total')::numeric=(details#>>'{fee,0,amount}')::numeric)
+                AND (details#>>'{fee,0,amount}') ~ '^[0-9]{1,18}(\.[0-9]{1,18})?$'
+            ELSE false END, false)
+    FROM wallets.assets a JOIN wallets.networks n ON n.id=w.network_id WHERE a.id=w.asset_id
+$$;

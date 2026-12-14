@@ -2,7 +2,7 @@
 
 ## IMP-P9-001 · DEC-052 amendment
 
-Manual verification is primary. Didit requires separate enablement. Policy, intake keys, legal holds and two-person decisions follow the linked runbook. Identity submissions stay encrypted, customer status controls spending and authorization is rechecked at execution. [Current operating procedure](engineering/ONSWITCH-WALLET-RECOVERY.md)
+Manual verification is primary. Didit requires separate enablement. Policy, intake keys, legal holds and reviewer authorization follow the linked runbook. Identity submissions stay encrypted, customer status controls spending and authorization is rechecked at execution. Only an enabled version with explicit approval for one reviewer may authorize an ordinary decision directly. Revocation still requires independent confirmation. [Current operating procedure](engineering/ONSWITCH-WALLET-RECOVERY.md)
 
 # SECURITY ARCHITECTURE AND THREAT MODEL
 ## Identity Security, Financial Transaction Protection, Custodial Wallet Controls, Infrastructure Hardening, Fraud Prevention and Incident Response
