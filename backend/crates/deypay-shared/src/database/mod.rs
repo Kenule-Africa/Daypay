@@ -114,6 +114,7 @@ impl WorkloadAccess {
             Self::Withdrawals => (
                 vec!["deypay_withdrawal_executor"],
                 vec![
+                    "withdrawals.funding_codes(uuid)",
                     "withdrawals.executor_work(integer)",
                     "withdrawals.expire_submission(uuid)",
                     "withdrawals.begin_submission(uuid,text,integer)",

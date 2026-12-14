@@ -160,6 +160,89 @@ VALUES(:'route'::uuid,:'ceiling'::numeric,:'approval',true);
 
 Disable this exception with UPDATE wallets.deposit_first_limits SET enabled=false WHERE approval_reference=:'approval'. Reassess held deposits through the existing reviewed deposit workflow. No limit or policy is seeded by migrations.
 
+## Controlled activation commands
+
+After deployment, in the approved reporting session, require six successful migrations and four distinct active verified routes for every original customer in scope. Inspect the counts against the original cohort using the private wallet UUID prompt once per wallet.
+
+```sql
+\set ON_ERROR_STOP on
+\prompt 'Original internal wallet UUID: ' wallet
+BEGIN READ ONLY;
+SELECT version,success FROM _sqlx_migrations WHERE version BETWEEN 202612140001 AND 202612140006 ORDER BY version;
+SELECT w.asset_symbol,n.code,count(*) AS bindings
+FROM custody.provider_wallets pw JOIN wallets.wallet_profiles w ON w.user_id=pw.customer_id
+JOIN wallets.wallet_addresses a ON a.wallet_profile_id=w.id AND a.provider_id=pw.provider_id
+JOIN wallets.networks n ON n.id=a.network_id
+JOIN integrations.provider_networks pn ON pn.provider_id=pw.provider_id AND pn.network_id=n.id AND pn.retired_at IS NULL
+WHERE pw.id=:'wallet'::uuid AND pw.status='CREATED' AND pw.environment='production'
+ AND a.status='ACTIVE' AND a.verification_status='VERIFIED'
+ AND a.address=pw.addresses->>upper(pn.provider_network_code)
+GROUP BY 1,2 ORDER BY 1,2;
+SELECT a.symbol,n.code,an.id AS route,an.status,an.verification_status,an.deposit_enabled,an.withdrawal_enabled
+FROM wallets.asset_networks an JOIN wallets.assets a ON a.id=an.asset_id JOIN wallets.networks n ON n.id=an.network_id
+WHERE a.symbol IN ('USDC','USDT') AND n.code IN ('solana','polygon');
+ROLLBACK;
+```
+
+Use the approved restored-stack configuration for the deployed lanes, provider service credential, callback, protected custody key, RPCs, catalog, screening, fees, limits and open ledger accounts. Confirm the first two rows of the acceptance matrix under the appropriate approvals before widening access. Restrict ingress to test accounts and drain unrelated queued work before enabling shared workers. The host commands below assume the corresponding lanes and private database logins have been installed. Apply only the approved stage, then run up and health after each stage.
+
+```bash
+cd /opt/deypay/app
+export DEYPAY_DOCKER_CONFIG=/var/lib/deypay/production
+# Wallet preparation and any separately approved recovery
+bash scripts/production.sh set-env CUSTODY_CUSTODY_PROVISIONING_ENABLED=true
+bash scripts/production.sh up
+bash scripts/production.sh health
+# After deposit and chain observation approval
+bash scripts/production.sh set-env CHAIN_CHAIN_OBSERVER_ENABLED=true DEPOSITS_DEPOSIT_CREDITING_ENABLED=true
+bash scripts/production.sh up
+bash scripts/production.sh health
+# Only after outbound execution and reconciliation approval
+bash scripts/production.sh set-env WITHDRAWALS_WITHDRAWAL_EXECUTION_ENABLED=true ADMIN_ADMIN_RECONCILIATION_ENABLED=true
+bash scripts/production.sh up
+bash scripts/production.sh health
+```
+
+Use a distinct, previously unused approval reference for each acceptance window. In the DBA session set the target UUID from the verified route inventory, product and approved ceiling. Execute one approved gate per invocation. CUSTOMER_CREDIT and CUSTOMER_RESERVATION apply asset-wide. For on-chain withdrawals use WITHDRAWAL, for DeyPay recipients INTERNAL_TRANSFER, and for each approved payment route use ONRAMP, OFFRAMP, PAY_ANYONE or CONVERSION. Never replace an active approval to resolve a conflict. Confirm the affected row count is one.
+
+```sql
+\set ON_ERROR_STOP on
+\prompt 'Approved change reference: ' change
+\prompt 'Approved route UUID: ' route
+\prompt 'Approved gate: ' gate
+\prompt 'Approved integer ceiling in minor units: ' ceiling
+BEGIN;
+SELECT asset_id FROM wallets.asset_networks
+ WHERE id=:'route'::uuid AND status='ENABLED' AND verification_status='VERIFIED' \gset
+INSERT INTO ledger.capability_activations(capability,asset_id,approval_reference,max_operation_minor)
+ SELECT :'gate',:'asset_id'::uuid,:'change',:'ceiling'::numeric
+ WHERE :'gate' IN ('CUSTOMER_CREDIT','CUSTOMER_RESERVATION');
+INSERT INTO payments.withdrawal_activations(asset_network_id,approval_reference,max_operation_minor)
+ SELECT :'route'::uuid,:'change',:'ceiling'::numeric WHERE :'gate'='WITHDRAWAL';
+INSERT INTO payments.internal_transfer_activations(asset_network_id,approval_reference,max_operation_minor)
+ SELECT :'route'::uuid,:'change',:'ceiling'::numeric WHERE :'gate'='INTERNAL_TRANSFER';
+INSERT INTO payments.payment_activations(operation_type,asset_network_id,approval_reference,max_operation_minor)
+ SELECT :'gate',:'route'::uuid,:'change',:'ceiling'::numeric
+ WHERE :'gate' IN ('ONRAMP','OFFRAMP','PAY_ANYONE','CONVERSION');
+COMMIT;
+```
+
+After the window close new initiation, retain observation of in-flight items and deactivate only this change's approved rows. Restore the prior lane flags once settlement and monitoring are accounted for.
+
+```sql
+\prompt 'Acceptance reference to close: ' change
+BEGIN;
+UPDATE payments.payment_activations SET deactivated_at=now() WHERE approval_reference=:'change' AND deactivated_at IS NULL;
+UPDATE payments.internal_transfer_activations SET deactivated_at=now(),deactivated_by=session_user,deactivation_reason='End of acceptance'
+ WHERE approval_reference=:'change' AND deactivated_at IS NULL;
+UPDATE payments.withdrawal_activations SET deactivated_at=now(),deactivated_by=session_user,deactivation_reason='End of acceptance'
+ WHERE approval_reference=:'change' AND deactivated_at IS NULL;
+UPDATE ledger.capability_activations SET deactivated_at=now(),deactivated_by=session_user,deactivation_reason='End of acceptance'
+ WHERE approval_reference=:'change' AND deactivated_at IS NULL;
+UPDATE wallets.deposit_first_limits SET enabled=false WHERE approval_reference=:'change';
+COMMIT;
+```
+
 ## Controlled production acceptance
 
 Use two dedicated authorized customer accounts plus approved treasury, bank and external-wallet recipients. Record the change reference, per-case maximum value, assets, networks, owners, observation window and stop authority before any funding. Security, Finance and the owner must approve each applicable gate. Use routine product entry points and idempotency keys. For each monetary case retain the quote, reserved and available balances, provider references, chain finality, fee units, journal IDs, and final receipt in the restricted acceptance record. Stop on an unexplained difference, missing authority or ambiguous provider response.
@@ -182,5 +265,19 @@ Verify A’s email and visit /app before approval. Use /app/wallets to obtain ea
 | 12. Revenue | Reconcile each charged fee to earned entries and a separately confirmed corporate receipt. Investigate residual receivables. |
 | 13. Failed transactions and refunds | Use only a provider-approved controlled failure scenario. Verify pre-funding failure, uncertain submission and funded refund independently. Preserve the reservation or review until authoritative resolution; no duplicate debit or credit. |
 | 14. Reconciliation | At a common cutoff compare provider total and breakdown, finalized balances, journals, reservations, pending items, fees and refund cases. Repeat after webhook redelivery/status polling. All unexplained differences must be zero per asset and environment. |
+
+Use /app/deposits, /app/payments/send, /app/withdraw, /app/add-money, /app/pay-anyone, /app/cash-out and /app/convert with the two approved accounts. At /admin/reconciliation request LEDGER, SETTLEMENT and CUSTODY independently with the same UTC start and end. Record the resulting run IDs. Verify each through the reporting login, including the two ledger runs.
+
+```sql
+\prompt 'Reconciliation run UUID: ' run
+BEGIN READ ONLY;
+SELECT r.reconciliation_type,r.status,count(i.id) FILTER(WHERE i.match_status<>'MATCHED') AS discrepancies
+FROM operations.reconciliation_runs r LEFT JOIN operations.reconciliation_items i ON i.reconciliation_run_id=r.id
+WHERE r.id=:'run'::uuid GROUP BY r.id;
+SELECT count(*) AS unresolved_shortfalls FROM payments.custody_shortfalls WHERE resolved_at IS NULL;
+ROLLBACK;
+```
+
+Require COMPLETED and zero discrepancies and compare the actual provider receipts and wallet balances to the journals. Service credentials alone cannot demonstrate independent recovery. The EVM export check covers only the returned Polygon address. Exit remains dependent on provider access and an approved funds recovery plan.
 
 Production deployment commands and schema safeguards are in the [hosting runbook](../deployment/HARMONWEB-PRODUCTION.md#wallet-correction-rollout). Deployment acceptance and financial acceptance require separate sign-off.
