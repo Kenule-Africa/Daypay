@@ -66,6 +66,50 @@ impl<'a, P: KeyProtector> Provisioner<'a, P> {
         }
     }
 
+    /// Consume an explicit, single-use recovery approval outside the onboarding path.
+    pub async fn recover_approved(&self) -> Result<bool, CustodyError> {
+        let row: Option<(Uuid, String, serde_json::Value)> = sqlx::query_as(
+            "SELECT wallet,external_id,address_map FROM custody.claim_provider_export()",
+        )
+        .fetch_optional(self.vault.pool())
+        .await?;
+        let Some((wallet, external, addresses)) = row else {
+            return Ok(false);
+        };
+        let stored = ProviderWallet {
+            id: external.clone(),
+            name: None,
+            addresses: serde_json::from_value(addresses)
+                .map_err(|_| CustodyError::Unexpected("stored provider map"))?,
+        };
+        let (verified, _) = self
+            .api
+            .wallet(&external)
+            .await
+            .map_err(|_| CustodyError::Unexpected("recovery read"))?;
+        let digest = address_digest(&verified)?;
+        if verified.id != external || digest != address_digest(&stored)? {
+            return Err(CustodyError::Unexpected("recovery identity"));
+        }
+        let evm = verified
+            .addresses
+            .get("POLYGON")
+            .ok_or(CustodyError::Unexpected("missing EVM address"))?;
+        let capture = self.vault.prepare_capture(wallet).await?;
+        let secret = self
+            .api
+            .export(&external)
+            .await
+            .map_err(|_| CustodyError::Unexpected("recovery export"))?;
+        if !key_controls(ChainFamily::Evm, evm, &secret) {
+            return Err(CustodyError::Unexpected("recovery EVM proof"));
+        }
+        self.vault
+            .capture(wallet, None, &external, &digest, &secret, capture)
+            .await?;
+        Ok(true)
+    }
+
     /// Automatic onboarding (migration 202612050001): creates missing wallet
     /// profiles of eligible customers and opens a provisioning request for
     /// every route without an address, within the creation gate and the retry
@@ -225,7 +269,9 @@ impl<'a, P: KeyProtector> Provisioner<'a, P> {
                 .as_ref()
                 .is_some_and(|stored| stored != id)
             {
-                return self.fail(request, "PROVIDER_WALLET_INCONSISTENT").await;
+                return self
+                    .refuse_route(request, claim, "PROVIDER_WALLET_INCONSISTENT")
+                    .await;
             }
             id.clone()
         } else {

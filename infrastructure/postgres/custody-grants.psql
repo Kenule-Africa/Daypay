@@ -21,6 +21,7 @@ GRANT SELECT, UPDATE ON custody.signing_control TO deypay_custody_owner;
 GRANT SELECT ON custody.signing_activations TO deypay_custody_owner;
 -- Custodial provider wallets are created and recorded only by the signer's functions.
 GRANT SELECT, INSERT, UPDATE (wrapped_dek,root_key_id) ON custody.provider_credentials TO deypay_custody_owner;
+GRANT SELECT, UPDATE(attempted_at) ON custody.provider_export_requests TO deypay_custody_owner;
 GRANT SELECT, INSERT, UPDATE ON custody.provider_wallets TO deypay_custody_owner;
 GRANT SELECT (id, provider_code) ON integrations.providers TO deypay_custody_owner;
 GRANT SELECT (provider_id, provider_network_code, network_id, retired_at) ON integrations.provider_networks
@@ -81,6 +82,7 @@ GRANT EXECUTE ON FUNCTION
     custody.capture_provider_credential(uuid,uuid,text,bytea,bytea,bytea,bytea,uuid),
     custody.remember_wallet_lookup(uuid,uuid,text),
     custody.record_recovery_unavailable(uuid),
+    custody.claim_provider_export(),
     custody.captured_wallet_identity(uuid,uuid),
     custody.provider_credential(uuid,uuid),
     custody.credential_rewrap_batch(uuid,integer),
@@ -288,6 +290,7 @@ BEGIN
         ('deypay_custody_signer', 'custody.capture_provider_credential(uuid,uuid,text,bytea,bytea,bytea,bytea,uuid)'),
         ('deypay_custody_signer', 'custody.remember_wallet_lookup(uuid,uuid,text)'),
         ('deypay_custody_signer', 'custody.record_recovery_unavailable(uuid)'),
+        ('deypay_custody_signer', 'custody.claim_provider_export()'),
         ('deypay_custody_signer', 'custody.captured_wallet_identity(uuid,uuid)'),
         ('deypay_custody_signer', 'custody.provider_credential(uuid,uuid)'),
         ('deypay_custody_signer', 'custody.credential_rewrap_batch(uuid,integer)'),

@@ -102,7 +102,10 @@ fn seal(bytes: &[u8], policy: &Value, case: Uuid, customer: Uuid) -> Option<(Vec
     let kind = form.document_type.clone();
     let key = PublicKey::from_slice(&hex::decode(policy["public_key"].as_str()?).ok()?).ok()?;
     let plain = Zeroizing::new(
-        serde_json::to_vec(&json!({"case_id":case,"customer":customer,"submission":form})).ok()?,
+        serde_json::to_vec(
+            &json!({"case_id":case.to_string(),"customer":customer.to_string(),"submission":form}),
+        )
+        .ok()?,
     );
     Some((key.seal(&mut OsRng, &plain).ok()?, kind))
 }
@@ -150,7 +153,11 @@ pub(super) async fn submit(
     let Ok(bytes) = to_bytes(req.into_body(), 2_200_000).await else {
         return invalid();
     };
-    let case = Uuid::new_v4();
+    let mut random = [0u8; 16];
+    if getrandom::getrandom(&mut random).is_err() {
+        return unavailable_response();
+    }
+    let case = uuid::Builder::from_random_bytes(random).into_uuid();
     let Ok(Some((packet, kind))) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         seal(&bytes, &policy, case, id)

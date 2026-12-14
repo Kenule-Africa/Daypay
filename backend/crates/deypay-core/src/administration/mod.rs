@@ -730,9 +730,12 @@ fn arguments(
 
 async fn manual_evidence(
     State(api): State<Api>,
-    Path(id): Path<Uuid>,
+    Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
+    let Ok(id) = Uuid::parse_str(&id) else {
+        return invalid_request();
+    };
     let Some(digest) = request_digest(&headers) else {
         return unauthenticated();
     };

@@ -1041,3 +1041,42 @@ async fn a_route_removed_during_attachment_keeps_the_captured_wallet_private(poo
     let sim = sim.lock().unwrap();
     assert_eq!((sim.creations, sim.exports), (1, 0));
 }
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn approved_export_requires_matching_evm_and_is_single_use(pool: PgPool) {
+    let world = setup(pool).await;
+    let (sim, origin) = simulator().await;
+    let (vault, api) = provisioner_parts(&world, &origin).await;
+    let signer = Provisioner::new(&vault, &api, 60);
+    let (_, _, wallet, old) = legacy_wallet(&world, &sim, 18).await;
+    assert!(!signer.recover_approved().await.unwrap());
+    for i in 0..3 {
+        sqlx::query("INSERT INTO custody.provider_export_requests(approval_reference,provider_wallet_id) VALUES($1,$2)")
+            .bind(format!("test-{i}")).bind(wallet).execute(&world.pool).await.unwrap();
+        {
+            let mut provider = sim.lock().unwrap();
+            provider.export_missing = false;
+            provider.wallets[0].key = if i == 0 {
+                wallet_keys(30).0
+            } else {
+                old.key.clone()
+            };
+        }
+        match i {
+            0 => assert!(signer.recover_approved().await.is_err()),
+            1 => assert!(signer.recover_approved().await.unwrap()),
+            _ => assert!(!signer.recover_approved().await.unwrap()),
+        }
+        assert!(!signer.recover_approved().await.unwrap());
+    }
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM custody.provider_credentials WHERE provider_wallet_id=$1",
+    )
+    .bind(wallet)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
+    let provider = sim.lock().unwrap();
+    assert_eq!((provider.creations, provider.exports), (0, 2));
+}
