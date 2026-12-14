@@ -321,15 +321,14 @@ impl ProviderWorker {
             }
             *last = Some(std::time::Instant::now());
         }
-        if let Ok(rate) = self.catalog.ngn_display_rate().await {
-            if sqlx::query("SELECT integrations.record_wallet_rate($1)")
+        if let Ok(rate) = self.catalog.ngn_display_rate().await
+            && sqlx::query("SELECT integrations.record_wallet_rate($1)")
                 .bind(rate)
                 .execute(&self.pool)
                 .await
                 .is_ok()
-            {
-                return;
-            }
+        {
+            return;
         }
         tracing::warn!("Wallet display rate unavailable");
     }
