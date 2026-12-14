@@ -4011,4 +4011,27 @@ async fn unified_provider_observations_reconcile_once_per_asset(pool: PgPool) {
         world.balance(alice.id).await,
         ("100000000".into(), "0".into())
     );
+    let operator = session_as(&world.pool, MAKER);
+    let run: Uuid = sqlx::query_scalar(
+        "SELECT operations.start_reconciliation('PROVIDER_BALANCE', NULL, now() - interval '1 day', now() + interval '1 minute', $1)",
+    )
+    .bind(world.maker)
+    .fetch_one(&operator)
+    .await
+    .unwrap();
+    let custody: i32 =
+        sqlx::query_scalar("SELECT operations.reconcile_custody_balances($1, interval '1 day')")
+            .bind(run)
+            .fetch_one(&operator)
+            .await
+            .unwrap();
+    assert_eq!(custody, 0);
+    let matches: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM operations.reconciliation_items WHERE reconciliation_run_id=$1 AND match_status='MATCHED'",
+    )
+    .bind(run)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(matches, 1, "one authoritative same-asset position");
 }
