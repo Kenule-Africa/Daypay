@@ -50,6 +50,7 @@ GRANT EXECUTE ON FUNCTION
     ledger.authenticated_operator(uuid,text)
 TO deypay_deposits_owner;
 GRANT EXECUTE ON FUNCTION
+    wallets.deposit_first_allowed(uuid,uuid,numeric),
     wallets.lock_receive_blocker(uuid,uuid),
     wallets.canonical_address(text,text),
     wallets.base58_byte_length(text)

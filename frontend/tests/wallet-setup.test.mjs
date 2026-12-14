@@ -58,7 +58,7 @@ test("only moving stages keep the setup screen checking", () => {
 });
 
 test("messages say what is true: hidden addresses wait for verification", () => {
-  assert.match(setupMessage(at("ready", 4, 4, false)).detail, /once your identity is verified/);
+  assert.match(setupMessage(at("ready", 4, 4, false)).detail, /when receiving is enabled/);
   assert.match(setupMessage(at("ready", 4, 4, true)).detail, /available to use/);
   assert.match(setupMessage(at("retrying")).detail, /automatically/);
   assert.doesNotMatch(setupMessage(at("attention")).detail, /notified/);

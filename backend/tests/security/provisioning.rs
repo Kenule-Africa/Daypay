@@ -701,6 +701,11 @@ async fn off_curve_solana_and_polygon_complete_all_four_routes_before_kyc(pool: 
     .execute(&world.pool)
     .await
     .unwrap();
+    sqlx::query("INSERT INTO wallets.deposit_first_limits SELECT id,1000000,'TEST_FIXTURE',true FROM wallets.asset_networks")
+        .execute(&world.pool).await.unwrap();
+    sqlx::query("INSERT INTO ledger.capability_activations(capability,asset_id,approval_reference,max_operation_minor)
+        SELECT 'CUSTOMER_CREDIT',id,'TEST_FIXTURE',1000000 FROM wallets.assets WHERE symbol='USDT'")
+        .execute(&world.pool).await.unwrap();
     simulator.lock().unwrap().next = NextCreate::ForeignSolana;
     assert_eq!(provisioner.enqueue(50).await.unwrap(), 4);
     let report = provisioner.run_once(10).await.unwrap();
@@ -708,10 +713,10 @@ async fn off_curve_solana_and_polygon_complete_all_four_routes_before_kyc(pool: 
     assert_eq!(provisioner.enqueue(50).await.unwrap(), 0);
     assert_eq!(
         setup_status(&world, eve).await,
-        ("READY".into(), 4, 4, false, None)
+        ("READY".into(), 4, 4, true, None)
     );
     assert_eq!(simulator.lock().unwrap().creations, 1);
-    assert_eq!(shown(&world, eve, "solana").await.1, None);
+    assert!(shown(&world, eve, "solana").await.1.is_some());
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
@@ -917,7 +922,7 @@ async fn a_legacy_created_wallet_without_a_key_reassesses_old_failures_and_binds
     assert_eq!(signer.run_once(50).await.unwrap().attached, 4);
     assert_eq!(
         setup_status(&world, customer).await,
-        ("READY".into(), 4, 4, false, None)
+        ("READY".into(), 4, 4, true, None)
     );
     let unchanged:(String,String,String)=sqlx::query_as("SELECT status,external_wallet_id,wallet_reference FROM custody.provider_wallets WHERE id=$1")
         .bind(wallet).fetch_one(&world.pool).await.unwrap();

@@ -67,7 +67,7 @@ export function setupMessage(setup: WalletSetup): { title: string; detail: strin
         : {
             title: "Your wallet is ready",
             detail:
-              "Your secure wallet and its addresses are set up. Deposit addresses appear in your wallet once your identity is verified and deposits are enabled.",
+              "Your secure wallet and its addresses are set up. Available deposit routes appear in your wallet when receiving is enabled for your account. Identity approval is required to spend.",
           };
     case "retrying":
       return {
