@@ -360,6 +360,11 @@ up() {
       const data = execFileSync("docker", ["compose","-p",process.argv[1],"--env-file",process.env.DEYPAY_DOCKER_CONFIG+"/images.env","-f","infrastructure/production/compose.yaml","config","--format","json"],{stdio:["ignore","pipe","inherit"]});
       const model = JSON.parse(data);
       verify(model, Number(model.services.api.environment.DEYPAY_POOL_BUDGET ?? 30), Number(process.env.PG_CONNECTIONS ?? 48));
+      const { database, provider_egress: egress } = model.networks;
+      if (!database.internal || !egress || egress.internal || !("provider_egress" in model.services.api.networks)
+          || Object.keys(model.services.postgres.networks).join() !== "database"
+          || ["ingress", "frontend"].some(name => "provider_egress" in model.services[name].networks))
+        throw new Error("Expected an isolated database and an API-only outbound bridge");
       const published = (model.services.ingress.ports ?? []).map(port => String(port.published ?? ""));
       if (!published.includes("80") || !published.includes("443")) throw new Error("Ingress must publish HTTP and HTTPS");
       for (const name of ["api","frontend","postgres"]) if ((model.services[name].ports ?? []).length) throw new Error(name + " publishes a port");

@@ -1,5 +1,10 @@
 # Engineering decisions
 
+## Wallet creation credential and independent control · DEC-051 · 2026-12-13
+
+Owner-directed correction, pending review. Keep one opaque OnSwitch creation credential in custody, separate from independently verified chain keys. Commit it before another provider call or an address proof. Recover by existing ID or exact name. A lookup miss after uncertain dispatch cannot authorize another creation. Provider-managed Solana custody and any change to unified-balance accounting require separate owner approval. See the [incident, financial impact and acceptance procedure](ONSWITCH-WALLET-RECOVERY.md).
+
+
 ## Batch 6 — Production hosting · 2026-12-10 (DEC-049)
 
 Delivered on `feat/grok-production-deployment`. No connection was made to `prod01.deypay.app`, and no financial product was activated.

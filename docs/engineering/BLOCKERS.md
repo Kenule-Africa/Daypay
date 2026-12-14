@@ -1,5 +1,10 @@
 # Blockers and release gates
 
+## Mandatory Solana launch and unified funding · 2026-12-13
+
+The owner's read-only inventory found eight submitted routes across three existing wallets. The diagnostic wallet's creation credential failed direct Solana address derivation and export returned HTTP 404. Independent Solana authority, recovery on loss, migration from OnSwitch and deterministic source-debit evidence for unified execution remain open. The change is eligible for engineering review only. Keep existing financial gates closed. See the [incident, financial impact and acceptance procedure](ONSWITCH-WALLET-RECOVERY.md).
+
+
 ## Batch 6 — production infrastructure · 2026-12-10 (`feat/grok-production-deployment`)
 
 The tooling is in the repository. Nothing has been deployed to `198.96.90.182`.

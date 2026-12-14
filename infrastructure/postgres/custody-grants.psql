@@ -20,6 +20,7 @@ GRANT SELECT, INSERT ON custody.key_transitions TO deypay_custody_owner;
 GRANT SELECT, UPDATE ON custody.signing_control TO deypay_custody_owner;
 GRANT SELECT ON custody.signing_activations TO deypay_custody_owner;
 -- Custodial provider wallets are created and recorded only by the signer's functions.
+GRANT SELECT, INSERT, UPDATE (wrapped_dek,root_key_id) ON custody.provider_credentials TO deypay_custody_owner;
 GRANT SELECT, INSERT, UPDATE ON custody.provider_wallets TO deypay_custody_owner;
 GRANT SELECT (id, provider_code) ON integrations.providers TO deypay_custody_owner;
 GRANT SELECT (provider_id, provider_network_code, network_id, retired_at) ON integrations.provider_networks
@@ -73,6 +74,12 @@ REVOKE CREATE ON SCHEMA custody FROM deypay_custody_owner;
 
 GRANT USAGE ON SCHEMA custody TO deypay_custody_signer, deypay_custody_controller;
 GRANT EXECUTE ON FUNCTION
+    custody.capture_provider_credential(uuid,uuid,text,bytea,bytea,bytea,bytea,uuid),
+    custody.remember_wallet_lookup(uuid,uuid,text),
+    custody.record_recovery_unavailable(uuid),
+    custody.provider_credential(uuid,uuid),
+    custody.credential_rewrap_batch(uuid,integer),
+    custody.record_credential_rewrap(uuid,uuid,bytea),
     custody.active_root_key(),
     custody.begin_key_import(uuid,uuid,text,text,text),
     custody.complete_key_import_v2(uuid,text,bytea,bytea,bytea,uuid),
@@ -139,7 +146,7 @@ BEGIN
 
     -- No runtime role reads or writes a custody table, and the customer API
     -- cannot even reach the schema.
-    SELECT string_agg(r.name || ' → ' || c.oid::regclass::text, ', ') INTO offending
+    SELECT string_agg(r.name || ' â†’ ' || c.oid::regclass::text, ', ') INTO offending
     FROM pg_class c CROSS JOIN unnest(runtime) AS r(name)
     WHERE c.relnamespace = 'custody'::regnamespace AND c.relkind IN ('r','p','v','m')
       AND (has_table_privilege(r.name, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
@@ -155,7 +162,7 @@ BEGIN
 
     -- The signer and the operators read no table of any schema: only what
     -- their functions return.
-    SELECT string_agg(r.name || ' → ' || c.oid::regclass::text, ', ') INTO offending
+    SELECT string_agg(r.name || ' â†’ ' || c.oid::regclass::text, ', ') INTO offending
     FROM pg_class c CROSS JOIN unnest(ARRAY['deypay_custody_signer','deypay_custody_controller']) AS r(name)
     WHERE c.relkind IN ('r','p','v','m')
       AND c.relnamespace IN ('custody'::regnamespace, 'wallets'::regnamespace, 'identity'::regnamespace,
@@ -272,6 +279,12 @@ BEGIN
     -- Every runtime role executes exactly its custody interface.
     WITH allowed(role_name, routine) AS (VALUES
         ('deypay_custody_signer', 'custody.active_root_key()'::regprocedure),
+        ('deypay_custody_signer', 'custody.capture_provider_credential(uuid,uuid,text,bytea,bytea,bytea,bytea,uuid)'),
+        ('deypay_custody_signer', 'custody.remember_wallet_lookup(uuid,uuid,text)'),
+        ('deypay_custody_signer', 'custody.record_recovery_unavailable(uuid)'),
+        ('deypay_custody_signer', 'custody.provider_credential(uuid,uuid)'),
+        ('deypay_custody_signer', 'custody.credential_rewrap_batch(uuid,integer)'),
+        ('deypay_custody_signer', 'custody.record_credential_rewrap(uuid,uuid,bytea)'),
         ('deypay_custody_signer', 'custody.begin_key_import(uuid,uuid,text,text,text)'),
         ('deypay_custody_signer', 'custody.complete_key_import_v2(uuid,text,bytea,bytea,bytea,uuid)'),
         ('deypay_custody_signer', 'custody.claim_custody_job()'),
@@ -303,7 +316,7 @@ BEGIN
         ('deypay_custody_controller', 'custody.revoke_approval(uuid,text,uuid)'),
         ('deypay_custody_controller', 'custody.open_approvals(uuid)'),
         ('deypay_custody_controller', 'custody.choose_provider_wallet(uuid,text,text,uuid)'))
-    SELECT string_agg(r.name || ' → ' || p.oid::regprocedure::text, ', ') INTO offending
+    SELECT string_agg(r.name || ' â†’ ' || p.oid::regprocedure::text, ', ') INTO offending
     FROM pg_proc p CROSS JOIN unnest(runtime) AS r(name)
     WHERE p.pronamespace = 'custody'::regnamespace
       AND has_function_privilege(r.name, p.oid, 'EXECUTE')

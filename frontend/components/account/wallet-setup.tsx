@@ -169,6 +169,14 @@ export function WalletSetupProgress({ initial }: { initial: WalletSetup | null }
         </ol>
       )}
 
+      {setup?.stage === "attention" && (
+        <Link href="/app/support" className="mt-4 inline-flex min-h-11 items-center underline">Contact support</Link>
+      )}
+
+      {setup?.stage === "retrying" && setup.retry_at && (
+        <p className="mt-4 text-sm text-ink-600">Next retry after <time dateTime={setup.retry_at}>{new Date(setup.retry_at).toUTCString()}</time>.</p>
+      )}
+
       {unreachable && !settled && (
         <p className="mt-6 text-sm text-ink-500">
           We can&apos;t reach DEYPAY right now. Your wallet setup continues on our side; this page checks again
@@ -186,7 +194,7 @@ export function WalletSetupProgress({ initial }: { initial: WalletSetup | null }
           </Link>
         ) : (
           <Link
-            href="/app?setup=later"
+            href="/app"
             className="inline-flex h-11 items-center justify-center gap-2 rounded-control bg-paper-2 px-5 text-[0.9375rem] font-medium text-ink-800 hover:bg-paper-3"
           >
             Continue to my account

@@ -101,7 +101,7 @@ services:
         target: /opt/deypay/screening
         read_only: true
         bind: { create_host_path: false }
-    networks: [database, application, edge, egress]
+    networks: [database, application, edge, provider_egress]
     depends_on:
       postgres: { condition: service_healthy }
     healthcheck:
@@ -173,7 +173,8 @@ volumes:
 networks:
   database: { internal: true }
   application: { internal: true }
-  egress: { internal: true }
+  # Only the API joins this outbound bridge. PostgreSQL stays on database.
+  provider_egress: {}
   edge:
     internal: true
     ipam:

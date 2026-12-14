@@ -1,5 +1,10 @@
 # Engineering handoff
 
+## IMP-P9-001 · existing-wallet correction · 2026-12-13
+
+Owner-assigned branch `fix/onswitch-wallet-provisioning`, PR #48. Compare production state with the redacted twelve-route baseline in the [incident, financial impact and acceptance procedure](ONSWITCH-WALLET-RECOVERY.md). Preserve all three external wallet IDs and both encrypted Polygon keys. Review the forward-only migration, custody grants, and recovery and deployment steps before any rollout. Solana and unified execution acceptance remain open.
+
+
 ## Production infrastructure (Batch 6) · 2026-12-10
 
 Branch `feat/grok-production-deployment`. Decisions DEC-049 and DEC-050. Pull request 47. The host was not contacted and no live provider was called.

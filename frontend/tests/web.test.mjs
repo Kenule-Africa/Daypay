@@ -1105,11 +1105,11 @@ const setupAt = (stage, ready = 0, required = 2, visible = false) => ({
   stage, required_routes: required, ready_routes: ready, addresses_visible: visible, retry_at: null,
 });
 
-test("after sign-in, a wallet still being set up shows the setup screen first", async () => {
+test("after sign-in, wallet setup progress is accessible from the account overview", async () => {
   state.setup = setupAt("wallet");
   const overview = await get("/app", signedIn);
-  assert.equal(overview.status, 307);
-  assert.equal(new URL(overview.headers.get("location"), origin).pathname, "/app/setup");
+  assert.equal(overview.status, 200);
+  assert.match(await overview.text(), /View wallet setup/);
   // The customer may continue meanwhile; nothing is requested on their behalf.
   assert.equal((await get("/app?setup=later", signedIn)).status, 200);
   const html = await (await get("/app/setup", signedIn)).text();
@@ -1152,8 +1152,11 @@ test("the setup screen follows confirmed backend progress, then opens the wallet
     await page.goto(origin + "/app/setup");
     const step = key => page.locator(`[data-step="${key}"]`);
     assert.equal(await step("wallet").getAttribute("data-state"), "current");
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(overflow <= 0, `no horizontal overflow at 360px (${overflow}px)`);
+    for (const width of [360, 768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 780 });
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 0, `wallet setup overflows at ${width}px`);
+    }
     await page.getByText("1 of 2 addresses ready").waitFor();
     assert.equal(await step("ready").getAttribute("data-state"), "pending", "never ready early");
     await page.locator('[data-step="addresses"][data-state="retrying"]').waitFor();

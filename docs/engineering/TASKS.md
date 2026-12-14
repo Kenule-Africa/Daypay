@@ -1,5 +1,10 @@
 # Roadmap task register
 
+## Current IMP-P9-001 correction
+
+Codex owns the 13 December incident correction in the assigned `DeyPay-codex` worktree on `fix/onswitch-wallet-provisioning`. Scope covers the custody signer, provisioning migration and grants, account setup, production egress, regression tests and associated operating documents. Existing roadmap statuses and activation decisions continue to apply. [PR #48](https://github.com/Kenule-Africa/Daypay/pull/48).
+
+
 [Document 08](../08-IMPLEMENTATION-PLAN.md) owns task definitions, sequence, phase deliverables and exit criteria. This register tracks its 220 task IDs. The section number on each phase locates the source. Phase 17 uses section references.
 
 For backlog items, the roadmap task wording and phase objective describe the work. At selection, record the responsible owner, priority, related specification, dependencies, task-specific acceptance and test requirements in the active work record below. Use the status values in §37.3. Completed entries refer to dated verification in [PROGRESS.md](PROGRESS.md). Open decisions and external dependencies are in [DECISIONS.md](DECISIONS.md) and [BLOCKERS.md](BLOCKERS.md).

@@ -39,8 +39,25 @@ pub enum ApiError {
     /// The request may have reached the provider (timeout, 408, 429, 5xx,
     /// unreadable answer): its effect is unknown.
     Unknown,
+    /// A transient HTTP response, retained without its body.
+    Temporary(u16),
     /// The answer did not have the documented shape.
     Invalid(&'static str),
+}
+
+impl ApiError {
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::NotSent => "PROVIDER_UNREACHABLE",
+            Self::Refused(401 | 403) => "PROVIDER_AUTHORIZATION",
+            Self::Refused(404) => "PROVIDER_WALLET_NOT_FOUND",
+            Self::Refused(_) => "PROVIDER_REQUEST_REJECTED",
+            Self::Temporary(429) => "PROVIDER_RATE_LIMITED",
+            Self::Temporary(408 | 504) => "PROVIDER_TIMEOUT",
+            Self::Temporary(_) | Self::Unknown => "PROVIDER_TEMPORARILY_UNAVAILABLE",
+            Self::Invalid(_) => "PROVIDER_RESPONSE_INVALID",
+        }
+    }
 }
 
 impl fmt::Display for ApiError {
@@ -48,6 +65,9 @@ impl fmt::Display for ApiError {
         match self {
             Self::NotSent => formatter.write_str("the OnSwitch request was not sent"),
             Self::Refused(status) => write!(formatter, "OnSwitch refused the request ({status})"),
+            Self::Temporary(status) => {
+                write!(formatter, "temporary OnSwitch HTTP status ({status})")
+            }
             Self::Unknown => formatter.write_str("the OnSwitch request outcome is unknown"),
             Self::Invalid(what) => write!(formatter, "OnSwitch answered with an invalid {what}"),
         }
@@ -215,12 +235,7 @@ impl WalletApi {
             .await?;
         let created: CreatedRecord =
             serde_json::from_slice(data.as_slice()).map_err(|_| ApiError::Invalid("wallet"))?;
-        let wallet = created.wallet.into_wallet()?;
-        Ok(WalletWithKey {
-            wallet,
-            private_key: SecretText::new(created.private_key.0)
-                .ok_or(ApiError::Invalid("private key"))?,
-        })
+        created.into_credential()
     }
 
     /// `GET /wallet/{wallet_id}`: the provider's current record of a wallet,
@@ -313,13 +328,6 @@ impl WalletApi {
             }
         })?;
         let status = response.status();
-        let mut raw = Zeroizing::new(Vec::new());
-        while let Some(chunk) = response.chunk().await.map_err(|_| ApiError::Unknown)? {
-            if raw.len() + chunk.len() > MAX_BODY {
-                return Err(ApiError::Unknown);
-            }
-            raw.extend_from_slice(&chunk);
-        }
         if status.is_client_error()
             && status != StatusCode::REQUEST_TIMEOUT
             && status != StatusCode::TOO_MANY_REQUESTS
@@ -327,7 +335,14 @@ impl WalletApi {
             return Err(ApiError::Refused(status.as_u16()));
         }
         if !status.is_success() {
-            return Err(ApiError::Unknown);
+            return Err(ApiError::Temporary(status.as_u16()));
+        }
+        let mut raw = Zeroizing::new(Vec::new());
+        while let Some(chunk) = response.chunk().await.map_err(|_| ApiError::Unknown)? {
+            if raw.len() + chunk.len() > MAX_BODY {
+                return Err(ApiError::Unknown);
+            }
+            raw.extend_from_slice(&chunk);
         }
         // The documented envelope: { success, message, timestamp, data }.
         let mut envelope: serde_json::Value =
@@ -412,9 +427,30 @@ impl WalletRecord {
 
 #[derive(Deserialize)]
 struct CreatedRecord {
-    #[serde(flatten)]
-    wallet: WalletRecord,
+    id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    address: serde_json::Value,
     private_key: KeyText,
+}
+
+impl CreatedRecord {
+    fn into_credential(self) -> Result<WalletWithKey, ApiError> {
+        if !valid_wallet_id(&self.id) {
+            return Err(ApiError::Invalid("wallet identifier"));
+        }
+        let wallet = ProviderWallet {
+            id: self.id,
+            name: self.name,
+            addresses: serde_json::from_value(self.address).unwrap_or_default(),
+        };
+        Ok(WalletWithKey {
+            wallet,
+            private_key: SecretText::new(self.private_key.0)
+                .ok_or(ApiError::Invalid("private key"))?,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -521,10 +557,7 @@ mod tests {
                 "private_key":"0x0000000000000000000000000000000000000000000000000000000000000001","note":"x"}"#,
         )
         .unwrap();
-        let with_key = WalletWithKey {
-            wallet: created.wallet.into_wallet().unwrap(),
-            private_key: SecretText::new(created.private_key.0).unwrap(),
-        };
+        let with_key = created.into_credential().unwrap();
         let printed = format!("{with_key:?}");
         assert!(printed.contains("redacted") && !printed.contains("0000000000000001"));
     }

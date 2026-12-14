@@ -1,23 +1,25 @@
 import type { Metadata } from "next";
-import { redirect } from "next/navigation";
+import Link from "next/link";
 import { Overview } from "@/components/account/overview";
 import { loadWalletSetup, requireCustomer } from "@/lib/server/session";
-import { isSetupInProgress } from "@/lib/wallet-setup";
+import { addressProgress, setupMessage } from "@/lib/wallet-setup";
 
 export const metadata: Metadata = { title: "Overview" };
 
-export default async function AccountOverviewPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ setup?: string | string[] }>;
-}) {
+export default async function AccountOverviewPage() {
   await requireCustomer("/app");
-  const { setup: deferred } = await searchParams;
-  // After sign-in, a wallet still being set up shows the setup screen first,
-  // unless the customer chose to continue meanwhile.
-  if (deferred !== "later") {
-    const setup = await loadWalletSetup("/app");
-    if (setup.state === "ok" && isSetupInProgress(setup.setup.stage)) redirect("/app/setup");
-  }
-  return <Overview />;
+  const result = await loadWalletSetup("/app");
+  const setup = result.state === "ok" ? result.setup : null;
+  return (
+    <>
+      {setup && setup.stage !== "ready" && setup.stage !== "unavailable" && (
+        <aside aria-label="Wallet setup" className="mb-4 rounded-control bg-paper-2 p-4 text-sm text-ink-800">
+          <p className="font-medium">{setupMessage(setup).title}</p>
+          <p>{addressProgress(setup)}</p>
+          <Link href="/app/setup" className="inline-flex min-h-11 items-center underline">View wallet setup</Link>
+        </aside>
+      )}
+      <Overview />
+    </>
+  );
 }
