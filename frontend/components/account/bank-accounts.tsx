@@ -489,7 +489,7 @@ export function BankAccounts({ initial, next }: { initial: Beneficiary[]; next?:
             No bank accounts yet. Add one to cash out or pay someone in naira.
           </p>
         ) : (
-          <ul className="grid">
+          <ul className="grid grid-cols-1">
             {items.map(item => (
               <AccountRow
                 key={item.id}

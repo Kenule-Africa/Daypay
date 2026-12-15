@@ -39,7 +39,7 @@ export default async function SupportPage({ searchParams }: { searchParams: Prom
               No cases yet. If something looks wrong with a transaction, open a case from its receipt or here.
             </p>
           ) : (
-            <ul className="grid">
+            <ul className="grid grid-cols-1">
               {list.items.map(item => {
                 const status = supportStatus[item.status] ?? supportStatus.open;
                 return (

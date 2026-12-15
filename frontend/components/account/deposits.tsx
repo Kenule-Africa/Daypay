@@ -115,7 +115,7 @@ function NetworkChoice({ wallet, selected }: { wallet: WalletDetail; selected: W
   }
   return (
     <nav aria-label="Network">
-      <ul className="grid gap-1.5">
+      <ul className="grid grid-cols-1 gap-1.5">
         {wallet.networks.map(network => {
           const current = network.network === selected?.network;
           const state = networkState(network);

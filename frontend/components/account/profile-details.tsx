@@ -26,7 +26,7 @@ export function ProfileDetails() {
         </Section>
         <NameForm />
         <Section title="Contact" description="Changing your email or phone number isn't available yet.">
-          <dl className="grid gap-1">
+          <dl className="grid grid-cols-1 gap-1">
             <Detail icon={Mail} term="Email" value={profile.email}>
               {profile.email_verified ? (
                 <Badge tone="live">
@@ -50,7 +50,7 @@ export function ProfileDetails() {
           </dl>
         </Section>
         <Section title="Account">
-          <dl className="grid gap-1">
+          <dl className="grid grid-cols-1 gap-1">
             <Detail icon={AtSign} term="Username" value={`@${profile.username}`}>
               <span className="text-xs text-ink-400">Can&apos;t be changed yet</span>
             </Detail>

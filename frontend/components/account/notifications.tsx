@@ -177,7 +177,7 @@ export function NotificationList({ items, unread }: { items: AppNotification[]; 
           Nothing here yet. Your money moves will show here.
         </p>
       ) : (
-        <ul className="grid">
+        <ul className="grid grid-cols-1">
           {items.map(item => {
             const href = notificationHref(item.link);
             const unseen = !isRead(item);

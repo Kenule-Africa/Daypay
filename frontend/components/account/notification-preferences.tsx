@@ -92,7 +92,7 @@ export function NotificationPreferencesForm({ initial }: { initial: Notification
             : "Optional emails are off for your account (Email notifications above). In-app notifications are still kept."
         }
       >
-        <ul className="grid gap-1">{notificationPreferenceFields.map(field => row(field, !preferences.email_notifications))}</ul>
+        <ul className="grid grid-cols-1 gap-1">{notificationPreferenceFields.map(field => row(field, !preferences.email_notifications))}</ul>
       </Section>
       <Section
         title="Marketing"
@@ -102,7 +102,7 @@ export function NotificationPreferencesForm({ initial }: { initial: Notification
             : "Off unless you consent. Turn on “Product news and offers” above to choose topics."
         }
       >
-        <ul className="grid gap-1">
+        <ul className="grid grid-cols-1 gap-1">
           {marketingPreferenceFields.map(field => row(field, !preferences.marketing_consent && !preferences[field.key]))}
         </ul>
       </Section>

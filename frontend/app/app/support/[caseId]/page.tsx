@@ -58,7 +58,7 @@ export default async function SupportCasePage({ params }: { params: Promise<{ ca
           </div>
         </section>
         <aside className="h-fit rounded-feature bg-surface p-5 text-sm shadow-soft">
-          <dl className="grid gap-3">
+          <dl className="grid grid-cols-1 gap-3">
             <div>
               <dt className="text-ink-500">Case</dt>
               <dd className="mt-0.5 font-mono font-medium text-ink-900">{item.reference}</dd>

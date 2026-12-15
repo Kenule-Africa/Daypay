@@ -43,7 +43,7 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
               No requests yet. Create one and share the link or QR code with the person paying you.
             </p>
           ) : (
-            <ul className="grid">
+            <ul className="grid grid-cols-1">
               {list.items.map(item => {
                 const status = paymentRequestStatus[item.status] ?? paymentRequestStatus.open;
                 return (

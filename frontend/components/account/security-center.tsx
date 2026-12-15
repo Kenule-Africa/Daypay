@@ -131,7 +131,7 @@ function Sessions() {
       }
     >
       {load.state === "loading" && (
-        <ul aria-busy className="grid gap-2" aria-label="Loading sessions">
+        <ul aria-busy className="grid grid-cols-1 gap-2" aria-label="Loading sessions">
           {[0, 1].map(i => (
             <li key={i} className="flex animate-pulse items-center gap-4 py-2">
               <span className="size-10 rounded-full bg-paper-2" />
@@ -152,7 +152,7 @@ function Sessions() {
         </div>
       )}
       {load.state === "ready" && (
-        <ul className="grid gap-1">
+        <ul className="grid grid-cols-1 gap-1">
           {load.sessions.map(session => (
             <li key={session.session_id} className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-panel py-3 sm:flex-nowrap">
               <span
@@ -398,7 +398,7 @@ function LoginActivity() {
       description="Sign-ins and security changes on your account over the last 90 days. If something looks unfamiliar, change your password."
     >
       {load.state === "loading" && (
-        <ul aria-busy className="grid gap-2" aria-label="Loading login activity">
+        <ul aria-busy className="grid grid-cols-1 gap-2" aria-label="Loading login activity">
           {[0, 1, 2].map(i => (
             <li key={i} className="flex animate-pulse items-center gap-4 py-2">
               <span className="size-9 rounded-full bg-paper-2" />

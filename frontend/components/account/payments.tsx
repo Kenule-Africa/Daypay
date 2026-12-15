@@ -77,7 +77,7 @@ export function TransactionList({ transactions, next }: { transactions: Transact
       <h2 id="transfers-title" className="px-3 pb-1 pt-3 font-display text-lg font-semibold text-ink-900 sm:px-4">
         DeyPay transfers
       </h2>
-      <ul className="grid">
+      <ul className="grid grid-cols-1">
         {transactions.map(transaction => (
           <li key={transaction.id}>
             <Link
@@ -103,7 +103,7 @@ export function TransactionList({ transactions, next }: { transactions: Transact
                   {when(transaction.created_at)} · {transaction.reference}
                 </span>
               </span>
-              <span className="flex flex-col items-end gap-1">
+              <span className="flex shrink-0 flex-col items-end gap-1">
                 <SignedAmount transaction={transaction} className="font-medium" />
                 <StatusPill transaction={transaction} />
               </span>
