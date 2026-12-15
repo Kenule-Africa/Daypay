@@ -224,3 +224,90 @@ pub async fn login(
         .issue(checked, email, digest, previous_digest, remember, device)
         .await
 }
+
+/// A customer's transaction PIN (DEC-055), as the verifier may see it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinStatus {
+    pub configured: bool,
+    /// RFC 3339 UTC time a pause ends, while the PIN is paused.
+    pub locked_until: Option<String>,
+}
+
+/// One charged PIN guess. `Ready` carries the hash to check and how many
+/// guesses remain if this one is wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PinAttempt {
+    Ready { hash: String, remaining: i32 },
+    Locked { until: String },
+    Missing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinStored {
+    Set,
+    Changed,
+    /// A PIN already exists; changing it needs the current PIN.
+    Exists,
+    /// The PIN changed between the check and the write.
+    Stale,
+    Invalid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinResetRequest {
+    Queued,
+    Throttled,
+    NotSet,
+    Ineligible,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinReset {
+    Reset,
+    /// Wrong code; the code still has guesses left.
+    Rejected,
+    /// No usable code: none requested, used, expired or out of guesses.
+    Expired,
+    Invalid,
+}
+
+/// Verifier-only transaction PIN capabilities (DEC-055). Each resolves the
+/// account from the session digest; None when the session is not live.
+pub trait TransactionPins: Send + Sync {
+    fn pin_status(
+        &self,
+        digest: &str,
+    ) -> impl Future<Output = Result<Option<PinStatus>, CredentialError>> + Send;
+    /// Charges one guess before the caller checks it.
+    fn pin_attempt(
+        &self,
+        digest: &str,
+    ) -> impl Future<Output = Result<Option<PinAttempt>, CredentialError>> + Send;
+    /// Refunds the charged guess after a match against the hash with this fingerprint.
+    fn pin_accept(
+        &self,
+        digest: &str,
+        fingerprint: &str,
+    ) -> impl Future<Output = Result<bool, CredentialError>> + Send;
+    /// `fingerprint` is None to create the first PIN, or the fingerprint of the
+    /// hash the caller just matched to replace it.
+    fn set_pin(
+        &self,
+        digest: &str,
+        fingerprint: Option<&str>,
+        new_hash: &str,
+    ) -> impl Future<Output = Result<Option<PinStored>, CredentialError>> + Send;
+    fn request_pin_reset(
+        &self,
+        digest: &str,
+        cooldown_seconds: i32,
+        requests_per_hour: i32,
+    ) -> impl Future<Output = Result<Option<PinResetRequest>, CredentialError>> + Send;
+    fn reset_pin(
+        &self,
+        digest: &str,
+        code: &str,
+        new_hash: &str,
+        guesses: i32,
+    ) -> impl Future<Output = Result<Option<PinReset>, CredentialError>> + Send;
+}

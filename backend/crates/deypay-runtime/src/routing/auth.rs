@@ -1,6 +1,7 @@
 //! Dedicated credential and session-control listener with its own deployment identity.
 //! Route POST login, refresh, logout, forgot-password, reset-password and password,
-//! GET sessions and activity, and DELETE sessions/{session_id} under /api/v1/auth
+//! GET sessions and activity, and DELETE sessions/{session_id} under /api/v1/auth,
+//! and the transaction PIN under /api/v1/auth/transaction-pin (DEC-055),
 //! directly here at the trusted HTTPS ingress.
 use deypay_auth::authorization::browser::VerifierAuth;
 use deypay_core::{payments::withdrawals, transfers::routes as transfers};
@@ -27,11 +28,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let security = deypay_auth::authorization::browser::security::SecuritySettings::from_env(
         settings.environment,
     )?;
+    // Transaction PIN reset codes are emailed by the password-recovery worker.
+    let pin_reset = deypay_auth::recovery::delivery::recovery_enabled()?;
     let addr = api_bind(std::env::var("API_BIND_ADDR").ok().as_deref())?;
     let routes = auth
         .routes()
         .merge(auth.recovery_routes(recovery))
         .merge(auth.security_routes(security))
+        .merge(auth.pin_routes(pin_reset))
         .merge(confirmations)
         .merge(deypay_shared::telemetry::http::probes(move || {
             let auth = auth.clone();

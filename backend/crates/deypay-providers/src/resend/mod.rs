@@ -96,6 +96,38 @@ DEYPAY · Kenule Africa"
     }
 }
 
+/// DEC-055: the 6-digit code that replaces a forgotten transaction PIN. The
+/// code is the only secret in the message and appears once in each part.
+pub fn transaction_pin_reset_message(address: &str, code: &str, expires: &str) -> Message {
+    let subject = format!("{code} is your DEYPAY PIN reset code");
+    let warning = "If you did not ask to reset your transaction PIN, change your password now. DEYPAY will never ask you for this code.";
+    let text = format!(
+        "Reset your DEYPAY transaction PIN
+
+Your code: {code}
+
+Enter it in the app to choose a new PIN. It works once and expires at {expires} UTC.
+
+{warning}
+
+DEYPAY · Kenule Africa"
+    );
+    let html = format!(
+        r#"<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;background:#f5f7f8;color:#172e2c;font:16px/1.6 Arial,sans-serif"><main style="max-width:540px;margin:auto;background:white;padding:32px 24px"><p>DEYPAY</p><h1 style="font-size:24px">Reset your transaction PIN</h1><p>Enter this code in the app to choose a new PIN.</p><p style="font-size:32px;font-weight:bold;letter-spacing:6px;font-family:monospace">{}</p><p>It works once and expires at {} UTC.</p><p>{warning}</p><p>DEYPAY · Kenule Africa</p></main></body></html>"#,
+        escape(code),
+        escape(expires)
+    );
+    Message {
+        kind: "reset-transaction-pin",
+        stream: Stream::Security,
+        from: SENDER,
+        to: [address.into()],
+        subject,
+        text,
+        html,
+    }
+}
+
 /// What a send attempt established. `Accepted` carries the provider's message
 /// reference when it gave one; acceptance is not delivery. `Uncertain` means
 /// the request may have reached the provider, so a retry outside the

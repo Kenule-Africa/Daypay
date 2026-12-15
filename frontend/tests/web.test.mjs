@@ -758,6 +758,7 @@ test("the browser confirms the quoted route and fees and retries an uncertain pa
       assert.ok(review.includes(shown), shown);
     }
     await page.getByRole("button", { name: "Confirm and send" }).click();
+    await page.getByLabel("Enter your PIN").fill("4829");
     await page.getByRole("button", { name: "Retry payment" }).waitFor();
     assert.ok(await page.getByRole("button", { name: "Edit" }).isDisabled());
     await page.getByRole("button", { name: "Retry payment" }).click();
@@ -769,7 +770,7 @@ test("the browser confirms the quoted route and fees and retries an uncertain pa
       ["POST", "/api/v1/withdrawals"], ["POST", "/api/v1/withdrawals"],
     ]);
     assert.deepEqual(calls[1].body, { recipient_id: recipient.id, asset: "USDC", amount: "2.5" });
-    assert.deepEqual(calls[2].body, { confirm: true });
+    assert.deepEqual(calls[2].body, { confirm: true, pin: "4829" });
     assert.match(calls[3].key, /^[A-Za-z0-9_.:-]{8,128}$/);
     assert.deepEqual(calls[3].body, { quote_id: quote, authorization_token: proof });
     assert.deepEqual(calls[4], calls[3]);
@@ -1024,6 +1025,7 @@ test("the browser validates the address, confirms the quoted terms and retries a
     assert.match(await page.getByTestId("quote-total").textContent(), /10\.259174\s*USDC/);
     await page.getByText(/Quote valid for \d:\d\d/).waitFor();
     await page.getByRole("button", { name: "Confirm withdrawal" }).click();
+    await page.getByLabel("Enter your PIN").fill("4829");
     await page.getByRole("button", { name: "Retry withdrawal" }).waitFor();
     assert.ok(await page.getByRole("button", { name: "Edit" }).isDisabled());
     await page.getByRole("button", { name: "Retry withdrawal" }).click();
@@ -1035,7 +1037,7 @@ test("the browser validates the address, confirms the quoted terms and retries a
       ["POST", "/api/v1/withdrawals"], ["POST", "/api/v1/withdrawals"],
     ]);
     assert.deepEqual(calls[0].body, { asset: "USDC", network: "polygon-fixture", destination_address: RECIPIENT, amount: "10" });
-    assert.deepEqual(calls[1].body, { confirm: true });
+    assert.deepEqual(calls[1].body, { confirm: true, pin: "4829" });
     assert.match(calls[2].key, /^[A-Za-z0-9_.:-]{8,128}$/);
     assert.deepEqual(calls[2].body, { quote_id: quote.quote_id, authorization_token: proof });
     assert.deepEqual(calls[3], calls[2]);
@@ -1387,6 +1389,7 @@ test("Pay Anyone confirms the quoted fee and recipient and retries an uncertain 
     // No approved logo for this code, so the confirmation shows the default bank icon.
     assert.equal(await page.getByTestId("quote-recipient").locator("[data-bank-logo]").getAttribute("data-bank-logo"), "default");
     await page.getByRole("button", { name: "Confirm payment" }).click();
+    await page.getByLabel("Enter your PIN").fill("4829");
     await page.getByRole("button", { name: "Retry payment" }).waitFor();
     assert.ok(await page.getByRole("button", { name: "Edit" }).isDisabled());
     await page.getByRole("button", { name: "Retry payment" }).click();
@@ -1404,6 +1407,82 @@ test("Pay Anyone confirms the quoted fee and recipient and retries an uncertain 
     assert.match(calls[2].key, /^[A-Za-z0-9_.:-]{8,128}$/);
     assert.deepEqual(calls[2].body, { quote_id: bankQuote.quote_id, authorization_token: proof });
     assert.deepEqual(calls[3], calls[2]);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a payment asks for the transaction PIN, can create one on the spot, and can be cancelled", async () => {
+  const proof = "d".repeat(64);
+  let confirms = 0;
+  const { browser, page, calls } = await paymentBrowser((route, call) => {
+    if (call.path === "/api/v1/payments/bank/quotes") return route.fulfill({ status: 201, json: { data: bankQuote } });
+    if (call.path === `/api/v1/withdrawals/authorizations/${bankQuote.challenge_id}/confirm`) {
+      confirms += 1;
+      if (confirms === 1) {
+        return route.fulfill({ status: 409, json: { error: { code: "TRANSACTION_PIN_NOT_SET", message: "Create a transaction PIN to continue", details: {} } } });
+      }
+      if (call.body.pin !== "5930") {
+        return route.fulfill({ status: 422, json: { error: { code: "TRANSACTION_PIN_INCORRECT", message: "Incorrect PIN", details: { attempts_remaining: 4 } } } });
+      }
+      return route.fulfill({ json: { data: { authorization_token: proof, expires_at: "2030-01-01T00:02:00Z" } } });
+    }
+    if (call.path === "/api/v1/auth/transaction-pin") return route.fulfill({ json: { data: { configured: true } } });
+    if (call.path === "/api/v1/payments/bank") return route.fulfill({ status: 202, json: { data: bankOrder } });
+    return route.abort();
+  });
+  try {
+    await page.goto(origin + "/app/pay-anyone");
+    await page.getByRole("radio", { name: /CHIDI OBI/ }).click();
+    await page.getByLabel("Amount of USDC to send").fill("10");
+    await page.getByRole("button", { name: "Review payment" }).click();
+    await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
+
+    // Closing the prompt sends nothing and leaves the review as it was.
+    await page.getByRole("button", { name: "Confirm payment" }).click();
+    await page.getByRole("dialog", { name: "Enter your PIN" }).waitFor();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+    assert.equal(confirms, 0);
+    assert.ok(await page.getByRole("button", { name: "Confirm payment" }).isEnabled());
+
+    // No PIN yet: create one right here (repeats and sequences are refused), then continue.
+    await page.getByRole("button", { name: "Confirm payment" }).click();
+    await page.getByLabel("Enter your PIN").fill("5930");
+    await page.getByRole("dialog", { name: "Create your PIN" }).waitFor();
+    await page.getByLabel("Create your PIN").fill("1234");
+    await page.getByText("Avoid repeats and sequences").waitFor();
+    await page.getByLabel("Create your PIN").fill("5930");
+    await page.getByLabel("Repeat your PIN").fill("5930");
+    await page.waitForURL(`**/app/orders/bank_payment/${bankOrder.id}`);
+    const pinCalls = calls.filter(c => c.path === "/api/v1/auth/transaction-pin");
+    assert.deepEqual(pinCalls.map(c => c.body), [{ pin: "5930" }]);
+    const confirmBodies = calls.filter(c => c.path.endsWith("/confirm")).map(c => c.body);
+    assert.deepEqual(confirmBodies, [{ confirm: true, pin: "5930" }, { confirm: true, pin: "5930" }]);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a wrong transaction PIN says how many tries are left and keeps the prompt open", async () => {
+  const { browser, page, calls } = await paymentBrowser((route, call) => {
+    if (call.path === "/api/v1/payments/bank/quotes") return route.fulfill({ status: 201, json: { data: bankQuote } });
+    if (call.path.endsWith("/confirm")) {
+      return route.fulfill({ status: 422, json: { error: { code: "TRANSACTION_PIN_INCORRECT", message: "Incorrect PIN", details: { attempts_remaining: 2 } } } });
+    }
+    return route.abort();
+  });
+  try {
+    await page.goto(origin + "/app/pay-anyone");
+    await page.getByRole("radio", { name: /CHIDI OBI/ }).click();
+    await page.getByLabel("Amount of USDC to send").fill("10");
+    await page.getByRole("button", { name: "Review payment" }).click();
+    await page.getByRole("button", { name: "Confirm payment" }).click();
+    await page.getByLabel("Enter your PIN").fill("1111");
+    await page.getByText("Incorrect PIN. 2 tries left.").waitFor();
+    assert.equal(await page.getByLabel("Enter your PIN").inputValue(), "");
+    assert.equal(await page.getByRole("link", { name: "Forgot PIN?" }).getAttribute("href"), "/app/security#transaction-pin");
+    assert.equal(calls.filter(c => c.path === "/api/v1/payments/bank").length, 0);
   } finally {
     await browser.close();
   }

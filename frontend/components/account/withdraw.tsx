@@ -5,12 +5,13 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
+import { usePinConfirmation } from "@/components/account/transaction-pin";
 import { Field, Input } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { NetworkIcon, TokenIcon, TokenOnNetwork } from "@/components/ui/token-icon";
 import { request, type ApiFailure } from "@/lib/api";
-import type { Withdrawal, WithdrawalProof, WithdrawalQuote, WalletDetail, WalletNetwork } from "@/lib/contracts";
+import type { Withdrawal, WithdrawalQuote, WalletDetail, WalletNetwork } from "@/lib/contracts";
 import { newIdempotencyKey, validAmount } from "@/lib/transfers";
 import { cn } from "@/lib/utils";
 import { displayAmount } from "@/lib/wallets";
@@ -70,6 +71,7 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
   const router = useRouter();
   const [step, setStep] = React.useState<Step>({ name: "compose" });
   const [pending, setPending] = React.useState(false);
+  const pin = usePinConfirmation();
   const [error, setError] = React.useState<string | null>(null);
   const [problems, setProblems] = React.useState<Problems>({});
   const left = useCountdown(step.name === "review" ? step.quote.expires_at : null);
@@ -125,12 +127,10 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
     setPending(true);
     let token = step.token;
     if (!token) {
-      const confirmed = await request<WithdrawalProof>(
-        `/api/v1/withdrawals/authorizations/${step.quote.challenge_id}/confirm`,
-        { method: "POST", json: { confirm: true } },
-      );
+      const confirmed = await pin.confirm(step.quote.challenge_id);
       if (!confirmed.ok) {
         setPending(false);
+        if (confirmed.code === "CANCELLED") return;
         if (RESTART.has(confirmed.code)) setStep({ name: "compose" });
         setError(failure(confirmed));
         return;
@@ -196,6 +196,7 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
           <h2 id="review-title" className="font-display text-lg font-semibold text-ink-950">
             Check and confirm
           </h2>
+          {pin.dialog}
           {!step.token && left !== null && (
             <span
               className={cn(

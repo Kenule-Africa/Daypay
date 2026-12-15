@@ -27,6 +27,8 @@ const REFRESH: &str = "/api/v1/auth/refresh";
 mod account_security;
 #[path = "session_controls.rs"]
 mod session_controls;
+#[path = "transaction_pin.rs"]
+mod transaction_pin;
 
 fn hasher() -> Argon2idHasher {
     Argon2idHasher::new(32, 2, 1, 4).unwrap()
