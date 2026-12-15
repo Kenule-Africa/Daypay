@@ -1,5 +1,9 @@
 # Engineering progress
 
+## DEC-056 · 16 December 2026
+
+Implemented independent leased corporate reads, normalized restrictions, admin monitoring and controlled rechecks. Extended upgrade coverage for four recipients, existing PIN and session, ledger preservation and roles. [Intermediate Actions](https://github.com/Kenule-Africa/Daypay/actions/runs/49674562281) passed backend including adapter and financial regressions on `f719b9bd4150569244e80271a38ee3f7cb015a8a`. [UI revision](https://github.com/Kenule-Africa/Daypay/actions/runs/49676059827) passed frontend and PostgreSQL 16/18 initialization. See PR checks for final SHA evidence. No live change.
+
 ## DEC-054 · Customer UI refinement · 15 December 2026
 
 Shared header and back navigation, in-place asset actions, one Deposit entry point, refined balance card, bank account sheet, authentication spacing and overflow fixes. Browser tests were updated for the removed per-asset screen and extended for the shared header, asset sheet, Deposit chooser and bank picker. Verification and CI evidence are recorded on the PR.

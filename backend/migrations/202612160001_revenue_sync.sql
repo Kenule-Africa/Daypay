@@ -273,10 +273,10 @@ BEGIN
               WHEN s.failure='PROVIDER_SUBSCRIPTION' THEN 'SUBSCRIPTION_RESTRICTED'
               WHEN s.failure='PROVIDER_UNSUPPORTED' THEN 'UNSUPPORTED'
               WHEN s.failure IS NOT NULL THEN 'UNAVAILABLE'
-              WHEN s.succeeded_at IS NULL THEN 'UNVERIFIED'
-              WHEN s.succeeded_at<now()-k.cadence THEN 'STALE'
+              WHEN last_read.at IS NULL THEN 'UNVERIFIED'
+              WHEN last_read.at<now()-k.cadence THEN 'STALE'
               ELSE 'OPERATIONAL' END,
-            'attempted_at',s.attempted_at,'succeeded_at',s.succeeded_at,'failure',s.failure,
+            'attempted_at',s.attempted_at,'succeeded_at',last_read.at,'failure',s.failure,
             'http_status',s.http_status,'failures',s.failures,'retry_at',s.retry_at,
             'in_progress',coalesce(s.lease_until>now(),false),
             'recheck_allowed',coalesce(s.failure IS NOT NULL AND s.retry_at>now()
@@ -288,6 +288,13 @@ BEGIN
             CROSS JOIN (VALUES ('VERIFY',interval '12 hours'),('BALANCE',interval '10 minutes'),
                 ('HISTORY',interval '5 minutes')) k(op,cadence)
             LEFT JOIN payments.revenue_sync s ON s.wallet_id=w.id AND s.operation=k.op
+            -- Preserve verifiable observations across the upgrade. Legacy
+            -- history_checked_at might only describe an intermediate page.
+            CROSS JOIN LATERAL (SELECT coalesce(s.succeeded_at,CASE
+                WHEN k.op='VERIFY' AND w.verification_status='VERIFIED' THEN w.verified_at
+                WHEN k.op='BALANCE' THEN (SELECT max(o.observed_at)
+                    FROM payments.revenue_balance_observations o WHERE o.revenue_wallet_id=w.id)
+            END) AS at) last_read
             WHERE w.retired_at IS NULL),'[]'),
         'receipt_counts',(SELECT jsonb_build_object('matched',count(*) FILTER(WHERE match_status='MATCHED'),
             'unmatched',count(*) FILTER(WHERE match_status='UNMATCHED'),

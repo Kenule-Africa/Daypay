@@ -78,3 +78,6 @@ Batch 2 payments add no process or setting. The `withdrawals` lane answers Core'
 
 The custody signer reads its KEK set from the protected file that the supervisor writes. `CUSTODY_KEK` holds comma-separated `reference=hex` records, and the file holds one record per line. Inject the value through the platform's secret store; it is never logged.
 
+## Corporate read incidents · DEC-056
+
+No new process, secret or toggle. The FinOps payment executor uses PostgreSQL scheduling. `bash scripts/production.sh monitor` prints corporate read state and retry time separately from service health. Inspect failed attempts by provider, operation, classification, HTTP status where available, count, next attempt and correlation ID. Audit events `REVENUE_SYNC_FAILED` and `REVENUE_SYNC_RECOVERED` capture classification changes. A deferred read emits no per-loop warning. Review stale routes and cases even when probes pass. Never collect raw responses or secrets.

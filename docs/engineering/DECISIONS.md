@@ -1,5 +1,14 @@
 # Engineering decisions
 
+## DEC-056 · Corporate wallet reads and financial observations · 16 December 2026
+
+The owner confirmed DEC-030 verification and balance retrieval. OnSwitch returned HTTP 400 with `success=false` and “API access is unavailable on the Free plan” for wallet history. The worker used the last success as its only clock. Without a successful read it retried every 1.6 seconds (roughly 54,000 attempts/day if continuous).
+
+1. Recognize commercial errors inside the adapter. Keep availability per active wallet and read in `payments.revenue_sync`. Provider enablement and approved routes remain configuration. Never infer permission to execute, switch providers or submit funds from a poll.
+2. FinOps claims each due operation under a short database lock. Only its current lease can publish a result. Failures set durable schedules and retain previous observations. See [worker policy](WALLET-OPERATIONS.md#corporate-reads--dec-056).
+3. Separate read freshness from receipt matching and ledger collection. Keep chain verification and postings unchanged. Distinguish observations from ledger accounts and order-period fees. No historical success backfill.
+4. Require maintenance for migration `202612160001`. Older executors can bypass leases and assume each receipt page finalizes a scan.
+
 ## Transaction PIN · DEC-055 · 2026-12-15
 
 Owner-directed on `feat/claude-dec-055-transaction-pin`. Supersedes the IMP-P10-005 note "existing session authorization per owner decision (no new PIN/passkey/TOTP)": the owner now requires a transaction PIN on every customer debit. Migration `202612150002_transaction_pin.sql`, the grant files and the API additions below were made under that owner direction.

@@ -1,5 +1,9 @@
 # Roadmap task register
 
+## DEC-056 · Provider resilience and corporate finance · 16 December 2026
+
+Codex owns `feat/codex-provider-resilience-revenue-monitoring` from accepted main `d1f5025334803eb1d561c574443f41c23cc935ba`. Scope covers read errors, FinOps scheduling, migration 202612160001 and grants, admin revenue API and UI, monitoring, upgrade and regression evidence. Require exact-head Actions including the existing-installation upgrade. Keep real collection acceptance separate.
+
 ## DEC-030 · Corporate revenue wallet verification · 15 December 2026
 
 Codex owns the two revenue verification functions in forward migration 202612150001, financial payment regressions and related tracking on feat/codex-dec-030-revenue-wallet-verification. Preserve the existing registration, evidence, audit, freshness and recipient controls. No activation or corporate withdrawals.

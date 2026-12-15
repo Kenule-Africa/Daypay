@@ -481,3 +481,10 @@ Decisions: DEC-030 to DEC-035 in [DECISIONS.md](DECISIONS.md). API: [§27.8](../
 - An answer for an older entry is discarded, and answers already verified in the same form are reused.
 - The holder name cannot be edited, and nothing unverified can be saved or paid.
 - Cash Out lists only `self` accounts, and Pay Anyone lists all verified accounts.
+
+## Corporate reads · DEC-056
+
+- Verification runs every 12 hours, balances every 10 minutes and history every 5 minutes after success. Balances and history require VERIFIED. Recipient freshness remains enforced independently.
+- A two-minute lease renews on intermediate pages. Another worker can recover expired claims. Late results are discarded. Restarts retain attempts, successes, failures and retry deadlines. Transient retry starts at 60 seconds, doubles to a one-hour base and adds less than 20% jitter. Restrictions and unsupported operations use a one-day base. Other failures including mismatch use six hours. Retry-After can extend delays. Success clears failure and retry state.
+- Start at page 1, limit 100. Store qualifying evidence idempotently per page. Only a short final page (including an empty array) establishes scan success. Three full pages give `HISTORY_INCOMPLETE`. Rechecking starts at the head and cannot establish older coverage at sustained high volume. Escalate for authoritative statement reconciliation if the cap persists. A scan cannot prove every receipt was identifiable or final.
+- After access changes, Finance may schedule one failed read in Treasury & revenue. Supply a change reference as the reason. Wait at least five minutes after the attempt, respect Retry-After and use recent MFA. Otherwise allow automatic recovery. Never edit timestamps, replay payments, re-register recipients or post against an observed balance.

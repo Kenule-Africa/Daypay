@@ -1,5 +1,9 @@
 # Blockers and release gates
 
+## DEC-056 · Corporate history access · 16 December 2026
+
+**Open.** Owner evidence confirms verification, USDC and USDT balances on Polygon and Solana, and enabled admin reconciliation. OnSwitch Free plan denies `GET /wallet/{wallet_id}/transactions?page=1&limit=100` (HTTP 400). History success remains unknown. Verify reduced polling after deployment. Only the provider/account owner can restore entitlement. Require a completed scan and reconciliation of the gap. Real receipt matching, chain finality and collection require approved live acceptance.
+
 ## Customer UI redesign · 2026-12-15 (`feat/customer-ui-ux-redesign`, DEC-053)
 
 - **Legal — clickwrap wording.** Registration uses the owner-approved clickwrap notice instead of two checkboxes, and API §13 now describes it. The v1.0 sandbox release (DEP-LEG-003) still binds checkbox wording. Legal must approve the clickwrap wording and supply a matching DEP-LEG-003 revision before a published release is installed with `production.sh registration`.
@@ -20,7 +24,7 @@ The tooling is in the repository. Nothing has been deployed to `198.96.90.182`.
 - **Owner — published legal text.** Registration is implemented. It stays off until `production.sh registration` is given the approved terms, privacy notice, wording, version and approval reference, and the API is restarted. The draft placeholders are not a production release.
 - **Owner — provider credentials.** Brevo, Didit, OnSwitch and chain RPC values are still required before those lanes deliver mail, verify identity or move funds. The disposable production job starts the lanes with fixture keys and points the vendor names at the container, so it does not call the vendors.
 - **Owner — chain RPC.** The chain observer refuses to start until each Polygon and Solana RPC source proves its chain. A source that is down at startup stops the whole API (fail-closed), so supply a reliable RPC before enabling the chain lane.
-- **Unchanged — financial activation.** Provider declaration, revenue wallet, product activation and reconciliation review remain separate gates. `ADMIN_RECONCILIATION_ENABLED` stays false. Risk-case resolution does not lift those gates.
+- **Unchanged — financial activation.** Provider declaration, revenue wallet, product activation and reconciliation review remain separate gates. Admin reconciliation was subsequently confirmed enabled in production (DEC-056). Risk-case resolution does not lift those gates.
 - **Resource measurement.** The production job writes `production-resources.txt` and uploads it. Compare that artifact with the 2 GB host before go-live. Container caps are not themselves a measurement. Measured by the production job (`docker stats`, idle, right after the rollback restart, no load): API 28.6 MiB/560, frontend 84.9 MiB/280, PostgreSQL 145.6 MiB/384, ingress 3.7 MiB/48, about 263 MiB in total. This is an idle floor, not peak usage. Watch it under real traffic on the host.
 - **Hardening note — backup key on the command line.** `openssl cms -secretkey` takes the 32-byte backup key as an argument, so it is visible in `/proc` for the duration of a backup or restore. Restrict the host to the operator account, or mount `/proc` with `hidepid=2`.
 
@@ -76,7 +80,7 @@ The tooling is in the repository. Nothing has been deployed to `198.96.90.182`.
 - **Open — production activation.** Nothing is activated. Production needs:
   - the owner's activation of each product and route, and approved limits;
   - `payments-v1-configuration.psql` applied by the DBA with an approval reference;
-  - the registered production revenue wallet and all four recipients must pass live executor verification after DEC-030 migration 202612150001. Mixed-case Polygon evidence caused MISMATCH despite canonical equality. Confirm automatic recovery and fresh balance observations before a separately approved fee-bearing payment. Fee-bearing quotes fail closed until verification.
+  - DEC-030 verification and four-route balance retrieval are confirmed. Preserve freshness and authorization gates.
 - **Open — revenue not live-verified.** Corporate revenue collection is implemented and tested against PostgreSQL with provider and chain test doubles only. It is not live-verified until a real production payment has been completed and reconciled.
 - **Open — activity list bank logos.** The unified activity list shows the masked account, not the bank logo, because `customer_activity` carries no bank code. Receipts and every payment step show it.
 - **Resolved — developer-fee collection route.** OnSwitch confirmed there is no accumulated developer-fee balance, so `developer_recipient` is compulsory. DEYPAY never calls `/developer/fees` or `/developer/withdraw` (DEC-030). Batch 1's uncollected `1170` records are preserved and unchanged.

@@ -69,3 +69,7 @@ The step-up and dual-control markings follow the SQL routines (`admin.sensitive_
 - Replay a webhook or retry an arbitrary job. Only a dead-lettered provider status check can be requeued; it re-reads the provider and moves no money.
 - Act as another administrator, or act for themselves on their own account (suspension, reset, role grant).
 - Read MFA secrets, recovery codes, password hashes, provider credentials or custody keys.
+
+## DEC-056 · Revenue read recovery
+
+Revenue monitoring uses `REVENUE_VIEW`. Open case totals require reconciliation or ledger access. Rechecking also requires `PROVIDER_OPERATIONS_RECOVER`, recent MFA and an audited reason (`REVENUE_READ_REQUESTED`). Finance can schedule a failed read. Treasury and audit access alone cannot. The gateway cannot update schedules directly or publish results.

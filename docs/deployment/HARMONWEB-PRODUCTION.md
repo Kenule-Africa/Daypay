@@ -356,3 +356,51 @@ What to expect:
 - Signed in as a test customer, Security shows "Transaction PIN". Any payment asks for the PIN before it confirms.
 
 **If it fails.** This release changes the schema. `production-ship.sh` refuses an image rollback, and the database is never restored. Keep the API stopped if health fails, read the API logs and fix forward.
+
+## Corporate read resilience · DEC-056
+
+**Maintenance required** for the first upgrade to `202612160001`. The previous executor does not honor leases or the final-page rule. Confirm the owner-approved merged SHA, successful Phase 1 push on main including upgrade and publish, production approval, recovery owner, backup space and maintenance window. Record the existing registration, route count, last observations and open case count privately. Do not change provider configuration or repeat registration.
+
+On the authorized release workstation, verify the release first.
+
+```bash
+read -r -p 'Approved merged commit SHA: ' REVISION
+gh run list -R Kenule-Africa/Daypay --workflow phase-one.yml --commit "$REVISION" --branch main --event push
+read -r -p 'Matching Phase 1 run ID: ' PHASE
+gh run view "$PHASE" -R Kenule-Africa/Daypay --json headSha,conclusion,jobs --jq '[.headSha,.conclusion,(.jobs[]|[.name,.conclusion])]'
+```
+
+As deploy on the host, take encrypted backups and secure the key backup offline. Stop on any failure.
+
+```bash
+cd /opt/deypay/app
+export DEYPAY_DOCKER_CONFIG=/var/lib/deypay/production
+bash scripts/production.sh health
+bash scripts/production.sh backup
+install -d -m 700 "$HOME/deypay-key-backups"
+bash scripts/production.sh keys-backup "$HOME/deypay-key-backups/revenue-sync-$(date -u +%Y%m%dT%H%M%SZ).enc"
+```
+
+Back in the same release workstation shell, after checks and approval, dispatch once. Select the matching new run and follow it through the environment gate.
+
+```bash
+gh workflow run production-deploy.yml -R Kenule-Africa/Daypay --ref main -f revision="$REVISION" -f action=deploy -f maintenance=true
+gh run list -R Kenule-Africa/Daypay --workflow production-deploy.yml --limit 3
+read -r -p 'Matching deployment run ID: ' DEPLOY
+gh run watch "$DEPLOY" -R Kenule-Africa/Daypay --exit-status
+```
+
+The deployment stops the API, migrates and reapplies grants before workers restart. No manual SQL. On the host in the same shell run the following.
+
+```bash
+bash scripts/production.sh schema | tail -n 3
+bash scripts/production.sh health
+bash scripts/production.sh monitor
+```
+
+1. Confirm `202612160001`, healthy workers, existing sessions and PIN enforcement, unchanged corporate registration and four recipients. Compare ledger balances and settings allowing for independently documented activity.
+2. In Treasury & revenue verify four observation ages over a ten-minute cycle and verification on its twelve-hour cadence. Confirm a denied history read gives HTTP 400, subscription restriction, no invented success and a future retry. Repeat monitor after several worker cycles. Check attempt time stays fixed until due and other reads continue. Check the next scheduled attempt after the displayed deadline.
+3. After independently authorized restoration of access, wait for automatic recovery or use the [controlled recheck](../engineering/WALLET-OPERATIONS.md#corporate-reads--dec-056). Check one audit event, full page coverage, reset counters and gap reconciliation. Leave unresolved receipts open.
+4. Separately approved live acceptance requires a controlled fee-bearing payment, provider reference, one matching receipt, independent finality and a single 1150/1180 collection posting. Reconcile fees, customer liability, treasury and provider evidence. Never repeat uncertain execution. No live payment is authorized by this procedure.
+
+If health or integrity checks fail, stop promotion, isolate affected workers and retain sanitized incident evidence. After schema change do not restart the old worker or force a rollback. Use a reviewed forward fix or separately authorized coordinated recovery with financial reconciliation.

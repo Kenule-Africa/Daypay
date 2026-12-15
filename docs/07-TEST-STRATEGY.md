@@ -2107,3 +2107,7 @@ The DEYPAY standard is financial value that remains correct, protected, traceabl
 **END OF DOCUMENT**
 
 **DEYPAY SOFTWARE TEST STRATEGY AND QUALITY ASSURANCE SPECIFICATION**
+
+## DEC-056 · Actions evidence
+
+Run the adapter history cases, `corporate_reads_are_independent_leased_and_recover_after_restart`, administration permission and Retry-After tests, revenue matching and financial invariants, admin amount formatting and full release workflow. Require PostgreSQL 16/18, production stack and previous-release upgrade including session, PIN, credentials, four recipients, settings and ledger comparison. Inspect the exact head SHA and logs. Fixture success cannot establish live access or revenue acceptance.

@@ -3302,10 +3302,23 @@ async fn corporate_reads_are_independent_leased_and_recover_after_restart(pool: 
     );
     let claims: Vec<_> = [a.unwrap(), b.unwrap()].into_iter().flatten().collect();
     assert_eq!(claims.len(), 1);
+    // Model a worker dying mid-request. Only the replacement may finish.
+    sqlx::query("UPDATE payments.revenue_sync SET lease_until=now() WHERE operation='HISTORY'")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let replacement = second.claim_sync(wallet, "HISTORY").await.unwrap().unwrap();
+    assert!(
+        first
+            .finish_sync(&claims[0], RevenueRead::Incomplete)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let mut limited = ProviderError::new(ProviderErrorKind::RateLimited, Delivery::Answered);
     limited.retry_after_seconds = Some(900);
-    first
-        .finish_sync(&claims[0], RevenueRead::Failed(limited.with_status(429)))
+    second
+        .finish_sync(&replacement, RevenueRead::Failed(limited.with_status(429)))
         .await
         .unwrap();
     let pool = &world.pool;

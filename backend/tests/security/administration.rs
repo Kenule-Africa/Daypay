@@ -639,6 +639,10 @@ async fn finance_rechecks_only_failed_reads_after_retry_after(pool: PgPool) {
          INSERT INTO payments.revenue_wallets(provider_id,environment,external_wallet_id,approval_reference)
          SELECT id,'sandbox','aaaaaaaaaaaaaaaaaaaaaaaa','TEST-FIXTURE'
          FROM integrations.providers WHERE provider_code='ONSWITCH';
+         INSERT INTO payments.revenue_balance_observations(revenue_wallet_id,asset_network_id,
+             balance_minor,evidence_sha256,observed_at)
+         SELECT w.id,a.id,0,decode(repeat('00',32),'hex'),now()-interval '11 minutes'
+         FROM payments.revenue_wallets w CROSS JOIN wallets.asset_networks a LIMIT 1;
          INSERT INTO payments.revenue_sync(wallet_id,operation,attempted_at,failures,failure,retry_at,retry_floor)
          SELECT id,'HISTORY',now()-interval '10 minutes',1,'PROVIDER_SUBSCRIPTION',
              now()+interval '1 day',now()+interval '5 minutes' FROM payments.revenue_wallets;",
@@ -649,6 +653,8 @@ async fn finance_rechecks_only_failed_reads_after_retry_after(pool: PgPool) {
     let read = "SELECT admin.revenue(NULL,NULL)";
     let request = "SELECT admin.recheck_revenue('ONSWITCH','HISTORY','Subscription restored')";
     let view = acting(&gateway, &admin.session, read).await.unwrap();
+    assert_eq!(view["sync"][0]["availability"], "STALE");
+    assert!(view["sync"][0]["attempted_at"].is_null());
     assert_eq!(view["sync"][1]["availability"], "SUBSCRIPTION_RESTRICTED");
     assert_eq!(view["sync"][1]["recheck_allowed"], false);
     assert_eq!(

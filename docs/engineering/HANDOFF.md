@@ -1,5 +1,9 @@
 # Engineering handoff
 
+## DEC-056 · 16 December 2026
+
+Base includes merged #52–54. Preserve the verified registration and four routes. Review the [maintenance upgrade](../deployment/HARMONWEB-PRODUCTION.md#corporate-read-resilience--dec-056) and exact PR SHA checks before promotion. Owner evidence supersedes earlier verification and admin reconciliation prerequisites. History remains commercially restricted. Check observation ages and reconcile coverage before accepting real collection. No subscription change, wallet setup or activation.
+
 ## Transaction PIN · 15 December 2026 · DEC-055
 
 Branch `feat/claude-dec-055-transaction-pin` (built on `feat/customer-ui-ux-redesign`; merge that PR first).
