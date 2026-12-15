@@ -14,7 +14,9 @@ printf '%s\n' "$SSH_KEY" > "$HOME/.ssh/id_deploy"
 chmod 600 "$HOME/.ssh/id_deploy"
 remote() { ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -i "$HOME/.ssh/id_deploy" "$USER@$HOST" "$@"; }
 copy() { scp -o BatchMode=yes -o StrictHostKeyChecking=yes -i "$HOME/.ssh/id_deploy" "$1" "$USER@$HOST:$2"; }
-run_id=$(gh run list --commit "$REVISION" --workflow "Phase 1 verification" --status success --limit 5 --json databaseId,headSha --jq "map(select(.headSha==\"$REVISION\"))[0].databaseId")
+# Only a successful push to main publishes images and the manifest; a feature-branch run of the
+# same commit also succeeds, so selection never goes by commit and status alone.
+run_id=$(bash scripts/production-release-run.sh)
 [[ $run_id =~ ^[0-9]+$ ]] || { echo "No successful release run for $REVISION" >&2; exit 1; }
 gh run download "$run_id" --name deypay-production-manifest --dir "$RUNNER_TEMP/manifest"
 node scripts/production-deploy.mjs manifest --file "$RUNNER_TEMP/manifest/images.env" >/dev/null

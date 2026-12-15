@@ -18,22 +18,18 @@ export default async function BeneficiariesPage({ searchParams }: { searchParams
   return (
     <>
       <Link
-        href={back ?? "/app/payments"}
+        href={back ?? "/app/profile"}
         className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-ink-600 transition-colors hover:text-ink-900"
       >
-        <ArrowLeft aria-hidden className="size-4" /> {back ? "Back to payment" : "Payments"}
+        <ArrowLeft aria-hidden className="size-4" /> {back ? "Back to payment" : "Profile"}
       </Link>
-      <PageHeader
-        eyebrow="Bank accounts"
-        title="Your saved bank accounts"
-        description="Cash out goes to accounts in your own name; Pay Anyone can pay any verified account. Account numbers are always shown masked."
-      />
+      <PageHeader title="Bank accounts" description="Cash Out goes to accounts in your own name. Pay Anyone can pay any verified account." />
       {accounts.state === "ok" ? (
         <BankAccounts initial={accounts.items} next={back} />
       ) : (
         <ActivityUnavailable
           title="We can't load your bank accounts right now"
-          text="Saved bank accounts come from DEYPAY's records, and they aren't responding. Please try again in a moment."
+          text="Saved bank accounts come from DeyPay's records, and they aren't responding. Please try again in a moment."
         />
       )}
     </>

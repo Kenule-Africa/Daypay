@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { combinedEstimate, displayAmount, isWalletId, restrictionText, walletStatus } from "../lib/wallets.ts";
+import { combinedEstimate, displayAmount, isWalletId, restrictionText, stablecoinTotal, walletStatus } from "../lib/wallets.ts";
 
 test("ledger amounts are displayed exactly, never rounded", () => {
   for (const [value, shown] of [
@@ -49,5 +49,16 @@ test("wallet valuation combines both holdings once and never guesses missing dat
   assert.equal(combinedEstimate([a,b]), "≈ ₦158,244.11");
   for (const pair of [[a], [a,a], [a,{ ...b, ngn_rate: null }], [a,{ ...b, balance: null }]]) {
     assert.equal(combinedEstimate(pair), "Naira estimate unavailable");
+  }
+});
+
+test("the wallet total adds available balances exactly and refuses to guess", () => {
+  const usdc = { asset: "USDC", balance: { total: "1300.000000", available: "1250.500001" } };
+  const usdt = { asset: "USDT", balance: { total: "342.180000", available: "342.18" } };
+  assert.equal(stablecoinTotal([usdc, usdt]), "1,592.680001");
+  assert.equal(stablecoinTotal([usdc, usdt], "total"), "1,642.18");
+  assert.equal(stablecoinTotal([{ ...usdc, balance: { available: "0.000001" } }]), "0.000001");
+  for (const list of [[], [{ ...usdc, balance: null }], [{ ...usdc, balance: { available: "-1" } }], [{ ...usdc, balance: { available: "1.1234567" } }]]) {
+    assert.equal(stablecoinTotal(list), null);
   }
 });

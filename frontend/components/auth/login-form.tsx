@@ -3,7 +3,7 @@
 import { ArrowRight } from "lucide-react";
 import Link from "next/link";
 import * as React from "react";
-import { AuthHeading } from "@/components/auth/auth-shell";
+import { AuthHeading } from "@/components/auth/auth-heading";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field, Input, PasswordInput } from "@/components/ui/field";
@@ -16,7 +16,7 @@ type Reason = "expired" | "signed_out" | "reset" | null;
 
 const reasons: Record<Exclude<Reason, null>, { tone: "info" | "success"; text: string }> = {
   expired: { tone: "info", text: "Your session has ended. Sign in again to continue." },
-  signed_out: { tone: "success", text: "You've signed out of DEYPAY." },
+  signed_out: { tone: "success", text: "You've signed out of DeyPay." },
   reset: { tone: "success", text: "Your password has been reset. Sign in with your new password." },
 };
 
@@ -103,7 +103,7 @@ export function LoginForm({ next, reason, canResume }: { next: string; reason: R
 
   return (
     <>
-      <AuthHeading title="Welcome back" description="Sign in to your DEYPAY account." />
+      <AuthHeading title="Welcome back" description="Good to see you again." />
       {notice && (
         <Notice tone={notice.tone} className="mt-7">
           {notice.text}
@@ -166,7 +166,7 @@ export function LoginForm({ next, reason, canResume }: { next: string; reason: R
         </Button>
       </form>
       <p className="mt-8 text-center text-[0.9375rem] text-ink-500">
-        New to DEYPAY?{" "}
+        New to DeyPay?{" "}
         <Link href="/register" className="rounded-md font-medium text-brand-600 hover:text-brand-700">
           Create an account
         </Link>

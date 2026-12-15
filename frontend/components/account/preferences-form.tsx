@@ -24,14 +24,14 @@ const notificationOptions: Option[] = [
     key: "push_notifications",
     icon: Bell,
     title: "Push notifications",
-    description: "Applies once DEYPAY push notifications are available on your devices.",
+    description: "Applies once DeyPay push notifications are available on your devices.",
   },
   {
     key: "marketing_consent",
     icon: Megaphone,
     title: "Product news and offers",
     description:
-      "Optional DEYPAY product news, feature announcements and promotional messages. You can withdraw at any time.",
+      "Optional DeyPay product news, feature announcements and promotional messages. You can withdraw at any time.",
   },
 ];
 
@@ -69,11 +69,7 @@ export function PreferencesForm({ initial }: { initial: Preferences | null }) {
 
   return (
     <>
-      <PageHeader
-        eyebrow="Preferences"
-        title="How DEYPAY reaches you"
-        description="Choose optional messages and how other customers can find you."
-      />
+      <PageHeader title="Preferences" back={{ href: "/app/profile", label: "Profile" }} />
       {!preferences ? (
         <Section title="Preferences unavailable">
           <p className="text-ink-600">We couldn&apos;t load your preferences right now.</p>
@@ -110,7 +106,7 @@ export function PreferencesForm({ initial }: { initial: Preferences | null }) {
                   icon: Phone,
                   title: "Let customers find me by phone number",
                   description: profile.phone_verified
-                    ? "Other DEYPAY customers who know your number can find your account."
+                    ? "Other DeyPay customers who know your number can find your account."
                     : "Needs a verified phone number. Phone verification isn't available yet.",
                 }}
                 checked={preferences.phone_discoverable}

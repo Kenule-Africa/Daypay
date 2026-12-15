@@ -86,7 +86,7 @@ type Lookup =
   | { state: "failed"; key: string; message: string };
 
 /**
- * Verify a Nigerian bank account with DEYPAY's payment partner, then save it.
+ * Verify a Nigerian bank account with DeyPay's payment partner, then save it.
  * The lookup runs by itself once a bank and a 10-digit number are entered; a
  * change to either starts a new lookup and discards any answer still on its
  * way. Only the verified holder name is shown, and it can't be edited. Lookups

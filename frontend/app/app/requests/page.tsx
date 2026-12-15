@@ -22,11 +22,7 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
   const list = await loadPaymentRequests(one(search.before), one(search.before_id));
   return (
     <>
-      <PageHeader
-        eyebrow="Payments"
-        title="Payment requests"
-        description="Ask a DeyPay customer to pay you with a link or QR code. Each request is paid once, by an ordinary confirmed transfer."
-      />
+      <PageHeader title="Payment requests" back={{ href: "/app/payments", label: "Payments" }} />
       <div className="mb-6">
         <Link
           href="/app/requests/new"

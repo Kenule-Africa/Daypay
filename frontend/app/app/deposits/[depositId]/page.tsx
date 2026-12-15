@@ -18,14 +18,14 @@ export default async function DepositPage({ params }: { params: Promise<{ deposi
         href="/app/deposits"
         className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-ink-600 transition-colors hover:text-ink-900"
       >
-        <ArrowLeft aria-hidden className="size-4" /> All deposits
+        <ArrowLeft aria-hidden className="size-4" /> Deposit
       </Link>
       {result.state === "ok" ? (
         <DepositDetailView deposit={result.deposit} />
       ) : (
         <DepositsUnavailable
           title="We can't load this deposit right now"
-          text="Deposit details come from DEYPAY's records, and they aren't responding. Please try again in a moment."
+          text="Deposit details come from DeyPay's records, and they aren't responding. Please try again in a moment."
         />
       )}
     </>

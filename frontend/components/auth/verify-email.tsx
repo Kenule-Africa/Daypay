@@ -3,7 +3,7 @@
 import { CircleCheckBig, MailQuestion, ShieldAlert } from "lucide-react";
 import Link from "next/link";
 import * as React from "react";
-import { AuthHeading } from "@/components/auth/auth-shell";
+import { AuthHeading } from "@/components/auth/auth-heading";
 import { ResendVerification } from "@/components/auth/resend-verification";
 import { useFragmentToken } from "@/components/auth/use-fragment-token";
 import { Button } from "@/components/ui/button";
@@ -49,7 +49,7 @@ export function VerifyEmail() {
         </StateIcon>
         <AuthHeading
           title="Your email is verified"
-          description="Thanks for confirming. You can now sign in to your DEYPAY account."
+          description="Thanks for confirming. You can now sign in to your DeyPay account."
         />
         <Button asChild size="lg" className="mt-8 w-full">
           <Link href="/login">Sign in</Link>

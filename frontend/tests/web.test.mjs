@@ -422,7 +422,7 @@ test("the landing page renders with a nonce CSP and anti-framing headers", async
   assert.equal(response.headers.get("x-frame-options"), "DENY");
   const html = await response.text();
   assert.ok(html.includes('href="/register"'));
-  assert.ok(html.includes("In development"));
+  assert.ok(html.includes("Coming soon"), "unreleased features are labelled");
   assert.equal(state.seen.length, 0, "the landing page makes no API calls");
 });
 
@@ -519,8 +519,9 @@ test("a valid session renders the customer's own profile and is never cached", a
   const html = await response.text();
   assert.ok(html.includes("Ada"));
   assert.ok(html.includes("@adaokafor"));
-  assert.ok(html.includes("₦1,851,854,250.00"));
-  assert.ok(html.includes("$1,234,569.50"));
+  // Available balances only: the naira estimate first, exact dollars beneath.
+  assert.ok(html.includes("₦1,851,851,250.00"));
+  assert.ok(html.includes("$1,234,567.50 USD"));
   const lookups = state.seen.filter(entry => entry.url === "/api/v1/me");
   assert.ok(lookups.length >= 1);
   for (const lookup of lookups) assert.equal(lookup.cookie, signedIn, "only the session cookie is forwarded");
@@ -555,7 +556,7 @@ test("signed-in customers skip sign-in, and only internal destinations are honou
 
 test("registration shows the current legal versions or a safe unavailable state", async () => {
   let html = await (await get("/register")).text();
-  assert.ok(html.includes("Three short steps"));
+  assert.ok(html.includes("Three quick steps"));
   assert.ok(!html.includes("Registration is temporarily unavailable"));
   state.legal = 503;
   html = await (await get("/register")).text();
@@ -582,8 +583,11 @@ test("legal documents render Markdown as text, never as markup", async () => {
   assert.equal((await get("/legal/not-a-document/1.0")).status, 404);
 });
 
-test("wallets show only the spendable ledger balance", async () => {
-  const response = await get("/app/wallets", signedIn);
+test("the wallet home shows only the spendable ledger balance", async () => {
+  const redirect = await get("/app/wallets", signedIn);
+  assert.equal(redirect.status, 307);
+  assert.equal(new URL(redirect.headers.get("location"), origin).pathname, "/app");
+  const response = await get("/app", signedIn);
   assert.equal(response.status, 200);
   assert.match(response.headers.get("cache-control") ?? "", /no-store/);
   const html = await response.text();
@@ -591,7 +595,7 @@ test("wallets show only the spendable ledger balance", async () => {
     "Available balance",
     "1,234,567.50",
     "USDT",
-    "Identity verification is needed",
+    "Verify your identity",
   ]) {
     assert.ok(html.includes(shown), shown);
   }
@@ -603,10 +607,10 @@ test("wallets show only the spendable ledger balance", async () => {
 
 test("an unavailable wallet service never shows a substitute balance", async () => {
   state.wallets = 503;
-  const response = await get("/app/wallets", signedIn);
+  const response = await get("/app", signedIn);
   assert.equal(response.status, 200);
   const html = await response.text();
-  assert.ok(html.includes("load your wallets right now"));
+  assert.ok(html.includes("Your balance isn&#x27;t available right now"));
   assert.ok(!html.includes("Total balance"));
   assert.ok(!html.includes("1,234,569.50"));
 });
@@ -648,7 +652,7 @@ test("payments show both directions exactly, with the reference both customers s
     "+3.00",
     sent.reference,
     received.reference,
-    "Send to a DEYPAY user",
+    "To DeyPay",
   ]) {
     assert.ok(html.includes(shown), shown);
   }
@@ -660,7 +664,7 @@ test("payments show both directions exactly, with the reference both customers s
 test("an unavailable payment service never shows an invented history", async () => {
   state.transactions = 503;
   const html = await (await get("/app/payments", signedIn)).text();
-  assert.ok(html.includes("load your payments right now"));
+  assert.ok(html.includes("Payments aren&#x27;t loading"));
   assert.ok(!html.includes(sent.reference));
 });
 
@@ -855,7 +859,7 @@ test("deposit details render for the owner; unknown and malformed ids are not fo
     assert.ok(html.includes(shown), shown);
   }
   const held = await (await get(`/app/deposits/${heldDeposit.id}`, signedIn)).text();
-  assert.ok(held.includes("DEYPAY is reviewing this deposit"));
+  assert.ok(held.includes("DeyPay is reviewing this deposit"));
   assert.equal((await get("/app/deposits/42e0fca0-5942-4ef0-974e-ef84594a35ef", signedIn)).status, 404);
   const before = state.seen.length;
   assert.equal((await get("/app/deposits/not-a-deposit", signedIn)).status, 404);
@@ -927,11 +931,11 @@ test("wallet cards and withdrawal choices display the corresponding local logos,
     const context = await browser.newContext();
     await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
     const page = await context.newPage();
-    for (const path of ["/app/wallets", "/app/withdraw"]) {
+    for (const path of ["/app", "/app/withdraw"]) {
       await page.goto(origin + path);
       assert.ok(!(await page.content()).includes("CoinGecko"), `no third-party attribution on ${path}`);
       for (const { id, asset } of [usdcWallet, usdtWallet]) {
-        const choice = path === "/app/wallets"
+        const choice = path === "/app"
           ? page.locator(`a[href="/app/wallets/${id}"]`)
           : page.getByRole("radio", { name: asset, exact: true });
         assert.ok((await choice.innerText()).includes(asset));
@@ -1052,10 +1056,10 @@ test("activity lists deposits, withdrawals and transfers exactly, each linked to
     assert.ok(html.includes(shown), shown);
   }
   const older = await (await get(`/app/activity?before=${encodeURIComponent(ACTIVITY_CURSOR.before)}&before_id=${sent.id}`, signedIn)).text();
-  assert.ok(older.includes("No activity yet") && !older.includes(sent.reference));
+  assert.ok(older.includes("Your money moves will show here.") && !older.includes(sent.reference));
   state.activity = 503;
   const down = await (await get("/app/activity", signedIn)).text();
-  assert.ok(down.includes("load your activity right now"));
+  assert.ok(down.includes("Transactions aren&#x27;t loading"));
   for (const hidden of [processingWithdrawal.reference, creditedDeposit.reference, "250.00"]) assert.ok(!down.includes(hidden), hidden);
 });
 
@@ -1163,7 +1167,7 @@ test("the setup screen follows confirmed backend progress, then opens the wallet
     assert.equal(await step("ready").getAttribute("data-state"), "pending", "never ready early");
     await page.locator('[data-step="addresses"][data-state="retrying"]').waitFor();
     await page.getByRole("heading", { name: "Your wallet is ready" }).waitFor();
-    await page.waitForURL(url => new URL(url).pathname === "/app/wallets");
+    await page.waitForURL(url => new URL(url).pathname === "/app");
     assert.deepEqual(polled.slice(0, 3), ["addresses", "retrying", "ready"]);
   } finally {
     await browser.close();
@@ -1259,6 +1263,8 @@ test("registration gates account creation on the password requirements and repor
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    // The phone introduction has been seen; it is covered by its own test.
+    await context.addCookies([{ name: "deypay_intro", value: "seen", domain: "127.0.0.1", path: "/" }]);
     const page = await context.newPage();
     const sent = [];
     await page.route("**/api/v1/usernames/availability**", route => route.fulfill({ json: { data: { available: true } } }));
@@ -1288,13 +1294,21 @@ test("registration gates account creation on the password requirements and repor
     await page.getByText("The passwords don't match.").waitFor();
     await confirmation.fill("Naira€9x");
     assert.ok(await create.isEnabled());
-    for (const checkbox of await page.getByRole("checkbox").all()) await checkbox.click();
+    // Clickwrap: no legal checkboxes; the notice links both documents beside the button.
+    assert.equal(await page.getByRole("checkbox").count(), 0);
+    await page.getByText("By creating an account, you agree to our").waitFor();
+    assert.ok(await page.getByRole("link", { name: "Terms and Conditions" }).isVisible());
+    assert.ok(await page.getByRole("link", { name: "Privacy Notice" }).isVisible());
     await create.click();
     await page.getByText("Registration is temporarily unavailable").waitFor();
     await create.click();
     await page.getByText("ada@example.test").waitFor();
     assert.equal(sent.length, 2);
     assert.equal(sent[1].password, "Naira€9x");
+    assert.equal(sent[1].terms_version, "1.0");
+    assert.equal(sent[1].privacy_version, "1.0");
+    assert.equal(sent[1].accept_terms, true);
+    assert.equal(sent[1].acknowledge_privacy_notice, true);
     assert.ok(!("password_confirmation" in sent[1]), "the confirmation never leaves the browser");
     await context.close();
   } finally {
@@ -1630,6 +1644,101 @@ test("logos keep their proportions and cause no horizontal overflow on a phone",
         assert.ok(Math.abs(logo.ratio - 904 / 144) < 0.1, `${path} logo ratio ${logo.ratio}`);
       }
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Customer UI redesign: install metadata and the phone introduction
+// ---------------------------------------------------------------------------
+
+test("the app can be installed with the DeyPay icon and previews its links", async () => {
+  const manifest = await (await get("/manifest.webmanifest")).json();
+  assert.equal(manifest.name, "DeyPay");
+  assert.equal(manifest.start_url, "/app");
+  assert.equal(manifest.display, "standalone");
+  for (const icon of manifest.icons) {
+    const response = await get(icon.src);
+    assert.equal(response.status, 200, icon.src);
+    assert.match(response.headers.get("content-type") ?? "", /^image\/png/, icon.src);
+  }
+  assert.ok(manifest.icons.some(icon => icon.purpose === "maskable"));
+  const head = await (await get("/")).text();
+  assert.match(head, /rel="manifest" href="\/manifest\.webmanifest"/);
+  assert.match(head, /property="og:image" content="[^"]*\/opengraph-image\.png/);
+  assert.match(head, /name="twitter:card" content="summary_large_image"/);
+  assert.equal((await get("/opengraph-image.png")).status, 200);
+});
+
+test("the phone introduction shows once, and never covers a sign-in with a destination", async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    await page.goto(origin + "/register");
+    const intro = page.getByRole("region", { name: "Welcome to DeyPay" });
+    await intro.waitFor();
+    assert.ok(!(await page.getByLabel("First name").isVisible()), "the form waits behind the introduction");
+    for (let step = 0; step < 3; step++) await intro.getByRole("button", { name: "Continue" }).click();
+    await intro.getByRole("button", { name: "Get started" }).click();
+    await page.getByLabel("First name").waitFor();
+    assert.ok((await context.cookies()).some(cookie => cookie.name === "deypay_intro" && cookie.value === "seen"));
+    await page.reload();
+    await page.getByLabel("First name").waitFor();
+    assert.equal(await intro.count(), 0, "shown only once");
+
+    const fresh = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const direct = await fresh.newPage();
+    await direct.goto(origin + "/login?next=%2Fapp%2Fprofile");
+    await direct.getByLabel("Email address").waitFor();
+    assert.equal(await direct.getByRole("region", { name: "Welcome to DeyPay" }).count(), 0, "never interrupts a destination");
+    const overflow = await direct.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 0, "sign-in fits the phone");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("notification pop-ups show during a payment, never block it, leave after three seconds and queue in order", async () => {
+  const note = n => ({
+    id: `0000000${n}-1f2d-4d6b-a830-8cf41a1e9ad4`, type: "PAYMENT_RECEIVED", category: "payment_activity", tone: "positive",
+    title: `Payment ${n}`, body: `Notice number ${n}`, link: null, reference: null, required: false, email_status: null,
+    created_at: `2026-12-15T10:00:0${n}Z`, read_at: null,
+  });
+  let unread = 1;
+  const { browser, page, calls } = await paymentBrowser((route, call) => {
+    if (call.path === "/api/v1/notifications/summary") return route.fulfill({ json: { data: { unread } } });
+    if (call.path === "/api/v1/notifications?limit=10&unread=true") return route.fulfill({ json: { data: [5, 4, 3, 2, 1].map(note) } });
+    return route.abort();
+  });
+  try {
+    await page.clock.install();
+    await page.goto(origin + "/app/pay-anyone");
+    await page.getByRole("radio", { name: /CHIDI OBI/ }).waitFor();
+    // The first reading is history: it stays in the notification centre and never pops up.
+    await page.clock.runFor(30_000);
+    for (let i = 0; i < 100 && !calls.some(c => c.path === "/api/v1/notifications/summary"); i++) await delay(50);
+    unread = 5;
+    await page.clock.runFor(30_000);
+
+    const popups = page.getByRole("region", { name: "New notifications" });
+    await popups.getByText("Notice number 4").waitFor();
+    const shown = () => popups.getByRole("status").allInnerTexts();
+    assert.deepEqual((await shown()).map(text => text.match(/Notice number \d/)[0]), ["Notice number 2", "Notice number 3", "Notice number 4"]);
+    assert.equal(await page.getByText("Notice number 1").count(), 0, "history is never replayed");
+    assert.equal(await popups.evaluate(el => getComputedStyle(el).pointerEvents), "none", "the stack never blocks the page");
+    await page.getByRole("radio", { name: /CHIDI OBI/ }).click();
+
+    // Three seconds later the first three leave together and the queued one gets its own turn.
+    await page.clock.runFor(3_000);
+    await popups.getByText("Notice number 5").waitFor();
+    assert.equal(await popups.getByRole("status").count(), 1);
+    await popups.getByRole("button", { name: "Dismiss" }).click();
+    await popups.waitFor({ state: "detached" });
+
+    // Pop-ups only read: nothing is marked read, so the notification centre keeps every one.
+    assert.deepEqual(calls.filter(c => c.method !== "GET"), []);
   } finally {
     await browser.close();
   }

@@ -1,5 +1,11 @@
 # Blockers and release gates
 
+## Customer UI redesign · 2026-12-15 (`feat/customer-ui-ux-redesign`, DEC-053)
+
+- **Legal — clickwrap wording.** Registration uses the owner-approved clickwrap notice instead of two checkboxes, and API §13 now describes it. The v1.0 sandbox release (DEP-LEG-003) still binds checkbox wording. Legal must approve the clickwrap wording and supply a matching DEP-LEG-003 revision before a published release is installed with `production.sh registration`.
+- **Owner — bank logos.** 23 of 367 directory entries show a logo. GTBank, Access Bank, Zenith Bank, UBA, FCMB, Union Bank, Unity Bank, PalmPay, OPay, Lotus Bank, Taj Bank, FairMoney and Titan Bank need official files (their sites blocked automated download, or only offered icons under 96 px). See [BANK-LOGO-COVERAGE.md](BANK-LOGO-COVERAGE.md).
+- **Not built — background push.** Notifications reach customers in the open app (pop-ups and the bell) and by email. Web Push needs a service worker, VAPID keys and a subscription store, which is new scope.
+
 ## IMP-P9-001 · production acceptance
 
 OnSwitch confirmed EVM key scope, Solana receipt support and the export fix. Both stablecoins on both networks require controlled live acceptance. The existing-wallet export, deposit replay, post-approval spending, revenue and reconciliation checks await operator authorization. Manual intake awaits recorded Compliance and Legal approval, the signed schedule and the protected reviewer key. Pre-verification receipt requires approved route limits. Didit is optional. [Procedures](ONSWITCH-WALLET-RECOVERY.md) One reviewer requires recorded authority for that policy version. Verify corporate recipient freshness and the approved pricing before the first NGN order.

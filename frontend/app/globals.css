@@ -58,6 +58,11 @@
   --animate-fade: fade 0.45s var(--ease-out-expo) both;
   --animate-flow: flow 2.6s linear infinite;
   --animate-breathe: breathe 6s ease-in-out infinite;
+  --animate-float: float 6s ease-in-out infinite;
+  --animate-float-slow: float 8s ease-in-out -2s infinite;
+  --animate-slide-in: slide-in 0.9s var(--ease-out-expo) both;
+  --animate-toast-in: toast-in 0.5s var(--ease-out-expo) both;
+  --animate-pop: pop 0.6s var(--ease-out-expo) both;
 
   --container-form: 27rem;
   --container-reading: 44rem;
@@ -74,6 +79,23 @@
   }
   @keyframes flow {
     to { stroke-dashoffset: -40; }
+  }
+  @keyframes float {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-8px); }
+  }
+  @keyframes slide-in {
+    from { opacity: 0; transform: translateY(16px) scale(0.98); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes toast-in {
+    from { opacity: 0; transform: translateY(-12px) scale(0.98); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes pop {
+    0% { opacity: 0; transform: scale(0.6); }
+    60% { opacity: 1; transform: scale(1.06); }
+    100% { transform: scale(1); }
   }
   @keyframes breathe {
     0%, 100% { opacity: 0.55; transform: scale(1); }

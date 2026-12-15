@@ -1,4 +1,4 @@
-// Browser client for the DEYPAY APIs. Every request goes to the same origin,
+// Browser client for the DeyPay APIs. Every request goes to the same origin,
 // where the HTTPS ingress routes credential and session-control paths to the
 // isolated verifier and all other API paths to the general API. The session
 // lives only in the HttpOnly `__Host-deypay_session` cookie; nothing here reads
@@ -134,7 +134,7 @@ async function readJson(response: Response): Promise<unknown> {
 export function describeFailure(failure: ApiFailure, subject = "This service"): string {
   switch (failure.status) {
     case 0:
-      return "We couldn't reach DEYPAY. Check your connection and try again.";
+      return "We couldn't reach DeyPay. Check your connection and try again.";
     case 403:
       return "We couldn't verify this request. Refresh the page and try again.";
     case 429:

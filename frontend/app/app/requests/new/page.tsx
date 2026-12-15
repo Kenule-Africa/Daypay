@@ -1,4 +1,3 @@
-import { ArrowLeft } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PageHeader } from "@/components/account/page-header";
@@ -12,17 +11,7 @@ export default async function NewRequestPage() {
   const profile = await requireCustomer("/app/requests/new");
   return (
     <>
-      <Link
-        href="/app/requests"
-        className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-ink-600 transition-colors hover:text-ink-900"
-      >
-        <ArrowLeft aria-hidden className="size-4" /> All requests
-      </Link>
-      <PageHeader
-        eyebrow="Payments"
-        title="Request money"
-        description="Create a link and QR code that a DeyPay customer can pay once. You can cancel it until it's paid."
-      />
+      <PageHeader title="Request money" description="Create a link any DeyPay user can pay once." back={{ href: "/app/payments", label: "Payments" }} />
       {profile.username ? (
         <NewPaymentRequest assets={["USDC", "USDT"]} />
       ) : (

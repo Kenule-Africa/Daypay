@@ -206,9 +206,11 @@ Restore that tar only onto a new empty data directory, then replay WAL with `res
 
 ## 8. Deploy the application
 
-On GitHub, Actions, "Production deployment", run on `main`. The revision is the full SHA whose Phase 1 workflow succeeded, including the production job. The action is `deploy`.
+On GitHub, Actions, "Production deployment", run on `main`. The revision is the full SHA of a commit on `main` whose Phase 1 verification run **for the push to `main`** succeeded. The action is `deploy`.
 
-The workflow checks the SHA is on `main`, downloads the digest manifest, copies the Compose files to `/opt/deypay/app`, and runs `production.sh deploy`. That command takes an exclusive lock, pulls the new images while the old containers keep serving, applies migrations, then recreates frontend, API and ingress one at a time. PostgreSQL's volume is kept. Workers receive SIGTERM and have 90 seconds to finish their leases.
+The preflight and the deploy step both use `scripts/production-release-run.sh` to choose the run. It accepts only a completed, successful `push` run on `main` in this repository for exactly that SHA, whose `release`, `production` and `publish` jobs succeeded and whose `deypay-production-manifest` artifact has not expired (artifacts are kept for 90 days). A feature-branch or pull-request run of the same commit also succeeds but never publishes, so it is never used; deployment run 49413989052 failed because it picked one (run 49404583790 instead of main run 49404383948). When no run qualifies, the workflow stops before any SSH connection and lists each rejected run and why. Re-run the main push run (or push a new commit to `main`) to publish again. Deploy only revisions that contain this script; older revisions fail the preflight closed.
+
+The workflow checks the SHA is on `main`, downloads the digest manifest from the chosen run, copies the Compose files to `/opt/deypay/app`, and runs `production.sh deploy`. That command takes an exclusive lock, pulls the new images while the old containers keep serving, applies migrations, then recreates frontend, API and ingress one at a time. PostgreSQL's volume is kept. Workers receive SIGTERM and have 90 seconds to finish their leases.
 
 If the new migration is listed in `infrastructure/production/incompatible-migrations.txt`, the deploy stops unless `DEYPAY_MAINTENANCE=1` was set to drain the API first. The checked-in list is empty.
 
@@ -282,7 +284,7 @@ From the authorized release workstation, enter the approved SHA when prompted. T
 
 ```bash
 read -r -p 'Approved merged commit SHA: ' REVISION
-gh run list -R Kenule-Africa/Daypay --workflow phase-one.yml --commit "$REVISION"
+gh run list -R Kenule-Africa/Daypay --workflow phase-one.yml --commit "$REVISION" --branch main --event push
 gh workflow run production-deploy.yml -R Kenule-Africa/Daypay --ref main -f revision="$REVISION" -f action=deploy
 gh run list -R Kenule-Africa/Daypay --workflow production-deploy.yml --limit 3
 ```

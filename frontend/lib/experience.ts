@@ -3,6 +3,7 @@
 // helpers only shape requests the server would accept and describe answers.
 import type {
   ActivityType,
+  AppNotification,
   NotificationTone,
   PaymentRequestStatus,
   SupportCategory,
@@ -105,6 +106,25 @@ export function notificationHref(link: string | null | undefined): string | null
 
 export function notificationTone(tone: NotificationTone): Tone {
   return tone;
+}
+
+/**
+ * DeyPay's own headline for a notification. Only outcomes the backend has already confirmed get
+ * the celebratory voice: money received or credited, a completed outgoing payment, an approved
+ * identity check. Pending, failed, refunded, security and support notifications keep the
+ * backend's own title, so nothing is celebrated early and serious messages stay plain.
+ */
+export function notificationHeadline(item: Pick<AppNotification, "type" | "tone" | "title" | "category">): string {
+  const type = item.type.toUpperCase();
+  if (item.tone === "positive") {
+    if (type === "PAYMENT_RECEIVED" || type === "DEPOSIT_CREDITED") return "Money don land!";
+    if (type === "KYC_APPROVED") return "You’re good to go!";
+    const security = type.startsWith("PASSWORD") || type.startsWith("SIGN_IN") || type.startsWith("SESSION") || type.startsWith("RESET");
+    if (!security && item.category !== "support" && item.category !== "refund" && (type === "PAYMENT_SENT" || type.endsWith("_COMPLETED"))) {
+      return "Confam!";
+    }
+  }
+  return item.title;
 }
 
 /** "3", "99+" or null for the unread badge. */

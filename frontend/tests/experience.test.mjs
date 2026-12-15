@@ -7,6 +7,7 @@ import {
   classifyScan,
   hasFilters,
   isPaymentToken,
+  notificationHeadline,
   notificationHref,
   paymentLinkUrl,
   paymentRequestFailure,
@@ -148,4 +149,25 @@ test("support drafts follow the API's limits", () => {
     "subject",
     "description",
   ]);
+});
+
+test("branded headlines appear only for completed positive events", () => {
+  const note = (type, tone = "positive", category = "payments") => ({ type, tone, category, title: "Backend title" });
+  assert.equal(notificationHeadline(note("PAYMENT_RECEIVED")), "Money don land!");
+  assert.equal(notificationHeadline(note("DEPOSIT_CREDITED")), "Money don land!");
+  assert.equal(notificationHeadline(note("KYC_APPROVED")), "You’re good to go!");
+  assert.equal(notificationHeadline(note("PAYMENT_SENT")), "Confam!");
+  assert.equal(notificationHeadline(note("OFFRAMP_COMPLETED")), "Confam!");
+  // Failures, pending states, refunds, support and security keep the backend's plain title.
+  for (const item of [
+    note("PAYMENT_RECEIVED", "neutral"),
+    note("OFFRAMP_COMPLETED", "danger"),
+    note("KYC_IN_REVIEW", "neutral"),
+    note("REFUND_COMPLETED", "positive", "refund"),
+    note("SUPPORT_COMPLETED", "positive", "support"),
+    note("PASSWORD_RESET_COMPLETED"),
+    note("SIGN_IN"),
+  ]) {
+    assert.equal(notificationHeadline(item), "Backend title", item.type);
+  }
 });

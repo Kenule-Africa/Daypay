@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { maintenanceGate, parseManifest, rollbackDecision } from "./production-deploy.mjs";
+import { maintenanceGate, parseManifest, releaseCandidates, releaseRun, rollbackDecision } from "./production-deploy.mjs";
 
 const root = new URL("..", import.meta.url);
 
@@ -99,4 +101,94 @@ test("the provider template names the runtime's provider settings", () => {
     assert.match(example, new RegExp(`^${key}=CHANGE_ME$`, "m"));
     assert.match(rust, new RegExp(key));
   }
+});
+
+// Run 49413989052 failed: 2bb2123 had two successful Phase 1 verification runs, and the
+// deployment picked the feature-branch push (49404583790), which never publishes, instead of the
+// main push (49404383948) that uploaded deypay-production-manifest.
+const REPO = "Kenule-Africa/Daypay";
+const SHA = "2bb21235d7dc294cade3be9f3d8d06660e12299e";
+const run = (id, head_branch, extra = {}) => ({
+  id, head_sha: SHA, head_branch, event: "push", status: "completed", conclusion: "success",
+  repository: { full_name: REPO }, head_repository: { full_name: REPO }, ...extra,
+});
+const mainRun = run(49404383948, "main");
+const featureRun = run(49404583790, "feat/customer-ui-ux-redesign");
+const published = { jobs: ["release", "production", "publish"].map(name => ({ name, conclusion: "success" })), artifacts: [{ name: "deypay-production-manifest", expired: false }] };
+const unpublished = { jobs: [...published.jobs.slice(0, 2), { name: "publish", conclusion: "skipped" }], artifacts: [] };
+const evidenceFor = map => id => map[id];
+
+test("only a main push run that published its manifest is chosen for production", () => {
+  const evidence = evidenceFor({ [mainRun.id]: published, [featureRun.id]: unpublished });
+  // The feature run is newer and listed first, exactly as in the failed deployment.
+  assert.deepEqual(releaseRun({ revision: SHA, repository: REPO, runs: [featureRun, mainRun], evidence }), { runId: mainRun.id });
+  assert.deepEqual(releaseCandidates({ revision: SHA, repository: REPO, runs: [featureRun, mainRun] }).map(r => r.id), [mainRun.id]);
+  assert.throws(() => releaseRun({ revision: SHA, repository: REPO, runs: [featureRun], evidence }), /No successful push to main/);
+});
+
+test("a main run without published images or an available manifest is refused", () => {
+  const refuse = (runs, evidence, pattern) => assert.throws(() => releaseRun({ revision: SHA, repository: REPO, runs, evidence: () => evidence }), pattern);
+  refuse([mainRun], unpublished, /publish did not succeed, no available deypay-production-manifest/);
+  refuse([mainRun], { ...published, artifacts: [{ name: "deypay-production-manifest", expired: true }] }, /no available deypay-production-manifest/);
+  refuse([mainRun], { ...published, jobs: published.jobs.filter(job => job.name !== "production") }, /production did not succeed/);
+  refuse([run(1, "main", { conclusion: "failure" })], published, /No successful push/);
+  refuse([run(1, "main", { event: "pull_request" })], published, /No successful push/);
+  refuse([run(1, "main", { status: "in_progress" })], published, /No successful push/);
+  refuse([run(1, "main", { head_sha: "f".repeat(40) })], published, /No successful push/);
+  refuse([run(1, "main", { head_repository: { full_name: "someone/fork" } })], published, /No successful push/);
+});
+
+test("the release-run script asks GitHub only for main pushes and selects the published run", { skip: process.platform === "win32" }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "deypay-release-run-"));
+  try {
+    // A stand-in for the gh CLI that answers from the incident's recorded shape and logs each query.
+    const answers = {
+      runs: { workflow_runs: [featureRun, mainRun] },
+      [`${mainRun.id}.jobs`]: { jobs: published.jobs }, [`${mainRun.id}.artifacts`]: { artifacts: published.artifacts },
+      [`${featureRun.id}.jobs`]: { jobs: unpublished.jobs }, [`${featureRun.id}.artifacts`]: { artifacts: [] },
+    };
+    for (const [name, body] of Object.entries(answers)) writeFileSync(join(dir, `${name}.json`), JSON.stringify(body));
+    writeFileSync(join(dir, "gh"), [
+      "#!/usr/bin/env bash",
+      'echo "$2" >> "$FIXTURES/queries.log"',
+      'case "$2" in',
+      '  */workflows/phase-one.yml/runs\?*) cat "$FIXTURES/runs.json" ;;',
+      '  */jobs\?*) id=${2#*/runs/}; cat "$FIXTURES/${id%%/*}.jobs.json" ;;',
+      '  */artifacts\?*) id=${2#*/runs/}; cat "$FIXTURES/${id%%/*}.artifacts.json" ;;',
+      '  *) exit 1 ;;',
+      "esac",
+    ].join("\n") + "\n");
+    chmodSync(join(dir, "gh"), 0o755);
+    const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, FIXTURES: dir, REVISION: SHA, GITHUB_REPOSITORY: REPO };
+    const chosen = spawnSync("bash", ["scripts/production-release-run.sh"], { cwd: root, env, encoding: "utf8" });
+    assert.equal(chosen.status, 0, chosen.stderr);
+    assert.equal(chosen.stdout.trim(), String(mainRun.id));
+    const queries = readFileSync(join(dir, "queries.log"), "utf8");
+    assert.match(queries, new RegExp(`runs\\?head_sha=${SHA}&branch=main&event=push&status=success`));
+    assert.doesNotMatch(queries, new RegExp(String(featureRun.id)), "a feature-branch run is never inspected");
+
+    writeFileSync(join(dir, "runs.json"), JSON.stringify({ workflow_runs: [featureRun] }));
+    const refused = spawnSync("bash", ["scripts/production-release-run.sh"], { cwd: root, env, encoding: "utf8" });
+    assert.equal(refused.status, 13);
+    assert.equal(refused.stdout, "");
+    assert.match(refused.stderr, /No successful push to main/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the deployment preflight and ship script both use the release-run selection", () => {
+  const workflow = readFileSync(new URL(".github/workflows/production-deploy.yml", root), "utf8");
+  const ship = readFileSync(new URL("scripts/production-ship.sh", root), "utf8");
+  for (const text of [workflow, ship]) {
+    assert.match(text, /bash scripts\/production-release-run\.sh/);
+    assert.doesNotMatch(text, /gh run list/, "commit and status alone also match feature-branch runs");
+  }
+  // The existing controls stay in place.
+  assert.match(workflow, /git merge-base --is-ancestor "\$REVISION" origin\/main/);
+  assert.match(workflow, /group: production-deploy\r?\n\s+cancel-in-progress: false/);
+  assert.match(ship, /StrictHostKeyChecking=yes/);
+  assert.match(ship, /production-deploy\.mjs manifest --file/);
+  assert.match(ship, /grep -q "\^REVISION=\$REVISION\$"/);
+  assert.match(ship, /Refusing rollback: this revision added database migrations/);
 });

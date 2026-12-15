@@ -1,5 +1,5 @@
-import { combinedEstimate, nairaEstimate } from "@/lib/wallets";
-import { ArrowDownLeft, ArrowRight, ArrowUpRight, Clock, ExternalLink, Info, Network, ServerCrash } from "lucide-react";
+import { nairaEstimate } from "@/lib/wallets";
+import { ArrowDownLeft, ArrowUpRight, Clock, ExternalLink, Info, Network, ServerCrash } from "lucide-react";
 import Link from "next/link";
 import { CopyAddress } from "@/components/account/wallet-actions";
 import { Badge } from "@/components/ui/badge";
@@ -60,66 +60,6 @@ export function WalletsUnavailable() {
         out-of-date or estimated amount. Please try again in a moment.
       </p>
     </section>
-  );
-}
-
-export function WalletList({ wallets }: { wallets: Wallet[] }) {
-  if (wallets.length === 0) {
-    return (
-      <section className="rounded-feature bg-surface p-6 shadow-soft sm:p-8">
-        <h2 className="font-display text-xl font-semibold text-ink-950">Your wallets aren&apos;t ready yet</h2>
-        <p className="mt-2 max-w-xl text-[0.9375rem] leading-relaxed text-ink-600">
-          USDC and USDT wallets are created once your account is verified. Check back after confirming your email.
-        </p>
-      </section>
-    );
-  }
-  return (
-    <>
-    <div className="mb-5 rounded-feature bg-surface p-5 shadow-soft">
-      <p className="text-sm text-ink-500">Total holdings including reserved funds</p>
-      <p className="break-words font-display text-3xl font-semibold">{combinedEstimate(wallets)}</p>
-    </div>
-    <ul className="grid gap-5 md:grid-cols-2">
-      {wallets.map(wallet => (
-        <li key={wallet.id}>
-          <Link
-            href={`/app/wallets/${wallet.id}`}
-            className="group flex h-full flex-col gap-5 rounded-feature bg-surface p-5 shadow-soft transition-[box-shadow,transform] duration-300 ease-out-expo hover:-translate-y-0.5 hover:shadow-lift sm:p-7"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex min-w-0 items-center gap-3">
-                <TokenIcon asset={wallet.asset} className="size-10" />
-                <div className="min-w-0">
-                  <p className="font-display text-xl font-semibold text-ink-950">{wallet.asset}</p>
-                  <p className="truncate text-sm text-ink-500">{wallet.asset_name}</p>
-                </div>
-              </div>
-              <StatusPill wallet={wallet} />
-            </div>
-            {wallet.balance ? (
-              <div>
-                <p className="text-sm text-ink-500">Available balance</p>
-                <Amount
-                  value={wallet.balance.available}
-                  asset={wallet.asset}
-                  className="mt-1 block font-display text-3xl font-semibold text-ink-950"
-                />
-                <p className="text-sm text-ink-500">{nairaEstimate([wallet], "available")}</p>
-              </div>
-            ) : (
-              <p className="text-[0.9375rem] text-ink-600">This wallet is still being set up.</p>
-            )}
-            <Restrictions wallet={wallet} />
-            <span className="mt-auto inline-flex items-center gap-1.5 text-sm font-medium text-brand-600">
-              Wallet details
-              <ArrowRight aria-hidden className="size-4 transition-transform duration-300 group-hover:translate-x-0.5" />
-            </span>
-          </Link>
-        </li>
-      ))}
-    </ul>
-    </>
   );
 }
 

@@ -1,4 +1,4 @@
-// Response shapes of the implemented DEYPAY APIs (API specification §§13–16,
+// Response shapes of the implemented DeyPay APIs (API specification §§13–16,
 // backend deypay-api profile.rs, login/controls.rs and legal.rs).
 
 export type AccountStatus =
@@ -94,7 +94,7 @@ export type ApiErrorBody = {
 };
 
 // Wallet APIs (API §§18–19, backend deypay-api wallets.rs). Amounts are exact
-// decimal strings from the DEYPAY ledger; they are never computed here.
+// decimal strings from the DeyPay ledger; they are never computed here.
 export type WalletStatus = "provisioning" | "active" | "restricted" | "suspended" | "closed";
 
 export type WalletRestriction =
@@ -280,7 +280,7 @@ export type WithdrawalQuote = {
 export type WithdrawalProof = { authorization_token: string; expires_at: string };
 
 /**
- * An on-chain transfer to another DEYPAY customer (POST
+ * An on-chain transfer to another DeyPay customer (POST
  * /api/v1/transfers/internal/quotes): the server picks the route the sender's
  * custodial holdings cover and quotes its actual fees. It is confirmed and
  * submitted through the withdrawal endpoints.
@@ -343,8 +343,8 @@ export type Withdrawal = {
 };
 
 /**
- * internal_transfer: sent on chain to a DEYPAY user; incoming_transfer: on its
- * way to you, not yet credited; internal_receipt: credited from a DEYPAY user;
+ * internal_transfer: sent on chain to a DeyPay user; incoming_transfer: on its
+ * way to you, not yet credited; internal_receipt: credited from a DeyPay user;
  * ledger_transfer: an earlier ledger-only transfer.
  */
 export type ActivityType =
@@ -570,7 +570,7 @@ export type PaymentOrder = {
   transaction_hash: string | null;
   explorer_url: string | null;
   credited: boolean | null;
-  /** The payment partner's own status, kept apart from DEYPAY's `status`. */
+  /** The payment partner's own status, kept apart from DeyPay's `status`. */
   provider_status: string | null;
   /** On-ramp and conversion once the partner reports completion. */
   settlement_status: SettlementStatus | null;

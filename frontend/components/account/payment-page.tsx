@@ -32,7 +32,7 @@ export function PaymentPage({
       {wallets.state !== "ok" ? (
         <ActivityUnavailable
           title="We can't load your wallets right now"
-          text="Payments use your DEYPAY wallets, and they aren't responding. Nothing is sent and no balance changes. Please try again in a moment."
+          text="Payments use your DeyPay wallets, and they aren't responding. Nothing is sent and no balance changes. Please try again in a moment."
         />
       ) : wallets.wallets.length === 0 ? (
         <Notice tone="info" title="Your wallets aren't ready yet" live={false}>

@@ -51,17 +51,17 @@ export const transactionStatus: Record<TransactionStatus, { label: string; tone:
 export function counterpartyName(party: { username: string | null; display_name: string | null }): string {
   if (party.display_name && party.username) return `${party.display_name} (@${party.username})`;
   if (party.username) return `@${party.username}`;
-  return party.display_name ?? "A DEYPAY customer";
+  return party.display_name ?? "A DeyPay customer";
 }
 
 /** Customer wording for transfer refusals. Reasons are never more specific than the API's. */
 export function transferFailure(code: string, reason?: string, status = 0): string {
-  if (reason === "transfers_not_enabled") return "Sending money on DEYPAY isn't open yet. Your balance is safe.";
-  if (reason === "recipient_lookup_not_enabled") return "Finding DEYPAY users isn't available yet.";
+  if (reason === "transfers_not_enabled") return "Sending money on DeyPay isn't open yet. Your balance is safe.";
+  if (reason === "recipient_lookup_not_enabled") return "Finding DeyPay users isn't available yet.";
   switch (code) {
     case "NOT_FOUND":
     case "RECIPIENT_NOT_FOUND":
-      return "No DEYPAY user has that username. Check the spelling and try again.";
+      return "No DeyPay user has that username. Check the spelling and try again.";
     case "RECIPIENT_UNAVAILABLE":
       return "This user can't receive transfers right now.";
     case "SELF_TRANSFER_NOT_PERMITTED":
@@ -89,7 +89,7 @@ export function transferFailure(code: string, reason?: string, status = 0): stri
     case "RATE_LIMITED":
       return "Too many lookups. Wait a few minutes, then try again.";
     case "NETWORK_ERROR":
-      return "We couldn't reach DEYPAY. Check your connection and try again.";
+      return "We couldn't reach DeyPay. Check your connection and try again.";
     default:
       return status >= 500
         ? "Transfers are temporarily unavailable. Please try again shortly."

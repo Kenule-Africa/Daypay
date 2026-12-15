@@ -18,11 +18,19 @@ const heading = localFont({
   display: "swap",
 });
 
+// Absolute base for link previews (Open Graph, X). Production is https://deypay.app;
+// set SITE_ORIGIN for other environments.
+const siteOrigin = process.env.SITE_ORIGIN ?? "https://deypay.app";
+const description = "Hold USDC and USDT, spend in naira, and send money at home and abroad. All in one app.";
+
 export const metadata: Metadata = {
-  title: { default: "DEYPAY — Digital dollars for everyday Nigerian money", template: "%s · DEYPAY" },
-  description:
-    "DEYPAY is a stablecoin-first account built for Nigeria. Create your account today; wallets and payments are in development.",
-  applicationName: "DEYPAY",
+  metadataBase: new URL(siteOrigin),
+  title: { default: "DeyPay | DeyPay in Naira. Hold Dollars.", template: "%s · DeyPay" },
+  description,
+  applicationName: "DeyPay",
+  appleWebApp: { capable: true, title: "DeyPay", statusBarStyle: "default" },
+  openGraph: { type: "website", siteName: "DeyPay", title: "DeyPay", description },
+  twitter: { card: "summary_large_image", title: "DeyPay", description },
   formatDetection: { telephone: false, email: false, address: false },
 };
 

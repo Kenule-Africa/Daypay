@@ -8,10 +8,10 @@ import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { describeFailure, request } from "@/lib/api";
 import type { AppNotification } from "@/lib/contracts";
-import { notificationHref, unreadBadge, when } from "@/lib/experience";
+import { notificationHeadline, notificationHref, unreadBadge, when } from "@/lib/experience";
 import { cn } from "@/lib/utils";
 
-const POLL_MS = 60_000;
+const POLL_MS = 30_000;
 
 // One unread count shared by every bell on the page (the desktop rail and the
 // phone header), refreshed by a single poller while any bell is mounted.
@@ -24,8 +24,13 @@ function publishUnread(value: number | null) {
   for (const listener of listeners) listener(value);
 }
 
+/** The last known unread count, or null before the first reading. */
+export function currentUnread(): number | null {
+  return unreadCount;
+}
+
 /** Lowers the shared count after the customer reads notifications here. */
-function lowerUnread(by: number | "all") {
+export function lowerUnread(by: number | "all") {
   if (by === "all") publishUnread(0);
   else if (unreadCount !== null) publishUnread(Math.max(0, unreadCount - by));
 }
@@ -44,7 +49,7 @@ function refreshWhenShown() {
   if (document.visibilityState === "visible") void refreshUnread();
 }
 
-function subscribeUnread(listener: (value: number | null) => void) {
+export function subscribeUnread(listener: (value: number | null) => void) {
   listeners.add(listener);
   if (listeners.size === 1) {
     poller = window.setInterval(refreshUnread, POLL_MS);
@@ -61,9 +66,9 @@ function subscribeUnread(listener: (value: number | null) => void) {
 
 /**
  * The unread count beside the account navigation. The server supplies it with
- * each account render; the page then asks every minute while visible and when
- * it becomes visible again. There is no socket or push channel. Without an
- * answer it shows the plain bell.
+ * each account render; the page then asks every 30 seconds while visible and
+ * when it becomes visible again. The same count drives the in-app toasts. There
+ * is no socket or push channel. Without an answer it shows the plain bell.
  */
 export function NotificationBell({
   initial,
@@ -146,11 +151,11 @@ export function NotificationList({ items, unread }: { items: AppNotification[]; 
   const remaining = Math.max(0, unread - items.filter(item => !item.read_at && read[item.id]).length);
 
   return (
-    <section aria-labelledby="notifications-title" className="rounded-feature bg-surface p-2 shadow-soft sm:p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2 pt-3 sm:px-4">
-        <h2 id="notifications-title" className="font-display text-lg font-semibold text-ink-900">
-          {remaining > 0 ? `${remaining} unread` : "All caught up"}
-        </h2>
+    <section aria-label="Notifications" className="rounded-feature bg-surface p-2 shadow-soft sm:p-3">
+      <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 px-3 py-1 sm:px-4">
+        <p className="text-sm font-medium text-ink-500" aria-live="polite">
+          {remaining > 0 ? `${remaining} unread` : "You're all caught up"}
+        </p>
         {remaining > 0 && (
           <button
             type="button"
@@ -169,7 +174,7 @@ export function NotificationList({ items, unread }: { items: AppNotification[]; 
       )}
       {items.length === 0 ? (
         <p className="px-3 pb-4 pt-1 text-[0.9375rem] leading-relaxed text-ink-600 sm:px-4">
-          No notifications yet. Completed payments, credited deposits, refunds and replies from support appear here.
+          Nothing here yet. Your money moves will show here.
         </p>
       ) : (
         <ul className="grid">
@@ -181,7 +186,7 @@ export function NotificationList({ items, unread }: { items: AppNotification[]; 
                 <span aria-hidden className={cn("mt-2 size-2 shrink-0 rounded-full", unseen ? toneDot[item.tone] : "bg-transparent")} />
                 <span className="min-w-0 flex-1">
                   <span className={cn("block text-[0.9375rem] text-ink-900", unseen ? "font-semibold" : "font-medium")}>
-                    {item.title}
+                    {notificationHeadline(item)}
                   </span>
                   <span className="mt-0.5 block text-sm leading-relaxed text-ink-600">{item.body}</span>
                   <span className="mt-1 block text-xs text-ink-500">

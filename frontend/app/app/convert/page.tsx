@@ -12,7 +12,7 @@ export default async function ConvertPage({ searchParams }: { searchParams: Prom
     <PaymentPage
       eyebrow="Convert"
       title="Convert between USDC and USDT"
-      description="Swap one stablecoin for the other on the same network. DEYPAY charges no conversion fee."
+      description="Swap one stablecoin for the other on the same network. DeyPay charges no conversion fee."
       wallets={wallets}
     >
       {list => <ConvertFlow wallets={list} initialAsset={assetParam(asset)} />}

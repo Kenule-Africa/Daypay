@@ -18,7 +18,7 @@ async function receive(search: Search): Promise<ReactNode> {
     return (
       <DepositsUnavailable
         title="We can't load your deposit details right now"
-        text="Deposit addresses come from your DEYPAY wallets, and they aren't responding. No address is shown rather than an unverified one. Please try again in a moment."
+        text="Deposit addresses come from your DeyPay wallets, and they aren't responding. No address is shown rather than an unverified one. Please try again in a moment."
       />
     );
   }
@@ -26,7 +26,7 @@ async function receive(search: Search): Promise<ReactNode> {
     return (
       <DepositsUnavailable
         title="Your wallets aren't ready yet"
-        text="USDC and USDT wallets are created once your account is verified. Deposit addresses become available after that, on networks DEYPAY has confirmed."
+        text="USDC and USDT wallets are created once your account is verified. Deposit addresses become available after that, on networks DeyPay has confirmed."
       />
     );
   }
@@ -58,11 +58,7 @@ export default async function DepositsPage({ searchParams }: { searchParams: Pro
   const [panel, history] = await Promise.all([receive(search), loadDeposits(one(search.cursor))]);
   return (
     <>
-      <PageHeader
-        eyebrow="Deposits"
-        title="Receive stablecoins"
-        description="Choose the stablecoin and the network you are sending from. A deposit reaches your balance only after the network confirms it and DEYPAY completes its checks."
-      />
+      <PageHeader title="Deposit" description="Your deposit reaches your balance once the network confirms it." back={{ href: "/app", label: "Wallet" }} />
       <div className="grid grid-cols-1 gap-6 lg:gap-8">
         {panel}
         {history.state === "ok" ? (
@@ -70,7 +66,7 @@ export default async function DepositsPage({ searchParams }: { searchParams: Pro
         ) : (
           <DepositsUnavailable
             title="We can't load your deposits right now"
-            text="Your deposit history comes from DEYPAY's records, and they aren't responding. Nothing is shown rather than an incomplete history. Please try again in a moment."
+            text="Your deposit history comes from DeyPay's records, and they aren't responding. Nothing is shown rather than an incomplete history. Please try again in a moment."
           />
         )}
       </div>

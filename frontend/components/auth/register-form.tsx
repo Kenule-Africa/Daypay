@@ -3,13 +3,12 @@
 import { ArrowLeft, ArrowRight, AtSign, Check, CircleAlert, MailCheck } from "lucide-react";
 import Link from "next/link";
 import * as React from "react";
-import { AuthHeading } from "@/components/auth/auth-shell";
+import { AuthHeading } from "@/components/auth/auth-heading";
 import { NewPasswordFields } from "@/components/auth/new-password-fields";
 import { ResendVerification } from "@/components/auth/resend-verification";
 import { useUsernameAvailability, type Availability } from "@/components/auth/use-username-availability";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Field, Input, inputClass } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
@@ -39,8 +38,6 @@ type Form = {
   password: string;
   /** Checked in the browser only; never sent. */
   password_confirmation: string;
-  accept_terms: boolean;
-  acknowledge_privacy_notice: boolean;
 };
 
 type Errors = Partial<Record<keyof Form, string>>;
@@ -50,7 +47,7 @@ const steps = ["About you", "Contact", "Security"] as const;
 const stepFields: (keyof Form)[][] = [
   ["first_name", "last_name", "country_code"],
   ["email", "phone"],
-  ["username", "password", "password_confirmation", "accept_terms", "acknowledge_privacy_notice"],
+  ["username", "password", "password_confirmation"],
 ];
 
 function validate(form: Form, fields: (keyof Form)[]): Errors {
@@ -82,13 +79,6 @@ function validate(form: Form, fields: (keyof Form)[]): Errors {
       case "password_confirmation":
         if (form.password_confirmation !== form.password) errors.password_confirmation = "The passwords don't match.";
         break;
-      case "accept_terms":
-        if (!form.accept_terms) errors.accept_terms = "You need to agree to the Terms of Service to continue.";
-        break;
-      case "acknowledge_privacy_notice":
-        if (!form.acknowledge_privacy_notice)
-          errors.acknowledge_privacy_notice = "You need to confirm you've read the Privacy Notice to continue.";
-        break;
     }
   }
   return errors;
@@ -105,8 +95,6 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
     username: "",
     password: "",
     password_confirmation: "",
-    accept_terms: false,
-    acknowledge_privacy_notice: false,
   });
   const [errors, setErrors] = React.useState<Errors>({});
   const [failure, setFailure] = React.useState<string | null>(null);
@@ -135,8 +123,8 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
       <>
         <AuthHeading title="Create your account" />
         <Notice tone="warning" className="mt-7" title="Registration is temporarily unavailable">
-          We couldn&apos;t load the current Terms of Service and Privacy Notice, which you need to review before
-          signing up. Please try again shortly.
+          We couldn&apos;t load the current Terms and Conditions and Privacy Notice, which you need before signing
+          up. Please try again shortly.
         </Notice>
       </>
     );
@@ -172,10 +160,13 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
         phone: normalizePhone(form.phone),
         username: usernameHandle(form.username) ?? form.username,
         password: form.password,
+        // The agreement notice beside Create account names both documents (with links to these
+        // exact versions); pressing it is the affirmative act. These are sent only from that
+        // submission, never pre-set or inferred elsewhere.
         terms_version: legal.terms.version,
         privacy_version: legal.privacy.version,
-        accept_terms: form.accept_terms,
-        acknowledge_privacy_notice: form.acknowledge_privacy_notice,
+        accept_terms: true,
+        acknowledge_privacy_notice: true,
       },
     });
     setPending(false);
@@ -195,7 +186,7 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
 
   return (
     <>
-      <AuthHeading title="Create your account" description="Three short steps. You'll confirm your email at the end." />
+      <AuthHeading title="Create your account" description="Three quick steps and you're in." />
       <ol aria-label="Registration progress" className="mt-8 grid grid-cols-3 gap-2">
         {steps.map((label, index) => (
           <li key={label} aria-current={index === step ? "step" : undefined}>
@@ -249,7 +240,7 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
               <Field
                 label="Country of residence"
                 error={errors.country_code}
-                hint="Use your legal name. It will need to match your ID when identity verification opens."
+                hint="Use your legal name, as it appears on your ID."
               >
                 {({ id, describedBy, invalid }) => (
                   <select
@@ -297,7 +288,7 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
               <Field
                 label="Mobile number"
                 error={errors.phone}
-                hint="Include your country code. Phone verification will come later."
+                hint="Include your country code."
               >
                 {({ id, describedBy, invalid }) => (
                   <Input
@@ -322,7 +313,7 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
                 label="Username"
                 error={errors.username}
                 status={<AvailabilityStatus state={availability} />}
-                hint="Other DEYPAY customers will be able to find you by this handle."
+                hint="People pay you on DeyPay with this."
               >
                 {({ id, describedBy, invalid }) => (
                   <div className="relative">
@@ -350,34 +341,6 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
                 error={errors.password}
                 disabled={pending}
               />
-              <div className="grid gap-4 rounded-panel bg-surface p-5 shadow-soft">
-                {(legal.terms.status === "sandbox_draft" || legal.privacy.status === "sandbox_draft") && (
-                  <Badge tone="caution" className="w-fit">
-                    Sandbox draft documents
-                  </Badge>
-                )}
-                <Consent
-                  checked={form.accept_terms}
-                  onChange={value => set("accept_terms", value)}
-                  error={errors.accept_terms}
-                  explanation="Creating an account does not automatically make you eligible to deposit, withdraw, convert or transfer digital assets or make bank payments."
-                >
-                  I have read and agree to the DEYPAY{" "}
-                  <LegalLink document={legal.terms}>Terms of Service</LegalLink> (Version {legal.terms.version}).
-                </Consent>
-                <Consent
-                  checked={form.acknowledge_privacy_notice}
-                  onChange={value => set("acknowledge_privacy_notice", value)}
-                  error={errors.acknowledge_privacy_notice}
-                  explanation="This confirms the notice was presented to you. It is not blanket consent to all processing."
-                >
-                  I have read and understood the DEYPAY{" "}
-                  <LegalLink document={legal.privacy}>Privacy Notice</LegalLink> (Version {legal.privacy.version}).
-                </Consent>
-                <p className="text-[0.8125rem] leading-relaxed text-ink-500">
-                  Marketing messages are optional and off by default. You can choose them later in your preferences.
-                </p>
-              </div>
             </>
           )}
         </div>
@@ -388,7 +351,21 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
           </Notice>
         )}
 
-        <div className="mt-8 flex items-center gap-3">
+        {step === steps.length - 1 && (
+          <div className="mt-7 grid gap-2">
+            {(legal.terms.status === "sandbox_draft" || legal.privacy.status === "sandbox_draft") && (
+              <Badge tone="caution" className="w-fit">
+                Sandbox draft documents
+              </Badge>
+            )}
+            <p className="text-[0.8125rem] leading-relaxed text-ink-500">
+              By creating an account, you agree to our <LegalLink document={legal.terms}>Terms and Conditions</LegalLink> and
+              acknowledge our <LegalLink document={legal.privacy}>Privacy Notice</LegalLink>.
+            </p>
+          </div>
+        )}
+
+        <div className="mt-6 flex items-center gap-3">
           {step > 0 && (
             <Button type="button" variant="quiet" size="lg" onClick={() => setStep(step - 1)} disabled={pending}>
               <ArrowLeft aria-hidden /> Back
@@ -426,51 +403,11 @@ function LegalLink({ document, children }: { document: LegalDocument; children: 
     <Link
       href={`/legal/${encodeURIComponent(document.document_id)}/${encodeURIComponent(document.version)}`}
       target="_blank"
-      className="font-medium text-brand-600 underline underline-offset-2 hover:text-brand-700"
+      className="font-medium text-ink-800 underline decoration-ink-300 underline-offset-2 transition-colors hover:text-brand-600 hover:decoration-brand-300"
     >
       {children}
       <span className="sr-only"> (opens in a new tab)</span>
     </Link>
-  );
-}
-
-function Consent({
-  checked,
-  onChange,
-  error,
-  explanation,
-  children,
-}: {
-  checked: boolean;
-  onChange: (value: boolean) => void;
-  error?: string;
-  explanation: string;
-  children: React.ReactNode;
-}) {
-  const id = React.useId();
-  return (
-    <div>
-      <div className="flex gap-3">
-        <Checkbox
-          id={id}
-          checked={checked}
-          onCheckedChange={value => onChange(value === true)}
-          aria-invalid={error ? true : undefined}
-          aria-describedby={`${id}-explanation${error ? ` ${id}-error` : ""}`}
-        />
-        <label htmlFor={id} className="text-[0.9375rem] leading-snug text-ink-800">
-          {children}
-        </label>
-      </div>
-      <p id={`${id}-explanation`} className="mt-1.5 pl-8 text-[0.8125rem] leading-relaxed text-ink-500">
-        {explanation}
-      </p>
-      {error && (
-        <p id={`${id}-error`} className="mt-1.5 animate-fade pl-8 text-sm font-medium text-danger">
-          {error}
-        </p>
-      )}
-    </div>
   );
 }
 

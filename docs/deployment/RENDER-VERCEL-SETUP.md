@@ -6,7 +6,7 @@ The image requires root for bootstrap, UID/GID transitions, chown, signaling its
 
 Point the OnSwitch callback directly to `https://<backend-host>/api/v1/webhooks/onswitch`. Use the approved environment and matching service key. An authenticated inbox receipt records an observation. Crediting or settlement requires separately verified evidence and the database gates.
 
-Configure Vercel with the `frontend` root, `DEYPAY_EDGE_PROXY=1` and the single server-side HTTPS `API_BASE_URL` before building. Set the approved browser origin in the authentication release and its Core/Auth settings. Browser requests use same-origin URLs and the existing secure session cookie.
+Configure Vercel with the `frontend` root, `DEYPAY_EDGE_PROXY=1` and the single server-side HTTPS `API_BASE_URL` before building. Set `SITE_ORIGIN` to the environment's public HTTPS origin (for example a staging host) so link previews point at it; it defaults to `https://deypay.app`. Set the approved browser origin in the authentication release and its Core/Auth settings. Browser requests use same-origin URLs and the existing secure session cookie.
 
 Staging's 28 migrations through `202612050001` were verified on PR #39's merge SHA `63c7d0536f73e3d68876be8b0fa545f5501bef50`. The new Auth confirmation grants require a separate authorized rollout. Apply the versioned payments and withdrawal grant scripts under the existing administrative procedure with access drained. Verify both role matrices before opening the new backend. Rollback requires a compatible matching application and role assignment. [Hosted initialization evidence](https://github.com/Kenule-Africa/Daypay/actions/runs/47511081721)
 

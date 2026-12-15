@@ -22,7 +22,7 @@ export default async function CashOutPage({ searchParams }: { searchParams: Prom
         ) : (
           <ActivityUnavailable
             title="We can't load your bank accounts right now"
-            text="Saved bank accounts come from DEYPAY's records, and they aren't responding. Nothing is sent. Please try again in a moment."
+            text="Saved bank accounts come from DeyPay's records, and they aren't responding. Nothing is sent. Please try again in a moment."
           />
         )
       }

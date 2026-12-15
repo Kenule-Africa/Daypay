@@ -6,6 +6,8 @@ Generated on 2026-12-09 from OnSwitch's production Nigerian institution director
 
 **Batch 4 (2026-12-10).** No logos were added: no further authentic assets with recorded official sources were available. The activity list now shows these logos under the same code-and-name rule, and `090567` and `100010` remain blocked with the default icon.
 
+**Customer UI redesign (2026-12-15).** At the owner's direction, 12 more official icons were downloaded from each institution's own website, bringing coverage to 23 of 367. Icons below 96 px (Access Bank 16 px, Taj Bank 42 × 32, OPay, Lotus Bank and FairMoney 48 px) were not used, because they blur in the 40 px tile. GTBank, Zenith, UBA, FCMB and PalmPay returned bot-challenge pages, Union Bank timed out, Unity Bank's domain did not resolve, and titantrustbank.com redirects to Union Bank (so Titan keeps the default icon). These need files from each institution's brand or press page, or from the owner.
+
 ## Summary
 
 | Measure | Value |
@@ -14,8 +16,8 @@ Generated on 2026-12-09 from OnSwitch's production Nigerian institution director
 | Distinct codes | 364 |
 | Code lengths | 359 × 6 characters, 6 × 5 characters, 2 × 3 characters |
 | Codes returned for more than one institution | 2 (`090567`, `100010`) |
-| Entries showing an approved logo | 11 |
-| Entries showing the default icon | 356 |
+| Entries showing an approved logo | 23 |
+| Entries showing the default icon | 344 |
 
 ## Approved logos
 
@@ -34,6 +36,18 @@ Each is the institution's own website icon, downloaded from its official domain 
 | `000034` | Signature Bank | `public/banks/ng/000034.png` | <https://www.signaturebankng.com/apple-touch-icon.png> |
 | `090267` | Kuda Microfinance Bank | `public/banks/ng/090267.png` | <https://www.kuda.com/wp-content/uploads/2026/07/cropped-Favicon-1-192x192.png> |
 | `090405` | Moniepoint Microfinance Bank | `public/banks/ng/090405.svg` | <https://moniepoint.com/icon.svg> |
+| `000006` | Jaiz Bank | `public/banks/ng/000006.png` | <https://jaizbankplc.com/favicon.ico> (256 px entry extracted) |
+| `000008` | Polaris Bank | `public/banks/ng/000008.png` | <https://www.polarisbanklimited.com/wp-content/uploads/2022/12/logo-new-small.png> |
+| `000010` | Ecobank Nigeria Plc | `public/banks/ng/000010.png` | <https://ecobank.com/img/eco/apple-touch-icon.png> |
+| `000012` | Stanbic Ibtc Bank Ltd | `public/banks/ng/000012.png` | <https://www.stanbicibtcbank.com/static_file/assets/favicons/android-icon-192x192.png> |
+| `000021` | Standard Chartered Bank Nigeria Ltd | `public/banks/ng/000021.png` | <https://av.sc.com/ng/content/images/content/images/cropped-512x512-1-200x200.png> |
+| `000027` | Globus Bank | `public/banks/ng/000027.png` | <https://www.globusbank.com/Images/globus_large_favicon.ico> (256 px entry extracted) |
+| `000031` | Premium Trust Bank | `public/banks/ng/000031.png` | <https://premiumtrustbank.com/img/img-faviconlogo.png> (scaled to 256 px) |
+| `090110` | VFD Microfinance Bank | `public/banks/ng/090110.png` | <https://vbank.ng/wp-content/uploads/2024/06/Frame-283360.svg> (rendered to 256 px PNG; the SVG embeds a raster) |
+| `090286` | Safe Haven Microfinance Bank | `public/banks/ng/090286.png` | <https://safehavenmfb.com/assets/images/favicon.ico> (256 px entry extracted) |
+| `100002` | Paga | `public/banks/ng/100002.png` | <https://framerusercontent.com/images/wBWR0azkpjUFRnNA0JnwEb1h26A.png> declared as the icon of https://www.mypaga.com/ (scaled to 256 px) |
+| `100026` | Carbon | `public/banks/ng/100026.png` | <https://cdn.prod.website-files.com/6453bf08503f6d73d5ffe98e/6a0ad827b36bc21251216ff9_Main%20Icon.png> declared as the icon of https://getcarbon.co/ (scaled to 256 px) |
+| `120003` | Momo Psb | `public/banks/ng/120003.png` | <https://momo.mtn.com/wp-content/uploads/sites/15/2022/07/MoMo-App-Badge-Flat-RGB.png;> momopsb.com redirects there (scaled to 256 px) |
 
 ## Provider anomalies (default icon, fail closed)
 
@@ -53,7 +67,7 @@ Names returned under more than one code (distinct institutions to the provider; 
 
 These show the default bank icon until an official asset is approved. Priority is the large commercial banks and the most used digital banks and mobile money operators; their official websites refused automated download on 2026-12-09 (bot protection, HTML in place of images, or no usable square icon) and need to be obtained from each institution's brand or press page, or supplied by the owner.
 
-**Priority:** `000013` Guaranty Trust Bank, `000014` Access Bank, `000015` Zenith Bank, `000004` United Bank For Africa Plc, `000010` Ecobank Nigeria Plc, `000003` First City Monument Bank Plc, `000018` Union Bank, `000011` Unity Bank Plc, `000012` Stanbic Ibtc Bank Ltd, `000008` Polaris Bank, `000020` Heritage Bank, `000021` Standard Chartered Bank Nigeria Ltd, `000006` Jaiz Bank, `000027` Globus Bank, `000025` Titan Bank, `000031` Premium Trust Bank, `000029` Lotus Bank, `000026` Taj Bank, `100004` Opay, `100033` Palmpay, `090110` VFD Microfinance Bank, `100002` Paga, `100026` Carbon, `090551` Fairmoney, `120003` Momo Psb, `120004` Smartcash, `090992` Nuvion (Indulge) MFB.
+**Priority:** `000013` Guaranty Trust Bank, `000014` Access Bank, `000015` Zenith Bank, `000004` United Bank For Africa Plc, `000003` First City Monument Bank Plc, `000018` Union Bank, `000011` Unity Bank Plc, `000020` Heritage Bank, `000025` Titan Bank, `000029` Lotus Bank, `000026` Taj Bank, `100004` Opay, `100033` Palmpay, `090551` Fairmoney, `120004` Smartcash, `090992` Nuvion (Indulge) MFB.
 
 <details><summary>All entries without an approved logo</summary>
 
@@ -112,7 +126,6 @@ These show the default bank icon until an official asset is approved. Priority i
 | `090613` | Build Microfinance Bank |
 | `090682` | Buypower Microfinance Bank |
 | `51319` | Capitalmetriq |
-| `100026` | Carbon |
 | `090634` | Cashbridge Microfinance Bank |
 | `090360` | Cashconnect Microfinance Bank |
 | `100005` | Cellulant |
@@ -146,7 +159,6 @@ These show the default bank icon until an official asset is approved. Priority i
 | `090294` | Eagle Flight Microfinance Bank |
 | `090674` | Earnwell Microfinance Bank |
 | `100021` | Eartholeum |
-| `000010` | Ecobank Nigeria Plc |
 | `100008` | Ecobank Xpress Account |
 | `100030` | Ecomobile |
 | `090694` | Ejindu MFB |
@@ -196,7 +208,6 @@ These show the default bank icon until an official asset is approved. Priority i
 | `070009` | Gateway Mortgage Bank |
 | `050026` | Gdl Finance |
 | `103` | Globus |
-| `000027` | Globus Bank |
 | `090278` | Glory Microfinance Bank |
 | `090574` | Goldman Microfinance Bank |
 | `090664` | Good Shepherd Microfinance Bank |
@@ -238,7 +249,6 @@ These show the default bank icon until an official asset is approved. Priority i
 | `090377` | Isaleoyo Microfinance Bank |
 | `090701` | Isua MFB |
 | `090353` | Isuofia Microfinance Bank |
-| `000006` | Jaiz Bank |
 | `090629` | Japay Microfinance Bank |
 | `090003` | Jubilee Life |
 | `090320` | Kadpoly Microfinance Bank |
@@ -269,7 +279,6 @@ These show the default bank icon until an official asset is approved. Priority i
 | `090763` | Mint Microfinance Bank |
 | `090685` | Mm Microfinance Bank |
 | `090362` | Molusi Microfinance Bank |
-| `120003` | Momo Psb |
 | `100020` | Money Box |
 | `090129` | Money Trust Microfinance Bank |
 | `090144` | Moneyfield Microfinance Bank |
@@ -310,7 +319,6 @@ These show the default bank icon until an official asset is approved. Priority i
 | `090567` | Orokam Microfinance Bank |
 | `090396` | Oscotech Microfinance Bank |
 | `090542` | Otuo Microfinance Bank |
-| `100002` | Paga |
 | `327` | Paga |
 | `070008` | Page MFBank |
 | `100033` | Palmpay |
@@ -328,11 +336,9 @@ These show the default bank icon until an official asset is approved. Priority i
 | `050021` | Pfi Finance Company Limited |
 | `090289` | Pillar Microfinance Bank |
 | `070013` | Platinum Mortgage Bank |
-| `000008` | Polaris Bank |
 | `090534` | Polyibadan MFB |
 | `090296` | Polyunwana Microfinance Bank |
 | `090779` | Premier Microfinance Bank |
-| `000031` | Premium Trust Bank |
 | `090274` | Prestige Microfinance Bank |
 | `090495` | Prospa Capital Microfinance Bank |
 | `090689` | Prospects MFB |
@@ -355,7 +361,6 @@ These show the default bank icon until an official asset is approved. Priority i
 | `090138` | Royal Exchange Microfinance Bank |
 | `090535` | Rsu Microfinance Bank |
 | `090175` | Rubies Microfinance Bank |
-| `090286` | Safe Haven Microfinance Bank |
 | `090006` | Safetrust |
 | `090140` | Sagamu Microfinance Bank |
 | `090513` | Seap Microfinance Bank |
@@ -364,9 +369,7 @@ These show the default bank icon until an official asset is approved. Priority i
 | `090502` | Shalom MFB |
 | `120004` | Smartcash |
 | `090325` | Sparkle Microfinance Bank |
-| `000012` | Stanbic Ibtc Bank Ltd |
 | `100007` | Stanbic Ibtc Ease Wallet |
-| `000021` | Standard Chartered Bank Nigeria Ltd |
 | `090162` | Stanford Microfinanace Bank |
 | `090262` | Stellas Microfinance Bank |
 | `100022` | Sterling Mobile |
@@ -399,7 +402,6 @@ These show the default bank icon until an official asset is approved. Priority i
 | `090251` | University Of Nigeria Nsukka Microfinance Bank |
 | `090619` | Ure Microfinance Bank |
 | `110009` | Venture Garden Nigeria Limited |
-| `090110` | VFD Microfinance Bank |
 | `090150` | Virtue Microfinance Bank |
 | `090139` | Visa Microfinance Bank |
 | `100012` | Vt Networks |

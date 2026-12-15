@@ -171,7 +171,7 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
     ]);
   }
   if (order.rate) rows.push(["Rate", <span key="rate" className="tabular-nums">{order.rate}</span>]);
-  rows.push(["DEYPAY fee", fee]);
+  rows.push(["DeyPay fee", fee]);
   if (kind !== "onramp") {
     rows.push(
       order.actual_execution_cost !== null
@@ -206,7 +206,19 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
   }
 
   return (
-    <ReceiptFrame title={`${paymentKindName[kind]} receipt`} state={orderReceipt(order)} reference={order.reference}>
+    <ReceiptFrame
+      title={`${paymentKindName[kind]} receipt`}
+      state={orderReceipt(order)}
+      reference={order.reference}
+      celebrate={
+        kind === "onramp"
+          ? { direction: "in", line: `Your ${order.destination.currency} has been added.` }
+          : {
+              direction: "out",
+              line: kind === "conversion" ? "Your money has been converted." : "Your bank transfer is complete.",
+            }
+      }
+    >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3.5">
           <TokenIcon asset={asset} className="size-12" />
@@ -240,7 +252,7 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
         ))}
       </dl>
       <p className="mt-4 text-sm text-ink-500">
-        Keep the reference for support. DEYPAY never asks for your password or a confirmation code to fix a payment.
+        Keep the reference for support. DeyPay never asks for your password or a confirmation code to fix a payment.
       </p>
     </ReceiptFrame>
   );

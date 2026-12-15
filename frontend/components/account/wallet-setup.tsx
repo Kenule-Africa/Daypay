@@ -17,7 +17,7 @@ import {
   type StepState,
 } from "@/lib/wallet-setup";
 
-const DASHBOARD = "/app/wallets";
+const DASHBOARD = "/app";
 
 function StepMark({ state }: { state: StepState }) {
   const base = "inline-flex size-8 shrink-0 items-center justify-center rounded-full transition-colors duration-500";
@@ -179,7 +179,7 @@ export function WalletSetupProgress({ initial }: { initial: WalletSetup | null }
 
       {unreachable && !settled && (
         <p className="mt-6 text-sm text-ink-500">
-          We can&apos;t reach DEYPAY right now. Your wallet setup continues on our side; this page checks again
+          We can&apos;t reach DeyPay right now. Your wallet setup continues on our side; this page checks again
           automatically.
         </p>
       )}

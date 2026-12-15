@@ -1,25 +1,32 @@
 import type { Metadata } from "next";
-import Link from "next/link";
-import { Overview } from "@/components/account/overview";
-import { loadWallets, loadWalletSetup, requireCustomer } from "@/lib/server/session";
+import { ActivityList, ActivityUnavailable } from "@/components/account/activity";
+import { WalletHome } from "@/components/account/wallet-home";
+import { loadActivity, loadWallets, loadWalletSetup, requireCustomer } from "@/lib/server/session";
 import { addressProgress, setupMessage } from "@/lib/wallet-setup";
 
-export const metadata: Metadata = { title: "Overview" };
+export const metadata: Metadata = { title: "Wallet" };
 
-export default async function AccountOverviewPage() {
+/** The customer's home: balance, quick actions, assets and recent transactions. */
+export default async function WalletPage() {
   await requireCustomer("/app");
-  const [result, wallets] = await Promise.all([loadWalletSetup("/app"), loadWallets()]);
-  const setup = result.state === "ok" ? result.setup : null;
+  const [setup, wallets, activity] = await Promise.all([loadWalletSetup("/app"), loadWallets(), loadActivity(undefined, undefined, 5)]);
+  const preparing = setup.state === "ok" && setup.setup.stage !== "ready" && setup.setup.stage !== "unavailable";
   return (
-    <>
-      {setup && setup.stage !== "ready" && setup.stage !== "unavailable" && (
-        <aside aria-label="Wallet setup" className="mb-4 rounded-control bg-paper-2 p-4 text-sm text-ink-800">
-          <p className="font-medium">{setupMessage(setup).title}</p>
-          <p>{addressProgress(setup)}</p>
-          <Link href="/app/setup" className="inline-flex min-h-11 items-center underline">View wallet setup</Link>
-        </aside>
+    <WalletHome
+      wallets={wallets.state === "ok" ? wallets.wallets : null}
+      setupNotice={preparing ? `${setupMessage(setup.setup).title}. ${addressProgress(setup.setup)}` : null}
+    >
+      {activity.state === "ok" ? (
+        <ActivityList
+          compact
+          items={activity.items.slice(0, 5)}
+          next={null}
+          title="Transactions"
+          moreHref={{ href: "/app/activity", label: "View all" }}
+        />
+      ) : (
+        <ActivityUnavailable title="Transactions aren't loading" text="Nothing is lost. Please try again in a moment." />
       )}
-      <Overview wallets={wallets.state === "ok" ? wallets.wallets : []} />
-    </>
+    </WalletHome>
   );
 }

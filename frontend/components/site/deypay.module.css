@@ -1,0 +1,592 @@
+/* DeyPay showcase tokens. The plum family is sampled from the official logo
+   (public/assets/depay.png: body #5b1a7b, shadow #210c2d); ink, paper and status colours
+   follow DeyPay's own app tokens. Scoped to the route. */
+.page {
+  --dp-plum-950: #1a0a24;
+  --dp-plum-900: #210c2d;
+  --dp-plum-800: #33104a;
+  --dp-plum-700: #451565;
+  --dp-plum: #5b1a7b;
+  --dp-plum-500: #7a35a3;
+  --dp-plum-300: #c3a0dc;
+  --dp-plum-200: #ddc7ec;
+  --dp-plum-100: #f0e6f7;
+  --dp-plum-50: #f8f3fb;
+
+  --dp-ink: #140f19;
+  --dp-ink-700: #2d2734;
+  --dp-ink-600: #47404f;
+  --dp-ink-500: #5f5866;
+  --dp-ink-400: #8a8391;
+  --dp-ink-300: #bdb7c3;
+  --dp-line: #ebe7ee;
+  --dp-line-strong: #dcd6e1;
+  --dp-paper: #f7f5f2;
+  --dp-white: #ffffff;
+
+  --dp-positive: #13734c;
+  --dp-positive-soft: #e2f3ea;
+  --dp-caution: #8f5a0b;
+  --dp-caution-soft: #fbefd9;
+
+  --dp-usdc: #2775ca;
+  --dp-usdt: #26a17b;
+
+  --dp-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --dp-ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+
+  background: var(--dp-white);
+  color: var(--dp-ink);
+  font-family: var(--font-site-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+  overflow-x: clip;
+}
+
+.page h1,
+.page h2,
+.page h3 {
+  text-wrap: balance;
+}
+
+.page p {
+  text-wrap: pretty;
+}
+
+.page ::selection {
+  background: var(--dp-plum-200);
+  color: var(--dp-ink);
+}
+
+.page :focus-visible {
+  outline: 2px solid var(--dp-plum);
+  outline-offset: 3px;
+}
+
+.dark :focus-visible {
+  outline-color: var(--dp-plum-300);
+}
+
+/* The serif accent: one word or phrase per heading, never whole lines. */
+.serif {
+  font-family: var(--font-site-serif), Georgia, serif;
+  font-style: italic;
+  font-weight: 400;
+  letter-spacing: -0.01em;
+}
+
+.mono {
+  font-family: var(--font-site-mono), ui-monospace, monospace;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------------------------------------------ */
+/* Interaction vocabulary. One easing curve, three durations (180,    */
+/* 300, 600ms). Transforms and colour only, so nothing shifts layout. */
+/* Every hover state is mirrored on :focus-visible and :active.       */
+/* ------------------------------------------------------------------ */
+
+/* Nav and text links: an underline that draws from the left. */
+.link {
+  position: relative;
+}
+
+.link::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -4px;
+  height: 1.5px;
+  background: currentColor;
+  transform: scaleX(0);
+  transform-origin: right;
+  transition: transform 0.3s var(--dp-ease);
+}
+
+.link:hover::after,
+.link:focus-visible::after {
+  transform: scaleX(1);
+  transform-origin: left;
+}
+
+/* Buttons: a light sweep across the surface, plus a nudged arrow. */
+.btn {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  transition:
+    background-color 0.3s var(--dp-ease),
+    color 0.3s var(--dp-ease),
+    border-color 0.3s var(--dp-ease),
+    transform 0.18s var(--dp-ease);
+}
+
+.btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, 0.22) 50%, transparent 70%);
+  transform: translateX(-120%);
+  transition: transform 0.6s var(--dp-ease);
+}
+
+.btn:hover::before,
+.btn:focus-visible::before {
+  transform: translateX(120%);
+}
+
+.btn:active {
+  transform: scale(0.98);
+}
+
+.btn svg {
+  transition: transform 0.3s var(--dp-ease);
+}
+
+.btn:hover svg,
+.btn:focus-visible svg {
+  transform: translateX(3px);
+}
+
+/* Lifted surfaces: rise 3px, deepen the shadow, show a plum hairline. */
+.lift {
+  transition:
+    transform 0.3s var(--dp-ease),
+    box-shadow 0.3s var(--dp-ease),
+    border-color 0.3s var(--dp-ease),
+    background-color 0.3s var(--dp-ease);
+}
+
+.lift:hover,
+.lift:focus-visible {
+  transform: translate3d(0, -3px, 0);
+  box-shadow: 0 1px 2px rgba(20, 15, 25, 0.04), 0 18px 36px -20px rgba(33, 12, 45, 0.35);
+}
+
+.lift:active {
+  transform: translate3d(0, -1px, 0);
+}
+
+/* Icons inside a lifted tile turn plum and tilt slightly. */
+.lift .liftIcon {
+  transition:
+    transform 0.3s var(--dp-ease),
+    background-color 0.3s var(--dp-ease),
+    color 0.3s var(--dp-ease);
+}
+
+.lift:hover .liftIcon,
+.lift:focus-visible .liftIcon {
+  transform: rotate(-6deg);
+  background-color: var(--dp-plum);
+  color: #fff;
+}
+
+/* The phone tilts a touch toward the pointer on hover (desktop only). */
+@media (hover: hover) {
+  .deviceHover {
+    transition: transform 0.6s var(--dp-ease);
+  }
+
+  .deviceHover:hover {
+    transform: translate3d(0, -6px, 0) rotate(-0.6deg);
+  }
+}
+
+/* Charts draw once when mounted. */
+.chartLine {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: dp-line 1.2s var(--dp-ease-in-out) forwards;
+}
+
+.chartArea {
+  animation: dp-fade 0.9s 0.5s var(--dp-ease) both;
+}
+
+@keyframes dp-line {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes dp-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Probability bars grow to their value. */
+.bar {
+  transform-origin: left;
+  animation: dp-bar 0.9s var(--dp-ease) both;
+}
+
+@keyframes dp-bar {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+/* A transfer route: the dot travels once when the corridor changes. */
+.route {
+  stroke-dasharray: 4 6;
+}
+
+.routeDot {
+  offset-rotate: 0deg;
+  animation: dp-route 1.4s var(--dp-ease-in-out) both;
+}
+
+@keyframes dp-route {
+  from {
+    offset-distance: 0%;
+  }
+  to {
+    offset-distance: 100%;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Scroll reveal. Content is visible by default; DeyPayMotion marks     */
+/* only elements below the fold as pending, so nothing depends on JS.  */
+/* ------------------------------------------------------------------ */
+.page [data-dp-reveal="pending"] {
+  opacity: 0;
+  transform: translate3d(0, 22px, 0);
+}
+
+.page [data-dp-reveal="shown"] {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity 0.9s var(--dp-ease),
+    transform 0.9s var(--dp-ease);
+  transition-delay: var(--dp-delay, 0ms);
+}
+
+/* Hero entrance: plays once on load. */
+.rise {
+  animation: dp-rise 0.9s var(--dp-ease) both;
+  animation-delay: var(--dp-delay, 0ms);
+}
+
+@keyframes dp-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0);
+  }
+}
+
+.phoneRise {
+  animation: dp-phone-rise 1.2s var(--dp-ease) both;
+  animation-delay: 160ms;
+}
+
+@keyframes dp-phone-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 40px, 0) rotate(-1.5deg);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Device                                                              */
+/* ------------------------------------------------------------------ */
+.device {
+  position: relative;
+  width: 296px;
+  max-width: 100%;
+  height: 612px;
+  flex: none;
+  border-radius: 52px;
+  padding: 9px;
+  background: linear-gradient(160deg, #3b3541 0%, #17131b 38%, #0f0c12 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.09),
+    inset 0 0 0 3px #0b090d,
+    0 1px 0 1px rgba(20, 15, 25, 0.12),
+    0 50px 90px -40px rgba(33, 12, 45, 0.55),
+    0 24px 40px -24px rgba(20, 15, 25, 0.4);
+}
+
+/* Side buttons */
+.device::before,
+.device::after {
+  content: "";
+  position: absolute;
+  width: 3px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #2a252f, #45404a);
+}
+
+.device::before {
+  left: -2px;
+  top: 128px;
+  height: 56px;
+  box-shadow: 0 -44px 0 -0.5px #3a353f;
+}
+
+.device::after {
+  right: -2px;
+  top: 168px;
+  height: 84px;
+}
+
+.screen {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 43px;
+  background: var(--dp-paper);
+  isolation: isolate;
+  /* Clip children to the rounded corners in Safari during transforms. */
+  mask-image: radial-gradient(white, white);
+}
+
+.island {
+  position: absolute;
+  z-index: 30;
+  top: 10px;
+  left: 50%;
+  width: 86px;
+  height: 25px;
+  border-radius: 999px;
+  background: #050406;
+  transform: translateX(-50%);
+}
+
+.layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.layer[data-state="enter"] {
+  animation: dp-screen-in 0.55s var(--dp-ease) both;
+}
+
+.layer[data-state="exit"] {
+  animation: dp-screen-out 0.4s var(--dp-ease-in-out) both;
+  pointer-events: none;
+}
+
+.layer[data-dir="back"][data-state="enter"] {
+  animation-name: dp-screen-in-back;
+}
+
+.layer[data-dir="back"][data-state="exit"] {
+  animation-name: dp-screen-out-back;
+}
+
+@keyframes dp-screen-in {
+  from {
+    opacity: 0;
+    transform: translate3d(14%, 0, 0);
+  }
+}
+
+@keyframes dp-screen-out {
+  to {
+    opacity: 0;
+    transform: translate3d(-8%, 0, 0) scale(0.98);
+  }
+}
+
+@keyframes dp-screen-in-back {
+  from {
+    opacity: 0;
+    transform: translate3d(-14%, 0, 0);
+  }
+}
+
+@keyframes dp-screen-out-back {
+  to {
+    opacity: 0;
+    transform: translate3d(8%, 0, 0) scale(0.98);
+  }
+}
+
+/* Children of a freshly entered screen settle in sequence. */
+.layer[data-state="enter"] [data-stagger] {
+  animation: dp-stagger 0.6s var(--dp-ease) both;
+  animation-delay: calc(120ms + var(--i, 0) * 55ms);
+}
+
+@keyframes dp-stagger {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+}
+
+/* One-time emphasis on the control the scenario is about to use. */
+.tap {
+  position: relative;
+}
+
+.tap::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: inherit;
+  border: 2px solid var(--dp-plum-500);
+  opacity: 0;
+  animation: dp-tap 1.4s 0.5s var(--dp-ease) both;
+}
+
+@keyframes dp-tap {
+  0% {
+    opacity: 0;
+    transform: scale(1.25);
+  }
+  45% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+}
+
+.toast {
+  animation: dp-toast 0.7s 0.35s var(--dp-ease) both;
+}
+
+@keyframes dp-toast {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -130%, 0);
+  }
+}
+
+.successMark {
+  animation: dp-pop 0.7s 0.15s var(--dp-ease) both;
+}
+
+.successMark path {
+  stroke-dasharray: 30;
+  stroke-dashoffset: 30;
+  animation: dp-draw 0.5s 0.45s var(--dp-ease) forwards;
+}
+
+@keyframes dp-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+@keyframes dp-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Section details                                                     */
+/* ------------------------------------------------------------------ */
+
+/* A soft plum floor under hero and section phones; static, no loops. */
+.halo {
+  position: absolute;
+  inset: auto 6% -6% 6%;
+  height: 46%;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(91, 26, 123, 0.16), rgba(91, 26, 123, 0));
+  filter: blur(8px);
+  pointer-events: none;
+}
+
+/* Journey progress rail fill. */
+.railFill {
+  transform-origin: top;
+  transform: scaleY(var(--dp-progress, 0));
+  transition: transform 0.7s var(--dp-ease);
+}
+
+.railFillX {
+  transform-origin: left;
+  transform: scaleX(var(--dp-progress, 0));
+  transition: transform 0.7s var(--dp-ease);
+}
+
+/* Auto-play timer under the active journey step. */
+.timer {
+  transform-origin: left;
+  animation: dp-timer var(--dp-duration, 4s) linear both;
+}
+
+@keyframes dp-timer {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+.detailIn {
+  animation: dp-detail 0.5s var(--dp-ease) both;
+}
+
+@keyframes dp-detail {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+}
+
+/* Mobile chip rails scroll sideways without a visible scrollbar. */
+.rail {
+  scrollbar-width: none;
+  scroll-snap-type: x proximity;
+  -webkit-overflow-scrolling: touch;
+}
+
+.rail::-webkit-scrollbar {
+  display: none;
+}
+
+.rail > * {
+  scroll-snap-align: start;
+}
+
+/* FAQ disclosure marker */
+.faq summary {
+  list-style: none;
+}
+
+.faq summary::-webkit-details-marker {
+  display: none;
+}
+
+.faq[open] .faqIcon {
+  transform: rotate(45deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page *,
+  .page *::before,
+  .page *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
+
+  .page [data-dp-reveal="pending"] {
+    opacity: 1;
+    transform: none;
+  }
+
+  .timer {
+    display: none;
+  }
+}

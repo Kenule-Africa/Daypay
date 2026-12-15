@@ -72,28 +72,28 @@ export function setupMessage(setup: WalletSetup): { title: string; detail: strin
     case "retrying":
       return {
         title: "Still setting up your wallet",
-        detail: "One step didn't finish, so DEYPAY is retrying it automatically. You don't need to do anything.",
+        detail: "One step didn't finish, so DeyPay is retrying it automatically. You don't need to do anything.",
       };
     case "attention":
       return {
         title: "Your wallet needs a hand",
         detail:
-          "Some wallet addresses are unavailable. You can keep using your account and contact DEYPAY support for an update.",
+          "Some wallet addresses are unavailable. You can keep using your account and contact DeyPay support for an update.",
       };
     case "unavailable":
       return {
         title: "Wallet setup isn't available yet",
-        detail: "Your wallet will be set up automatically as soon as DEYPAY opens it for your account.",
+        detail: "Your wallet will be set up automatically as soon as DeyPay opens it for your account.",
       };
     case "addresses":
       return {
         title: "Preparing your wallet addresses",
-        detail: "Your secure wallet exists. DEYPAY is verifying each address before it's added.",
+        detail: "Your secure wallet exists. DeyPay is verifying each address before it's added.",
       };
     default:
       return {
         title: "Setting up your secure wallet",
-        detail: "You can use your account while DEYPAY prepares your wallet. Check back here for progress.",
+        detail: "You can use your account while DeyPay prepares your wallet. Check back here for progress.",
       };
   }
 }

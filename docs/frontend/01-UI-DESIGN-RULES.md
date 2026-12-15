@@ -1,4 +1,4 @@
-# DEYPAY — Frontend UI Design Rules
+# DeyPay — Frontend UI Design Rules
 
 **Status:** Owner-directed design foundation  
 **Applies to:** Landing page, authentication, account app, and all future DEYPAY frontend screens  
@@ -69,6 +69,22 @@
 - Keep profile and security functions easy to discover on mobile and desktop.
 - No fictional wallet totals, balances, deposit addresses, transactions, or enabled financial operations.
 - Future wallet/payment UI must be gated on real backend capabilities, actual eligibility checks, and approved release conditions.
+
+### Customer app structure (DEC-053)
+- **Four destinations:** Wallet (home, `/app`), Payments, Trade and Profile, on the phone bottom bar and the desktop sidebar. Transactions open from the wallet, Security from Profile, notifications from the header bell.
+- **Wallet order:** available balance (naira estimate first, exact dollars beneath, eye toggle), quick actions (Deposit, Send, Receive, Convert, Cash Out), assets, then recent transactions with View all.
+- **Send** always offers three destinations: To DeyPay, To Bank Account, To Crypto Wallet.
+- **Profile** is a hub of grouped rows; detail screens carry a back link instead of extra copy.
+- **Page headers** are a title, with at most one short line beneath it. Prefer a clear label to an explanatory paragraph; keep legal, risk and fee text.
+
+### Product language
+- Use the customer terms: To DeyPay, To Bank Account, To Crypto Wallet, Add Money, Cash Out, Convert, Transactions, Verify Your Identity, Wallet. Avoid on-ramp, off-ramp, custody and similar internal words in the UI.
+- Celebrate only confirmed outcomes: "Confam!" for completed outgoing money, "Money don land!" for credited incoming money, "You're good to go!" for approved identity. Pending items use calm, plain wording; failures, restrictions and security messages stay in formal English.
+- Empty states are short and warm: "Your money moves will show here.", "Ready when you are."
+- Features that are not live (prediction markets, gift cards, more countries) are labelled Coming soon and show no prices, odds or balances.
+
+### App icon and link previews
+- The square DeyPay app icon (`public/brand/deypay-app-icon.png`) is the favicon, the home-screen icon and the link preview. Regenerate the derivatives with `node scripts/brand-assets.mjs`; never edit them by hand.
 
 ## 7. Required UI states and quality
 

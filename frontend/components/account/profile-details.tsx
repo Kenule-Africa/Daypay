@@ -19,9 +19,9 @@ export function ProfileDetails() {
   const { profile } = useAccount();
   return (
     <>
-      <PageHeader eyebrow="Profile" title="Your details" description="The information DEYPAY holds for your account." />
+      <PageHeader title="Personal information" back={{ href: "/app/profile", label: "Profile" }} />
       <div className="grid gap-5 lg:gap-6">
-        <Section title="Profile photo" description="Shown to you in DEYPAY. Only you can see or change it.">
+        <Section title="Profile photo" description="Shown to you in DeyPay. Only you can see or change it.">
           <ProfilePhoto />
         </Section>
         <NameForm />

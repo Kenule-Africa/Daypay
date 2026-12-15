@@ -12,7 +12,7 @@ export default async function AddMoneyPage({ searchParams }: { searchParams: Pro
     <PaymentPage
       eyebrow="Add money"
       title="Add money from your bank"
-      description="Pay in naira by bank transfer and receive USDC or USDT in your DEYPAY wallet. You see the exact rate and fees before you continue."
+      description="Pay in naira by bank transfer and receive USDC or USDT in your DeyPay wallet. You see the exact rate and fees before you continue."
       wallets={wallets}
     >
       {list => <AddMoneyFlow wallets={list} initialAsset={assetParam(asset)} />}

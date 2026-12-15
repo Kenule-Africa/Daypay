@@ -55,5 +55,5 @@ test("every status and refusal has customer wording without inventing reasons", 
   assert.match(transferFailure("SERVICE_UNAVAILABLE", "transfers_not_enabled", 503), /isn't open yet/);
   assert.match(transferFailure("SERVICE_UNAVAILABLE", undefined, 503), /temporarily unavailable/);
   assert.equal(counterpartyName({ username: "bob", display_name: "Bob Mensah" }), "Bob Mensah (@bob)");
-  assert.equal(counterpartyName({ username: null, display_name: null }), "A DEYPAY customer");
+  assert.equal(counterpartyName({ username: null, display_name: null }), "A DeyPay customer");
 });
