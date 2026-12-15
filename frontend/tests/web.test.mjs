@@ -1636,9 +1636,25 @@ test("logos keep their proportions and cause no horizontal overflow on a phone",
           })()),
       }));
       assert.ok(overflow <= 0, `${page.url()} overflows by ${overflow}px: ${offenders.join(" | ")}`);
-      const logos = await page.locator('img[src="/brand/deypay-logo.png"]:visible').evaluateAll(images =>
-        images.map(image => ({ ratio: image.getBoundingClientRect().width / image.getBoundingClientRect().height, loaded: image.complete && image.naturalWidth > 0 })));
-      assert.ok(logos.length > 0, `${path} shows the logo`);
+      const visible = page.locator('img[src="/brand/deypay-logo.png"]:visible');
+      const count = await visible.count();
+      assert.ok(count > 0, `${path} shows the logo`);
+      const logos = [];
+      for (let index = 0; index < count; index++) {
+        // Logos below the fold are lazy-loaded (next/image without priority), so the load event
+        // does not wait for them. Bring each into view, then wait at most 10 s for it to decode;
+        // decode() rejects if the image fails, so a broken logo still fails the test.
+        const image = visible.nth(index);
+        await image.scrollIntoViewIfNeeded();
+        logos.push(await image.evaluate(async element => {
+          const decoded = await Promise.race([
+            element.decode().then(() => true, () => false),
+            new Promise(resolve => setTimeout(() => resolve(false), 10_000)),
+          ]);
+          const box = element.getBoundingClientRect();
+          return { ratio: box.width / box.height, loaded: decoded && element.complete && element.naturalWidth > 0 };
+        }));
+      }
       for (const logo of logos) {
         assert.ok(logo.loaded, `${path} logo loaded`);
         assert.ok(Math.abs(logo.ratio - 904 / 144) < 0.1, `${path} logo ratio ${logo.ratio}`);
