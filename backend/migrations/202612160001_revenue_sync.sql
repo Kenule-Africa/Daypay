@@ -151,8 +151,10 @@ BEGIN
             IF withdrawals.record_revenue_wallet(p_wallet,p_data->>'id',p_data->'addresses',p_digest)<>'VERIFIED'
                 THEN failure := 'WALLET_MISMATCH'; END IF;
         ELSIF p_operation='BALANCE' THEN
-            IF withdrawals.record_revenue_balances(p_wallet,p_data,p_digest)=0
-                THEN failure := 'PROVIDER_INVALID_RESPONSE'; END IF;
+            IF EXISTS (SELECT FROM jsonb_array_elements(p_data) e GROUP BY lower(e->>'asset') HAVING count(*)>1)
+            THEN failure := 'PROVIDER_INVALID_RESPONSE';
+            ELSIF withdrawals.record_revenue_balances(p_wallet,p_data,p_digest)=0
+            THEN failure := 'PROVIDER_INVALID_RESPONSE'; END IF;
         ELSE
             added := withdrawals.record_revenue_receipts(p_wallet,p_data,p_digest);
             IF p_more THEN
@@ -173,8 +175,9 @@ BEGIN
             WHEN failure IN ('PROVIDER_TRANSPORT','PROVIDER_TIMEOUT','PROVIDER_UNAVAILABLE','PROVIDER_RATE_LIMITED')
                 THEN least(3600,60*(1 << least(s.failures,6)))
             ELSE 21600 END;
-        v_floor := v_now+make_interval(secs=>greatest(0,least(coalesce(p_retry,0),4294967295)));
-        IF p_retry IS NULL THEN v_floor := NULL; END IF;
+        IF p_retry>0 THEN
+            v_floor := v_now+make_interval(secs=>least(p_retry,4294967295));
+        END IF;
         v_retry := greatest(v_floor,v_now+make_interval(secs=>delay_seconds+floor(random()*delay_seconds/5)));
     END IF;
     UPDATE payments.revenue_sync t SET lease=NULL,lease_until=NULL,
@@ -235,10 +238,27 @@ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp A
 DECLARE
     v_actor uuid := admin.actor('REVENUE_VIEW');
 BEGIN
+    p_to := coalesce(p_to,now());
+    p_from := coalesce(p_from,p_to-interval '30 days');
     PERFORM admin.require(p_from IS NOT NULL AND p_to > p_from AND p_to - p_from <= interval '366 days', 'AD422',
         'a period of at most one year is required');
     RETURN jsonb_build_object('from', p_from, 'to', p_to,
-        'report', coalesce((SELECT jsonb_agg(to_jsonb(r)) FROM operations.revenue_report(v_actor, p_from, p_to) r), '[]'),
+        'report', coalesce((SELECT jsonb_agg(to_jsonb(r)||jsonb_build_object('precision',a.accounting_precision))
+            FROM operations.revenue_report(v_actor, p_from, p_to) r JOIN wallets.assets a ON a.symbol=r.asset),'[]'),
+        'network_fees', coalesce((SELECT jsonb_agg(to_jsonb(t)) FROM (
+            SELECT a.symbol AS asset,n.code AS network_code,sum(f.amount)::text AS earned_minor,
+                coalesce(sum(f.amount) FILTER (WHERE f.collected),0)::text AS collected_minor
+            FROM (
+                SELECT d.asset_network_id,d.earned_minor AS amount,d.status='COLLECTED' AS collected
+                FROM payments.developer_fees d JOIN payments.payment_orders o ON o.id=d.order_id
+                WHERE d.status IN ('EARNED','COLLECTED') AND o.created_at>=p_from AND o.created_at<p_to
+                UNION ALL
+                SELECT x.asset_network_id,x.service_fee_minor,false FROM payments.withdrawals x
+                WHERE x.payment_order_id IS NULL AND x.status='COMPLETED' AND x.created_at>=p_from AND x.created_at<p_to
+            ) f JOIN wallets.asset_networks an ON an.id=f.asset_network_id
+            JOIN wallets.assets a ON a.id=an.asset_id JOIN wallets.networks n ON n.id=an.network_id
+            GROUP BY a.symbol,n.code
+        ) t),'[]'),
         'wallet', coalesce((SELECT jsonb_agg(to_jsonb(r)||jsonb_build_object(
             'precision',a.accounting_precision,'freshness',CASE
                 WHEN r.reported_at IS NULL THEN 'UNAVAILABLE'

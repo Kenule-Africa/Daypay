@@ -91,10 +91,12 @@ old health
 # 3. Production-like state on the previous release: a corporate revenue wallet
 # under the approved configuration, and a signed-in customer.
 sql -v approval_reference=CI-DISPOSABLE-APPROVAL -v revenue_wallet_id=0123456789abcdef01234567 \
+    -v revenue_polygon_address=0x7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e -v revenue_solana_address=So11111111111111111111111111111111111111112 \
     -f - < "$work/base/infrastructure/postgres/payments-v1-configuration.psql" >/dev/null
 test "$(sql -c "SELECT count(*) FROM payments.revenue_wallets WHERE external_wallet_id='0123456789abcdef01234567' AND retired_at IS NULL")" = 1
 if ! grep -q 'deypay.app' /etc/hosts; then echo '127.0.0.1 deypay.app admin.deypay.app' | sudo tee -a /etc/hosts >/dev/null; fi
 check() { NODE_EXTRA_CA_CERTS="$DEYPAY_DOCKER_CONFIG/ca.crt" node "$root/scripts/production-upgrade-check.mjs" "$1" "$work/customer.json"; }
+test "$(sql -c "SELECT count(*) FROM payments.revenue_recipients WHERE retired_at IS NULL")" = 4
 check register
 # Stand in for the emailed verification link, then approve identity, as an operator would.
 test "$(sql -c "UPDATE identity.users SET email_verified_at=clock_timestamp() WHERE email='ci-upgrade@example.test' RETURNING status")" = CONTACT_VERIFIED

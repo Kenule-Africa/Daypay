@@ -11,7 +11,7 @@ import { ResourceState, useAdminResource } from "@/components/admin/resource";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { adminPath, isUuid } from "@/lib/admin-api";
-import { humanize, isAsset } from "@/lib/admin-format";
+import { formatMinor, formatTime, humanize, isAsset, observedHolding, type RevenueRoute } from "@/lib/admin-format";
 import { cn } from "@/lib/utils";
 
 type Dict = Record<string, unknown>;
@@ -519,6 +519,135 @@ export function Corrections() {
 
 /* ------------------------------------------------------------ treasury */
 
+type RevenueRow = {
+  asset: string;
+  precision: number;
+  operation_type: string;
+  earned_fee_minor: string;
+  collected_fee_minor: string;
+  pending_fee_minor: string;
+};
+
+type ReadState = {
+  provider: string;
+  environment: string;
+  operation: string;
+  configured: boolean;
+  verification: string;
+  verification_fresh: boolean;
+  verified_at: string | null;
+  availability: string;
+  failure: string | null;
+  http_status: number | null;
+  failures: number | null;
+  retry_at: string | null;
+  attempted_at: string | null;
+  succeeded_at: string | null;
+  in_progress: boolean;
+  recheck_allowed: boolean;
+};
+
+function RevenueMonitor({ data, reload }: { data: Dict; reload: () => void }) {
+  const recover = useCan("PROVIDER_OPERATIONS_RECOVER");
+  const reconcile = useCan("RECONCILIATION_OPERATE");
+  const reads = (data.sync ?? []) as ReadState[];
+  const routes = (data.wallet ?? []) as RevenueRoute[];
+  const report = (data.report ?? []) as RevenueRow[];
+  const assets = [...new Set([...routes, ...report].map(row => row.asset))].sort();
+  const counts = data.receipt_counts as Record<string, number> | undefined;
+  return (
+    <div className="grid min-w-0 gap-6 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold">Corporate wallet</h3>
+        <Button size="sm" variant="quiet" onClick={reload}>Refresh observations</Button>
+      </div>
+      {!reads.length && <Notice tone="warning">No corporate wallet status available.</Notice>}
+      {reads.map(read => (
+        <section key={read.provider + read.operation} className="grid min-w-0 gap-2 rounded-control bg-paper-2 p-4">
+          <div className="flex flex-wrap justify-between gap-2 font-semibold">
+            <span>{read.provider} · {read.environment} · {humanize(read.operation)}</span>
+            <span>{read.in_progress ? "Checking" : humanize(read.availability)}</span>
+          </div>
+          {!read.configured && <Notice tone="warning">Provider disabled in configuration.</Notice>}
+          {read.operation === "VERIFY" && (
+            <p>Wallet · {humanize(read.verification)} · {read.verification_fresh ? "Current" : "Verification unavailable or stale"} · {formatTime(read.verified_at)}</p>
+          )}
+          <div className="grid gap-2 text-ink-600 sm:grid-cols-2">
+            <span>Last attempt · {formatTime(read.attempted_at)}</span>
+            <span>Last success · {read.succeeded_at ? formatTime(read.succeeded_at) : "Unconfirmed"}</span>
+          </div>
+          {read.failure && (
+            <Notice tone="warning">
+              {humanize(read.failure)} {read.http_status && "(HTTP " + read.http_status + ")"} · {read.failures} consecutive failures.
+              {" "}Next retry · {formatTime(read.retry_at)}
+            </Notice>
+          )}
+          {read.operation === "HISTORY" && read.availability !== "OPERATIONAL" && (
+            <p>Receipt coverage may be incomplete. Confirm collection through reconciliation.</p>
+          )}
+          {recover && read.recheck_allowed && (
+            <ActionForm path="/api/v1/admin/revenue/recheck" fixed={{ provider: read.provider, operation: read.operation }}
+              fields={[{ name: "reason", label: "Reason for rechecking access", kind: "reason" }]}
+              submit="Schedule read" onDone={reload} />
+          )}
+        </section>
+      ))}
+      <h3 className="font-semibold">Provider holdings and ledger positions · latest observations</h3>
+      {!routes.length && <p>Holdings unavailable.</p>}
+      <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+        {assets.map(asset => {
+          const positions = routes.filter(row => row.asset === asset);
+          const networks = (data.network_fees as Array<{
+            asset: string; network_code: string; earned_minor: string; collected_minor: string;
+          }>).filter(row => row.asset === asset);
+          const fees = report.filter(row => row.asset === asset);
+          const precision = positions[0]?.precision ?? fees[0]?.precision;
+          const amount = (minor: string) => formatMinor(minor, { symbol: asset, precision });
+          const sum = (field: "earned_fee_minor" | "collected_fee_minor" | "pending_fee_minor") =>
+            amount(String(fees.reduce((value, row) => value + BigInt(row[field]), BigInt(0))));
+          return (
+            <article key={asset} className="grid min-w-0 content-start gap-3 break-words rounded-control border border-ink-100 p-4 tabular-nums">
+              <h4 className="font-semibold">{asset} · Provider holdings</h4>
+              <p className="text-xl font-semibold">{observedHolding(positions)}</p>
+              {positions.map(row => (
+                <div key={row.network_code} className="grid gap-1 border-t border-ink-100 pt-3">
+                  <strong>{humanize(row.network_code)} · {observedHolding([row])}</strong>
+                  <span className="text-ink-500">{formatTime(row.reported_at)}</span>
+                  <span>Treasury · {amount(row.treasury_minor)}</span>
+                  <span>Pending settlement · {amount(row.pending_settlement_minor)}</span>
+                  <span>Uncollected in custody · {amount(row.uncollected_in_custody_minor)}</span>
+                </div>
+              ))}
+              <div className="grid gap-1 border-t border-ink-100 pt-3">
+                <strong>Fees for orders created in the selected period</strong>
+                <span>Earned · {sum("earned_fee_minor")}</span>
+                <span>Collected · {sum("collected_fee_minor")}</span>
+                <span>Pending collection · {sum("pending_fee_minor")}</span>
+                {networks.map(row => <span key={row.network_code}>
+                  {humanize(row.network_code)} · {amount(row.earned_minor)} earned · {amount(row.collected_minor)} collected
+                </span>)}
+                {fees.map(row => <span key={row.operation_type}>{humanize(row.operation_type)} · {amount(row.earned_fee_minor)} earned</span>)}
+              </div>
+            </article>
+          );
+        })}
+      </div>
+      <div className="grid gap-2">
+        <h3 className="font-semibold">Recorded receipts · all time</h3>
+        {counts && <p>{counts.matched} matched · {counts.unmatched} unmatched · {counts.ambiguous} ambiguous</p>}
+        {data.open_cases != null && <p>Open reconciliation cases across operations · {String(data.open_cases)}</p>}
+        {reconcile && <Link className="inline-flex min-h-11 items-center underline" href="/admin/reconciliation">Review reconciliation</Link>}
+      </div>
+      <h3 className="font-semibold">Recent synchronisation incidents</h3>
+      <RecordTable rows={(data.incidents as never[]) ?? []} empty="No recorded synchronisation incidents." />
+      <details>
+        <summary className="cursor-pointer py-3 font-semibold">Fee detail, exceptions and unmatched receipts</summary>
+        <RecordView value={{ report: data.report, fees_under_review: data.fees_under_review, unmatched_receipts: data.unmatched_receipts } as never} depth={1} linkFor={defaultLinks} />
+      </details>
+    </div>
+  );
+}
+
 export function Treasury() {
   const canTreasury = useCan("TREASURY_VIEW");
   const canRevenue = useCan("REVENUE_VIEW");
@@ -535,7 +664,7 @@ export function Treasury() {
         <ResourceState resource={treasury.resource} reload={treasury.reload}>
           {data => (
             <>
-              {Object.entries(data).map(([key, value]) => (
+              {Object.entries(data).filter(([key]) => key !== "revenue_wallet").map(([key, value]) => (
                 <Panel key={key} title={humanize(key)}>
                   {Array.isArray(value) ? <RecordTable rows={value as never[]} /> : <RecordView value={value as never} depth={1} />}
                 </Panel>
@@ -572,7 +701,7 @@ export function Treasury() {
             </div>
           </form>
           <ResourceState resource={revenue.resource} reload={revenue.reload}>
-            {data => <RecordView value={data as never} depth={1} linkFor={defaultLinks} />}
+            {data => <RevenueMonitor data={data} reload={revenue.reload} />}
           </ResourceState>
         </Panel>
       )}
