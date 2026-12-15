@@ -191,4 +191,19 @@ test("the deployment preflight and ship script both use the release-run selectio
   assert.match(ship, /production-deploy\.mjs manifest --file/);
   assert.match(ship, /grep -q "\^REVISION=\$REVISION\$"/);
   assert.match(ship, /Refusing rollback: this revision added database migrations/);
+  // Maintenance is opt-in, validated, and reaches production.sh deploy only as DEYPAY_MAINTENANCE=1.
+  assert.match(workflow, /maintenance:\r?\n\s+description:[^\n]*\r?\n\s+type: boolean\r?\n\s+default: false/);
+  assert.match(workflow, /MAINTENANCE: \$\{\{ inputs\.maintenance \}\}/);
+  assert.match(ship, /true\) maintenance='DEYPAY_MAINTENANCE=1 ';; false\) maintenance='';; \*\) echo "Unexpected maintenance setting"/);
+  assert.match(ship, /\$\{maintenance\}DEYPAY_DOCKER_CONFIG=\/var\/lib\/deypay\/production bash scripts\/production\.sh deploy/);
+});
+
+test("deploy re-applies the email worker grants for an existing email login", () => {
+  const script = readFileSync(new URL("scripts/production.sh", root), "utf8");
+  const migrate = script.slice(script.indexOf("\nmigrate() {"), script.indexOf("\n}\n", script.indexOf("\nmigrate() {")));
+  assert.match(migrate, /rolname='deypay_email' AND rolcanlogin/);
+  assert.match(migrate, /email_worker_grants/);
+  const grants = script.slice(script.indexOf("\nemail_worker_grants() {"), script.indexOf("\n}\n", script.indexOf("\nemail_worker_grants() {")));
+  for (const file of ["email-verification", "password-recovery", "notification-mailer"]) assert.match(grants, new RegExp(file));
+  assert.match(script.slice(script.indexOf("\ndeploy() {")), /^\s+migrate$/m);
 });

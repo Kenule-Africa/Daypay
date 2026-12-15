@@ -10,6 +10,10 @@ on:
         type: choice
         options: [deploy, rollback]
         default: deploy
+      maintenance:
+        description: Stop the API before migrating (DEYPAY_MAINTENANCE=1). Required when the release notes say so, such as DEC-055.
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -42,6 +46,7 @@ jobs:
         env:
           REVISION: ${{ inputs.revision }}
           ACTION: ${{ inputs.action }}
+          MAINTENANCE: ${{ inputs.maintenance }}
           SSH_KEY: ${{ secrets.PRODUCTION_SSH_KEY }}
           KNOWN_HOSTS: ${{ secrets.PRODUCTION_SSH_KNOWN_HOSTS }}
           HOST: ${{ secrets.PRODUCTION_HOST }}
