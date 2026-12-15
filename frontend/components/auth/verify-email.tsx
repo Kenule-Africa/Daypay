@@ -103,7 +103,7 @@ function RequestNewLink() {
   if (confirmed) {
     return (
       <div className="mt-8">
-        <p className="mb-3 text-[0.9375rem] text-ink-600">
+        <p className="mb-3 text-sm text-ink-600">
           Sending to <span className="font-semibold text-ink-900">{confirmed}</span>
         </p>
         <ResendVerification email={confirmed} />

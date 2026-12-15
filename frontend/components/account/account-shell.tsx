@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeftRight, CandlestickChart, LogOut, UserRound, WalletMinimal } from "lucide-react";
+import { ArrowLeftRight, CandlestickChart, Headset, LogOut, UserRound, WalletMinimal } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import * as React from "react";
@@ -144,14 +144,19 @@ export function AccountShell({ children, unread }: { children: React.ReactNode; 
 
       {/* Phone top bar: the wallet home only. Every other screen shows the shared back-and-title header. */}
       {home && (
-        <header data-home-bar className="sticky top-0 z-30 flex items-center justify-between bg-paper/85 px-4 pb-2.5 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur-xl lg:hidden print:hidden">
-          <Link href="/app" className="inline-flex rounded-lg" aria-label="DeyPay wallet">
-            <BrandLogo className="h-6" label="" />
+        <header data-home-bar className="sticky top-0 z-30 flex items-center justify-between gap-3 bg-paper/85 px-4 pb-2.5 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur-xl lg:hidden print:hidden">
+          <Link href="/app/profile" aria-label="Your profile" className="flex min-w-0 items-center gap-2.5 rounded-full pr-2">
+            <Avatar profile={profile} className="size-9 shrink-0 text-xs" />
+            <span className="truncate text-[0.9375rem] font-semibold text-ink-900">Hi, {profile.username}</span>
           </Link>
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center">
             <NotificationBell initial={unread} />
-            <Link href="/app/profile" aria-label="Your profile" className="rounded-full p-0.5">
-              <Avatar profile={profile} className="size-9 text-xs" />
+            <Link
+              href="/app/support"
+              aria-label="Support"
+              className="inline-flex size-10 items-center justify-center rounded-full text-ink-700 transition-colors hover:bg-paper-2"
+            >
+              <Headset aria-hidden className="size-5" />
             </Link>
           </div>
         </header>

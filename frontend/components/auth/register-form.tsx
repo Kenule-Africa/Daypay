@@ -388,7 +388,7 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
           </Button>
         </div>
       </form>
-      <p className="mt-8 text-center text-[0.9375rem] text-ink-500">
+      <p className="mt-8 text-center text-sm text-ink-500">
         Already have an account?{" "}
         <Link href="/login" className="rounded-md font-medium text-brand-600 hover:text-brand-700">
           Sign in
@@ -446,7 +446,7 @@ function RegistrationSent({ email, onRestart }: { email: string; onRestart: () =
       <span className="inline-flex size-14 items-center justify-center rounded-feature bg-brand-50 text-brand-600">
         <MailCheck aria-hidden className="size-7" />
       </span>
-      <h1 tabIndex={-1} className="mt-7 font-display text-[1.75rem] font-semibold leading-tight tracking-tight text-ink-950 sm:text-[2rem]">
+      <h1 tabIndex={-1} className="mt-7 font-display text-2xl font-semibold leading-tight tracking-tight text-ink-950 sm:text-[1.75rem]">
         Check your inbox
       </h1>
       <p className="mt-3 text-[1.0625rem] leading-relaxed text-ink-600">
@@ -454,7 +454,7 @@ function RegistrationSent({ email, onRestart }: { email: string; onRestart: () =
         <span className="font-semibold text-ink-900">{email}</span>. Open it on this device to confirm your email,
         then sign in.
       </p>
-      <p className="mt-3 text-[0.9375rem] leading-relaxed text-ink-500">
+      <p className="mt-3 text-sm leading-relaxed text-ink-500">
         For your security we show this message in every case, so it doesn&apos;t reveal whether an account already
         exists. The link expires, so use it soon.
       </p>

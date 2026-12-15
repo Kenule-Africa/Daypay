@@ -165,7 +165,7 @@ export function LoginForm({ next, reason, canResume }: { next: string; reason: R
           Sign in <ArrowRight aria-hidden />
         </Button>
       </form>
-      <p className="mt-8 text-center text-[0.9375rem] text-ink-500">
+      <p className="mt-8 text-center text-sm text-ink-500">
         New to DeyPay?{" "}
         <Link href="/register" className="rounded-md font-medium text-brand-600 hover:text-brand-700">
           Create an account

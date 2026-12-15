@@ -45,14 +45,14 @@ export function ForgotPasswordForm() {
         <span className="inline-flex size-14 items-center justify-center rounded-feature bg-brand-50 text-brand-600">
           <MailCheck aria-hidden className="size-7" />
         </span>
-        <h1 className="mt-7 font-display text-[1.75rem] font-semibold leading-tight tracking-tight text-ink-950 sm:text-[2rem]">
+        <h1 className="mt-7 font-display text-2xl font-semibold leading-tight tracking-tight text-ink-950 sm:text-[1.75rem]">
           Check your email
         </h1>
         <p className="mt-3 text-[1.0625rem] leading-relaxed text-ink-600">
           If <span className="font-semibold text-ink-900">{sent}</span> belongs to a verified DeyPay account that can
           sign in, we&apos;ve sent a link to reset your password. It expires after a short time and works only once.
         </p>
-        <p className="mt-3 text-[0.9375rem] leading-relaxed text-ink-500">
+        <p className="mt-3 text-sm leading-relaxed text-ink-500">
           Requesting another link replaces the previous one. Resetting your password signs you out on every device.
         </p>
         <div className="mt-8 grid gap-3">
@@ -98,7 +98,7 @@ export function ForgotPasswordForm() {
       </form>
       <Link
         href="/login"
-        className="mx-auto mt-8 inline-flex items-center gap-2 rounded-md text-[0.9375rem] font-medium text-ink-600 hover:text-ink-900"
+        className="mx-auto mt-8 inline-flex items-center gap-2 rounded-md text-sm font-medium text-ink-600 hover:text-ink-900"
       >
         <ArrowLeft aria-hidden className="size-4" /> Back to sign in
       </Link>
