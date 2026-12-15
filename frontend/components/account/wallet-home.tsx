@@ -58,9 +58,9 @@ function splitEstimate(text: string): string | null {
 
 /** Large balances step down in size so they stay on one line on the narrowest phones. */
 function amountSize(whole: string): string {
-  if (whole.length > 12) return "text-[1.5rem] min-[380px]:text-[1.625rem] sm:text-[2rem]";
-  if (whole.length > 9) return "text-[1.75rem] min-[380px]:text-[1.875rem] sm:text-[2.25rem]";
-  return "text-[2rem] sm:text-[2.5rem]";
+  if (whole.length > 12) return "text-[1.375rem] min-[380px]:text-[1.5rem] sm:text-[1.875rem]";
+  if (whole.length > 9) return "text-[1.5rem] min-[380px]:text-[1.625rem] sm:text-[2rem]";
+  return "text-[1.75rem] sm:text-[2.25rem]";
 }
 
 /** "₦1,234.56" → ["₦", "1,234", ".56"]: the whole naira carry the weight, the kobo recede. */
@@ -178,7 +178,6 @@ function BalanceCard({ wallets, hidden, toggle }: { wallets: Wallet[] | null; hi
   const list = wallets ?? [];
   const usd = stablecoinTotal(list, "available");
   const ngn = list.length > 0 ? splitEstimate(nairaEstimate(list, "available")) : null;
-  const empty = usd === "0.00";
   const shares = assetShares(list);
   const headline = ngn ?? (usd ? `$${usd}` : null);
   const [symbol, whole, fraction] = headline ? amountParts(headline) : ["", "—", ""];
@@ -213,15 +212,15 @@ function BalanceCard({ wallets, hidden, toggle }: { wallets: Wallet[] | null; hi
           <>
             <p className="mt-4 min-w-0 font-display font-semibold leading-none tracking-tight tabular-nums">
               {hidden ? (
-                <span className="text-[2rem] sm:text-[2.5rem]">{HIDDEN}</span>
+                <span className="text-[1.75rem] sm:text-[2.25rem]">{HIDDEN}</span>
               ) : (
                 <>
                   <span className="sr-only">{ngn ? `≈ ${ngn}` : headline ?? "Unavailable"}</span>
                   <span aria-hidden className="flex min-w-0 flex-wrap items-baseline">
                     {ngn && <span className="mr-1 self-start pt-0.5 text-sm font-medium text-ink-400">≈</span>}
-                    <span className="mr-0.5 text-xl font-medium text-ink-300 sm:text-2xl">{symbol}</span>
+                    <span className="mr-0.5 text-lg font-medium text-ink-300 sm:text-xl">{symbol}</span>
                     <span className={cn("min-w-0 break-all", amountSize(whole))}>{whole}</span>
-                    <span className="text-xl text-ink-400 sm:text-2xl">{fraction}</span>
+                    <span className="text-lg text-ink-400 sm:text-xl">{fraction}</span>
                   </span>
                 </>
               )}
@@ -256,7 +255,6 @@ function BalanceCard({ wallets, hidden, toggle }: { wallets: Wallet[] | null; hi
                 </ul>
               </div>
             )}
-            {empty && !hidden && <p className="mt-4 text-sm text-brand-200">Ready when you are. Deposit to get started.</p>}
           </>
         )}
       </div>

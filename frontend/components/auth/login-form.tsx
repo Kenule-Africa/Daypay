@@ -4,11 +4,11 @@ import { ArrowRight } from "lucide-react";
 import Link from "next/link";
 import * as React from "react";
 import { AuthHeading } from "@/components/auth/auth-heading";
+import { AppLoader } from "@/components/brand/app-loader";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field, Input, PasswordInput } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
-import { Spinner } from "@/components/ui/spinner";
 import { describeFailure, refreshSession, request } from "@/lib/api";
 import { validEmail } from "@/lib/validation";
 
@@ -92,10 +92,7 @@ export function LoginForm({ next, reason, canResume }: { next: string; reason: R
 
   if (resuming) {
     return (
-      <div className="flex animate-fade items-center gap-3 text-ink-600">
-        <Spinner label="Restoring your session" />
-        <span aria-hidden>Restoring your session…</span>
-      </div>
+      <AppLoader label="Restoring your session" />
     );
   }
 
@@ -165,7 +162,7 @@ export function LoginForm({ next, reason, canResume }: { next: string; reason: R
           Sign in <ArrowRight aria-hidden />
         </Button>
       </form>
-      <p className="mt-8 text-center text-[0.9375rem] text-ink-500">
+      <p className="mt-8 text-center text-sm text-ink-500">
         New to DeyPay?{" "}
         <Link href="/register" className="rounded-md font-medium text-brand-600 hover:text-brand-700">
           Create an account

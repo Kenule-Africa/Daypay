@@ -135,7 +135,7 @@ export function TradePreview({
           <span className="flex items-center gap-2 text-sm text-ink-300">
             <Icon aria-hidden className="size-4 text-brand-300" /> {title}
           </span>
-          <h2 className="mt-4 font-display text-[1.875rem] font-semibold leading-[1.1] tracking-tight sm:text-4xl">{headline}</h2>
+          <h2 className="mt-4 font-display text-2xl font-semibold leading-tight tracking-tight sm:text-3xl">{headline}</h2>
           <p className="mt-4 max-w-md text-[1.0625rem] leading-relaxed text-ink-300">{line}</p>
           <ComingSoon className="mt-6 bg-white/10 text-white" />
         </div>

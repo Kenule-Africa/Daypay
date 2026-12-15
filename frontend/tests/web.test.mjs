@@ -1886,6 +1886,12 @@ test("every account screen but the wallet home has exactly one header, one back 
   const home = visibleMarkup(await (await get("/app", signedIn)).text());
   assert.equal(count(home, /data-app-header/g), 0, "the wallet home keeps its own bar");
   assert.ok(home.includes("data-home-bar"));
+  // The home bar greets the customer and offers notifications and support; no logo.
+  const bar = home.slice(home.indexOf("data-home-bar"), home.indexOf("</header>", home.indexOf("data-home-bar")));
+  assert.match(bar, /Hi, <!-- -->\w+|Hi, \w+/);
+  assert.match(bar, /aria-label="Support"/);
+  assert.match(bar, /aria-label="Notifications/);
+  assert.ok(!/deypay-(logo|mark)/.test(bar), "no logo on the wallet home bar");
 });
 
 test("back returns to the previous screen, and to the parent after a direct visit", async () => {

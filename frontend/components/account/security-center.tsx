@@ -7,6 +7,7 @@ import { PageHeader, Section } from "@/components/account/page-header";
 import { TransactionPinSettings } from "@/components/account/transaction-pin";
 import { useSignOut } from "@/components/account/use-sign-out";
 import { NewPasswordFields } from "@/components/auth/new-password-fields";
+import { AppLoader } from "@/components/brand/app-loader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmAction, ConfirmCancel, ConfirmContent, ConfirmDialog, ConfirmTrigger } from "@/components/ui/dialog";
@@ -133,17 +134,7 @@ function Sessions() {
       }
     >
       {load.state === "loading" && (
-        <ul aria-busy className="grid grid-cols-1 gap-2" aria-label="Loading sessions">
-          {[0, 1].map(i => (
-            <li key={i} className="flex animate-pulse items-center gap-4 py-2">
-              <span className="size-10 rounded-full bg-paper-2" />
-              <span className="grid flex-1 gap-2">
-                <span className="h-3.5 w-40 rounded bg-paper-2" />
-                <span className="h-3 w-56 rounded bg-paper-2" />
-              </span>
-            </li>
-          ))}
-        </ul>
+        <AppLoader placement="inline" label="Loading sessions" />
       )}
       {load.state === "error" && (
         <div>
@@ -400,14 +391,7 @@ function LoginActivity() {
       description="Last 90 days. Anything unfamiliar? Change your password."
     >
       {load.state === "loading" && (
-        <ul aria-busy className="grid grid-cols-1 gap-2" aria-label="Loading login activity">
-          {[0, 1, 2].map(i => (
-            <li key={i} className="flex animate-pulse items-center gap-4 py-2">
-              <span className="size-9 rounded-full bg-paper-2" />
-              <span className="h-3.5 w-48 rounded bg-paper-2" />
-            </li>
-          ))}
-        </ul>
+        <AppLoader placement="inline" label="Loading login activity" />
       )}
       {load.state === "error" && (
         <div>

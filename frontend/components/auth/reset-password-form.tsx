@@ -7,9 +7,9 @@ import { AuthHeading } from "@/components/auth/auth-heading";
 import { NewPasswordFields } from "@/components/auth/new-password-fields";
 import { useFragmentToken } from "@/components/auth/use-fragment-token";
 import { StateIcon } from "@/components/auth/verify-email";
+import { AppLoader } from "@/components/brand/app-loader";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
-import { Spinner } from "@/components/ui/spinner";
 import { describeFailure, request } from "@/lib/api";
 import { newPasswordReady } from "@/lib/validation";
 
@@ -52,7 +52,7 @@ export function ResetPasswordForm() {
     else setFailure(describeFailure(result, "Password reset"));
   }
 
-  if (token === undefined) return <Spinner label="Loading" className="text-ink-500" />;
+  if (token === undefined) return <AppLoader />;
 
   if (outcome === "done") {
     return (
