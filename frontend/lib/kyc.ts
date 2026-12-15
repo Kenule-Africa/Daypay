@@ -114,7 +114,7 @@ export const kycCopy: Record<KycState, { label: string; tone: "positive" | "caut
   approved: {
     label: "Verified",
     tone: "positive",
-    text: "Your identity is verified. Financial features are available within your limits.",
+    text: "You're good to go! Your identity is verified, so you can send, convert and cash out within your limits.",
   },
   unsuccessful: {
     label: "Unsuccessful",
@@ -127,6 +127,24 @@ export const kycCopy: Record<KycState, { label: string; tone: "positive" | "caut
     text: "Your last verification session ended before it was finished. You can start a new one.",
   },
 };
+
+/**
+ * A reviewer's manual-verification reason code in plain words. Codes are the
+ * console's fixed lists; anything unknown gets a neutral sentence, never the raw code.
+ */
+export function manualReasonText(code: string | null | undefined): string | null {
+  if (!code) return null;
+  const known: Record<string, string> = {
+    UNREADABLE_DOCUMENT: "We couldn't read your document. Please upload a clear, well-lit photo of the whole page.",
+    SELFIE_REQUIRED: "We need a clear selfie that matches your document.",
+    DETAILS_INCOMPLETE: "Some details were missing. Please check them against your document and submit again.",
+    DOCUMENT_EXPIRED: "Your document has expired. Please use one that is still valid.",
+    DOCUMENT_INVALID: "We couldn't accept this document. Please use an accepted, unaltered ID document.",
+    IDENTITY_UNVERIFIED: "We couldn't confirm your identity from this submission.",
+    COMPLIANCE_REVIEW: "Your verification needs a further compliance review. We'll contact you if we need anything.",
+  };
+  return known[code.toUpperCase()] ?? "Your submission needs attention. Please review it and try again, or contact support.";
+}
 
 /** States that need nothing from the customer right now. */
 export function kycWaiting(state: KycState): boolean {

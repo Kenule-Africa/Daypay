@@ -11,7 +11,7 @@ import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { formatMoment } from "@/lib/account";
 import { describeFailure, type ApiFailure } from "@/lib/api";
-import { kycCopy, kycReturnPath, kycStatus, kycWaiting, returnedFromKyc, safeSessionUrl, startKyc, type KycStatus } from "@/lib/kyc";
+import { kycCopy, kycReturnPath, kycStatus, kycWaiting, manualReasonText, returnedFromKyc, safeSessionUrl, startKyc, type KycStatus } from "@/lib/kyc";
 
 type Load = { state: "loading" } | { state: "error"; text: string } | { state: "ready"; kyc: KycStatus };
 
@@ -172,13 +172,13 @@ export function IdentityVerification({ returned }: { returned: boolean }) {
                 )}
                 {kyc.status === "approved" && (
                   <Button asChild variant="soft" size="lg">
-                    <Link href="/app/wallets">
-                      Go to wallets <ArrowRight aria-hidden />
+                    <Link href="/app">
+                      Go to wallet <ArrowRight aria-hidden />
                     </Link>
                   </Button>
                 )}
               </div>
-              {kyc.manual?.reason && <p className="mt-3 text-sm">{kyc.manual.reason.toLowerCase().replaceAll("_", " ")}</p>}
+              {kyc.manual?.reason && <Notice tone="warning" className="mt-4">{manualReasonText(kyc.manual.reason)}</Notice>}
               {kyc.manual?.eligible && <ManualVerification types={kyc.manual.document_types} onDone={refresh} />}
               {kyc.session_expires_at && kyc.session_url && (
                 <p className="mt-3 text-sm text-ink-500">This session link works until {formatMoment(kyc.session_expires_at)}.</p>

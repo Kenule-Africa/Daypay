@@ -17,7 +17,7 @@ import {
   type StepState,
 } from "@/lib/wallet-setup";
 
-const DASHBOARD = "/app/wallets";
+const DASHBOARD = "/app";
 
 function StepMark({ state }: { state: StepState }) {
   const base = "inline-flex size-8 shrink-0 items-center justify-center rounded-full transition-colors duration-500";

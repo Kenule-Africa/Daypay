@@ -111,12 +111,12 @@ export function WalletHome({
       <h1 className="sr-only">Wallet</h1>
       <div className="grid gap-6">
         {/* Balance */}
-        <section aria-label="Total balance" className="relative isolate overflow-hidden rounded-hero bg-ink-950 p-6 text-white shadow-pop sm:p-8">
+        <section aria-label="Available balance" className="relative isolate overflow-hidden rounded-hero bg-ink-950 p-6 text-white shadow-pop sm:p-8">
           <div aria-hidden className="absolute -right-20 -top-24 -z-10 size-72 rounded-full bg-brand-500/45 blur-[90px]" />
           <div aria-hidden className="absolute -bottom-28 -left-16 -z-10 size-64 rounded-full bg-brand-800/60 blur-[90px]" />
           <div className="flex items-center justify-between gap-3">
             <span className="flex items-center gap-1.5 text-sm text-ink-300">
-              Total balance
+              Available balance
               <EstimateInfo />
             </span>
             <button

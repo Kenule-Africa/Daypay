@@ -1,5 +1,15 @@
 # Engineering handoff
 
+## Customer UI redesign · 15 December 2026 · DEC-053
+
+Owner-assigned branch `feat/customer-ui-ux-redesign` (Claude). Frontend and documentation only: no migration, API contract, ledger, KYC or authorization change.
+
+- **Public site.** `/` is the DeyPay showcase reused from the Kenule Africa site (`frontend/components/site/`, fonts under the OFL, flags in `public/site/flags/`). The waitlist form, store and API route were not copied. Legal pages share its header and footer.
+- **Authentication.** Desktop is a split screen with an auto-advancing slideshow; phones get a one-time introduction (cookie `deypay_intro`), skipped whenever sign-in carries `next` or `reason`. Registration uses the clickwrap notice (Legal follow-up in BLOCKERS).
+- **Customer app.** Wallet home, four destinations, Send chooser, Trade previews (Coming soon), profile hub, in-app toasts, simpler notification centre, "Confam!" / "Money don land!" on final receipts.
+- **Brand.** The owner's app icon (`public/brand/deypay-app-icon.png`) drives the favicon, manifest icons and link previews; set `SITE_ORIGIN` per environment. 12 more official bank logos (23 of 367).
+- **Next.** Review the PR, then Legal approval of the clickwrap wording and owner-supplied logos for the banks listed in BLOCKERS. Web Push is not built.
+
 ## IMP-P9-001 · 14 December 2026 · [PR #49](https://github.com/Kenule-Africa/Daypay/pull/49)
 
 Review migrations 202612140001 through 202612140009 and restricted grants together. Compare original wallet IDs, four verified bindings and two existing encrypted keys after remediation. Require signed intake policy and approved financial acceptance before launch. [Current runbook](ONSWITCH-WALLET-RECOVERY.md) Use the merged digest only after Actions and owner review. Verify original identifiers before recovery, then run the NGN acceptance procedure.

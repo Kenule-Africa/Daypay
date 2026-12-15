@@ -147,7 +147,7 @@ function leaveExpired(next: string): never {
  */
 export async function loadWallets(): Promise<WalletsState> {
   const result = await customerRead("/api/v1/wallets");
-  if (result === "expired") leaveExpired("/app/wallets");
+  if (result === "expired") leaveExpired("/app");
   if (result?.status !== 200) return { state: "unavailable" };
   const data = (result.body as { data?: unknown }).data;
   return Array.isArray(data) ? { state: "ok", wallets: data as Wallet[] } : { state: "unavailable" };
