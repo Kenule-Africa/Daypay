@@ -4,6 +4,8 @@
 !.env.example
 !.env.*.example
 .envrc
+# Real-backend QA session and screenshots (frontend/scripts/qa-*.mjs)
+.qa/
 .aws/
 .ssh/
 secrets/

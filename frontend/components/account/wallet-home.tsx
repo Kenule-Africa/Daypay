@@ -56,6 +56,13 @@ function splitEstimate(text: string): string | null {
   return text.startsWith("≈ ₦") ? text.slice(2) : null;
 }
 
+/** Large balances step down in size so they stay on one line on the narrowest phones. */
+function amountSize(whole: string): string {
+  if (whole.length > 12) return "text-[1.75rem] min-[380px]:text-[2rem] sm:text-[2.75rem]";
+  if (whole.length > 9) return "text-[2.1rem] min-[380px]:text-[2.4rem] sm:text-[3rem]";
+  return "text-[2.5rem] min-[380px]:text-[2.75rem] sm:text-[3.25rem]";
+}
+
 /** "₦1,234.56" → ["₦", "1,234", ".56"]: the whole naira carry the weight, the kobo recede. */
 function amountParts(text: string): [string, string, string] {
   const match = /^(\D*)([\d,]+)(\.\d+)?$/.exec(text);
@@ -115,9 +122,9 @@ export function WalletHome({
   const verify = profile.account_status === "contact_verified" || profile.account_status === "kyc_required";
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] lg:items-start lg:gap-8">
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] lg:items-start lg:gap-8">
       <h1 className="sr-only">Wallet</h1>
-      <div className="grid min-w-0 gap-6">
+      <div className="grid min-w-0 grid-cols-1 gap-6">
         <BalanceCard wallets={wallets} hidden={hidden} toggle={toggle} />
 
         {setupNotice && (
@@ -213,7 +220,7 @@ function BalanceCard({ wallets, hidden, toggle }: { wallets: Wallet[] | null; hi
                   <span aria-hidden className="flex min-w-0 flex-wrap items-baseline">
                     {ngn && <span className="mr-1.5 self-start pt-1 text-base font-medium text-ink-400">≈</span>}
                     <span className="mr-0.5 text-[1.6rem] font-medium text-ink-300 sm:text-3xl">{symbol}</span>
-                    <span className="break-all text-[2.5rem] min-[380px]:text-[2.75rem] sm:text-[3.25rem]">{whole}</span>
+                    <span className={cn("min-w-0 break-all", amountSize(whole))}>{whole}</span>
                     <span className="text-[1.6rem] text-ink-400 sm:text-3xl">{fraction}</span>
                   </span>
                 </>

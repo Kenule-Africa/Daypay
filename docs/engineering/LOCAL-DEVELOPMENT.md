@@ -442,3 +442,14 @@ Old `.env` or `frontend/.env.local` files in a checkout may still contain the na
 | Sign-in or recovery returns 429 | The approved per-minute limits apply (5 per identifier). Wait a minute. |
 | No message in `dp mail` | Run `dp logs api` and look for `Verification email delivery` or `Recovery email delivery` with their outcome. Check that `email` is in `DEYPAY_LANES`. A resend within 60 seconds of the last message is accepted but sends nothing. |
 | Financial actions return 503 | Expected. Deposits, transfers and withdrawals need their own approvals and workloads (§8). |
+
+## Browser QA against the real backend
+
+A local frontend cannot sign in to the production API: Auth accepts state-changing requests, sign-in included, only from the one approved HTTPS origin (`DEYPAY_LOGIN_ORIGIN`). Do not spoof it. QA signs in on the deployed site instead and only reads:
+
+1. Copy `frontend/.env.qa.example` to `frontend/.env.qa` and set `DEYPAY_QA_EMAIL` to the dedicated QA customer. No password is stored anywhere.
+2. `cd frontend && node --env-file=.env.qa scripts/qa-signin.mjs` opens Chrome; the owner signs the QA customer in. The session is saved under the gitignored `frontend/.qa/` only if it belongs to that email.
+3. `node --env-file=.env.qa scripts/qa-inspect.mjs` visits the customer screens at 320–1440 px, blocks every non-GET request to the site, and writes screenshots and `report.json` to `frontend/.qa/`.
+4. Delete `frontend/.qa/`, or sign the QA customer out everywhere, when finished.
+
+This inspects the deployed revision. To check a branch against a real backend, deploy it to a staging site whose origin that backend approves and set `DEYPAY_QA_BASE_URL` to it.

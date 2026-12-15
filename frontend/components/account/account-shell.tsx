@@ -144,7 +144,7 @@ export function AccountShell({ children, unread }: { children: React.ReactNode; 
 
       {/* Phone top bar: the wallet home only. Every other screen shows the shared back-and-title header. */}
       {home && (
-        <header className="sticky top-0 z-30 flex items-center justify-between bg-paper/85 px-4 pb-2.5 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur-xl lg:hidden print:hidden">
+        <header data-home-bar className="sticky top-0 z-30 flex items-center justify-between bg-paper/85 px-4 pb-2.5 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur-xl lg:hidden print:hidden">
           <Link href="/app" className="inline-flex rounded-lg" aria-label="DeyPay wallet">
             <BrandLogo className="h-6" label="" />
           </Link>

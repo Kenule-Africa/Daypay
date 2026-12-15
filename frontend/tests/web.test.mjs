@@ -1802,11 +1802,11 @@ test("every account screen but the wallet home has exactly one header, one back 
     assert.equal(count(html, /data-app-header/g), 1, `${path}: one shared header`);
     assert.equal(count(html, /aria-label="Back"/g), 1, `${path}: one back control`);
     assert.equal(count(html, /<h1[\s>]/g), 1, `${path}: one title`);
-    assert.ok(!html.includes('aria-label="DeyPay wallet"'), `${path}: the logo bar belongs to the wallet home`);
+    assert.ok(!html.includes("data-home-bar"), `${path}: the logo bar belongs to the wallet home`);
   }
   const home = visibleMarkup(await (await get("/app", signedIn)).text());
   assert.equal(count(home, /data-app-header/g), 0, "the wallet home keeps its own bar");
-  assert.ok(home.includes('aria-label="DeyPay wallet"'));
+  assert.ok(home.includes("data-home-bar"));
 });
 
 test("back returns to the previous screen, and to the parent after a direct visit", async () => {

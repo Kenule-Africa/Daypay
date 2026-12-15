@@ -30,10 +30,13 @@ function BankPicker({
   onChange,
   invalid,
   openFirst,
+  onPicked,
 }: {
   banks: Bank[];
   value: string;
   onChange: (code: string) => void;
+  /** Called once the list has closed after a pick, so focus can move on. */
+  onPicked?: () => void;
   invalid: boolean;
   /** Open the list straight away, when the customer has just asked to add an account. */
   openFirst: boolean;
@@ -45,6 +48,7 @@ function BankPicker({
   const shown = matches.slice(0, SHOWN_BANKS);
   const chosen = banks.find(bank => bank.code === value);
   const id = React.useId();
+  const picked = React.useRef(false);
   return (
     <Dialog.Root
       open={open}
@@ -85,7 +89,14 @@ function BankPicker({
       </div>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-ink-950/40 backdrop-blur-[2px] data-[state=open]:animate-fade" />
-        <Dialog.Content className="fixed inset-x-0 bottom-0 z-50 flex max-h-[85dvh] flex-col rounded-t-[1.75rem] bg-surface px-3 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 shadow-pop data-[state=open]:animate-rise sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:max-h-[min(36rem,85dvh)] sm:w-full sm:max-w-md sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-feature sm:p-4">
+        <Dialog.Content
+          onCloseAutoFocus={event => {
+            if (!picked.current) return;
+            picked.current = false;
+            event.preventDefault();
+            onPicked?.();
+          }}
+          className="fixed inset-x-0 bottom-0 z-50 flex max-h-[85dvh] flex-col rounded-t-[1.75rem] bg-surface px-3 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 shadow-pop data-[state=open]:animate-rise sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:max-h-[min(36rem,85dvh)] sm:w-full sm:max-w-md sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-feature sm:p-4">
           <span aria-hidden className="mx-auto mb-3 block h-1 w-10 shrink-0 rounded-full bg-paper-3 sm:hidden" />
           <div className="flex items-center justify-between gap-3 px-1 pb-3">
             <Dialog.Title className="font-display text-xl font-semibold text-ink-950">Choose your bank</Dialog.Title>
@@ -120,6 +131,7 @@ function BankPicker({
                   aria-checked={bank.code === value}
                   onClick={() => {
                     onChange(bank.code);
+                    picked.current = true;
                     setOpen(false);
                     setFilter("");
                   }}
@@ -251,11 +263,8 @@ function AddAccount({ onSaved, onCancel, openFirst }: { onSaved: (item: Benefici
         <BankPicker
           banks={banks}
           value={bankCode}
-          onChange={code => {
-            setBankCode(code);
-            // After the sheet has closed and returned focus, continue with the account number.
-            window.setTimeout(() => numberInput.current?.focus(), 0);
-          }}
+          onChange={setBankCode}
+          onPicked={() => numberInput.current?.focus()}
           invalid={touched && !bankCode}
           openFirst={openFirst}
         />
