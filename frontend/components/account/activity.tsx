@@ -337,7 +337,7 @@ export function WithdrawalDetailView({ withdrawal }: { withdrawal: Withdrawal })
   if (withdrawal.transaction_hash) {
     rows.push([
       "Transaction",
-      <span key="hash" className="grid gap-1">
+      <span key="hash" className="grid grid-cols-1 gap-1">
         <span className="break-all font-mono text-[0.8125rem]">{withdrawal.transaction_hash}</span>
         {explorer && (
           <a

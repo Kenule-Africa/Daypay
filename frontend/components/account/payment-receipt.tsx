@@ -194,7 +194,7 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
   if (order.transaction_hash) {
     rows.push([
       "Transaction",
-      <span key="hash" className="grid gap-1">
+      <span key="hash" className="grid grid-cols-1 gap-1">
         <span className="break-all font-mono text-[0.8125rem]">{order.transaction_hash}</span>
         {explorer && (
           <a href={explorer} target="_blank" rel="noopener noreferrer" className="inline-flex w-fit items-center gap-1 text-brand-600 hover:underline">

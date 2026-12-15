@@ -180,7 +180,7 @@ export function SupportReply({ supportCase }: { supportCase: SupportCase }) {
   }
 
   return (
-    <form onSubmit={reply} noValidate className="grid gap-3">
+    <form onSubmit={reply} noValidate className="grid grid-cols-1 gap-3">
       <label htmlFor="support-reply" className="text-sm font-medium text-ink-800">
         Reply
       </label>

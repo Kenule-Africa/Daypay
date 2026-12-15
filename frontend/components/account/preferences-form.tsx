@@ -83,7 +83,7 @@ export function PreferencesForm({ initial }: { initial: Preferences | null }) {
           )}
         </Section>
       ) : (
-        <div className="grid gap-5 lg:gap-6">
+        <div className="grid grid-cols-1 gap-5 lg:gap-6">
           <Section title="Notifications">
             <ul className="grid grid-cols-1 gap-1">
               {notificationOptions.map(option => (

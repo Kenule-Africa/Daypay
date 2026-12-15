@@ -117,7 +117,7 @@ export function QrScanner() {
   }
 
   return (
-    <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-6">
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-6">
       <section className="rounded-feature bg-surface p-4 shadow-soft sm:p-6">
         <div className="relative aspect-square w-full overflow-hidden rounded-panel bg-ink-950">
           <video ref={video} muted playsInline aria-label="Camera preview" className="size-full object-cover" />

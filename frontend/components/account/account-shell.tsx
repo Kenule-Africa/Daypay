@@ -90,7 +90,7 @@ export function AccountShell({ children, unread }: { children: React.ReactNode; 
           <NotificationBell initial={unread} />
         </div>
         <nav aria-label="Account" className="mt-10">
-          <ul className="grid gap-1">
+          <ul className="grid grid-cols-1 gap-1">
             {navigation.map(({ href, label, icon: Icon, also }) => {
               const active = isActive(pathname, { href, also });
               return (

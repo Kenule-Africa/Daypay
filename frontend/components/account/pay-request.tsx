@@ -188,7 +188,7 @@ export function PayRequest({ token, paymentRequest }: { token: string; paymentRe
   }
 
   return (
-    <form onSubmit={quote} className="grid gap-4 rounded-feature bg-surface p-5 shadow-soft sm:p-6" noValidate>
+    <form onSubmit={quote} className="grid grid-cols-1 gap-4 rounded-feature bg-surface p-5 shadow-soft sm:p-6" noValidate>
       {!paymentRequest.amount && (
         <Field label={`Amount in ${paymentRequest.asset}`} error={amountError}>
           {({ id, describedBy, invalid }) => (

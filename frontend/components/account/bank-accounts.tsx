@@ -250,7 +250,7 @@ function AddAccount({ onSaved, onCancel, openFirst }: { onSaved: (item: Benefici
   }
 
   return (
-    <form onSubmit={save} noValidate className="grid gap-5">
+    <form onSubmit={save} noValidate className="grid grid-cols-1 gap-5">
       {banksError ? (
         <Notice tone="error">
           {banksError}{" "}
@@ -406,7 +406,7 @@ function AccountRow({ item, onChanged, onRemoved, added }: { item: Beneficiary; 
       ref={element => {
         if (added && element) element.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }}
-      className={cn("grid gap-3 rounded-panel p-3 transition-colors duration-700 sm:p-4", added && "animate-rise bg-positive-soft/60")}
+      className={cn("grid grid-cols-1 gap-3 rounded-panel p-3 transition-colors duration-700 sm:p-4", added && "animate-rise bg-positive-soft/60")}
     >
       <div className="flex items-start gap-3">
         <BankLogo code={item.bank_code} name={item.bank_name} />
@@ -439,7 +439,7 @@ function AccountRow({ item, onChanged, onRemoved, added }: { item: Beneficiary; 
         )}
       </div>
       {editing && (
-        <form onSubmit={rename} className="grid gap-3 sm:grid-cols-[1fr_auto_auto] sm:items-end">
+        <form onSubmit={rename} className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto_auto] sm:items-end">
           <Field label="Label">
             {({ id }) => <Input id={id} maxLength={MAX_LABEL} value={label} onChange={e => setLabel(e.target.value)} />}
           </Field>
@@ -475,7 +475,7 @@ export function BankAccounts({ initial, next }: { initial: Beneficiary[]; next?:
   const [added, setAdded] = React.useState<string | null>(null);
 
   return (
-    <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,24rem)] lg:items-start">
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,24rem)] lg:items-start">
       <section aria-labelledby="accounts-title" className="min-w-0 rounded-feature bg-surface p-2 shadow-soft sm:p-3">
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-1 pt-3 sm:px-4">
           <h2 id="accounts-title" className="font-display text-base font-semibold text-ink-900">

@@ -29,7 +29,7 @@ export default async function SupportCasePage({ params }: { params: Promise<{ ca
   return (
     <>
       {back}
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_18rem] lg:gap-6">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_18rem] lg:gap-6">
         <section className="min-w-0 rounded-feature bg-surface p-5 shadow-soft sm:p-6">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <h2 className="min-w-0 break-words font-display text-lg font-semibold text-ink-950 sm:text-xl">{item.subject}</h2>

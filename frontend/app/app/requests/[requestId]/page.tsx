@@ -51,7 +51,7 @@ export default async function RequestPage({ params }: { params: Promise<{ reques
   return (
     <>
       {back}
-      <section className="grid gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-6 lg:grid-cols-[minmax(0,1fr)_auto] lg:gap-10">
+      <section className="grid grid-cols-1 gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-6 lg:grid-cols-[minmax(0,1fr)_auto] lg:gap-10">
         <div className="min-w-0">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">

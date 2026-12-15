@@ -20,7 +20,7 @@ export function ProfileDetails() {
   return (
     <>
       <PageHeader title="Personal information" back={{ href: "/app/profile", label: "Profile" }} />
-      <div className="grid gap-5 lg:gap-6">
+      <div className="grid grid-cols-1 gap-5 lg:gap-6">
         <Section title="Profile photo" description="Only you can see this.">
           <ProfilePhoto />
         </Section>
@@ -157,8 +157,8 @@ function NameForm() {
 
   return (
     <Section title="Legal name" description="Use your name exactly as it appears on your government ID.">
-      <form noValidate onSubmit={save} className="grid gap-5">
-        <div className="grid gap-5 sm:grid-cols-2">
+      <form noValidate onSubmit={save} className="grid grid-cols-1 gap-5">
+        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
           <Field label="First name" error={errors.first}>
             {({ id, describedBy, invalid }) => (
               <Input

@@ -10,7 +10,7 @@ export default async function TradePage() {
   return (
     <>
       <PageHeader title="Trade" back={{ href: "/app" }} />
-      <div className="grid gap-4 md:grid-cols-2 lg:gap-6">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:gap-6">
         <TradeCard href="/app/trade/predictions" title="Prediction Markets" tagline="What's your take?" tone="dark">
           <MarketPreview />
         </TradeCard>

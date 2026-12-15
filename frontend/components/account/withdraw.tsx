@@ -481,7 +481,7 @@ export function CancelWithdrawal({ id }: { id: string }) {
   }
 
   return (
-    <div className="grid gap-3">
+    <div className="grid grid-cols-1 gap-3">
       {asking ? (
         <div className="flex flex-col gap-2 sm:flex-row">
           <Button type="button" variant="danger" onClick={cancel} disabled={pending} className="w-full sm:w-auto">

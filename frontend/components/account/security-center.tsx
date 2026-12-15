@@ -26,7 +26,7 @@ export function SecurityCenter() {
   return (
     <>
       <PageHeader title="Security" back={{ href: "/app/profile", label: "Profile" }} />
-      <div className="grid gap-5 lg:gap-6">
+      <div className="grid grid-cols-1 gap-5 lg:gap-6">
         <Sessions />
         <ChangePassword />
         <LoginActivity />

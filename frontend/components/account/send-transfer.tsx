@@ -221,7 +221,7 @@ export function SendTransfer({
   }
 
   return (
-    <form onSubmit={review} noValidate className="grid gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-6">
+    <form onSubmit={review} noValidate className="grid grid-cols-1 gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-6">
       <Field
         label="Recipient's DeyPay username"
         error={fieldError.username}
