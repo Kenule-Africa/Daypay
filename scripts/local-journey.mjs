@@ -108,7 +108,7 @@ if (process.argv.includes("--degraded")) {
   ok("registration is refused with 503 while screening is degraded");
   const signedIn = await signIn(state.email, state.password);
   assert.equal(signedIn.status, 200);
-  for (const path of ["/api/v1/me", "/api/v1/wallets", "/api/v1/auth/sessions", "/app", "/app/wallets", "/app/profile"]) {
+  for (const path of ["/api/v1/me", "/api/v1/wallets", "/api/v1/auth/sessions", "/app", "/app/payments", "/app/profile"]) {
     assert.equal((await call(path, { session: signedIn.issued })).status, 200, path);
   }
   for (const page of ["/login", "/register"]) assert.equal((await call(page)).status, 200, page);
