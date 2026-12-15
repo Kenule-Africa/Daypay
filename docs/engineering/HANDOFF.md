@@ -1,5 +1,9 @@
 # Engineering handoff
 
+## DEC-030 · Corporate revenue wallet verification · 15 December 2026
+
+Accepted base 8b8e91a (PR #51). After owner review and approved deployment, the enabled payment executor retries MISMATCH automatically. Expect VERIFIED on valid evidence and balance synchronization on the next due poll. Do not reset or re-register the wallet. Follow the [four-route acceptance procedure](ONSWITCH-WALLET-RECOVERY.md#first-controlled-ngn-on-ramp). Live fee receipt and reconciliation remain outstanding.
+
 ## Customer UI redesign · 15 December 2026 · DEC-053
 
 Owner-assigned branch `feat/customer-ui-ux-redesign` (Claude). Frontend and documentation only: no migration, API contract, ledger, KYC or authorization change.

@@ -75,7 +75,7 @@ The tooling is in the repository. Nothing has been deployed to `198.96.90.182`.
 - **Open — production activation.** Nothing is activated. Production needs:
   - the owner's activation of each product and route, and approved limits;
   - `payments-v1-configuration.psql` applied by the DBA with an approval reference;
-  - the production revenue wallet and its Solana and Polygon recipient addresses configured under change control, then VERIFIED by the executor. Fee-bearing quotes fail closed until then.
+  - the registered production revenue wallet and all four recipients must pass live executor verification after DEC-030 migration 202612150001. Mixed-case Polygon evidence caused MISMATCH despite canonical equality. Confirm automatic recovery and fresh balance observations before a separately approved fee-bearing payment. Fee-bearing quotes fail closed until verification.
 - **Open — revenue not live-verified.** Corporate revenue collection is implemented and tested against PostgreSQL with provider and chain test doubles only. It is not live-verified until a real production payment has been completed and reconciled.
 - **Open — activity list bank logos.** The unified activity list shows the masked account, not the bank logo, because `customer_activity` carries no bank code. Receipts and every payment step show it.
 - **Resolved — developer-fee collection route.** OnSwitch confirmed there is no accumulated developer-fee balance, so `developer_recipient` is compulsory. DEYPAY never calls `/developer/fees` or `/developer/withdraw` (DEC-030). Batch 1's uncollected `1170` records are preserved and unchanged.

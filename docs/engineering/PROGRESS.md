@@ -1,5 +1,9 @@
 # Engineering progress
 
+## DEC-030 · Corporate revenue wallet verification · 15 December 2026
+
+Production diagnostics showed raw inequality but canonical equality on both Polygon routes. Both Solana routes matched exactly. Migration 202612150001 applies the existing network canonicalizer to verification and authorization only. The payments.rs regression revenue_verification_recovers_on_canonical_match_and_preserves_evidence checks invalid, missing and different addresses, Solana case, automatic retry, preserved evidence and audit transitions, four eligible routes, balance synchronization and retired mappings. See the [branch Actions results](https://github.com/Kenule-Africa/Daypay/actions/workflows/phase-one.yml?query=branch%3Afeat%2Fcodex-dec-030-revenue-wallet-verification) and the PR for exact revision evidence. Live acceptance is pending.
+
 ## IMP-P9-001 · 14 December 2026 · [PR #49](https://github.com/Kenule-Africa/Daypay/pull/49)
 
 Implemented automatic authenticated route binding, one-shot EVM recovery, screened deposit limits, encrypted manual review with policy-controlled confirmation, and exact provider transfer evidence. GitHub Actions on 504c327 recorded 535 backend passes and three ignored tests. Check the latest revision separately. [Current runbook](ONSWITCH-WALLET-RECOVERY.md) PR #49 adds unified settlement and reconciliation, an optional approved single reviewer and NGN estimates. Verify the current head through the PR checks.

@@ -1172,7 +1172,7 @@ impl PaymentProvider for Onswitch {
             WalletRecord {
                 id: wallet.into(),
                 addresses: vec![
-                    ("POLYGON".into(), REVENUE_ADDRESS.into()),
+                    ("POLYGON".into(), REVENUE_ADDRESS.replacen('e', "E", 1)),
                     ("SOLANA".into(), REVENUE_SOLANA.into()),
                 ],
             },
@@ -3186,4 +3186,96 @@ async fn a_code_the_provider_gives_two_institutions_is_never_offered_verified_or
         ("100000000".into(), "0".into())
     );
     assert_eq!(world.violations().await, 0);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn revenue_verification_recovers_on_canonical_match_and_preserves_evidence(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.enable_solana().await;
+    // Register both tokens on each network using the same canonical address.
+    sqlx::query("INSERT INTO payments.revenue_recipients(revenue_wallet_id,asset_network_id,address,approval_reference)
+        SELECT r.revenue_wallet_id,t.id,r.address,'TEST-FIXTURE'
+        FROM payments.revenue_recipients r JOIN wallets.asset_networks c ON c.id=r.asset_network_id
+        JOIN wallets.asset_networks t ON t.network_id=c.network_id
+        JOIN wallets.assets a ON a.id=t.asset_id WHERE a.symbol='USDT'")
+        .execute(&world.pool).await.unwrap();
+    let wallet: Uuid = scalar(&world.pool, "SELECT id FROM payments.revenue_wallets").await;
+    let db = acting_as(&world.pool, "deypay_withdrawal_executor");
+    let record = "SELECT withdrawals.record_revenue_wallet($1,$2,$3,$4)";
+    let eligible = "SELECT count(*) FROM payments.revenue_recipients r
+        JOIN payments.revenue_wallets w ON w.id=r.revenue_wallet_id
+        CROSS JOIN LATERAL withdrawals.revenue_recipient(r.asset_network_id,w.provider_id,false) v
+        WHERE v.recipient_id=r.id AND v.address=r.address AND v.revenue_wallet_id=w.id";
+    for evidence in [
+        json!({"POLYGON":REVENUE_ADDRESS}),
+        json!({"SOLANA":REVENUE_SOLANA}),
+        json!({"POLYGON":"0xinvalid","SOLANA":REVENUE_SOLANA}),
+        json!({"POLYGON":REVENUE_ADDRESS.replacen('7',"6",1),"SOLANA":REVENUE_SOLANA}),
+        json!({"POLYGON":REVENUE_ADDRESS,"SOLANA":REVENUE_SOLANA.replacen('S',"s",1)}),
+    ] {
+        let status: String = sqlx::query_scalar(record)
+            .bind(wallet)
+            .bind(REVENUE_WALLET)
+            .bind(evidence)
+            .bind(vec![1u8; 32])
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(status, "MISMATCH");
+        assert_eq!(scalar::<i64>(&world.pool, eligible).await, 0);
+    }
+    // No reset, timestamp manipulation or replacement wallet. The next scheduled
+    // read returns mixed-case Polygon and the original case-sensitive Solana key.
+    let worker = executor(&world, Onswitch::default());
+    assert_eq!(worker.run_once(10).await.unwrap().revenue_reads, 1);
+    let (id, status, addresses, digest): (Uuid,String,Value,Vec<u8>) = sqlx::query_as(
+        "SELECT id,verification_status,reported_addresses,verification_sha256 FROM payments.revenue_wallets")
+        .fetch_one(&world.pool).await.unwrap();
+    assert_eq!(id, wallet);
+    assert_eq!(status, "VERIFIED");
+    assert_eq!(addresses["POLYGON"], REVENUE_ADDRESS.replacen('e', "E", 1));
+    assert_eq!(addresses["SOLANA"], REVENUE_SOLANA);
+    assert_eq!(digest, vec![0x17; 32]);
+    assert_eq!(scalar::<i64>(&world.pool, eligible).await, 4);
+    worker.run_once(10).await.unwrap();
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM payments.revenue_balance_observations"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM audit.audit_events
+        WHERE action IN ('REVENUE_WALLET_MISMATCH','REVENUE_WALLET_VERIFIED')"
+        )
+        .await,
+        2
+    );
+
+    // A retired binding closes its two recipients immediately and the wallet
+    // cannot be reverified against even a previously matching report.
+    sqlx::query(
+        "UPDATE integrations.provider_networks SET retired_at=clock_timestamp()
+        WHERE provider_network_code='polygon' AND retired_at IS NULL",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(scalar::<i64>(&world.pool, eligible).await, 2);
+    let status: String = sqlx::query_scalar(record)
+        .bind(wallet)
+        .bind(REVENUE_WALLET)
+        .bind(addresses)
+        .bind(digest)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(status, "MISMATCH");
+    assert_eq!(scalar::<i64>(&world.pool, eligible).await, 0);
 }
