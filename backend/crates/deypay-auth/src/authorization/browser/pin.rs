@@ -49,6 +49,10 @@ pub const RESET_REQUESTS_PER_HOUR: i32 = 5;
 pub const RESET_CODE_GUESSES: i32 = 5;
 const BODY_LIMIT: usize = 1024;
 
+/// A rejection carried through the helpers. Boxed so every `Result` stays
+/// small (`clippy::result_large_err`).
+type Failure = Box<Response>;
+
 /// Four ASCII digits that are not all the same and not a run such as 1234 or 9876.
 pub fn acceptable_pin(pin: &str) -> bool {
     let digits = pin.as_bytes();
@@ -156,7 +160,7 @@ impl VerifierAuth {
             return reply(StatusCode::BAD_REQUEST);
         }
         if let Err(response) = auth.check_pin(&digest, &pin).await {
-            return response;
+            return *response;
         }
         let forwarded = br#"{"confirm":true}"#;
         parts
@@ -167,67 +171,69 @@ impl VerifierAuth {
     }
 
     /// Charges a guess, checks the PIN and refunds the guess on a match.
-    async fn check_pin(&self, digest: &str, pin: &str) -> Result<String, Response> {
+    async fn check_pin(&self, digest: &str, pin: &str) -> Result<String, Failure> {
         let store = &*self.guard.store;
         if !well_formed_pin(pin) {
-            return Err(pin_problem(
+            return Err(Box::new(pin_problem(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "TRANSACTION_PIN_REQUIRED",
                 "Enter your 4-digit transaction PIN",
                 json!({}),
-            ));
+            )));
         }
         // PIN hashing shares the login's deployment-wide budget.
-        store.admit(None).await.map_err(failure)?;
+        store.admit(None).await.map_err(|e| Box::new(failure(e)))?;
         let (hash, remaining) = match store.pin_attempt(digest).await {
             Ok(Some(PinAttempt::Ready { hash, remaining })) => (Zeroizing::new(hash), remaining),
-            Ok(Some(PinAttempt::Locked { until })) => return Err(locked(&until)),
-            Ok(Some(PinAttempt::Missing)) => return Err(not_set()),
-            Ok(None) => return Err(reply(StatusCode::UNAUTHORIZED)),
-            Err(error) => return Err(failure(error)),
+            Ok(Some(PinAttempt::Locked { until })) => return Err(Box::new(locked(&until))),
+            Ok(Some(PinAttempt::Missing)) => return Err(Box::new(not_set())),
+            Ok(None) => return Err(Box::new(reply(StatusCode::UNAUTHORIZED))),
+            Err(error) => return Err(Box::new(failure(error))),
         };
         match self.verifier.verify(pin, Some(hash.as_str())).await {
             Ok(_) => {}
             Err(CredentialError::Rejected) if remaining > 0 => {
-                return Err(pin_problem(
+                return Err(Box::new(pin_problem(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "TRANSACTION_PIN_INCORRECT",
                     "Incorrect PIN",
                     json!({"attempts_remaining": remaining}),
-                ));
+                )));
             }
             Err(CredentialError::Rejected) => {
-                return Err(match store.pin_status(digest).await {
+                return Err(Box::new(match store.pin_status(digest).await {
                     Ok(Some(status)) => match status.locked_until {
                         Some(until) => locked(&until),
                         None => reply(StatusCode::SERVICE_UNAVAILABLE),
                     },
                     Ok(None) => reply(StatusCode::UNAUTHORIZED),
                     Err(error) => failure(error),
-                });
+                }));
             }
-            Err(error) => return Err(failure(error)),
+            Err(error) => return Err(Box::new(failure(error))),
         }
         let print = fingerprint(&hash);
         match store.pin_accept(digest, &print).await {
             Ok(true) => Ok(print),
             // The PIN changed meanwhile: the matched PIN is no longer current.
-            Ok(false) => Err(pin_problem(
+            Ok(false) => Err(Box::new(pin_problem(
                 StatusCode::CONFLICT,
                 "TRANSACTION_PIN_CHANGED",
                 "Your PIN changed. Try again.",
                 json!({}),
-            )),
-            Err(error) => Err(failure(error)),
+            ))),
+            Err(error) => Err(Box::new(failure(error))),
         }
     }
 
-    async fn hash_pin(&self, pin: &str) -> Result<Zeroizing<String>, Response> {
+    async fn hash_pin(&self, pin: &str) -> Result<Zeroizing<String>, Failure> {
         match self.verifier.hash(pin).await {
             Ok(hash) => Ok(Zeroizing::new(hash)),
-            Err(RegistrationError::Busy) => Err(reply(StatusCode::TOO_MANY_REQUESTS)),
-            Err(RegistrationError::InvalidInput) => Err(reply(StatusCode::BAD_REQUEST)),
-            Err(RegistrationError::Unavailable) => Err(reply(StatusCode::SERVICE_UNAVAILABLE)),
+            Err(RegistrationError::Busy) => Err(Box::new(reply(StatusCode::TOO_MANY_REQUESTS))),
+            Err(RegistrationError::InvalidInput) => Err(Box::new(reply(StatusCode::BAD_REQUEST))),
+            Err(RegistrationError::Unavailable) => {
+                Err(Box::new(reply(StatusCode::SERVICE_UNAVAILABLE)))
+            }
         }
     }
 }
@@ -240,9 +246,9 @@ fn session_digest(req: &Request) -> Option<String> {
 }
 
 /// Origin, JSON content type and session, in that order; the session digest on success.
-fn admit_mutation(auth: &VerifierAuth, req: &Request) -> Result<String, Response> {
+fn admit_mutation(auth: &VerifierAuth, req: &Request) -> Result<String, Failure> {
     if !auth.guard.origin.permits(req.method(), req.headers()) {
-        return Err(reply(StatusCode::FORBIDDEN));
+        return Err(Box::new(reply(StatusCode::FORBIDDEN)));
     }
     let json = req
         .headers()
@@ -251,17 +257,17 @@ fn admit_mutation(auth: &VerifierAuth, req: &Request) -> Result<String, Response
         .and_then(|v| v.split(';').next())
         .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/json"));
     if !json {
-        return Err(reply(StatusCode::BAD_REQUEST));
+        return Err(Box::new(reply(StatusCode::BAD_REQUEST)));
     }
-    session_digest(req).ok_or_else(|| reply(StatusCode::UNAUTHORIZED))
+    session_digest(req).ok_or_else(|| Box::new(reply(StatusCode::UNAUTHORIZED)))
 }
 
-async fn json_body<T: for<'de> Deserialize<'de>>(req: Request) -> Result<T, Response> {
+async fn json_body<T: for<'de> Deserialize<'de>>(req: Request) -> Result<T, Failure> {
     let bytes = to_bytes(req.into_body(), BODY_LIMIT)
         .await
-        .map_err(|_| reply(StatusCode::BAD_REQUEST))?;
+        .map_err(|_| Box::new(reply(StatusCode::BAD_REQUEST)))?;
     let bytes = Zeroizing::new(bytes.to_vec());
-    serde_json::from_slice(&bytes).map_err(|_| reply(StatusCode::BAD_REQUEST))
+    serde_json::from_slice(&bytes).map_err(|_| Box::new(reply(StatusCode::BAD_REQUEST)))
 }
 
 async fn status(State(auth): State<Arc<VerifierAuth>>, req: Request) -> Response {
@@ -285,11 +291,11 @@ async fn status(State(auth): State<Arc<VerifierAuth>>, req: Request) -> Response
 async fn set(State(auth): State<Arc<VerifierAuth>>, req: Request) -> Response {
     let digest = match admit_mutation(&auth, &req) {
         Ok(digest) => digest,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let input: SetRequest = match json_body(req).await {
         Ok(input) => input,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     if !acceptable_pin(&input.pin) {
         return invalid(
@@ -306,7 +312,7 @@ async fn set(State(auth): State<Arc<VerifierAuth>>, req: Request) -> Response {
             }
             match auth.check_pin(&digest, current).await {
                 Ok(print) => Some(print),
-                Err(response) => return response,
+                Err(response) => return *response,
             }
         }
     };
@@ -318,7 +324,7 @@ async fn set(State(auth): State<Arc<VerifierAuth>>, req: Request) -> Response {
     }
     let hash = match auth.hash_pin(&input.pin).await {
         Ok(hash) => hash,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     match store.set_pin(&digest, checked.as_deref(), &hash).await {
         Ok(Some(PinStored::Set | PinStored::Changed)) => {
@@ -346,7 +352,7 @@ async fn set(State(auth): State<Arc<VerifierAuth>>, req: Request) -> Response {
 async fn request_reset(State(auth): State<Arc<VerifierAuth>>, req: Request) -> Response {
     let digest = match admit_mutation(&auth, &req) {
         Ok(digest) => digest,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let body: Result<Value, _> = json_body(req).await;
     if !matches!(body, Ok(Value::Object(ref fields)) if fields.is_empty()) {
@@ -373,11 +379,11 @@ async fn request_reset(State(auth): State<Arc<VerifierAuth>>, req: Request) -> R
 async fn confirm_reset(State(auth): State<Arc<VerifierAuth>>, req: Request) -> Response {
     let digest = match admit_mutation(&auth, &req) {
         Ok(digest) => digest,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let input: ResetRequest = match json_body(req).await {
         Ok(input) => input,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     if input.code.len() != 6 || !input.code.bytes().all(|b| b.is_ascii_digit()) {
         return invalid("code_invalid", "Enter the 6-digit code from your email");
@@ -394,7 +400,7 @@ async fn confirm_reset(State(auth): State<Arc<VerifierAuth>>, req: Request) -> R
     }
     let hash = match auth.hash_pin(&input.pin).await {
         Ok(hash) => hash,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     match store
         .reset_pin(&digest, &input.code, &hash, RESET_CODE_GUESSES)
