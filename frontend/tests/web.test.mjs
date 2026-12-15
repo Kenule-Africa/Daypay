@@ -1657,7 +1657,9 @@ test("logos keep their proportions and cause no horizontal overflow on a phone",
       assert.ok(overflow <= 0, `${page.url()} overflows by ${overflow}px: ${offenders.join(" | ")}`);
       const visible = page.locator('img[src="/brand/deypay-logo.png"]:visible');
       const count = await visible.count();
-      assert.ok(count > 0, `${path} shows the logo`);
+      // Inside the app the phone bar greets the customer instead of showing the logo.
+      const inApp = new URL(page.url()).pathname.startsWith("/app");
+      assert.ok(inApp || count > 0, `${path} shows the logo`);
       const logos = [];
       for (let index = 0; index < count; index++) {
         // Logos below the fold are lazy-loaded (next/image without priority), so the load event
