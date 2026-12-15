@@ -1,12 +1,13 @@
 "use client";
 
-import { BadgeCheck, Pencil, Plus, Trash2 } from "lucide-react";
+import { BadgeCheck, Check, ChevronDown, Landmark, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { Dialog } from "radix-ui";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
 import { BankLogo } from "@/components/ui/bank-logo";
-import { Field, Input } from "@/components/ui/field";
+import { Field, Input, inputClass } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { request, type ApiFailure } from "@/lib/api";
@@ -18,64 +19,128 @@ const failure = (result: ApiFailure) => paymentFailure(result.code, result.statu
 const MAX_LABEL = 64;
 const SHOWN_BANKS = 60;
 
-/** The bank list with logos; the provider's directory decides what is listed. */
+/**
+ * The bank field: a button showing the chosen bank, opening a searchable list in a sheet. Picking a
+ * bank closes the list at once and moves on to the account number. The provider's directory
+ * decides what is listed.
+ */
 function BankPicker({
   banks,
   value,
   onChange,
   invalid,
+  openFirst,
 }: {
   banks: Bank[];
   value: string;
   onChange: (code: string) => void;
   invalid: boolean;
+  /** Open the list straight away, when the customer has just asked to add an account. */
+  openFirst: boolean;
 }) {
+  const [open, setOpen] = React.useState(openFirst && !value);
   const [filter, setFilter] = React.useState("");
   const term = filter.trim().toLowerCase();
   const matches = term ? banks.filter(bank => bank.name.toLowerCase().includes(term)) : banks;
   const shown = matches.slice(0, SHOWN_BANKS);
   const chosen = banks.find(bank => bank.code === value);
+  const id = React.useId();
   return (
-    <div className="grid gap-2">
-      <Field label="Bank" error={invalid ? "Choose the bank." : undefined}>
-        {({ id, describedBy, invalid: bad }) => (
-          <Input
-            id={id}
-            aria-describedby={describedBy}
-            invalid={bad}
-            autoComplete="off"
-            placeholder={chosen ? chosen.name : "Search banks"}
-            value={filter}
-            onChange={e => setFilter(e.target.value)}
-          />
-        )}
-      </Field>
-      <div role="radiogroup" aria-label="Banks" className="grid max-h-64 gap-0.5 overflow-y-auto rounded-panel bg-paper p-1">
-        {shown.length === 0 ? (
-          <p className="p-3 text-sm text-ink-500">No bank matches “{filter.trim()}”.</p>
-        ) : (
-          shown.map(bank => (
-            <button
-              key={bank.code}
-              type="button"
-              role="radio"
-              aria-checked={bank.code === value}
-              onClick={() => onChange(bank.code)}
-              className={cn(
-                "flex min-h-12 items-center gap-3 rounded-control px-2.5 py-1.5 text-left text-[0.9375rem] transition-colors",
-                bank.code === value ? "bg-brand-50 font-semibold text-ink-950" : "text-ink-800 hover:bg-surface",
-              )}
-            >
-              <BankLogo code={bank.code} name={bank.name} className="size-8" />
-              <span className="min-w-0 flex-1 truncate">{bank.name}</span>
-            </button>
-          ))
-        )}
-        {matches.length > shown.length && (
-          <p className="px-3 py-2 text-xs text-ink-500">Keep typing to narrow {matches.length} banks.</p>
+    <Dialog.Root
+      open={open}
+      onOpenChange={next => {
+        setOpen(next);
+        if (!next) setFilter("");
+      }}
+    >
+      <div className="flex flex-col gap-2">
+        <span id={`${id}-label`} className="text-sm font-medium text-ink-800">
+          Bank
+        </span>
+        <Dialog.Trigger asChild>
+          <button
+            type="button"
+            aria-labelledby={`${id}-label ${id}-value`}
+            aria-describedby={invalid ? `${id}-error` : undefined}
+            className={cn(inputClass, "flex items-center gap-3 px-3 text-left", invalid && "shadow-[inset_0_0_0_2px_var(--color-danger)]")}
+          >
+            {chosen ? (
+              <BankLogo code={chosen.code} name={chosen.name} className="size-8" />
+            ) : (
+              <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-[30%] bg-paper-2 text-ink-500">
+                <Landmark aria-hidden className="size-4" />
+              </span>
+            )}
+            <span id={`${id}-value`} className={cn("min-w-0 flex-1 truncate", chosen ? "font-medium text-ink-950" : "text-ink-400")}>
+              {chosen ? chosen.name : "Choose your bank"}
+            </span>
+            <ChevronDown aria-hidden className="size-4 shrink-0 text-ink-400" />
+          </button>
+        </Dialog.Trigger>
+        {invalid && (
+          <p id={`${id}-error`} className="animate-fade text-sm font-medium text-danger">
+            Choose the bank.
+          </p>
         )}
       </div>
-    </div>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-ink-950/40 backdrop-blur-[2px] data-[state=open]:animate-fade" />
+        <Dialog.Content className="fixed inset-x-0 bottom-0 z-50 flex max-h-[85dvh] flex-col rounded-t-[1.75rem] bg-surface px-3 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 shadow-pop data-[state=open]:animate-rise sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:max-h-[min(36rem,85dvh)] sm:w-full sm:max-w-md sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-feature sm:p-4">
+          <span aria-hidden className="mx-auto mb-3 block h-1 w-10 shrink-0 rounded-full bg-paper-3 sm:hidden" />
+          <div className="flex items-center justify-between gap-3 px-1 pb-3">
+            <Dialog.Title className="font-display text-xl font-semibold text-ink-950">Choose your bank</Dialog.Title>
+            <Dialog.Close
+              aria-label="Close"
+              className="inline-flex size-9 shrink-0 items-center justify-center rounded-full text-ink-500 transition-colors hover:bg-paper hover:text-ink-900"
+            >
+              <X aria-hidden className="size-4" />
+            </Dialog.Close>
+          </div>
+          <Dialog.Description className="sr-only">Search the list, then pick your bank.</Dialog.Description>
+          <div className="relative shrink-0 px-1">
+            <Search aria-hidden className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-ink-400" />
+            <Input
+              aria-label="Search banks"
+              autoComplete="off"
+              placeholder="Search banks"
+              value={filter}
+              onChange={e => setFilter(e.target.value)}
+              className="pl-10"
+            />
+          </div>
+          <div role="radiogroup" aria-label="Banks" className="mt-2 grid min-h-0 flex-1 content-start gap-0.5 overflow-y-auto overscroll-contain p-1">
+            {shown.length === 0 ? (
+              <p className="p-3 text-sm text-ink-500">No bank matches “{filter.trim()}”.</p>
+            ) : (
+              shown.map(bank => (
+                <button
+                  key={bank.code}
+                  type="button"
+                  role="radio"
+                  aria-checked={bank.code === value}
+                  onClick={() => {
+                    onChange(bank.code);
+                    setOpen(false);
+                    setFilter("");
+                  }}
+                  className={cn(
+                    "flex min-h-12 items-center gap-3 rounded-control px-2.5 py-1.5 text-left text-[0.9375rem] transition-colors",
+                    bank.code === value ? "bg-brand-50 font-semibold text-ink-950" : "text-ink-800 hover:bg-paper",
+                  )}
+                >
+                  <BankLogo code={bank.code} name={bank.name} className="size-8" />
+                  <span className="min-w-0 flex-1 truncate">{bank.name}</span>
+                  {bank.code === value && <Check aria-hidden className="size-4 shrink-0 text-brand-600" />}
+                </button>
+              ))
+            )}
+            {matches.length > shown.length && (
+              <p className="px-3 py-2 text-xs text-ink-500">Keep typing to narrow {matches.length} banks.</p>
+            )}
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
 
@@ -93,7 +158,7 @@ type Lookup =
  * are limited per customer to prevent account enumeration, so a number already
  * verified in this form is never looked up twice.
  */
-function AddAccount({ onSaved, onCancel }: { onSaved: (item: Beneficiary) => void; onCancel?: () => void }) {
+function AddAccount({ onSaved, onCancel, openFirst }: { onSaved: (item: Beneficiary) => void; onCancel?: () => void; openFirst: boolean }) {
   const [banks, setBanks] = React.useState<Bank[] | null>(null);
   const [banksError, setBanksError] = React.useState<string | null>(null);
   const [bankCode, setBankCode] = React.useState("");
@@ -106,6 +171,7 @@ function AddAccount({ onSaved, onCancel }: { onSaved: (item: Beneficiary) => voi
   const [error, setError] = React.useState<string | null>(null);
   const [touched, setTouched] = React.useState(false);
   const verified = React.useRef(new Map<string, VerifiedAccount>());
+  const numberInput = React.useRef<HTMLInputElement>(null);
 
   const loadBanks = React.useCallback(async () => {
     setBanksError(null);
@@ -182,7 +248,17 @@ function AddAccount({ onSaved, onCancel }: { onSaved: (item: Beneficiary) => voi
           <Spinner /> Loading banks…
         </p>
       ) : (
-        <BankPicker banks={banks} value={bankCode} onChange={setBankCode} invalid={touched && !bankCode} />
+        <BankPicker
+          banks={banks}
+          value={bankCode}
+          onChange={code => {
+            setBankCode(code);
+            // After the sheet has closed and returned focus, continue with the account number.
+            window.setTimeout(() => numberInput.current?.focus(), 0);
+          }}
+          invalid={touched && !bankCode}
+          openFirst={openFirst}
+        />
       )}
       <Field
         label="Account number"
@@ -190,31 +266,35 @@ function AddAccount({ onSaved, onCancel }: { onSaved: (item: Beneficiary) => voi
       >
         {({ id, describedBy, invalid }) => (
           <Input
+            ref={numberInput}
             id={id}
             aria-describedby={describedBy}
             invalid={invalid}
             inputMode="numeric"
+            placeholder="10 digits"
+            className="tabular-nums tracking-wide"
             autoComplete="off"
             value={number}
             onChange={e => setNumber(e.target.value.replace(/\D/g, "").slice(0, 10))}
           />
         )}
       </Field>
-      <div aria-live="polite" className="min-h-[3.5rem]">
+      <div aria-live="polite" className="empty:hidden">
         {lookup.state === "checking" && lookup.key === key && (
           <p className="flex items-center gap-2 rounded-panel bg-paper p-4 text-sm text-ink-600" data-testid="lookup-checking">
             <Spinner /> Confirming the account name with the bank…
           </p>
         )}
         {account && (
-          <div className="flex items-center gap-3 rounded-panel bg-positive-soft p-3.5 text-positive">
+          <div key={lookup.state === "verified" ? lookup.key : "known"} className="flex animate-rise items-center gap-3 rounded-panel bg-positive-soft p-3.5 text-positive">
             <BankLogo code={account.bank_code} name={account.bank_name} />
             <div className="min-w-0 flex-1">
-              <p className="flex items-center gap-1.5 font-semibold" data-testid="verified-name">
+              <p className="break-words font-semibold leading-snug" data-testid="verified-name">
                 {account.account_name}
               </p>
-              <p className="truncate text-sm">
-                {account.bank_name} {account.account_number_masked}
+              <p className="flex min-w-0 gap-1.5 text-sm">
+                <span className="truncate">{account.bank_name}</span>
+                <span className="shrink-0 tabular-nums">{account.account_number_masked}</span>
               </p>
             </div>
             <BadgeCheck aria-label="Verified" className="size-5 shrink-0" />
@@ -270,7 +350,7 @@ function AddAccount({ onSaved, onCancel }: { onSaved: (item: Beneficiary) => voi
   );
 }
 
-function AccountRow({ item, onChanged, onRemoved }: { item: Beneficiary; onChanged: (item: Beneficiary) => void; onRemoved: () => void }) {
+function AccountRow({ item, onChanged, onRemoved, added }: { item: Beneficiary; onChanged: (item: Beneficiary) => void; onRemoved: () => void; added: boolean }) {
   const [editing, setEditing] = React.useState(false);
   const [removing, setRemoving] = React.useState(false);
   const [label, setLabel] = React.useState(item.display_label ?? "");
@@ -302,18 +382,26 @@ function AccountRow({ item, onChanged, onRemoved }: { item: Beneficiary; onChang
   }
 
   return (
-    <li className="grid gap-3 rounded-panel p-3 sm:p-4">
+    <li
+      ref={element => {
+        if (added && element) element.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }}
+      className={cn("grid gap-3 rounded-panel p-3 transition-colors duration-700 sm:p-4", added && "animate-rise bg-positive-soft/60")}
+    >
       <div className="flex items-start gap-3">
         <BankLogo code={item.bank_code} name={item.bank_name} />
         <div className="min-w-0 flex-1">
           <p className="truncate font-medium text-ink-900">{beneficiaryLabel(item)}</p>
-          <p className="truncate text-sm text-ink-500">
-            {item.account_name} · {item.bank_name} {item.account_number_masked}
+          {beneficiaryLabel(item) !== item.account_name && <p className="truncate text-sm text-ink-600">{item.account_name}</p>}
+          <p className="flex min-w-0 gap-1.5 text-sm text-ink-500">
+            <span className="truncate">{item.bank_name}</span>
+            <span className="shrink-0 tabular-nums">{item.account_number_masked}</span>
           </p>
           <p className="mt-1 flex flex-wrap gap-1.5 text-xs">
             <span className="rounded-full bg-paper-2 px-2 py-0.5 font-semibold text-ink-600">
               {item.relationship === "self" ? "Your account" : "Someone else"}
             </span>
+            {added && <span className="rounded-full bg-positive-soft px-2 py-0.5 font-semibold text-positive">Added</span>}
             {!item.verification_current && (
               <span className="rounded-full bg-caution-soft px-2 py-0.5 font-semibold text-caution">Verify again to pay</span>
             )}
@@ -362,6 +450,9 @@ export function BankAccounts({ initial, next }: { initial: Beneficiary[]; next?:
   const router = useRouter();
   const [items, setItems] = React.useState(initial);
   const [adding, setAdding] = React.useState(initial.length === 0);
+  // Set when the customer asks to add an account, so the bank list opens straight away.
+  const [asked, setAsked] = React.useState(false);
+  const [added, setAdded] = React.useState<string | null>(null);
 
   return (
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,24rem)] lg:items-start">
@@ -371,7 +462,15 @@ export function BankAccounts({ initial, next }: { initial: Beneficiary[]; next?:
             Saved bank accounts
           </h2>
           {!adding && (
-            <Button type="button" size="sm" variant="soft" onClick={() => setAdding(true)}>
+            <Button
+              type="button"
+              size="sm"
+              variant="soft"
+              onClick={() => {
+                setAsked(true);
+                setAdding(true);
+              }}
+            >
               <Plus aria-hidden /> Add
             </Button>
           )}
@@ -388,6 +487,7 @@ export function BankAccounts({ initial, next }: { initial: Beneficiary[]; next?:
                 item={item}
                 onChanged={changed => setItems(list => list.map(x => (x.id === changed.id ? changed : x)))}
                 onRemoved={() => setItems(list => list.filter(x => x.id !== item.id))}
+                added={item.id === added}
               />
             ))}
           </ul>
@@ -403,9 +503,11 @@ export function BankAccounts({ initial, next }: { initial: Beneficiary[]; next?:
           </p>
           <div className="mt-5">
             <AddAccount
+              openFirst={asked}
               onCancel={items.length ? () => setAdding(false) : undefined}
               onSaved={item => {
                 setItems(list => [item, ...list.filter(x => x.id !== item.id)]);
+                setAdded(item.id);
                 setAdding(false);
                 if (next) router.push(next);
                 else router.refresh();

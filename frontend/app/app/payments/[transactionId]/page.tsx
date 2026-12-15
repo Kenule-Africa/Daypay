@@ -1,7 +1,6 @@
-import { ArrowLeft } from "lucide-react";
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound } from "next/navigation";
+import { PageHeader } from "@/components/account/page-header";
 import { PaymentsUnavailable, TransactionDetailView } from "@/components/account/payments";
 import { loadTransaction, requireCustomer } from "@/lib/server/session";
 
@@ -14,12 +13,7 @@ export default async function PaymentPage({ params }: { params: Promise<{ transa
   if (result.state === "not_found") notFound();
   return (
     <>
-      <Link
-        href="/app/payments"
-        className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-ink-600 transition-colors hover:text-ink-900"
-      >
-        <ArrowLeft aria-hidden className="size-4" /> All payments
-      </Link>
+      <PageHeader title="Transfer" back={{ href: "/app/payments" }} />
       {result.state === "ok" ? <TransactionDetailView transaction={result.transaction} /> : <PaymentsUnavailable />}
     </>
   );

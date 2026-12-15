@@ -70,12 +70,17 @@
 - No fictional wallet totals, balances, deposit addresses, transactions, or enabled financial operations.
 - Future wallet/payment UI must be gated on real backend capabilities, actual eligibility checks, and approved release conditions.
 
-### Customer app structure (DEC-053)
-- **Four destinations:** Wallet (home, `/app`), Payments, Trade and Profile, on the phone bottom bar and the desktop sidebar. Transactions open from the wallet, Security from Profile, notifications from the header bell.
-- **Wallet order:** available balance (naira estimate first, exact dollars beneath, eye toggle), quick actions (Deposit, Send, Receive, Convert, Cash Out), assets, then recent transactions with View all.
-- **Send** always offers three destinations: To DeyPay, To Bank Account, To Crypto Wallet.
-- **Profile** is a hub of grouped rows; detail screens carry a back link instead of extra copy.
+### Customer app structure (DEC-053, DEC-054)
+- **Four destinations:** Wallet (home, `/app`), Payments, Trade and Profile, in the desktop sidebar and, on phones, a bottom bar shown on those four screens only. Every other screen is a step inside one of them. Transactions open from the wallet, Security from Profile, notifications from the bell.
+- **One header per screen.** Only the wallet home shows the DeyPay logo, the bell and the profile picture. Every other screen uses the shared `PageHeader`: a `ChevronLeft` back control with the title left-aligned beside it, the same height on every device, sticky at the top. Screens never add their own back links or second title. Back returns to the previous DeyPay screen, or to the screen's parent after a reload or a direct visit.
+- **Wallet order:** the balance card (naira estimate first with the kobo receding, exact dollars beneath, composition bar by asset, eye toggle, then the quick actions Deposit, Send, Convert, Cash Out inside the card), assets, then recent transactions with View all.
+- **Assets open in place.** Tapping an asset opens a sheet of its actions (Deposit, To DeyPay, To Crypto Wallet, Convert, Cash Out, Transactions) and any restriction notes; unavailable actions are shown as unavailable, not linked. There is no separate per-asset balance screen; `/app/wallets/{id}` redirects to the asset's deposit page.
+- **Deposit** is the one entry point for money coming in: External Wallet (`/app/deposits`), DeyPay Username (`/app/receive`) and Naira (`/app/add-money`).
+- **Send** always offers three destinations: To DeyPay, To Bank Account, To Crypto Wallet. Deposit and Send share the `ActionSheet` and `OptionList` components.
+- **Bank accounts:** the bank field opens a searchable sheet that closes as soon as a bank is picked; the verified holder name rises into view; the new account is highlighted in the list after saving.
+- **Profile** is a hub of grouped rows.
 - **Page headers** are a title, with at most one short line beneath it. Prefer a clear label to an explanatory paragraph; keep legal, risk and fee text.
+- **Long content** (names, device strings, addresses, references) truncates when a full value is available elsewhere, and otherwise wraps with `overflow-wrap: anywhere`. Never hide overflow globally.
 
 ### Product language
 - Use the customer terms: To DeyPay, To Bank Account, To Crypto Wallet, Add Money, Cash Out, Convert, Transactions, Verify Your Identity, Wallet. Avoid on-ramp, off-ramp, custody and similar internal words in the UI.

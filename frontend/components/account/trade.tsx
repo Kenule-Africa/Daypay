@@ -1,5 +1,6 @@
-import { ArrowLeft, ArrowUpRight, ChartLine, Check, Clock, Gift } from "lucide-react";
+import { ArrowUpRight, ChartLine, Check, Clock, Gift } from "lucide-react";
 import Link from "next/link";
+import { PageHeader } from "@/components/account/page-header";
 import { GiftCardArt } from "@/components/site/GiftCardArt";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
@@ -126,12 +127,7 @@ export function TradePreview({
 }) {
   return (
     <>
-      <Link
-        href="/app/trade"
-        className="mb-6 inline-flex h-10 items-center gap-1.5 rounded-full pr-3 text-sm font-medium text-ink-600 transition-colors hover:text-ink-900"
-      >
-        <ArrowLeft aria-hidden className="size-4" /> Trade
-      </Link>
+      <PageHeader title={title} back={{ href: "/app/trade" }} />
       <section className="relative isolate overflow-hidden rounded-hero bg-ink-950 px-6 pb-8 pt-7 text-white shadow-pop sm:px-10 sm:pb-12 sm:pt-10 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-center lg:gap-10">
         <div aria-hidden className="absolute -left-24 -top-28 -z-10 size-80 rounded-full bg-brand-600/40 blur-[100px]" />
         <div aria-hidden className="absolute -bottom-32 right-0 -z-10 size-80 rounded-full bg-brand-800/50 blur-[100px]" />
@@ -139,7 +135,7 @@ export function TradePreview({
           <span className="flex items-center gap-2 text-sm text-ink-300">
             <Icon aria-hidden className="size-4 text-brand-300" /> {title}
           </span>
-          <h1 className="mt-4 font-display text-[2.4rem] font-semibold leading-[1.05] tracking-tight sm:text-5xl">{headline}</h1>
+          <h2 className="mt-4 font-display text-[2.4rem] font-semibold leading-[1.05] tracking-tight sm:text-5xl">{headline}</h2>
           <p className="mt-4 max-w-md text-[1.0625rem] leading-relaxed text-ink-300">{line}</p>
           <ComingSoon className="mt-6 bg-white/10 text-white" />
         </div>

@@ -58,7 +58,7 @@ export default async function DepositsPage({ searchParams }: { searchParams: Pro
   const [panel, history] = await Promise.all([receive(search), loadDeposits(one(search.cursor))]);
   return (
     <>
-      <PageHeader title="Deposit" description="Your deposit reaches your balance once the network confirms it." back={{ href: "/app", label: "Wallet" }} />
+      <PageHeader title="External Wallet" description="Send USDC or USDT from any crypto wallet. It reaches your balance once the network confirms it." back={{ href: "/app" }} />
       <div className="grid grid-cols-1 gap-6 lg:gap-8">
         {panel}
         {history.state === "ok" ? (

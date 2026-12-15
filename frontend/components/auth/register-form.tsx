@@ -446,7 +446,7 @@ function RegistrationSent({ email, onRestart }: { email: string; onRestart: () =
       <span className="inline-flex size-14 items-center justify-center rounded-feature bg-brand-50 text-brand-600">
         <MailCheck aria-hidden className="size-7" />
       </span>
-      <h1 tabIndex={-1} className="mt-7 font-display text-[2rem] font-semibold leading-tight text-ink-950 sm:text-4xl">
+      <h1 tabIndex={-1} className="mt-7 font-display text-[1.75rem] font-semibold leading-tight tracking-tight text-ink-950 sm:text-[2rem]">
         Check your inbox
       </h1>
       <p className="mt-3 text-[1.0625rem] leading-relaxed text-ink-600">

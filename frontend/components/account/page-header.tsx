@@ -1,10 +1,12 @@
 import type * as React from "react";
-import { ArrowLeft } from "lucide-react";
-import Link from "next/link";
+import { BackButton } from "@/components/account/back-button";
+import { KycReminder } from "@/components/account/kyc-prompts";
 
 /**
- * One clear page title. `back` adds a link to the parent screen (for example Profile).
- * `eyebrow` is accepted for older call sites but not shown: it only repeated the title.
+ * The app header of every screen except the wallet home: a back control and the screen's title,
+ * left-aligned beside it, at one height on every device. It is the screen's only heading bar and
+ * only back control. `back.href` is the parent screen, used after a reload or a direct visit.
+ * `eyebrow` and `back.label` are accepted for older call sites but not shown.
  */
 export function PageHeader({
   title,
@@ -13,28 +15,31 @@ export function PageHeader({
   action,
 }: {
   title: string;
-  /** A compact control beside the title, such as a settings link. */
+  /** A compact control at the right of the header, such as a settings link. */
   action?: React.ReactNode;
   description?: string;
   eyebrow?: string;
-  back?: { href: string; label: string };
+  back?: { href: string; label?: string };
 }) {
   return (
-    <header className="mb-6 lg:mb-8">
-      {back && (
-        <Link
-          href={back.href}
-          className="-ml-1 mb-3 inline-flex h-9 items-center gap-1.5 rounded-full pl-1 pr-3 text-sm font-medium text-ink-500 transition-colors hover:text-ink-900"
-        >
-          <ArrowLeft aria-hidden className="size-4" /> {back.label}
-        </Link>
-      )}
-      <div className="flex items-center justify-between gap-3">
-        <h1 className="font-display text-[1.75rem] font-semibold leading-tight tracking-tight text-ink-950 sm:text-4xl">{title}</h1>
-        {action}
-      </div>
-      {description && <p className="mt-2 max-w-2xl text-[0.9375rem] leading-relaxed text-ink-500 sm:text-base">{description}</p>}
-    </header>
+    <>
+      <header
+        data-app-header
+        className="sticky top-0 z-30 -mx-4 mb-4 bg-paper/88 px-3 pt-[env(safe-area-inset-top)] backdrop-blur-xl sm:-mx-6 sm:px-5 lg:-mx-10 lg:mb-6 lg:px-9 print:static print:mx-0 print:bg-transparent print:px-0"
+      >
+        <div className="flex h-14 items-center gap-1.5 lg:h-16">
+          <span className="print:hidden">
+            <BackButton fallback={back?.href ?? "/app"} />
+          </span>
+          <h1 className="min-w-0 flex-1 truncate font-display text-[1.0625rem] font-semibold tracking-tight text-ink-950 lg:text-xl">
+            {title}
+          </h1>
+          {action && <div className="flex shrink-0 items-center print:hidden">{action}</div>}
+        </div>
+      </header>
+      <KycReminder />
+      {description && <p className="-mt-1 mb-5 max-w-2xl text-[0.9375rem] leading-relaxed text-ink-500 lg:mb-7">{description}</p>}
+    </>
   );
 }
 

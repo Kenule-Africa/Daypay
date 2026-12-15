@@ -1,7 +1,6 @@
-import { ArrowLeft } from "lucide-react";
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound } from "next/navigation";
+import { PageHeader } from "@/components/account/page-header";
 import { DepositDetailView, DepositsUnavailable } from "@/components/account/deposits";
 import { loadDeposit, requireCustomer } from "@/lib/server/session";
 
@@ -14,12 +13,7 @@ export default async function DepositPage({ params }: { params: Promise<{ deposi
   if (result.state === "not_found") notFound();
   return (
     <>
-      <Link
-        href="/app/deposits"
-        className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-ink-600 transition-colors hover:text-ink-900"
-      >
-        <ArrowLeft aria-hidden className="size-4" /> Deposit
-      </Link>
+      <PageHeader title="Deposit" back={{ href: "/app/deposits" }} />
       {result.state === "ok" ? (
         <DepositDetailView deposit={result.deposit} />
       ) : (

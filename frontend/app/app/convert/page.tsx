@@ -10,9 +10,9 @@ export default async function ConvertPage({ searchParams }: { searchParams: Prom
   const [wallets, { asset }] = await Promise.all([loadWalletDetails(), searchParams]);
   return (
     <PaymentPage
-      eyebrow="Convert"
-      title="Convert between USDC and USDT"
-      description="Swap one stablecoin for the other on the same network. DeyPay charges no conversion fee."
+      title="Convert"
+      description="Swap USDC and USDT on the same network. No DeyPay fee."
+      back="/app"
       wallets={wallets}
     >
       {list => <ConvertFlow wallets={list} initialAsset={assetParam(asset)} />}

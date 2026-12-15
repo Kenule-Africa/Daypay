@@ -90,3 +90,23 @@ export function stablecoinTotal(wallets: Wallet[], field: "total" | "available" 
   const text = micros.toString().padStart(7, "0");
   return displayAmount(`${text.slice(0, -6)}.${text.slice(-6)}`);
 }
+
+/**
+ * Each wallet's share of the combined available balance, in whole percent, for the balance card's
+ * composition bar. Shares are computed from exact micro-units and are display-only. Empty when
+ * the total is zero or any balance is missing or malformed, so no invented split is ever shown.
+ */
+export function assetShares(wallets: Wallet[]): { asset: string; percent: number }[] {
+  const parts: { asset: string; micros: bigint }[] = [];
+  for (const wallet of wallets) {
+    const amount = wallet.balance?.available;
+    if (!amount || !/^\d+(\.\d{1,6})?$/.test(amount)) return [];
+    const [units, digits = ""] = amount.split(".");
+    parts.push({ asset: wallet.asset, micros: BigInt(units + digits.padEnd(6, "0")) });
+  }
+  const total = parts.reduce((sum, part) => sum + part.micros, BigInt(0));
+  if (total === BigInt(0)) return [];
+  return parts
+    .filter(part => part.micros > BigInt(0))
+    .map(part => ({ asset: part.asset, percent: Math.max(1, Number((part.micros * BigInt(100) + total / BigInt(2)) / total)) }));
+}

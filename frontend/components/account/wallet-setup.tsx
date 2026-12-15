@@ -123,9 +123,9 @@ export function WalletSetupProgress({ initial }: { initial: WalletSetup | null }
         {setup?.stage === "ready" ? <Check aria-hidden className="size-7" /> : <ShieldCheck aria-hidden className="size-7" />}
       </span>
       <div role="status" aria-live="polite" className="mt-6">
-        <h1 id="setup-title" className="font-display text-2xl font-semibold tracking-[-0.02em] text-ink-950 sm:text-3xl">
+        <h2 id="setup-title" className="font-display text-2xl font-semibold tracking-[-0.02em] text-ink-950 sm:text-3xl">
           {message?.title ?? "Setting up your secure wallet"}
-        </h1>
+        </h2>
         <p className="mt-2 text-[0.9375rem] leading-relaxed text-ink-600">
           {message?.detail ?? "Checking your wallet setup…"}
         </p>

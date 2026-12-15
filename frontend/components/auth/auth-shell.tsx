@@ -1,11 +1,10 @@
-import { ArrowLeft } from "lucide-react";
+import { ChevronLeft } from "lucide-react";
 import { cookies } from "next/headers";
 import Link from "next/link";
 import { BrandLogo } from "@/components/brand/logo";
 import { AuthSlideshow } from "./auth-slideshow";
 import { INTRO_COOKIE } from "@/lib/intro";
 import { IntroGate } from "./mobile-intro";
-
 
 /**
  * Shared frame for sign-in, sign-up, verification and recovery. On desktop it fills the
@@ -23,14 +22,14 @@ export async function AuthShell({ children, intro }: { children: React.ReactNode
         </Link>
         <Link
           href="/"
-          className="inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-sm text-ink-500 transition-colors hover:bg-paper hover:text-ink-900"
+          className="inline-flex h-10 items-center gap-1 rounded-full pl-2 pr-3 text-sm font-medium text-ink-500 transition-colors hover:bg-paper hover:text-ink-900"
         >
-          <ArrowLeft aria-hidden className="size-4" />
+          <ChevronLeft aria-hidden className="size-[1.1rem]" />
           <span className="max-sm:sr-only">Back to home</span>
           <span className="sm:hidden">Home</span>
         </Link>
       </header>
-      <main id="main" className="mx-auto flex w-full max-w-form flex-1 flex-col justify-center py-10 lg:py-8">
+      <main id="main" className="mx-auto flex w-full max-w-[25rem] flex-1 flex-col justify-center py-8 sm:max-w-form sm:py-10 lg:py-8">
         {children}
       </main>
     </div>

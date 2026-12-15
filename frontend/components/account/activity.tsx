@@ -363,7 +363,7 @@ export function WithdrawalDetailView({ withdrawal }: { withdrawal: Withdrawal })
         <div className="flex min-w-0 items-center gap-3.5">
           <TokenOnNetwork asset={withdrawal.asset} network={withdrawal.network} className="size-12" />
           <div className="min-w-0">
-            <h1 className="text-sm font-normal text-ink-500">{`${withdrawal.asset} ${withdrawal.type === "internal_transfer" ? "transfer" : "withdrawal"} on ${withdrawal.network_name}`}</h1>
+            <h2 className="text-sm font-normal text-ink-500">{`${withdrawal.asset} ${withdrawal.type === "internal_transfer" ? "transfer" : "withdrawal"} on ${withdrawal.network_name}`}</h2>
             <p className="mt-0.5 font-display text-3xl font-semibold tabular-nums text-ink-950">
               −{displayAmount(withdrawal.amount) ?? withdrawal.amount}{" "}
               <span className="text-[0.6em] font-medium text-ink-500">{withdrawal.asset}</span>

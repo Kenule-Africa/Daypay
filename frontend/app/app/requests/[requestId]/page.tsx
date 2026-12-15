@@ -1,8 +1,7 @@
-import { ArrowLeft } from "lucide-react";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
-import Link from "next/link";
 import { notFound } from "next/navigation";
+import { PageHeader } from "@/components/account/page-header";
 import { ActivityUnavailable } from "@/components/account/activity";
 import { PaymentRequestActions } from "@/components/account/payment-requests";
 import { QrCode } from "@/components/account/qr-code";
@@ -29,14 +28,7 @@ export default async function RequestPage({ params }: { params: Promise<{ reques
   await requireCustomer(`/app/requests/${requestId}`);
   const result = await loadPaymentRequest(requestId);
   if (result.state === "not_found") notFound();
-  const back = (
-    <Link
-      href="/app/requests"
-      className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-ink-600 transition-colors hover:text-ink-900"
-    >
-      <ArrowLeft aria-hidden className="size-4" /> All requests
-    </Link>
-  );
+  const back = <PageHeader title="Payment request" back={{ href: "/app/requests" }} />;
   if (result.state !== "ok") {
     return (
       <>
@@ -63,7 +55,7 @@ export default async function RequestPage({ params }: { params: Promise<{ reques
         <div className="min-w-0">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
-              <h1 className="text-sm font-normal text-ink-500">Payment request</h1>
+              <h2 className="text-sm font-normal text-ink-500">Amount</h2>
               <p className="mt-0.5 font-display text-3xl font-semibold tabular-nums text-ink-950">
                 {item.amount ? `${displayAmount(item.amount) ?? item.amount} ${item.asset}` : `Any amount of ${item.asset}`}
               </p>

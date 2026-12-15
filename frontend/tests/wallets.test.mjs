@@ -62,3 +62,20 @@ test("the wallet total adds available balances exactly and refuses to guess", ()
     assert.equal(stablecoinTotal(list), null);
   }
 });
+
+test("asset shares come from exact micro-units and are never invented", async () => {
+  const { assetShares } = await import("../lib/wallets.ts");
+  const wallet = (asset, available) => ({ asset, balance: { available, reserved: "0", total: available } });
+  assert.deepEqual(assetShares([wallet("USDC", "75.000000"), wallet("USDT", "25.000000")]), [
+    { asset: "USDC", percent: 75 },
+    { asset: "USDT", percent: 25 },
+  ]);
+  // A tiny holding still shows; an empty one is left out.
+  assert.deepEqual(assetShares([wallet("USDC", "1000000.000000"), wallet("USDT", "0.000001"), wallet("EURC", "0")]), [
+    { asset: "USDC", percent: 100 },
+    { asset: "USDT", percent: 1 },
+  ]);
+  assert.deepEqual(assetShares([wallet("USDC", "0.000000"), wallet("USDT", "0")]), [], "nothing to split");
+  assert.deepEqual(assetShares([wallet("USDC", "10"), { asset: "USDT", balance: null }]), [], "a missing balance shows no split");
+  assert.deepEqual(assetShares([wallet("USDC", "1e3")]), [], "a malformed balance shows no split");
+});

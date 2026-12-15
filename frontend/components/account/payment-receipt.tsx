@@ -223,7 +223,7 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
         <div className="flex min-w-0 items-center gap-3.5">
           <TokenIcon asset={asset} className="size-12" />
           <div className="min-w-0">
-            <h1 className="text-sm font-normal text-ink-500">{paymentKindName[kind]}</h1>
+            <h2 className="text-sm font-normal text-ink-500">{paymentKindName[kind]}</h2>
             <p className="mt-0.5 font-display text-3xl font-semibold tabular-nums text-ink-950">
               {kind === "onramp" ? "+" : "−"}
               {displayAmount(kind === "onramp" ? order.destination.amount : order.source.amount) ?? "—"}{" "}

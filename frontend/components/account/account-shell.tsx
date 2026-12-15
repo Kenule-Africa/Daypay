@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 import * as React from "react";
 import { useAccount } from "@/components/account/account-context";
 import { Avatar } from "@/components/account/avatar";
-import { KycReminder } from "@/components/account/kyc-prompts";
+import { useTrackNavigation } from "@/components/account/back-button";
 import { NotificationBell } from "@/components/account/notifications";
 import { NotificationToasts } from "@/components/account/notification-toasts";
 import { useSignOut } from "@/components/account/use-sign-out";
@@ -50,6 +50,10 @@ const navigation = [
   },
 ];
 
+// The screens the phone tab bar stays on. Every other screen is a step inside one of them, with
+// its own back control in the shared header (PageHeader).
+const TAB_ROOTS = new Set(navigation.map(item => item.href));
+
 const within = (pathname: string, base: string) => pathname === base || pathname.startsWith(`${base}/`);
 
 function isActive(pathname: string, item: { href: string; also?: string[] }) {
@@ -61,6 +65,9 @@ export function AccountShell({ children, unread }: { children: React.ReactNode; 
   const pathname = usePathname();
   const { profile } = useAccount();
   const { signOut, pending, error } = useSignOut();
+  useTrackNavigation();
+  const home = pathname === "/app";
+  const tabs = TAB_ROOTS.has(pathname);
 
   // A page restored from the back/forward cache must be re-validated by the
   // server, so a signed-out or revoked session never shows private content.
@@ -135,62 +142,69 @@ export function AccountShell({ children, unread }: { children: React.ReactNode; 
         </div>
       </aside>
 
-      {/* Mobile top bar */}
-      <header className="sticky top-0 z-30 flex items-center justify-between bg-paper/85 px-4 pb-2.5 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur-xl lg:hidden print:hidden">
-        <Link href="/app" className="inline-flex rounded-lg" aria-label="DeyPay wallet">
-          <BrandLogo className="h-6" label="" />
-        </Link>
-        <div className="flex items-center gap-1">
-          <NotificationBell initial={unread} />
-          <Link href="/app/profile" aria-label="Your profile" className="rounded-full p-0.5">
-            <Avatar profile={profile} className="size-9 text-xs" />
+      {/* Phone top bar: the wallet home only. Every other screen shows the shared back-and-title header. */}
+      {home && (
+        <header className="sticky top-0 z-30 flex items-center justify-between bg-paper/85 px-4 pb-2.5 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur-xl lg:hidden print:hidden">
+          <Link href="/app" className="inline-flex rounded-lg" aria-label="DeyPay wallet">
+            <BrandLogo className="h-6" label="" />
           </Link>
-        </div>
-      </header>
+          <div className="flex items-center gap-1">
+            <NotificationBell initial={unread} />
+            <Link href="/app/profile" aria-label="Your profile" className="rounded-full p-0.5">
+              <Avatar profile={profile} className="size-9 text-xs" />
+            </Link>
+          </div>
+        </header>
+      )}
 
       <main
         id="main"
-        className="mx-auto w-full max-w-app px-4 pb-[calc(6.5rem+env(safe-area-inset-bottom))] pt-3 sm:px-6 lg:px-10 lg:pb-16 lg:pt-10"
+        className={cn(
+          "mx-auto w-full max-w-app px-4 sm:px-6 lg:px-10 lg:pb-16",
+          home ? "pt-3 lg:pt-10" : "pt-0 lg:pt-2",
+          tabs ? "pb-[calc(6.5rem+env(safe-area-inset-bottom))]" : "pb-[calc(2.5rem+env(safe-area-inset-bottom))]",
+        )}
       >
-        <KycReminder />
         {children}
       </main>
 
       <NotificationToasts />
 
-      {/* Mobile tab bar */}
-      <nav
-        aria-label="Account"
-        className="fixed inset-x-0 bottom-0 z-30 bg-surface/92 pb-[env(safe-area-inset-bottom)] shadow-[0_-1px_0_rgb(18_16_25/0.06),0_-12px_30px_-20px_rgb(18_16_25/0.25)] backdrop-blur-xl lg:hidden print:hidden"
-      >
-        <ul className="mx-auto grid max-w-md grid-cols-4 px-2">
-          {navigation.map(({ href, label, icon: Icon, also }) => {
-            const active = isActive(pathname, { href, also });
-            return (
-              <li key={href}>
-                <Link
-                  href={href}
-                  aria-current={active ? "page" : undefined}
-                  className={cn(
-                    "flex min-h-16 flex-col items-center justify-center gap-1 whitespace-nowrap text-[0.6875rem] font-medium transition-colors duration-200",
-                    active ? "text-brand-600" : "text-ink-500 hover:text-ink-800",
-                  )}
-                >
-                  <span
+      {/* Phone tab bar: on the four destinations; steps inside them use the header's back control. */}
+      {tabs && (
+        <nav
+          aria-label="Account"
+          className="fixed inset-x-0 bottom-0 z-30 bg-surface/92 pb-[env(safe-area-inset-bottom)] shadow-[0_-1px_0_rgb(18_16_25/0.06),0_-12px_30px_-20px_rgb(18_16_25/0.25)] backdrop-blur-xl lg:hidden print:hidden"
+        >
+          <ul className="mx-auto grid max-w-md grid-cols-4 px-2">
+            {navigation.map(({ href, label, icon: Icon, also }) => {
+              const active = isActive(pathname, { href, also });
+              return (
+                <li key={href}>
+                  <Link
+                    href={href}
+                    aria-current={active ? "page" : undefined}
                     className={cn(
-                      "inline-flex h-8 w-14 items-center justify-center rounded-full transition-colors duration-300",
-                      active && "bg-brand-50",
+                      "flex min-h-16 flex-col items-center justify-center gap-1 whitespace-nowrap text-[0.6875rem] font-medium transition-colors duration-200",
+                      active ? "text-brand-600" : "text-ink-500 hover:text-ink-800",
                     )}
                   >
-                    <Icon aria-hidden strokeWidth={active ? 2.2 : 1.9} className="size-[1.3rem]" />
-                  </span>
-                  {label}
-                </Link>
-              </li>
-            );
-          })}
-        </ul>
-      </nav>
+                    <span
+                      className={cn(
+                        "inline-flex h-8 w-14 items-center justify-center rounded-full transition-colors duration-300",
+                        active && "bg-brand-50",
+                      )}
+                    >
+                      <Icon aria-hidden strokeWidth={active ? 2.2 : 1.9} className="size-[1.3rem]" />
+                    </span>
+                    {label}
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+      )}
     </div>
   );
 }

@@ -1,7 +1,6 @@
-import { ArrowLeft } from "lucide-react";
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound } from "next/navigation";
+import { PageHeader } from "@/components/account/page-header";
 import { ActivityUnavailable } from "@/components/account/activity";
 import { StatusPill } from "@/components/account/status-pill";
 import { SupportReply } from "@/components/account/support";
@@ -16,14 +15,7 @@ export default async function SupportCasePage({ params }: { params: Promise<{ ca
   await requireCustomer(`/app/support/${caseId}`);
   const result = await loadSupportCase(caseId);
   if (result.state === "not_found") notFound();
-  const back = (
-    <Link
-      href="/app/support"
-      className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-ink-600 transition-colors hover:text-ink-900"
-    >
-      <ArrowLeft aria-hidden className="size-4" /> All cases
-    </Link>
-  );
+  const back = <PageHeader title="Support case" back={{ href: "/app/support" }} />;
   if (result.state !== "ok") {
     return (
       <>
@@ -40,7 +32,7 @@ export default async function SupportCasePage({ params }: { params: Promise<{ ca
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_18rem] lg:gap-6">
         <section className="min-w-0 rounded-feature bg-surface p-5 shadow-soft sm:p-7">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <h1 className="min-w-0 font-display text-2xl font-semibold text-ink-950">{item.subject}</h1>
+            <h2 className="min-w-0 break-words font-display text-xl font-semibold text-ink-950 sm:text-2xl">{item.subject}</h2>
             <StatusPill label={status.label} tone={status.tone} />
           </div>
           <ol className="mt-6 grid gap-3" aria-label="Conversation">

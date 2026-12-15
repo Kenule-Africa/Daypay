@@ -165,11 +165,11 @@ function Sessions() {
               </span>
               <div className="min-w-0 flex-1">
                 <p className="flex flex-wrap items-center gap-2 font-medium text-ink-900">
-                  {session.device ?? (session.is_current ? "This device" : "Another session")}
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{session.device ?? (session.is_current ? "This device" : "Another session")}</span>
                   {session.is_current && <Badge tone="live">Current</Badge>}
                   {session.remembered && <Badge tone="soon">Kept signed in</Badge>}
                 </p>
-                <p className="text-sm text-ink-500">
+                <p className="text-sm text-ink-500 [overflow-wrap:anywhere]">
                   Signed in {formatMoment(session.created_at)}
                   {session.last_active_at && <> · Last active {formatMoment(session.last_active_at)}</>}
                   {" "}· Expires {formatMoment(session.expires_at)}
@@ -440,7 +440,7 @@ function LoginActivity() {
                     )}
                     {event.is_current && <Badge tone="live">This session</Badge>}
                   </p>
-                  <p className="text-sm text-ink-500">
+                  <p className="text-sm text-ink-500 [overflow-wrap:anywhere]">
                     {formatMoment(event.occurred_at)}
                     {event.device && <> · {event.device}</>}
                   </p>

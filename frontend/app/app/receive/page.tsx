@@ -1,4 +1,4 @@
-import { ArrowDownLeft, ArrowRight, HandCoins } from "lucide-react";
+import { ArrowRight, HandCoins } from "lucide-react";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import Link from "next/link";
@@ -26,7 +26,7 @@ export default async function ReceivePage() {
   const payload = origin && profile.username ? usernameQrPayload(origin, profile.username) : null;
   return (
     <>
-      <PageHeader title="Receive" description="DeyPay users can scan your code. For outside wallets, use your deposit address." back={{ href: "/app", label: "Wallet" }} />
+      <PageHeader title="DeyPay Username" description="DeyPay users can pay you by your username or by scanning this code." back={{ href: "/app" }} />
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-6">
         <section className="flex flex-col items-center gap-5 rounded-feature bg-surface p-6 text-center shadow-soft sm:p-8">
           {payload ? (
@@ -59,19 +59,6 @@ export default async function ReceivePage() {
             <span className="min-w-0 flex-1">
               <span className="block font-medium text-ink-900">Request an exact amount</span>
               <span className="block text-sm text-ink-500">A link and QR code that can be paid once.</span>
-            </span>
-            <ArrowRight aria-hidden className="size-4 text-ink-400" />
-          </Link>
-          <Link
-            href="/app/deposits"
-            className="flex items-center gap-4 rounded-panel bg-surface p-4 shadow-soft transition-colors hover:bg-paper"
-          >
-            <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-paper-2 text-ink-600">
-              <ArrowDownLeft aria-hidden className="size-5" />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block font-medium text-ink-900">Receive from an outside wallet</span>
-              <span className="block text-sm text-ink-500">Your verified deposit address and its QR code.</span>
             </span>
             <ArrowRight aria-hidden className="size-4 text-ink-400" />
           </Link>
