@@ -21,7 +21,7 @@ function crc32(bytes) {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-/** 8-bit RGBA, non-interlaced PNG → { w, h, px }. */
+/** 8-bit RGB or RGBA, non-interlaced PNG → { w, h, px } (always RGBA). */
 export function decodePng(file) {
   const b = readFileSync(file);
   let p = 8;
@@ -35,16 +35,17 @@ export function decodePng(file) {
     if (t === "IDAT") idat.push(d);
     p += 12 + len;
   }
-  if (depth !== 8 || type !== 6 || interlace !== 0) throw new Error(`${file}: expected 8-bit RGBA, non-interlaced`);
+  if (depth !== 8 || (type !== 6 && type !== 2) || interlace !== 0) throw new Error(`${file}: expected 8-bit RGB or RGBA, non-interlaced`);
   const raw = inflateSync(Buffer.concat(idat));
-  const stride = w * 4;
+  const bpp = type === 6 ? 4 : 3;
+  const stride = w * bpp;
   const px = Buffer.alloc(h * stride);
   for (let y = 0; y < h; y++) {
     const filter = raw[y * (stride + 1)];
     for (let x = 0; x < stride; x++) {
-      const a = x >= 4 ? px[y * stride + x - 4] : 0;
+      const a = x >= bpp ? px[y * stride + x - bpp] : 0;
       const up = y ? px[(y - 1) * stride + x] : 0;
-      const c = y && x >= 4 ? px[(y - 1) * stride + x - 4] : 0;
+      const c = y && x >= bpp ? px[(y - 1) * stride + x - bpp] : 0;
       let v = raw[y * (stride + 1) + 1 + x];
       if (filter === 1) v += a;
       else if (filter === 2) v += up;
@@ -57,7 +58,10 @@ export function decodePng(file) {
       px[y * stride + x] = v & 255;
     }
   }
-  return { w, h, px };
+  if (bpp === 4) return { w, h, px };
+  const rgba = Buffer.alloc(w * h * 4, 255);
+  for (let i = 0; i < w * h; i++) px.copy(rgba, i * 4, i * 3, i * 3 + 3);
+  return { w, h, px: rgba };
 }
 
 export function encodePng({ w, h, px }) {
@@ -140,28 +144,6 @@ export function cropResize(image, box, outW, outH) {
   return { w: outW, h: outH, px: out };
 }
 
-/** Places `image` centred on a `size`×`size` canvas filled with `background` (RGBA). */
-function onSquare(image, size, background) {
-  const px = Buffer.alloc(size * size * 4);
-  for (let i = 0; i < size * size; i++) px.set(background, i * 4);
-  const left = Math.floor((size - image.w) / 2);
-  const top = Math.floor((size - image.h) / 2);
-  for (let y = 0; y < image.h; y++) {
-    for (let x = 0; x < image.w; x++) {
-      const s = (y * image.w + x) * 4;
-      const d = ((top + y) * size + left + x) * 4;
-      const a = image.px[s + 3] / 255;
-      const under = px[d + 3] / 255;
-      const outA = a + under * (1 - a);
-      for (let c = 0; c < 3; c++) {
-        px[d + c] = outA ? Math.round((image.px[s + c] * a + px[d + c] * under * (1 - a)) / outA) : 0;
-      }
-      px[d + 3] = Math.round(outA * 255);
-    }
-  }
-  return { w: size, h: size, px };
-}
-
 function fit(box, height) {
   return { w: Math.round((box.w * height) / box.h), h: height };
 }
@@ -178,15 +160,32 @@ if (import.meta.url === `file://${process.argv[1].replace(/\\/g, "/").replace(/^
   writeFileSync("public/brand/deypay-mark.png", encodePng(cropResize(mark, markBox, markSize.w, markSize.h)));
   writeFileSync("public/brand/deypay-logo.png", encodePng(cropResize(full, fullBox, fullSize.w, fullSize.h)));
 
-  // Browser and home-screen icons: the mark centred with breathing room.
-  const icon = (size, inset, background) => {
-    const inner = Math.round(size * inset);
-    const scaled = markBox.w >= markBox.h
-      ? { w: inner, h: Math.round((markBox.h * inner) / markBox.w) }
-      : { w: Math.round((markBox.w * inner) / markBox.h), h: inner };
-    return encodePng(onSquare(cropResize(mark, markBox, scaled.w, scaled.h), size, background));
-  };
-  writeFileSync("app/icon.png", icon(192, 0.86, [0, 0, 0, 0]));
-  writeFileSync("app/apple-icon.png", icon(180, 0.72, [255, 255, 255, 255]));
+  // App icon, favicon and link previews come from the owner's square app icon,
+  // public/brand/deypay-app-icon.png (white mark on brand purple, kept as
+  // supplied). Icons are straight downscales; the preview centres it on
+  // a 1200×630 canvas.
+  const appIcon = decodePng("public/brand/deypay-app-icon.png");
+  const whole = { x: 0, y: 0, w: appIcon.w, h: appIcon.h };
+  const square = size => encodePng(cropResize(appIcon, whole, size, size));
+  writeFileSync("app/icon.png", square(96));
+  writeFileSync("app/apple-icon.png", square(180));
+  writeFileSync("public/icons/icon-192.png", square(192));
+  writeFileSync("public/icons/icon-512.png", square(512));
+  // The mark sits inside the central 80 % safe zone, so the same art is maskable.
+  writeFileSync("public/icons/maskable-512.png", square(512));
+  // The whole icon, 630 px square, centred; the side margins repeat each
+  // row's edge pixel so the background continues with no seam.
+  const tile = cropResize(appIcon, whole, 630, 630);
+  const wide = { w: 1200, h: 630, px: Buffer.alloc(1200 * 630 * 4) };
+  const left = (1200 - 630) / 2;
+  for (let y = 0; y < 630; y++) {
+    for (let x = 0; x < 1200; x++) {
+      const sx = Math.min(629, Math.max(0, x - left));
+      tile.px.copy(wide.px, (y * 1200 + x) * 4, (y * 630 + sx) * 4, (y * 630 + sx) * 4 + 4);
+    }
+  }
+  const preview = encodePng(wide);
+  writeFileSync("app/opengraph-image.png", preview);
+  writeFileSync("app/twitter-image.png", preview);
   console.log({ mark: markSize, full: fullSize, markBox, fullBox });
 }

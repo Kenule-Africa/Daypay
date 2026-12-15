@@ -19,7 +19,7 @@ import { SESSION_COOKIE } from "@/lib/server/session";
 
 const title = "DeyPay | DeyPay in Naira. Hold Dollars.";
 const description =
-  "DeyPay, from Kenule Africa: USDC and USDT wallets, transfers by @username and naira payments to Nigerian banks. Create your account.";
+  "Hold USDC and USDT, spend in naira, and send money at home and abroad. All in one app.";
 
 export const metadata: Metadata = {
   title: { absolute: title },
@@ -31,7 +31,7 @@ export const metadata: Metadata = {
     siteName: "DeyPay",
     type: "website",
   },
-  twitter: { card: "summary", title, description },
+  twitter: { card: "summary_large_image", title, description },
 };
 
 export default async function Home() {

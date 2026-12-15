@@ -434,7 +434,11 @@ Decisions: DEC-030 to DEC-035 in [DECISIONS.md](DECISIONS.md). API: [§27.8](../
 
 **DeyPay logo.**
 - **Originals.** `frontend/public/logo1.png` (the "D" mark) and `logo2.png` (the full logo) are the owner's files, kept byte-for-byte.
-- **Derivatives.** `node frontend/scripts/brand-assets.mjs` regenerates `public/brand/deypay-mark.png`, `public/brand/deypay-logo.png`, `app/icon.png` and `app/apple-icon.png`. It only trims transparent padding and scales down, never recolouring or reshaping.
+- **App icon.** `frontend/public/brand/deypay-app-icon.png` (the owner's square icon: white mark on brand purple, 1254 px, kept as supplied) is the source of the favicon, home-screen and link-preview images.
+- **Derivatives.** `node frontend/scripts/brand-assets.mjs` (run from `frontend/`) regenerates them. It only trims, scales down and, for the link preview, extends the icon's own edge pixels; it never recolours or reshapes the artwork.
+  - From `logo1.png` and `logo2.png`: `public/brand/deypay-mark.png` and `public/brand/deypay-logo.png`.
+  - From the app icon: `app/icon.png` (favicon, 96 px), `app/apple-icon.png` (iOS home screen, 180 px), `public/icons/icon-192.png`, `icon-512.png` and `maskable-512.png` (the mark sits inside the maskable safe zone), and `app/opengraph-image.png` / `app/twitter-image.png` (1200 × 630).
+- **Install and previews.** `app/manifest.ts` serves `/manifest.webmanifest` (name DeyPay, standalone, start URL `/app`), so Chrome's Add to Home Screen uses the app icon. Next.js attaches the preview images to every page; absolute URLs come from `SITE_ORIGIN` (default `https://deypay.app`).
 - **Placements.** `components/brand/logo.tsx` is the only component that places the logo: `Logo` (linked full logo), `BrandLogo` and `LogoMark`. It sets height only, so proportions hold. On dark surfaces it sits on a light tile, because the artwork is dark purple on transparent.
 - **Used in:**
   - the landing header, mobile menu and footer;
@@ -457,7 +461,7 @@ Decisions: DEC-030 to DEC-035 in [DECISIONS.md](DECISIONS.md). API: [§27.8](../
   - the institution name recorded with the asset. Unicode form, case and spacing are ignored; nothing else is.
 - **Fallback.** Anything else shows `public/banks/default.svg` (Lucide `landmark`, ISC). If that fails too, an inline icon is drawn, so a broken image never shows.
 - **Independent of money.** Logos never affect routing, lookup, verification or payment. A missing logo never blocks anything, and a logo is never evidence of verification.
-- **Component.** `components/ui/bank-logo.tsx` renders in a fixed square, so there is no layout shift. It is used in:
+- **Component.** `components/ui/bank-logo.tsx` renders in a fixed rounded square (white behind a logo, paper behind the default icon), so there is no layout shift. It is used in:
   - the bank picker;
   - the verification result;
   - saved accounts;
