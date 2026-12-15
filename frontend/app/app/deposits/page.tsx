@@ -58,11 +58,7 @@ export default async function DepositsPage({ searchParams }: { searchParams: Pro
   const [panel, history] = await Promise.all([receive(search), loadDeposits(one(search.cursor))]);
   return (
     <>
-      <PageHeader
-        eyebrow="Deposits"
-        title="Receive stablecoins"
-        description="Choose the stablecoin and the network you are sending from. A deposit reaches your balance only after the network confirms it and DeyPay completes its checks."
-      />
+      <PageHeader title="Deposit" description="Your deposit reaches your balance once the network confirms it." back={{ href: "/app", label: "Wallet" }} />
       <div className="grid grid-cols-1 gap-6 lg:gap-8">
         {panel}
         {history.state === "ok" ? (

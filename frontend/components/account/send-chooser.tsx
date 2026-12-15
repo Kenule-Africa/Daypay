@@ -14,7 +14,7 @@ export const sendDestinations = [
 
 export function SendOptions({ onPick }: { onPick?: () => void }) {
   return (
-    <ul className="grid gap-1">
+    <ul className="grid grid-cols-1 gap-1">
       {sendDestinations.map(({ href, title, text, icon: Icon }) => (
         <li key={href}>
           <Link

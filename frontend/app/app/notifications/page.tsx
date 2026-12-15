@@ -21,18 +21,18 @@ export default async function NotificationsPage({ searchParams }: { searchParams
   return (
     <>
       <PageHeader
-        eyebrow="Notifications"
         title="Notifications"
-        description="Updates about your money and your support cases, newest first. A notification never replaces the receipt: open it for the full record."
+        action={
+          <Link
+            href="/app/preferences#notifications"
+            aria-label="Notification settings"
+            title="Notification settings"
+            className="inline-flex size-11 items-center justify-center rounded-full bg-surface text-ink-700 shadow-soft transition-colors hover:text-brand-600"
+          >
+            <Settings2 aria-hidden className="size-5" />
+          </Link>
+        }
       />
-      <div className="mb-6">
-        <Link
-          href="/app/preferences#notifications"
-          className="inline-flex h-11 items-center gap-2 rounded-control bg-paper-2 px-4 text-sm font-medium text-ink-800 hover:bg-paper-3"
-        >
-          <Settings2 aria-hidden className="size-4" /> Email preferences
-        </Link>
-      </div>
       {list.state === "ok" ? (
         <>
           <NotificationList items={list.items} unread={list.unread ?? 0} />
@@ -49,8 +49,8 @@ export default async function NotificationsPage({ searchParams }: { searchParams
         </>
       ) : (
         <ActivityUnavailable
-          title="We can't load your notifications right now"
-          text="Nothing is lost: notifications are kept with your account. Please try again in a moment."
+          title="Notifications aren't loading"
+          text="Nothing is lost. Please try again in a moment."
         />
       )}
     </>

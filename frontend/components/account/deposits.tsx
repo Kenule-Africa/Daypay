@@ -459,7 +459,15 @@ export function DepositDetailView({ deposit }: { deposit: Deposit }) {
   ];
   if (deposit.memo) rows.splice(6, 0, ["Memo", <span key="memo" className="break-all font-mono">{deposit.memo}</span>]);
   return (
-    <ReceiptFrame title="Deposit receipt" state={depositReceipt(deposit.stage)} reference={deposit.reference}>
+    <ReceiptFrame
+      title="Deposit receipt"
+      state={depositReceipt(deposit.stage)}
+      reference={deposit.reference}
+      celebrate={{
+        direction: "in",
+        line: deposit.amount ? `${displayAmount(deposit.amount) ?? deposit.amount} ${deposit.asset} is in your wallet.` : `Your ${deposit.asset} is in your wallet.`,
+      }}
+    >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm text-ink-500">{`${deposit.asset} deposit on ${deposit.network_name}`}</p>

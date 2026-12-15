@@ -18,7 +18,7 @@ export default async function DepositPage({ params }: { params: Promise<{ deposi
         href="/app/deposits"
         className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-ink-600 transition-colors hover:text-ink-900"
       >
-        <ArrowLeft aria-hidden className="size-4" /> All deposits
+        <ArrowLeft aria-hidden className="size-4" /> Deposit
       </Link>
       {result.state === "ok" ? (
         <DepositDetailView deposit={result.deposit} />

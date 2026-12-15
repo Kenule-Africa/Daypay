@@ -25,11 +25,7 @@ type Load = { state: "loading" } | { state: "error"; text: string } | { state: "
 export function SecurityCenter() {
   return (
     <>
-      <PageHeader
-        eyebrow="Security"
-        title="Sign-in and sessions"
-        description="See where your account is signed in and keep your password up to date."
-      />
+      <PageHeader title="Security" back={{ href: "/app/profile", label: "Profile" }} />
       <div className="grid gap-5 lg:gap-6">
         <Sessions />
         <ChangePassword />

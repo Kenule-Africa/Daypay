@@ -357,6 +357,7 @@ export function WithdrawalDetailView({ withdrawal }: { withdrawal: Withdrawal })
       title={withdrawal.type === "internal_transfer" ? "Transfer receipt" : "Withdrawal receipt"}
       state={withdrawalReceipt(withdrawal.stage)}
       reference={withdrawal.reference}
+      celebrate={{ direction: "out", line: `Your ${withdrawal.asset} has been sent.` }}
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3.5">

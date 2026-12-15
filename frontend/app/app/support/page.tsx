@@ -21,11 +21,7 @@ export default async function SupportPage({ searchParams }: { searchParams: Prom
   const list = await loadSupportCases(one(search.before), one(search.before_id));
   return (
     <>
-      <PageHeader
-        eyebrow="Support"
-        title="Help with your account"
-        description="Open a case about a transaction or your account and follow the conversation here. Support never asks for your password, PIN or confirmation codes."
-      />
+      <PageHeader title="Customer support" description="Support will never ask for your password, PIN or confirmation codes." back={{ href: "/app/profile", label: "Profile" }} />
       <div className="mb-6">
         <Link
           href="/app/support/new"

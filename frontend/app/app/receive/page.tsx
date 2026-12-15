@@ -26,11 +26,7 @@ export default async function ReceivePage() {
   const payload = origin && profile.username ? usernameQrPayload(origin, profile.username) : null;
   return (
     <>
-      <PageHeader
-        eyebrow="Payments"
-        title="Receive money"
-        description="DeyPay customers can scan your code to send to your username. To receive from an outside wallet, use your deposit address instead."
-      />
+      <PageHeader title="Receive" description="DeyPay users can scan your code. For outside wallets, use your deposit address." back={{ href: "/app", label: "Wallet" }} />
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-6">
         <section className="flex flex-col items-center gap-5 rounded-feature bg-surface p-6 text-center shadow-soft sm:p-8">
           {payload ? (

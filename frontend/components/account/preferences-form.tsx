@@ -69,11 +69,7 @@ export function PreferencesForm({ initial }: { initial: Preferences | null }) {
 
   return (
     <>
-      <PageHeader
-        eyebrow="Preferences"
-        title="How DeyPay reaches you"
-        description="Choose optional messages and how other customers can find you."
-      />
+      <PageHeader title="Preferences" back={{ href: "/app/profile", label: "Profile" }} />
       {!preferences ? (
         <Section title="Preferences unavailable">
           <p className="text-ink-600">We couldn&apos;t load your preferences right now.</p>

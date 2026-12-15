@@ -8,7 +8,7 @@ import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { describeFailure, request } from "@/lib/api";
 import type { AppNotification } from "@/lib/contracts";
-import { notificationHref, unreadBadge, when } from "@/lib/experience";
+import { notificationHeadline, notificationHref, unreadBadge, when } from "@/lib/experience";
 import { cn } from "@/lib/utils";
 
 const POLL_MS = 30_000;
@@ -146,11 +146,11 @@ export function NotificationList({ items, unread }: { items: AppNotification[]; 
   const remaining = Math.max(0, unread - items.filter(item => !item.read_at && read[item.id]).length);
 
   return (
-    <section aria-labelledby="notifications-title" className="rounded-feature bg-surface p-2 shadow-soft sm:p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2 pt-3 sm:px-4">
-        <h2 id="notifications-title" className="font-display text-lg font-semibold text-ink-900">
-          {remaining > 0 ? `${remaining} unread` : "All caught up"}
-        </h2>
+    <section aria-label="Notifications" className="rounded-feature bg-surface p-2 shadow-soft sm:p-3">
+      <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 px-3 py-1 sm:px-4">
+        <p className="text-sm font-medium text-ink-500" aria-live="polite">
+          {remaining > 0 ? `${remaining} unread` : "You're all caught up"}
+        </p>
         {remaining > 0 && (
           <button
             type="button"
@@ -169,7 +169,7 @@ export function NotificationList({ items, unread }: { items: AppNotification[]; 
       )}
       {items.length === 0 ? (
         <p className="px-3 pb-4 pt-1 text-[0.9375rem] leading-relaxed text-ink-600 sm:px-4">
-          No notifications yet. Completed payments, credited deposits, refunds and replies from support appear here.
+          Nothing here yet. Your money moves will show here.
         </p>
       ) : (
         <ul className="grid">
@@ -181,7 +181,7 @@ export function NotificationList({ items, unread }: { items: AppNotification[]; 
                 <span aria-hidden className={cn("mt-2 size-2 shrink-0 rounded-full", unseen ? toneDot[item.tone] : "bg-transparent")} />
                 <span className="min-w-0 flex-1">
                   <span className={cn("block text-[0.9375rem] text-ink-900", unseen ? "font-semibold" : "font-medium")}>
-                    {item.title}
+                    {notificationHeadline(item)}
                   </span>
                   <span className="mt-0.5 block text-sm leading-relaxed text-ink-600">{item.body}</span>
                   <span className="mt-1 block text-xs text-ink-500">

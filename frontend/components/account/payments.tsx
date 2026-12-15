@@ -55,10 +55,9 @@ export function PaymentsUnavailable() {
       <span className="inline-flex size-12 items-center justify-center rounded-feature bg-caution-soft text-caution">
         <ServerCrash aria-hidden className="size-6" />
       </span>
-      <h2 className="mt-5 font-display text-xl font-semibold text-ink-950">We can&apos;t load your payments right now</h2>
+      <h2 className="mt-5 font-display text-xl font-semibold text-ink-950">Payments aren&apos;t loading</h2>
       <p className="mt-2 max-w-xl text-[0.9375rem] leading-relaxed text-ink-600">
-        Your payment history comes from DeyPay&apos;s records, and they aren&apos;t responding. Nothing is shown rather
-        than an incomplete history. Please try again in a moment.
+        Nothing is lost. Please try again in a moment.
       </p>
     </section>
   );
@@ -67,17 +66,17 @@ export function PaymentsUnavailable() {
 export function TransactionList({ transactions, next }: { transactions: Transaction[]; next: string | null }) {
   if (transactions.length === 0) {
     return (
-      <section className="rounded-feature bg-surface p-6 shadow-soft sm:p-8">
-        <h2 className="font-display text-xl font-semibold text-ink-950">No payments yet</h2>
-        <p className="mt-2 max-w-xl text-[0.9375rem] leading-relaxed text-ink-600">
-          Money you send to or receive from other DeyPay users will appear here, with the same reference both of you
-          see.
-        </p>
+      <section className="rounded-feature bg-surface p-5 shadow-soft sm:p-7">
+        <h2 className="font-display text-lg font-semibold text-ink-900">DeyPay transfers</h2>
+        <p className="mt-1.5 text-[0.9375rem] text-ink-500">Your money moves will show here.</p>
       </section>
     );
   }
   return (
-    <section className="rounded-feature bg-surface p-2 shadow-soft sm:p-3">
+    <section aria-labelledby="transfers-title" className="rounded-feature bg-surface p-2 shadow-soft sm:p-3">
+      <h2 id="transfers-title" className="px-3 pb-1 pt-3 font-display text-lg font-semibold text-ink-900 sm:px-4">
+        DeyPay transfers
+      </h2>
       <ul className="grid">
         {transactions.map(transaction => (
           <li key={transaction.id}>
@@ -137,7 +136,19 @@ export function TransactionDetailView({ transaction }: { transaction: Transactio
     ["Completed", transaction.completed_at ? when(transaction.completed_at) : "—"],
   ];
   return (
-    <ReceiptFrame title="Payment receipt" state={transactionReceipt(transaction.status)} reference={transaction.reference}>
+    <ReceiptFrame
+      title="Payment receipt"
+      state={transactionReceipt(transaction.status)}
+      reference={transaction.reference}
+      celebrate={
+        transaction.direction === "debit"
+          ? { direction: "out", line: "Money sent successfully." }
+          : {
+              direction: "in",
+              line: `You received ${displayAmount(transaction.destination_amount) ?? transaction.destination_amount} ${transaction.destination_asset}.`,
+            }
+      }
+    >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-sm text-ink-500">{headline(transaction)}</p>

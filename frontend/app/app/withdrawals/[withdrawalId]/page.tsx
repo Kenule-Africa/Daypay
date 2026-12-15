@@ -18,7 +18,7 @@ export default async function WithdrawalPage({ params }: { params: Promise<{ wit
         href="/app/activity"
         className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-ink-600 transition-colors hover:text-ink-900"
       >
-        <ArrowLeft aria-hidden className="size-4" /> All activity
+        <ArrowLeft aria-hidden className="size-4" /> Transactions
       </Link>
       {result.state === "ok" ? (
         <WithdrawalDetailView withdrawal={result.withdrawal} />

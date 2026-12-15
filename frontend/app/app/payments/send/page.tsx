@@ -1,6 +1,4 @@
-import { ArrowLeft } from "lucide-react";
 import type { Metadata } from "next";
-import Link from "next/link";
 import { PageHeader } from "@/components/account/page-header";
 import { SendTransfer } from "@/components/account/send-transfer";
 import { WalletsUnavailable } from "@/components/account/wallets";
@@ -21,17 +19,7 @@ export default async function SendPage({ searchParams }: { searchParams: Promise
   const canStart = asset === undefined ? sendable.length > 0 : sendable.some(wallet => wallet.asset === asset);
   return (
     <>
-      <Link
-        href="/app/payments"
-        className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-ink-600 transition-colors hover:text-ink-900"
-      >
-        <ArrowLeft aria-hidden className="size-4" /> All payments
-      </Link>
-      <PageHeader
-        eyebrow="Payments"
-        title="Send to a DeyPay user"
-        description="Enter their exact DeyPay username. You'll see who they are, the network and the fees before you confirm."
-      />
+      <PageHeader title="To DeyPay" description="Send to another DeyPay user by their username." back={{ href: "/app/payments", label: "Payments" }} />
       {review.length > 0 && (
         <Notice tone="warning" title="Sending is paused for review" className="mb-6">
           {`DeyPay is reviewing your ${[...new Set(review)].join(" and ")} balance against the network.`} Your funds

@@ -124,11 +124,7 @@ export function IdentityVerification({ returned }: { returned: boolean }) {
 
   return (
     <>
-      <PageHeader
-        eyebrow="Identity verification"
-        title="Verify your identity"
-        description="Verify your identity before sending, converting or withdrawing funds. You can receive and hold eligible stablecoin deposits while you wait."
-      />
+      <PageHeader title="Verify Your Identity" description="You can receive deposits while you wait. Verifying unlocks sending, converting and cashing out." back={{ href: "/app/profile", label: "Profile" }} />
       <div className="grid gap-5 lg:grid-cols-[1.15fr_0.85fr] lg:gap-6">
         <Section title="Your verification" description="Your status updates here automatically.">
           {load.state === "loading" && (

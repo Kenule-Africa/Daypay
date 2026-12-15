@@ -9,11 +9,7 @@ export default async function ScanPage() {
   await requireCustomer("/app/scan");
   return (
     <>
-      <PageHeader
-        eyebrow="Payments"
-        title="Scan a QR code"
-        description="Scan a DeyPay payment request or a customer's DeyPay code. Wallet addresses are recognised as external and never paid from a scan."
-      />
+      <PageHeader title="Scan to pay" description="Wallet addresses are never paid from a scan." back={{ href: "/app/payments", label: "Payments" }} />
       <QrScanner />
     </>
   );

@@ -1,6 +1,4 @@
-import { ArrowLeft } from "lucide-react";
 import type { Metadata } from "next";
-import Link from "next/link";
 import { ActivityUnavailable } from "@/components/account/activity";
 import { PageHeader } from "@/components/account/page-header";
 import { WithdrawFlow } from "@/components/account/withdraw";
@@ -16,17 +14,7 @@ export default async function WithdrawPage({ searchParams }: { searchParams: Pro
   const open = funded.some(wallet => wallet.networks.some(network => network.withdrawal.available));
   return (
     <>
-      <Link
-        href="/app/wallets"
-        className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-ink-600 transition-colors hover:text-ink-900"
-      >
-        <ArrowLeft aria-hidden className="size-4" /> Wallets
-      </Link>
-      <PageHeader
-        eyebrow="Withdraw"
-        title="Send to an external wallet"
-        description="Choose the stablecoin and network, then enter the address. You'll see the exact fees and total before you confirm."
-      />
+      <PageHeader title="To Crypto Wallet" description="Check the network and address. You'll see the fees and total before you confirm." back={{ href: "/app/payments", label: "Payments" }} />
       {wallets.state !== "ok" ? (
         <ActivityUnavailable
           title="We can't load your wallets right now"

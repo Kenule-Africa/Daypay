@@ -1,22 +1,32 @@
-import { ArrowLeftRight, Banknote, HandCoins, Landmark, PlusCircle, QrCode, ScanLine, Send, UserRoundCheck } from "lucide-react";
+import { ArrowLeftRight, Banknote, HandCoins, PlusCircle, QrCode, ReceiptText, ScanLine, UserRoundCheck } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PageHeader } from "@/components/account/page-header";
 import { PaymentsUnavailable, TransactionList } from "@/components/account/payments";
+import { SendOptions } from "@/components/account/send-chooser";
 import { loadTransactions, requireCustomer } from "@/lib/server/session";
 
 export const metadata: Metadata = { title: "Payments" };
 
-const actions = [
-  { href: "/app/payments/send", label: "Send to a DeyPay user", icon: Send },
-  { href: "/app/requests/new", label: "Request money", icon: HandCoins },
-  { href: "/app/receive", label: "Receive with QR", icon: QrCode },
-  { href: "/app/scan", label: "Scan a QR code", icon: ScanLine },
-  { href: "/app/add-money", label: "Add money", icon: PlusCircle },
-  { href: "/app/convert", label: "Convert", icon: ArrowLeftRight },
-  { href: "/app/cash-out", label: "Cash out", icon: Banknote },
-  { href: "/app/pay-anyone", label: "Pay Anyone", icon: Landmark },
-  { href: "/app/beneficiaries", label: "Bank accounts", icon: UserRoundCheck },
+const groups = [
+  {
+    title: "Get paid",
+    items: [
+      { href: "/app/add-money", label: "Add Money", icon: PlusCircle },
+      { href: "/app/receive", label: "Receive", icon: QrCode },
+      { href: "/app/requests/new", label: "Request money", icon: HandCoins },
+      { href: "/app/scan", label: "Scan to pay", icon: ScanLine },
+    ],
+  },
+  {
+    title: "Manage",
+    items: [
+      { href: "/app/convert", label: "Convert", icon: ArrowLeftRight },
+      { href: "/app/cash-out", label: "Cash Out", icon: Banknote },
+      { href: "/app/beneficiaries", label: "Bank accounts", icon: UserRoundCheck },
+      { href: "/app/requests", label: "Payment requests", icon: ReceiptText },
+    ],
+  },
 ];
 
 export default async function PaymentsPage({ searchParams }: { searchParams: Promise<{ cursor?: string | string[] }> }) {
@@ -25,26 +35,37 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
   const history = await loadTransactions(typeof cursor === "string" ? cursor : undefined);
   return (
     <>
-      <PageHeader
-        eyebrow="Payments"
-        title="Send, receive and convert"
-        description="Pay DeyPay users instantly, add money from your bank, convert between stablecoins and pay naira to any Nigerian bank account."
-      />
-      <nav aria-label="Payment options" className="mb-6">
-        <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-          {actions.map(({ href, label, icon: Icon }) => (
-            <li key={href}>
-              <Link
-                href={href}
-                className="flex h-full min-h-20 flex-col justify-between gap-2 rounded-panel bg-surface p-3.5 text-[0.9375rem] font-medium text-ink-900 shadow-soft transition-colors hover:bg-paper"
-              >
-                <Icon aria-hidden className="size-5 text-brand-600" />
-                {label}
-              </Link>
-            </li>
+      <PageHeader title="Payments" />
+      <div className="mb-6 grid grid-cols-1 gap-6 lg:mb-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-8">
+        <section aria-labelledby="send-title" className="min-w-0 rounded-feature bg-surface p-2 shadow-soft sm:p-3">
+          <h2 id="send-title" className="px-3 pb-1 pt-3 font-display text-lg font-semibold text-ink-900">
+            Send Money
+          </h2>
+          <SendOptions />
+        </section>
+        <div className="grid gap-6">
+          {groups.map(group => (
+            <nav key={group.title} aria-label={group.title}>
+              <h2 className="mb-2.5 px-1 text-xs font-semibold uppercase tracking-[0.12em] text-ink-400">{group.title}</h2>
+              <ul className="grid grid-cols-4 gap-2">
+                {group.items.map(({ href, label, icon: Icon }) => (
+                  <li key={href}>
+                    <Link
+                      href={href}
+                      className="group flex h-full flex-col items-center gap-2 rounded-panel px-1 py-3 text-center text-xs font-medium text-ink-700 transition-colors hover:bg-surface sm:text-[0.8125rem]"
+                    >
+                      <span className="inline-flex size-12 items-center justify-center rounded-full bg-surface text-ink-800 shadow-soft transition-colors group-hover:bg-brand-500 group-hover:text-white">
+                        <Icon aria-hidden className="size-5" strokeWidth={1.9} />
+                      </span>
+                      {label}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </nav>
           ))}
-        </ul>
-      </nav>
+        </div>
+      </div>
       {history.state === "ok" ? (
         <TransactionList transactions={history.transactions} next={history.next} />
       ) : (

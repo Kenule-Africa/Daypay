@@ -1,4 +1,4 @@
-import { LifeBuoy, ShieldAlert } from "lucide-react";
+import { Check, LifeBuoy, ShieldAlert } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { BrandLogo, BRAND } from "@/components/brand/logo";
@@ -18,12 +18,18 @@ export function ReceiptFrame({
   title,
   state,
   reference,
+  celebrate,
   children,
 }: {
   title: string;
   state: ReceiptState;
   /** The public reference, for the download name and the support link. */
   reference?: string;
+  /**
+   * The DeyPay success moment, shown only when the record is final and successful (proof):
+   * "Money don land!" for money in, "Confam!" for money out, with a specific line.
+   */
+  celebrate?: { direction: "in" | "out"; line: string };
   children: ReactNode;
 }) {
   const notice = state === "proof" ? null : receiptNotice[state];
@@ -54,6 +60,19 @@ export function ReceiptFrame({
           <ReceiptActions state={state} reference={reference} title={title} />
         </span>
       </header>
+      {state === "proof" && celebrate && (
+        <div className="mb-6 flex items-center gap-4 rounded-panel bg-positive-soft/70 p-4 print:hidden" data-receipt-celebration>
+          <span className="inline-flex size-12 shrink-0 animate-pop items-center justify-center rounded-full bg-positive text-white shadow-[0_10px_24px_-10px_rgb(19_115_76/0.7)]">
+            <Check aria-hidden className="size-6" strokeWidth={2.6} />
+          </span>
+          <div className="min-w-0 animate-rise">
+            <p className="font-display text-2xl font-semibold leading-tight text-ink-950">
+              {celebrate.direction === "in" ? "Money don land!" : "Confam!"}
+            </p>
+            <p className="mt-0.5 text-[0.9375rem] text-ink-700">{celebrate.line}</p>
+          </div>
+        </div>
+      )}
       {notice && (
         <div
           role="note"

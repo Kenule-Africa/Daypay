@@ -15,10 +15,10 @@ export default async function WalletPage({ params }: { params: Promise<{ walletI
   return (
     <>
       <Link
-        href="/app/wallets"
+        href="/app"
         className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-ink-600 transition-colors hover:text-ink-900"
       >
-        <ArrowLeft aria-hidden className="size-4" /> All wallets
+        <ArrowLeft aria-hidden className="size-4" /> Wallet
       </Link>
       {result.state === "ok" ? <WalletDetailView wallet={result.wallet} /> : <WalletsUnavailable />}
     </>
