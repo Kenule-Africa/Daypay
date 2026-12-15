@@ -6,6 +6,7 @@ import { Dialog } from "radix-ui";
 import * as React from "react";
 import { Section } from "@/components/account/page-header";
 import { CodeInput, PinInput } from "@/components/account/pin-input";
+import { AppLoader } from "@/components/brand/app-loader";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
@@ -177,7 +178,7 @@ function PinPrompt({ challenge, onDone }: { challenge: string; onDone: (result: 
             >
               <PinInput
                 ref={input}
-                label={title}
+                label={stage === "create" ? "New PIN" : stage === "repeat" ? "Repeat PIN" : "PIN"}
                 value={pin}
                 onChange={value => {
                   setPin(value);
@@ -235,9 +236,7 @@ export function TransactionPinSettings() {
     <div id="transaction-pin" className="scroll-mt-24">
       <Section title="Transaction PIN" description="Needed to confirm every payment.">
         {load.state === "loading" ? (
-          <p className="flex items-center gap-2 text-sm text-ink-500">
-            <Spinner /> Loading…
-          </p>
+          <AppLoader placement="inline" label="Loading your PIN settings" />
         ) : load.state === "error" ? (
           <Notice tone="error">{load.text}</Notice>
         ) : !load.status.configured ? (

@@ -8,8 +8,8 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 mod controls;
-pub mod recovery;
 mod pin;
+pub mod recovery;
 mod security;
 
 /// A 256-bit bearer secret. Its only wire representation is a browser cookie.

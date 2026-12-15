@@ -758,7 +758,7 @@ test("the browser confirms the quoted route and fees and retries an uncertain pa
       assert.ok(review.includes(shown), shown);
     }
     await page.getByRole("button", { name: "Confirm and send" }).click();
-    await page.getByLabel("Enter your PIN").fill("4829");
+    await page.getByLabel("PIN", { exact: true }).fill("4829");
     await page.getByRole("button", { name: "Retry payment" }).waitFor();
     assert.ok(await page.getByRole("button", { name: "Edit" }).isDisabled());
     await page.getByRole("button", { name: "Retry payment" }).click();
@@ -1025,7 +1025,7 @@ test("the browser validates the address, confirms the quoted terms and retries a
     assert.match(await page.getByTestId("quote-total").textContent(), /10\.259174\s*USDC/);
     await page.getByText(/Quote valid for \d:\d\d/).waitFor();
     await page.getByRole("button", { name: "Confirm withdrawal" }).click();
-    await page.getByLabel("Enter your PIN").fill("4829");
+    await page.getByLabel("PIN", { exact: true }).fill("4829");
     await page.getByRole("button", { name: "Retry withdrawal" }).waitFor();
     assert.ok(await page.getByRole("button", { name: "Edit" }).isDisabled());
     await page.getByRole("button", { name: "Retry withdrawal" }).click();
@@ -1389,7 +1389,7 @@ test("Pay Anyone confirms the quoted fee and recipient and retries an uncertain 
     // No approved logo for this code, so the confirmation shows the default bank icon.
     assert.equal(await page.getByTestId("quote-recipient").locator("[data-bank-logo]").getAttribute("data-bank-logo"), "default");
     await page.getByRole("button", { name: "Confirm payment" }).click();
-    await page.getByLabel("Enter your PIN").fill("4829");
+    await page.getByLabel("PIN", { exact: true }).fill("4829");
     await page.getByRole("button", { name: "Retry payment" }).waitFor();
     assert.ok(await page.getByRole("button", { name: "Edit" }).isDisabled());
     await page.getByRole("button", { name: "Retry payment" }).click();
@@ -1448,12 +1448,12 @@ test("a payment asks for the transaction PIN, can create one on the spot, and ca
 
     // No PIN yet: create one right here (repeats and sequences are refused), then continue.
     await page.getByRole("button", { name: "Confirm payment" }).click();
-    await page.getByLabel("Enter your PIN").fill("5930");
+    await page.getByLabel("PIN", { exact: true }).fill("5930");
     await page.getByRole("dialog", { name: "Create your PIN" }).waitFor();
-    await page.getByLabel("Create your PIN").fill("1234");
+    await page.getByLabel("New PIN", { exact: true }).fill("1234");
     await page.getByText("Avoid repeats and sequences").waitFor();
-    await page.getByLabel("Create your PIN").fill("5930");
-    await page.getByLabel("Repeat your PIN").fill("5930");
+    await page.getByLabel("New PIN", { exact: true }).fill("5930");
+    await page.getByLabel("Repeat PIN", { exact: true }).fill("5930");
     await page.waitForURL(`**/app/orders/bank_payment/${bankOrder.id}`);
     const pinCalls = calls.filter(c => c.path === "/api/v1/auth/transaction-pin");
     assert.deepEqual(pinCalls.map(c => c.body), [{ pin: "5930" }]);
@@ -1478,9 +1478,9 @@ test("a wrong transaction PIN says how many tries are left and keeps the prompt 
     await page.getByLabel("Amount of USDC to send").fill("10");
     await page.getByRole("button", { name: "Review payment" }).click();
     await page.getByRole("button", { name: "Confirm payment" }).click();
-    await page.getByLabel("Enter your PIN").fill("1111");
+    await page.getByLabel("PIN", { exact: true }).fill("1111");
     await page.getByText("Incorrect PIN. 2 tries left.").waitFor();
-    assert.equal(await page.getByLabel("Enter your PIN").inputValue(), "");
+    assert.equal(await page.getByLabel("PIN", { exact: true }).inputValue(), "");
     assert.equal(await page.getByRole("link", { name: "Forgot PIN?" }).getAttribute("href"), "/app/security#transaction-pin");
     assert.equal(calls.filter(c => c.path === "/api/v1/payments/bank").length, 0);
   } finally {
