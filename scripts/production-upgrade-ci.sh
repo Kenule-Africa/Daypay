@@ -18,7 +18,7 @@ export INGRESS_HTTP_BIND=127.0.0.1:80
 export INGRESS_HTTPS_BIND=127.0.0.1:443
 export PG_CONNECTIONS=48
 dc() { docker compose -p "$DEYPAY_DOCKER_PROJECT" --env-file "$DEYPAY_DOCKER_CONFIG/images.env" -f "$root/infrastructure/production/compose.yaml" "$@"; }
-sql() { dc exec -T --user postgres postgres psql -X -v ON_ERROR_STOP=1 -At -d deypay "$@"; }
+sql() { dc exec -T --user postgres postgres psql -X -q -v ON_ERROR_STOP=1 -At -d deypay "$@"; }
 cleanup() {
     local result=$?
     if (( result != 0 )); then dc logs --tail=120 api >&2 || true; fi
@@ -71,7 +71,7 @@ printf '%s\n' 'Disposable privacy notice for this CI database only. Not the comp
 printf '%s\n' 'Disposable registration wording for this CI database only.' > "$legal/wording.txt"
 old registration "$legal/terms.txt" "$legal/privacy.txt" "$legal/wording.txt" ci-1 CI-DISPOSABLE-LEGAL
 rm -rf "$legal"
-old set-env DEYPAY_LANES=auth,webhooks,email,provider,deposits,withdrawals,custody,admin,kyc \
+old set-env DEYPAY_LANES=auth,webhooks,email,provider,deposits,withdrawals,custody,admin,kyc DEPOSITS_DEPOSIT_CREDITING_ENABLED=true \
     EMAIL_EMAIL_PROVIDER=brevo EMAIL_BREVO_API_KEY=ci-disposable-brevo-key \
     EMAIL_BREVO_SECURITY_SENDER=security@deypay.app EMAIL_BREVO_TRANSACTION_SENDER=notifications@deypay.app \
     EMAIL_BREVO_SENDER_NAME=DeyPay EMAIL_EMAIL_VERIFY_TOKEN_KEY=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff \
