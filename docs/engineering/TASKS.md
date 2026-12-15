@@ -391,7 +391,7 @@ Phase 10 status by task (Claude, `feat/deypay-complete-wallet-onswitch`, owner a
 - **IMP-P10-001:** five-minute quotes bound to a `WITHDRAWAL` confirmation challenge (asset, network, recipient, amount, fees, total); `POST /api/v1/withdrawals/quotes`.
 - **IMP-P10-002 / 003:** canonical EVM and Solana address validation, token-contract and DEYPAY-owned-address refusal; only VERIFIED, ENABLED routes with a CATALOG_VERIFIED provider mapping.
 - **IMP-P10-004:** `payments.fee_schedules` (flat + bps, min/max; network fee FIXED or a fresh provider estimate with a buffer); history-only changes; no rows = refused.
-- **IMP-P10-005:** existing session authorization per owner decision (no new PIN/passkey/TOTP): session-bound confirmation and a single-use proof consumed at submission with an Idempotency-Key.
+- **IMP-P10-005:** existing session authorization per owner decision (no new PIN/passkey/TOTP): session-bound confirmation and a single-use proof consumed at submission with an Idempotency-Key. Superseded in part by DEC-055 (2026-12-15): a 4-digit transaction PIN is now required at confirmation.
 - **IMP-P10-006:** `ledger.reserve_funds` of the total under the customer eligibility guard; per-customer exclusive lock for rolling limits.
 - **IMP-P10-007:** OnSwitch `POST /wallet/transfer` from the customer's custodial wallet by the executor login only; gates re-checked under the guard (restrictions, custody freezes, activation and ceiling, mapping, balance, capability decision); one in-flight transfer per provider wallet.
 - **IMP-P10-008 / 009:** state machine with history; provider lookups; uncertain outcomes are never resent and are reconciled by wallet-history matching or dual-controlled operator resolution.

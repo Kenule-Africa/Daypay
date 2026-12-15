@@ -1,5 +1,18 @@
 # Engineering decisions
 
+## Transaction PIN · DEC-055 · 2026-12-15
+
+Owner-directed on `feat/claude-dec-055-transaction-pin`. Supersedes the IMP-P10-005 note "existing session authorization per owner decision (no new PIN/passkey/TOTP)": the owner now requires a transaction PIN on every customer debit. Migration `202612150002_transaction_pin.sql`, the grant files and the API additions below were made under that owner direction.
+
+### DEC-055 — A 4-digit transaction PIN confirms every debit; email resets it
+
+1. **Where it applies.** Every customer debit already passes Auth's `POST /api/v1/withdrawals/authorizations/{challenge_id}/confirm` (withdrawals, transfers, payment requests, payment links, NGN bank payments, conversions). That route now requires `{"confirm": true, "pin": "dddd"}`; Auth checks the PIN and forwards exactly `{"confirm": true}` to the unchanged confirmation. Add Money (on-ramp) debits nothing and has no PIN. Core never sees the PIN.
+2. **The PIN.** 4 digits; all-same digits and ascending/descending runs are refused. Stored only as Argon2id (`identity.transaction_pins`), one row per customer. Changing it needs the current PIN.
+3. **Guess limit.** Each guess is charged before it is checked. Five wrong guesses pause the PIN for 30 minutes (`TRANSACTION_PIN_LOCKED`, audited); a correct PIN resets the count. A PIN changed between check and acceptance is refused (`TRANSACTION_PIN_CHANGED`).
+4. **Forgotten PIN.** A 6-digit code is emailed to the verified address through the existing recovery worker and outbox (job `TRANSACTION_PIN_RESET_EMAIL`). It lasts 10 minutes, allows 5 guesses, and requests are limited to one a minute and five an hour. The worker derives the code from `PASSWORD_RESET_TOKEN_KEY` with the domain label `DEYPAY/transaction-pin-reset/v1`; PostgreSQL stores only a digest. Auth holds no reset key.
+5. **Activation.** Reset routes answer 503 unless `PASSWORD_RECOVERY_ENABLED` is on for the Auth process. Each environment must apply the updated `auth-grants.psql` and `password-recovery-worker-grants.psql` after the migration, or Auth and the email worker refuse to start.
+6. **Known limit.** A 4-digit PIN has 10,000 values: anyone who can read the hash table could brute-force it offline. The PIN is a second factor on top of a live session, not a secret that protects data at rest; database read access stays restricted to the Auth owner role.
+
 ## Customer UI refinement · DEC-054 · 2026-12-15
 
 Owner-directed on `feat/customer-ui-ux-redesign`. Frontend only: no migration, API contract, ledger rule, KYC gate or authorization path changed.
