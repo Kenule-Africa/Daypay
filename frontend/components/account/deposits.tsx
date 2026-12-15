@@ -54,12 +54,12 @@ function DepositAmount({ deposit, className }: { deposit: Deposit; className?: s
 
 export function DepositsUnavailable({ title, text }: { title: string; text: string }) {
   return (
-    <section className="rounded-feature bg-surface p-6 shadow-soft sm:p-8">
+    <section className="rounded-feature bg-surface p-5 shadow-soft sm:p-6">
       <span className="inline-flex size-12 items-center justify-center rounded-feature bg-caution-soft text-caution">
         <ServerCrash aria-hidden className="size-6" />
       </span>
-      <h2 className="mt-5 font-display text-xl font-semibold text-ink-950">{title}</h2>
-      <p className="mt-2 max-w-xl text-[0.9375rem] leading-relaxed text-ink-600">{text}</p>
+      <h2 className="mt-5 font-display text-lg font-semibold text-ink-950">{title}</h2>
+      <p className="mt-2 max-w-xl text-sm leading-relaxed text-ink-600">{text}</p>
     </section>
   );
 }
@@ -93,7 +93,7 @@ function AssetChoice({ wallets, selected }: { wallets: Wallet[]; selected: Walle
             href={selectionHref(wallet.asset)}
             aria-current={current ? "page" : undefined}
             className={cn(
-              "flex h-11 items-center justify-center rounded-control text-[0.9375rem] font-semibold transition-colors",
+              "flex h-11 items-center justify-center rounded-control text-sm font-semibold transition-colors",
               current ? "bg-surface text-ink-950 shadow-soft" : "text-ink-600 hover:text-ink-900",
             )}
           >
@@ -108,14 +108,14 @@ function AssetChoice({ wallets, selected }: { wallets: Wallet[]; selected: Walle
 function NetworkChoice({ wallet, selected }: { wallet: WalletDetail; selected: WalletNetwork | null }) {
   if (wallet.networks.length === 0) {
     return (
-      <p className="text-[0.9375rem] leading-relaxed text-ink-600">
+      <p className="text-sm leading-relaxed text-ink-600">
         {`No network is available for ${wallet.asset} deposits yet. Supported networks appear here once DeyPay has confirmed them.`}
       </p>
     );
   }
   return (
     <nav aria-label="Network">
-      <ul className="grid gap-1.5">
+      <ul className="grid grid-cols-1 gap-1.5">
         {wallet.networks.map(network => {
           const current = network.network === selected?.network;
           const state = networkState(network);
@@ -191,8 +191,8 @@ function AddressPanel({ wallet, network }: { wallet: WalletDetail; network: Wall
         <span className="inline-flex size-11 items-center justify-center rounded-feature bg-paper-2 text-ink-500">
           <Network aria-hidden className="size-5" />
         </span>
-        <h2 className="mt-4 font-display text-lg font-semibold text-ink-950">{`${wallet.asset} deposits aren't available yet`}</h2>
-        <p className="mt-2 max-w-lg text-[0.9375rem] leading-relaxed text-ink-600">
+        <h2 className="mt-4 font-display text-base font-semibold text-ink-950">{`${wallet.asset} deposits aren't available yet`}</h2>
+        <p className="mt-2 max-w-lg text-sm leading-relaxed text-ink-600">
           Deposit addresses appear only once DeyPay has confirmed a network and verified your address. Nothing is shown
           before then.
         </p>
@@ -210,13 +210,13 @@ function AddressPanel({ wallet, network }: { wallet: WalletDetail; network: Wall
     return (
       <div>
         <p className="text-sm text-ink-500">Your deposit address</p>
-        <h2 className="mt-1 font-display text-lg font-semibold text-ink-950">{title}</h2>
+        <h2 className="mt-1 font-display text-base font-semibold text-ink-950">{title}</h2>
         <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-[auto_minmax(0,1fr)] md:items-start">
           {network.memo_required ? null : <AddressQr address={address} asset={wallet.asset} network={network.name} />}
           <div className="grid min-w-0 gap-3">
             <p
               data-testid="deposit-address"
-              className="break-all rounded-control bg-paper px-3.5 py-3 font-mono text-[0.9375rem] leading-relaxed text-ink-900"
+              className="break-all rounded-control bg-paper px-3.5 py-3 font-mono text-sm leading-relaxed text-ink-900"
             >
               {address}
             </p>
@@ -249,8 +249,8 @@ function AddressPanel({ wallet, network }: { wallet: WalletDetail; network: Wall
         <span className="inline-flex size-11 items-center justify-center rounded-feature bg-caution-soft text-caution">
           <Clock aria-hidden className="size-5" />
         </span>
-        <h2 className="mt-4 font-display text-lg font-semibold text-ink-950">{`Your ${title} address is being prepared`}</h2>
-        <p className="mt-2 max-w-lg text-[0.9375rem] leading-relaxed text-ink-600">
+        <h2 className="mt-4 font-display text-base font-semibold text-ink-950">{`Your ${title} address is being prepared`}</h2>
+        <p className="mt-2 max-w-lg text-sm leading-relaxed text-ink-600">
           It appears here once the provider has assigned it and DeyPay has verified it. Don&apos;t send funds until you
           see the address.
         </p>
@@ -266,8 +266,8 @@ function AddressPanel({ wallet, network }: { wallet: WalletDetail; network: Wall
         <span className="inline-flex size-11 items-center justify-center rounded-feature bg-caution-soft text-caution">
           <Clock aria-hidden className="size-5" />
         </span>
-        <h2 className="mt-4 font-display text-lg font-semibold text-ink-950">{`Your ${title} address is on its way`}</h2>
-        <p className="mt-2 max-w-lg text-[0.9375rem] leading-relaxed text-ink-600">
+        <h2 className="mt-4 font-display text-base font-semibold text-ink-950">{`Your ${title} address is on its way`}</h2>
+        <p className="mt-2 max-w-lg text-sm leading-relaxed text-ink-600">
           DeyPay sets up your addresses automatically. This one appears here as soon as it has been verified. Don&apos;t
           send funds until you see it.
         </p>
@@ -282,8 +282,8 @@ function AddressPanel({ wallet, network }: { wallet: WalletDetail; network: Wall
       <span className="inline-flex size-11 items-center justify-center rounded-feature bg-paper-2 text-ink-500">
         <Network aria-hidden className="size-5" />
       </span>
-      <h2 className="mt-4 font-display text-lg font-semibold text-ink-950">{`Deposits on ${network.name} aren't available`}</h2>
-      <p className="mt-2 max-w-lg text-[0.9375rem] leading-relaxed text-ink-600">
+      <h2 className="mt-4 font-display text-base font-semibold text-ink-950">{`Deposits on ${network.name} aren't available`}</h2>
+      <p className="mt-2 max-w-lg text-sm leading-relaxed text-ink-600">
         {`You can't receive ${wallet.asset} on ${network.name} right now, so no address is shown. Don't send funds to any address for this network.`}
       </p>
       <Restrictions wallet={wallet} />
@@ -314,7 +314,7 @@ export function ReceivePanel({
           <NetworkChoice wallet={wallet} selected={network} />
         </div>
       </section>
-      <section aria-label="Deposit address" className="min-w-0 rounded-feature bg-surface p-5 shadow-soft sm:p-7">
+      <section aria-label="Deposit address" className="min-w-0 rounded-feature bg-surface p-5 shadow-soft sm:p-6">
         <AddressPanel wallet={wallet} network={network} />
       </section>
     </div>
@@ -330,13 +330,13 @@ export function DepositHistory({ deposits, next }: { deposits: Deposit[]; next: 
   return (
     <section aria-labelledby="history-title" className="min-w-0 rounded-feature bg-surface p-2 shadow-soft sm:p-3">
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-1 pt-3 sm:px-4">
-        <h2 id="history-title" className="font-display text-lg font-semibold text-ink-900">
+        <h2 id="history-title" className="font-display text-base font-semibold text-ink-900">
           Deposits
         </h2>
         <DepositRefresh active={refreshing} />
       </div>
       {deposits.length === 0 ? (
-        <p className="px-3 pb-4 pt-2 text-[0.9375rem] leading-relaxed text-ink-600 sm:px-4">
+        <p className="px-3 pb-4 pt-2 text-sm leading-relaxed text-ink-600 sm:px-4">
           No deposits yet. Transfers to your DeyPay addresses appear here as soon as they are detected, and move to your
           balance only once they are credited.
         </p>
@@ -471,12 +471,12 @@ export function DepositDetailView({ deposit }: { deposit: Deposit }) {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm text-ink-500">{`${deposit.asset} deposit on ${deposit.network_name}`}</p>
-          <DepositAmount deposit={deposit} className="mt-1 block font-display text-3xl font-semibold" />
+          <DepositAmount deposit={deposit} className="mt-1 block font-display text-2xl font-semibold" />
         </div>
         <StagePill deposit={deposit} />
       </div>
       <Progress deposit={deposit} />
-      <p className="mt-5 max-w-2xl text-[0.9375rem] leading-relaxed text-ink-600">{stage?.detail}</p>
+      <p className="mt-5 max-w-2xl text-sm leading-relaxed text-ink-600">{stage?.detail}</p>
       {isInProgress(deposit.stage) && (
         <div className="mt-2">
           <DepositRefresh active />

@@ -109,8 +109,8 @@ function MobileIntro({ onFinish }: { onFinish: (target?: "login" | "register") =
                   Coming soon
                 </Badge>
               )}
-              <h2 className="font-display text-[2.1rem] font-semibold leading-[1.05] text-white">{slide.title}</h2>
-              <p className="mt-2.5 max-w-sm text-base leading-relaxed text-ink-300">{slide.line}</p>
+              <h2 className="font-display text-[1.75rem] font-semibold leading-[1.1] text-white">{slide.title}</h2>
+              <p className="mt-2.5 max-w-sm text-[0.9375rem] leading-relaxed text-ink-300">{slide.line}</p>
             </div>
           </div>
         ))}

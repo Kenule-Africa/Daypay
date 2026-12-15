@@ -39,7 +39,7 @@ export function ReceiptFrame({
       aria-label={title}
       data-receipt
       data-receipt-state={state}
-      className="relative isolate overflow-hidden rounded-feature bg-surface p-6 shadow-soft sm:p-8 print:shadow-none print:ring-1 print:ring-ink-900/10"
+      className="relative isolate overflow-hidden rounded-feature bg-surface p-5 shadow-soft sm:p-6 print:shadow-none print:ring-1 print:ring-ink-900/10"
     >
       {/* eslint-disable-next-line @next/next/no-img-element -- a fixed, pre-sized local asset */}
       <img
@@ -66,10 +66,10 @@ export function ReceiptFrame({
             <Check aria-hidden className="size-6" strokeWidth={2.6} />
           </span>
           <div className="min-w-0 animate-rise">
-            <p className="font-display text-2xl font-semibold leading-tight text-ink-950">
+            <p className="font-display text-xl font-semibold leading-tight text-ink-950">
               {celebrate.direction === "in" ? "Money don land!" : "Confam!"}
             </p>
-            <p className="mt-0.5 text-[0.9375rem] text-ink-700">{celebrate.line}</p>
+            <p className="mt-0.5 text-sm text-ink-700">{celebrate.line}</p>
           </div>
         </div>
       )}

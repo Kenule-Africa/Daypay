@@ -15,7 +15,7 @@ export default async function CashOutPage({ searchParams }: { searchParams: Prom
     searchParams,
   ]);
   return (
-    <PaymentPage eyebrow="Cash out" title="Cash out to your bank account" description="Send USDC or USDT to a Nigerian bank account in your own name as naira. You see the exact rate, fees and total before you confirm." wallets={wallets}>
+    <PaymentPage title="Cash Out" description="Naira to a bank account in your name." back="/app" wallets={wallets}>
       {list =>
         beneficiaries.state === "ok" ? (
           <BankPayoutFlow kind="offramp" wallets={list} beneficiaries={eligibleBeneficiaries(beneficiaries.items, "offramp")} initialAsset={assetParam(asset)} />

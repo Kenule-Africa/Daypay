@@ -1,34 +1,28 @@
-import { ArrowLeft } from "lucide-react";
-import Link from "next/link";
 import type { ReactNode } from "react";
 import { ActivityUnavailable } from "@/components/account/activity";
 import { PageHeader } from "@/components/account/page-header";
 import { Notice } from "@/components/ui/notice";
 import type { WalletDetail } from "@/lib/contracts";
 
-/** The frame every payment flow shares: back link, header, and safe unavailable states. */
+/** The frame every payment flow shares: the shared header and safe unavailable states. */
 export function PaymentPage({
-  eyebrow,
   title,
   description,
+  back = "/app/payments",
   wallets,
   children,
 }: {
-  eyebrow: string;
+  eyebrow?: string;
   title: string;
-  description: string;
+  description?: string;
+  /** The parent screen, used after a reload or a direct visit. */
+  back?: string;
   wallets: { state: "ok"; wallets: WalletDetail[] } | { state: "unavailable" };
   children: (wallets: WalletDetail[]) => ReactNode;
 }) {
   return (
     <>
-      <Link
-        href="/app/payments"
-        className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-ink-600 transition-colors hover:text-ink-900"
-      >
-        <ArrowLeft aria-hidden className="size-4" /> Payments
-      </Link>
-      <PageHeader eyebrow={eyebrow} title={title} description={description} />
+      <PageHeader title={title} description={description} back={{ href: back }} />
       {wallets.state !== "ok" ? (
         <ActivityUnavailable
           title="We can't load your wallets right now"

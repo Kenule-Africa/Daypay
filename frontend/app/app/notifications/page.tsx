@@ -27,7 +27,7 @@ export default async function NotificationsPage({ searchParams }: { searchParams
             href="/app/preferences#notifications"
             aria-label="Notification settings"
             title="Notification settings"
-            className="inline-flex size-11 items-center justify-center rounded-full bg-surface text-ink-700 shadow-soft transition-colors hover:text-brand-600"
+            className="-mr-1.5 inline-flex size-10 items-center justify-center rounded-full text-ink-700 transition-colors hover:bg-paper-2 hover:text-ink-900"
           >
             <Settings2 aria-hidden className="size-5" />
           </Link>

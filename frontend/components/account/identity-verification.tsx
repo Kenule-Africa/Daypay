@@ -5,6 +5,7 @@ import Link from "next/link";
 import * as React from "react";
 import { PageHeader, Section } from "@/components/account/page-header";
 import { ManualVerification } from "./manual-verification";
+import { AppLoader } from "@/components/brand/app-loader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
@@ -124,14 +125,11 @@ export function IdentityVerification({ returned }: { returned: boolean }) {
 
   return (
     <>
-      <PageHeader title="Verify Your Identity" description="You can receive deposits while you wait. Verifying unlocks sending, converting and cashing out." back={{ href: "/app/profile", label: "Profile" }} />
-      <div className="grid gap-5 lg:grid-cols-[1.15fr_0.85fr] lg:gap-6">
+      <PageHeader title="Verify Your Identity" description="Unlocks sending, converting and cashing out." back={{ href: "/app/profile", label: "Profile" }} />
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1.15fr_0.85fr] lg:gap-6">
         <Section title="Your verification" description="Your status updates here automatically.">
           {load.state === "loading" && (
-            <div className="flex items-center gap-3 text-ink-600">
-              <Spinner label="Loading your verification" />
-              <span aria-hidden>Loading…</span>
-            </div>
+            <AppLoader placement="inline" label="Loading your verification" />
           )}
           {load.state === "error" && (
             <div>
@@ -148,7 +146,7 @@ export function IdentityVerification({ returned }: { returned: boolean }) {
                 <Badge tone={badgeTone[kycCopy[kyc.status].tone]}>{kycCopy[kyc.status].label}</Badge>
                 {kyc.updated_at && <span className="text-sm text-ink-500">Updated {formatMoment(kyc.updated_at)}</span>}
               </div>
-              <p className="mt-4 max-w-prose text-[0.9375rem] leading-relaxed text-ink-700">
+              <p className="mt-4 max-w-prose text-sm leading-relaxed text-ink-700">
                 {preparing ? "We're preparing your secure verification session…" : kycCopy[kyc.status].text}
               </p>
               <div className="mt-6 flex flex-wrap items-center gap-3">
@@ -197,7 +195,7 @@ export function IdentityVerification({ returned }: { returned: boolean }) {
           )}
         </Section>
         <Section title="What you'll need" description="Use your phone or a device with a camera, in good light.">
-          <ul className="grid gap-4">
+          <ul className="grid grid-cols-1 gap-4">
             {(kyc?.can_start || kyc?.session_url ? checks : [
               {icon: IdCard, title: "Identity document", text: "Use one accepted, legible and unexpired identity document."},
               {icon: ScanFace, title: "Recent selfie", text: "Take a clear photo of your face in good light."},

@@ -1,6 +1,6 @@
 "use client";
 
-import { Bell, CheckCheck } from "lucide-react";
+import { ArrowLeftRight, Bell, CheckCheck, LifeBuoy, ShieldCheck, Undo2 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import * as React from "react";
@@ -112,14 +112,39 @@ export function NotificationBell({
   );
 }
 
-const toneDot: Record<AppNotification["tone"], string> = {
-  positive: "bg-positive",
-  neutral: "bg-ink-400",
-  caution: "bg-caution",
-  danger: "bg-danger",
+const toneIcon: Record<AppNotification["tone"], string> = {
+  positive: "bg-positive-soft text-positive",
+  neutral: "bg-paper-2 text-ink-600",
+  caution: "bg-caution-soft text-caution",
+  danger: "bg-danger-soft text-danger",
 };
 
-/** The notification history with mark read and mark all read. */
+const categoryIcon: Record<AppNotification["category"], typeof Bell> = {
+  payment_activity: ArrowLeftRight,
+  status_update: ShieldCheck,
+  refund: Undo2,
+  support: LifeBuoy,
+};
+
+const LAGOS = "Africa/Lagos";
+const dayKey = (date: Date) => date.toLocaleDateString("en-CA", { timeZone: LAGOS });
+
+/** "Today", "Yesterday" or "12 Dec 2026", in Lagos time like every DeyPay date. */
+function dayLabel(value: string, now = new Date()): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Earlier";
+  const yesterday = new Date(now.getTime() - 86_400_000);
+  if (dayKey(date) === dayKey(now)) return "Today";
+  if (dayKey(date) === dayKey(yesterday)) return "Yesterday";
+  return date.toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric", timeZone: LAGOS });
+}
+
+function timeOf(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleTimeString("en-NG", { hour: "numeric", minute: "2-digit", timeZone: LAGOS });
+}
+
+/** The notification history, grouped by day, with mark read and mark all read. */
 export function NotificationList({ items, unread }: { items: AppNotification[]; unread: number }) {
   const router = useRouter();
   const [read, setRead] = React.useState<Record<string, boolean>>({});
@@ -150,77 +175,97 @@ export function NotificationList({ items, unread }: { items: AppNotification[]; 
 
   const remaining = Math.max(0, unread - items.filter(item => !item.read_at && read[item.id]).length);
 
+  if (items.length === 0) {
+    return (
+      <section aria-label="Notifications" className="flex flex-col items-center px-6 py-16 text-center">
+        <span className="inline-flex size-12 items-center justify-center rounded-full bg-paper-2 text-ink-400">
+          <Bell aria-hidden className="size-5" />
+        </span>
+        <p className="mt-4 text-[0.9375rem] font-semibold text-ink-900">No notifications yet</p>
+        <p className="mt-1 text-sm text-ink-500">Payments and account updates will appear here.</p>
+      </section>
+    );
+  }
+
+  const groups: { label: string; items: AppNotification[] }[] = [];
+  for (const item of items) {
+    const label = dayLabel(item.created_at);
+    const last = groups.at(-1);
+    if (last?.label === label) last.items.push(item);
+    else groups.push({ label, items: [item] });
+  }
+
   return (
-    <section aria-label="Notifications" className="rounded-feature bg-surface p-2 shadow-soft sm:p-3">
-      <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 px-3 py-1 sm:px-4">
-        <p className="text-sm font-medium text-ink-500" aria-live="polite">
-          {remaining > 0 ? `${remaining} unread` : "You're all caught up"}
+    <section aria-label="Notifications" className="grid grid-cols-1 gap-5">
+      <div className="flex min-h-9 items-center justify-between gap-3">
+        <p className="text-sm text-ink-500" aria-live="polite">
+          {remaining > 0 ? `${remaining} unread` : "All caught up"}
         </p>
         {remaining > 0 && (
           <button
             type="button"
             onClick={markAll}
             disabled={pending}
-            className="inline-flex h-10 items-center gap-2 rounded-control px-3 text-sm font-medium text-brand-600 hover:bg-brand-50 disabled:opacity-60"
+            className="-mr-2 inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-sm font-medium text-brand-600 transition-colors hover:bg-brand-50 disabled:opacity-60"
           >
-            {pending ? <Spinner /> : <CheckCheck aria-hidden className="size-4" />} Mark all as read
+            {pending ? <Spinner /> : <CheckCheck aria-hidden className="size-4" />} Mark all read
           </button>
         )}
       </div>
-      {error && (
-        <Notice tone="error" className="mx-3 mb-2">
-          {error}
-        </Notice>
-      )}
-      {items.length === 0 ? (
-        <p className="px-3 pb-4 pt-1 text-[0.9375rem] leading-relaxed text-ink-600 sm:px-4">
-          Nothing here yet. Your money moves will show here.
-        </p>
-      ) : (
-        <ul className="grid">
-          {items.map(item => {
-            const href = notificationHref(item.link);
-            const unseen = !isRead(item);
-            const content = (
-              <>
-                <span aria-hidden className={cn("mt-2 size-2 shrink-0 rounded-full", unseen ? toneDot[item.tone] : "bg-transparent")} />
-                <span className="min-w-0 flex-1">
-                  <span className={cn("block text-[0.9375rem] text-ink-900", unseen ? "font-semibold" : "font-medium")}>
-                    {notificationHeadline(item)}
+      {error && <Notice tone="error">{error}</Notice>}
+      {groups.map(group => (
+        <div key={group.label} className="grid grid-cols-1 gap-2">
+          <h2 className="px-1 text-xs font-semibold uppercase tracking-[0.1em] text-ink-400">{group.label}</h2>
+          <ul className="grid grid-cols-1 overflow-hidden rounded-feature bg-surface shadow-soft">
+            {group.items.map((item, index) => {
+              const href = notificationHref(item.link);
+              const unseen = !isRead(item);
+              const Icon = categoryIcon[item.category] ?? Bell;
+              const content = (
+                <>
+                  <span className={cn("inline-flex size-9 shrink-0 items-center justify-center rounded-full", toneIcon[item.tone])}>
+                    <Icon aria-hidden className="size-4" />
                   </span>
-                  <span className="mt-0.5 block text-sm leading-relaxed text-ink-600">{item.body}</span>
-                  <span className="mt-1 block text-xs text-ink-500">
-                    {when(item.created_at)}
-                    {item.reference ? ` · ${item.reference}` : ""}
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-baseline gap-2">
+                      <span className={cn("min-w-0 flex-1 truncate text-sm text-ink-900", unseen ? "font-semibold" : "font-medium")}>
+                        {notificationHeadline(item)}
+                      </span>
+                      <time dateTime={item.created_at} title={when(item.created_at)} className="shrink-0 text-xs tabular-nums text-ink-400">
+                        {timeOf(item.created_at)}
+                      </time>
+                    </span>
+                    <span className="mt-0.5 line-clamp-2 block text-sm leading-snug text-ink-500">{item.body}</span>
+                    {item.reference && <span className="mt-1 block truncate text-xs tabular-nums text-ink-400">{item.reference}</span>}
                   </span>
-                </span>
-                {unseen && <span className="sr-only">Unread</span>}
-              </>
-            );
-            return (
-              <li key={item.id}>
-                {href ? (
-                  <Link
-                    href={href}
-                    onClick={() => unseen && markOne(item.id)}
-                    className="flex gap-3 rounded-panel p-3 transition-colors hover:bg-paper sm:p-4"
-                  >
-                    {content}
-                  </Link>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => unseen && markOne(item.id)}
-                    className="flex w-full gap-3 rounded-panel p-3 text-left transition-colors hover:bg-paper sm:p-4"
-                  >
-                    {content}
-                  </button>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                  <span
+                    aria-hidden
+                    className={cn("mt-1.5 size-2 shrink-0 rounded-full", unseen ? "bg-brand-500" : "bg-transparent")}
+                  />
+                  {unseen && <span className="sr-only">Unread</span>}
+                </>
+              );
+              const row = cn(
+                "flex w-full gap-3 px-4 py-3.5 text-left transition-colors hover:bg-paper",
+                unseen && "bg-brand-50/40",
+              );
+              return (
+                <li key={item.id} className={cn(index > 0 && "shadow-[0_-1px_0_rgb(18_16_25/0.05)]")}>
+                  {href ? (
+                    <Link href={href} onClick={() => unseen && markOne(item.id)} className={row}>
+                      {content}
+                    </Link>
+                  ) : (
+                    <button type="button" onClick={() => unseen && markOne(item.id)} className={row}>
+                      {content}
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
     </section>
   );
 }

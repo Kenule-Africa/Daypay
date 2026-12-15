@@ -12,7 +12,7 @@ import { supportCategories, supportDraftProblems, supportFailure } from "@/lib/e
 import { newIdempotencyKey } from "@/lib/transfers";
 
 const textArea =
-  "min-h-36 w-full rounded-control border border-ink-900/10 bg-surface px-3.5 py-3 text-[0.9375rem] text-ink-900 outline-none transition-colors focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 aria-[invalid=true]:border-danger";
+  "min-h-36 w-full rounded-control border border-ink-900/10 bg-surface px-3.5 py-3 text-sm text-ink-900 outline-none transition-colors focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 aria-[invalid=true]:border-danger";
 
 /**
  * Opens a support case (POST /api/v1/support/tickets). Retries reuse one
@@ -56,7 +56,7 @@ export function NewSupportCase({ reference }: { reference?: string }) {
   }
 
   return (
-    <form onSubmit={submit} noValidate className="grid max-w-2xl gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-7">
+    <form onSubmit={submit} noValidate className="grid max-w-2xl gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-6">
       <Field label="What is it about?" error={problems.includes("category") ? "Choose a topic." : undefined}>
         {({ id, describedBy, invalid }) => (
           <select
@@ -65,7 +65,7 @@ export function NewSupportCase({ reference }: { reference?: string }) {
             aria-invalid={invalid || undefined}
             value={category}
             onChange={event => setCategory(event.target.value)}
-            className="h-11 w-full rounded-control border border-ink-900/10 bg-surface px-3 text-[0.9375rem] text-ink-900"
+            className="h-11 w-full rounded-control border border-ink-900/10 bg-surface px-3 text-sm text-ink-900"
           >
             <option value="">Choose a topic</option>
             {supportCategories.map(option => (
@@ -180,7 +180,7 @@ export function SupportReply({ supportCase }: { supportCase: SupportCase }) {
   }
 
   return (
-    <form onSubmit={reply} noValidate className="grid gap-3">
+    <form onSubmit={reply} noValidate className="grid grid-cols-1 gap-3">
       <label htmlFor="support-reply" className="text-sm font-medium text-ink-800">
         Reply
       </label>

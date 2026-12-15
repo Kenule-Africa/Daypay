@@ -10,9 +10,9 @@ export default async function AddMoneyPage({ searchParams }: { searchParams: Pro
   const [wallets, { asset }] = await Promise.all([loadWalletDetails(), searchParams]);
   return (
     <PaymentPage
-      eyebrow="Add money"
-      title="Add money from your bank"
-      description="Pay in naira by bank transfer and receive USDC or USDT in your DeyPay wallet. You see the exact rate and fees before you continue."
+      title="Add Money"
+      description="Pay naira by bank transfer, receive USDC or USDT."
+      back="/app"
       wallets={wallets}
     >
       {list => <AddMoneyFlow wallets={list} initialAsset={assetParam(asset)} />}

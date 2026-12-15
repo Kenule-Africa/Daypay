@@ -1,5 +1,17 @@
 # Engineering decisions
 
+## Customer UI refinement · DEC-054 · 2026-12-15
+
+Owner-directed on `feat/customer-ui-ux-redesign`. Frontend only: no migration, API contract, ledger rule, KYC gate or authorization path changed.
+
+### DEC-054 — Shared header, in-place asset actions and one Deposit entry point
+
+1. **Shared header.** Every account screen except the wallet home renders exactly one `PageHeader`: a `ChevronLeft` back control and a left-aligned title. The phone top bar (logo, bell, profile) is on the wallet home only, and the phone tab bar is on the four destinations only; the desktop sidebar is unchanged. Back uses in-app history when there is one, otherwise the screen's parent, so reloads and direct visits never strand the customer.
+2. **No per-asset balance screen.** It repeated the home balance. Assets open a sheet of their actions; `/app/wallets/{id}` redirects to `/app/deposits?asset=…`, which keeps the asset's verified networks, address and history. Unknown and malformed wallet ids are still not found. Deposit and To DeyPay are shown as unavailable unless the wallet's capabilities allow them; To Crypto Wallet opens the withdrawal screen, which stays closed until a network is open (unchanged).
+3. **One Deposit entry point.** Deposit offers External Wallet, DeyPay Username and Naira, each opening its existing flow. Receive left the quick actions, and Add Money is reached from Deposit and Payments instead of a separate "Get paid" group. No flow, quote, fee or ledger behaviour changed.
+4. **Balance card.** Same calculations, privacy toggle and authenticated data; adds a display-only composition bar computed from exact micro-units (`assetShares`).
+5. **Not done here.** No production-connected browser testing: there is no approved QA customer account or approved local origin for the production API (see BLOCKERS). Authenticated screens were verified with the existing test double only.
+
 ## Customer UI redesign · DEC-053 · 2026-12-15
 
 Owner-directed on `feat/customer-ui-ux-redesign`. Frontend only: no migration, API contract, ledger rule, KYC gate or authorization path changed.

@@ -1,5 +1,9 @@
 # Engineering progress
 
+## DEC-054 · Customer UI refinement · 15 December 2026
+
+Shared header and back navigation, in-place asset actions, one Deposit entry point, refined balance card, bank account sheet, authentication spacing and overflow fixes. Browser tests were updated for the removed per-asset screen and extended for the shared header, asset sheet, Deposit chooser and bank picker. Verification and CI evidence are recorded on the PR.
+
 ## DEC-030 · Corporate revenue wallet verification · 15 December 2026
 
 Production diagnostics showed raw inequality but canonical equality on both Polygon routes. Both Solana routes matched exactly. Migration 202612150001 applies the existing network canonicalizer to verification and authorization only. The payments.rs regression revenue_verification_recovers_on_canonical_match_and_preserves_evidence checks invalid, missing and different addresses, Solana case, automatic retry, preserved evidence and audit transitions, four eligible routes, balance synchronization and retired mappings. See the [branch Actions results](https://github.com/Kenule-Africa/Daypay/actions/workflows/phase-one.yml?query=branch%3Afeat%2Fcodex-dec-030-revenue-wallet-verification) and the PR for exact revision evidence. Live acceptance is pending.

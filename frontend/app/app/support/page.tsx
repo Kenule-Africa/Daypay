@@ -25,7 +25,7 @@ export default async function SupportPage({ searchParams }: { searchParams: Prom
       <div className="mb-6">
         <Link
           href="/app/support/new"
-          className="inline-flex h-11 items-center gap-2 rounded-control bg-brand-500 px-5 text-[0.9375rem] font-medium text-white shadow-glow hover:bg-brand-600"
+          className="inline-flex h-11 items-center gap-2 rounded-control bg-brand-500 px-5 text-sm font-medium text-white shadow-glow hover:bg-brand-600"
         >
           <LifeBuoy aria-hidden className="size-[1.125rem]" /> New case
         </Link>
@@ -35,11 +35,11 @@ export default async function SupportPage({ searchParams }: { searchParams: Prom
       ) : (
         <section aria-label="Your support cases" className="rounded-feature bg-surface p-2 shadow-soft sm:p-3">
           {list.items.length === 0 ? (
-            <p className="p-4 text-[0.9375rem] leading-relaxed text-ink-600">
+            <p className="p-4 text-sm leading-relaxed text-ink-600">
               No cases yet. If something looks wrong with a transaction, open a case from its receipt or here.
             </p>
           ) : (
-            <ul className="grid">
+            <ul className="grid grid-cols-1">
               {list.items.map(item => {
                 const status = supportStatus[item.status] ?? supportStatus.open;
                 return (

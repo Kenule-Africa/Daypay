@@ -615,20 +615,15 @@ test("an unavailable wallet service never shows a substitute balance", async () 
   assert.ok(!html.includes("1,234,569.50"));
 });
 
-test("wallet details show a deposit address only once it is verified", async () => {
+test("an old wallet link opens that asset's verified deposit address instead of repeating the balance", async () => {
   const response = await get(`/app/wallets/${usdcWallet.id}`, signedIn);
-  assert.equal(response.status, 200);
-  const html = await response.text();
-  assert.match(html, /1,234,567\.50/);
-  assert.doesNotMatch(html, />Reserved(?: balance)?<|Total balance|1,234,569\.50/i);
+  assert.equal(response.status, 307);
+  const location = new URL(response.headers.get("location"), origin);
+  assert.equal(location.pathname + location.search, "/app/deposits?asset=USDC");
+  const html = await (await get(location.pathname + location.search, signedIn)).text();
   assert.ok(html.includes(VERIFIED_ADDRESS));
   assert.ok(html.includes("Copy address"));
-  assert.ok(html.includes("Being prepared"), "a pending address is described, never invented");
-  assert.ok(html.includes("Not yet available"), "moving money stays unavailable");
-  assert.ok(!html.includes('href="/app/payments/send?asset=USDC"'));
-  state.send = true;
-  const enabled = await (await get(`/app/wallets/${usdcWallet.id}`, signedIn)).text();
-  assert.ok(enabled.includes('href="/app/payments/send?asset=USDC"'));
+  assert.doesNotMatch(html, />Reserved(?: balance)?<|Total balance|1,234,569\.50/i);
 });
 
 test("unknown and malformed wallets are not found without leaking anything", async () => {
@@ -916,12 +911,30 @@ test("withdrawing stays closed until a network is open, then shows the form with
   assert.ok(!down.includes("Review withdrawal") && !down.includes("1,234,567.50"));
 });
 
-test("wallets show a Withdraw action only when a network is open", async () => {
-  const closed = await (await get(`/app/wallets/${usdcWallet.id}`, signedIn)).text();
-  assert.ok(!closed.includes(`/app/withdraw?asset=USDC`));
-  state.withdraw = true;
-  const open = await (await get(`/app/wallets/${usdcWallet.id}`, signedIn)).text();
-  assert.ok(open.includes(`/app/withdraw?asset=USDC`));
+test("an asset opens its actions in place; deposit and sending stay unavailable until the wallet allows them", async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+    const page = await context.newPage();
+    await page.goto(origin + "/app");
+    assert.equal(await page.locator('a[href^="/app/wallets/"]').count(), 0, "no intermediate balance screen");
+    await page.locator('button[data-asset="USDC"]').click();
+    const sheet = page.getByRole("dialog");
+    await sheet.locator('a[href="/app/convert?asset=USDC"]').waitFor();
+    for (const href of ["/app/deposits?asset=USDC", "/app/payments/send?asset=USDC"]) {
+      assert.equal(await sheet.locator(`a[href="${href}"]`).count(), 0, `${href} is not offered while unavailable`);
+    }
+    assert.equal(await sheet.getByText("Not available yet").count(), 2);
+    assert.ok((await sheet.innerText()).includes("$1,234,567.50 available"));
+    state.send = true;
+    await page.reload();
+    await page.locator('button[data-asset="USDC"]').click();
+    await sheet.locator('a[href="/app/payments/send?asset=USDC"]').click();
+    await page.waitForURL("**/app/payments/send?asset=USDC");
+  } finally {
+    await browser.close();
+  }
 });
 
 test("wallet cards and withdrawal choices display the corresponding local logos, served as files", async () => {
@@ -934,9 +947,9 @@ test("wallet cards and withdrawal choices display the corresponding local logos,
     for (const path of ["/app", "/app/withdraw"]) {
       await page.goto(origin + path);
       assert.ok(!(await page.content()).includes("CoinGecko"), `no third-party attribution on ${path}`);
-      for (const { id, asset } of [usdcWallet, usdtWallet]) {
+      for (const { asset } of [usdcWallet, usdtWallet]) {
         const choice = path === "/app"
-          ? page.locator(`a[href="/app/wallets/${id}"]`)
+          ? page.locator(`button[data-asset="${asset}"]`)
           : page.getByRole("radio", { name: asset, exact: true });
         assert.ok((await choice.innerText()).includes(asset));
         const logo = choice.locator("img");
@@ -1476,6 +1489,10 @@ test("a bank account is verified as soon as it is complete; a stale answer is ne
     await page.goto(origin + "/app/beneficiaries");
     await page.getByRole("button", { name: "Add", exact: true }).click();
     await page.getByRole("radio", { name: "Guaranty Trust Bank", exact: true }).click();
+    // Picking a bank closes the list at once; the field shows the bank and the number is next.
+    await page.getByRole("dialog", { name: "Choose your bank" }).waitFor({ state: "detached" });
+    assert.ok((await page.getByRole("button", { name: /Bank Guaranty Trust Bank/ }).innerText()).includes("Guaranty Trust Bank"));
+    await page.waitForFunction(() => document.activeElement?.getAttribute("inputmode") === "numeric");
     assert.ok(await page.getByRole("button", { name: "Save bank account" }).isDisabled(), "nothing unverified can be saved");
     await page.getByLabel("Account number").fill("01234x56789");
     await page.getByTestId("lookup-checking").waitFor();
@@ -1492,6 +1509,8 @@ test("a bank account is verified as soon as it is complete; a stale answer is ne
     await page.getByTestId("verified-name").waitFor();
     await page.getByRole("button", { name: "Save bank account" }).click();
     await page.getByRole("button", { name: "Add", exact: true }).waitFor();
+    // Back on the list, the new account is shown and marked.
+    await page.getByText("Added", { exact: true }).waitFor();
     const lookupsMade = calls.filter(c => c.path === "/api/v1/banks/resolve-account");
     assert.deepEqual(lookupsMade.map(c => c.body), [
       { bank_code: "000013", account_number: "0123456789" }, { bank_code: "000013", account_number: "0123456788" },
@@ -1638,7 +1657,9 @@ test("logos keep their proportions and cause no horizontal overflow on a phone",
       assert.ok(overflow <= 0, `${page.url()} overflows by ${overflow}px: ${offenders.join(" | ")}`);
       const visible = page.locator('img[src="/brand/deypay-logo.png"]:visible');
       const count = await visible.count();
-      assert.ok(count > 0, `${path} shows the logo`);
+      // Inside the app the phone bar greets the customer instead of showing the logo.
+      const inApp = new URL(page.url()).pathname.startsWith("/app");
+      assert.ok(inApp || count > 0, `${path} shows the logo`);
       const logos = [];
       for (let index = 0; index < count; index++) {
         // Logos below the fold are lazy-loaded (next/image without priority), so the load event
@@ -1755,6 +1776,123 @@ test("notification pop-ups show during a payment, never block it, leave after th
 
     // Pop-ups only read: nothing is marked read, so the notification centre keeps every one.
     assert.deepEqual(calls.filter(c => c.method !== "GET"), []);
+  } finally {
+    await browser.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Customer UI refinement (DEC-054): one header per screen, Deposit, assets, layout
+// ---------------------------------------------------------------------------
+
+/** Rendered markup without the scripts that carry the RSC payload. */
+const visibleMarkup = html => html.replace(/<script[\s\S]*?<\/script>/g, "");
+const count = (text, pattern) => (text.match(pattern) ?? []).length;
+
+test("every account screen but the wallet home has exactly one header, one back control and one title", async () => {
+  const screens = [
+    "/app/activity", "/app/payments", "/app/payments/send", "/app/deposits", "/app/receive", "/app/add-money",
+    "/app/convert", "/app/cash-out", "/app/pay-anyone", "/app/withdraw", "/app/beneficiaries", "/app/profile",
+    "/app/security", "/app/preferences", "/app/trade", "/app/trade/predictions", "/app/trade/gift-cards",
+    "/app/verification", `/app/orders/bank_payment/${bankOrder.id}`, `/app/payments/${sent.id}`,
+    `/app/deposits/${creditedDeposit.id}`,
+  ];
+  for (const path of screens) {
+    const response = await get(path, signedIn);
+    assert.equal(response.status, 200, path);
+    const html = visibleMarkup(await response.text());
+    assert.equal(count(html, /data-app-header/g), 1, `${path}: one shared header`);
+    assert.equal(count(html, /aria-label="Back"/g), 1, `${path}: one back control`);
+    assert.equal(count(html, /<h1[\s>]/g), 1, `${path}: one title`);
+    assert.ok(!html.includes("data-home-bar"), `${path}: the logo bar belongs to the wallet home`);
+  }
+  const home = visibleMarkup(await (await get("/app", signedIn)).text());
+  assert.equal(count(home, /data-app-header/g), 0, "the wallet home keeps its own bar");
+  assert.ok(home.includes("data-home-bar"));
+  // The home bar greets the customer and offers notifications and support; no logo.
+  const bar = home.slice(home.indexOf("data-home-bar"), home.indexOf("</header>", home.indexOf("data-home-bar")));
+  assert.match(bar, /Hi, <!-- -->\w+|Hi, \w+/);
+  assert.match(bar, /aria-label="Support"/);
+  assert.match(bar, /aria-label="Notifications/);
+  assert.ok(!/deypay-(logo|mark)/.test(bar), "no logo on the wallet home bar");
+});
+
+test("back returns to the previous screen, and to the parent after a direct visit", async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+    const page = await context.newPage();
+    // A direct visit (or a reload) has no DeyPay history: back goes to the parent screen.
+    await page.goto(origin + "/app/security");
+    await page.getByRole("link", { name: "Back" }).click();
+    await page.waitForURL(url => new URL(url).pathname === "/app/profile");
+    // Inside the app, back retraces the customer's steps.
+    await page.goto(origin + "/app");
+    await page.locator('nav[aria-label="Account"]').last().getByRole("link", { name: "Payments" }).click();
+    await page.waitForURL(url => new URL(url).pathname === "/app/payments");
+    await page.getByRole("link", { name: "Bank accounts" }).click();
+    await page.waitForURL(url => new URL(url).pathname === "/app/beneficiaries");
+    await page.getByRole("link", { name: "Back" }).click();
+    await page.waitForURL(url => new URL(url).pathname === "/app/payments");
+    await page.getByRole("link", { name: "Back" }).click();
+    await page.waitForURL(url => new URL(url).pathname === "/app");
+    // The tab bar belongs to the four destinations; steps inside them use the back control.
+    assert.ok(await page.locator('nav[aria-label="Account"]').last().isVisible());
+    await page.goto(origin + "/app/beneficiaries");
+    assert.equal(await page.locator('nav[aria-label="Account"]:visible').count(), 0);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("Deposit offers an external wallet, a DeyPay username and naira, each opening its flow", async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+    const page = await context.newPage();
+    await page.goto(origin + "/app");
+    await page.getByRole("navigation", { name: "Quick actions" }).getByRole("button", { name: "Deposit" }).click();
+    const sheet = page.getByRole("dialog", { name: "Deposit" });
+    const options = await sheet.getByRole("link").evaluateAll(links => links.map(link => [link.textContent.trim(), link.getAttribute("href")]));
+    assert.deepEqual(options.map(([, href]) => href), ["/app/deposits", "/app/receive", "/app/add-money"]);
+    assert.ok(options[0][0].startsWith("External Wallet") && options[1][0].startsWith("DeyPay Username") && options[2][0].startsWith("Naira"));
+    await sheet.getByRole("link", { name: /^Naira/ }).click();
+    await page.waitForURL(url => new URL(url).pathname === "/app/add-money");
+    // Receive is part of Deposit now, not a separate quick action.
+    await page.goto(origin + "/app");
+    const quick = await page.getByRole("navigation", { name: "Quick actions" }).innerText();
+    assert.deepEqual(quick.split("\n").map(line => line.trim()).filter(Boolean), ["Deposit", "Send", "Convert", "Cash Out"]);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("account screens fit every phone width without horizontal overflow", async () => {
+  const browser = await chromium.launch();
+  try {
+    const paths = [
+      "/app", "/app/payments", "/app/profile", "/app/security", "/app/beneficiaries", "/app/deposits", "/app/activity",
+      "/app/receive", "/app/withdraw", "/app/trade", `/app/orders/bank_payment/${bankOrder.id}`, `/app/payments/${sent.id}`,
+    ];
+    for (const width of [320, 360, 375, 390, 430]) {
+      const context = await browser.newContext({ viewport: { width, height: 800 } });
+      await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+      const page = await context.newPage();
+      for (const path of paths) {
+        await page.goto(origin + path);
+        const result = await page.evaluate(() => ({
+          overflow: document.documentElement.scrollWidth - window.innerWidth,
+          offenders: [...document.querySelectorAll("main *")]
+            .filter(element => element.getBoundingClientRect().right > window.innerWidth + 0.5)
+            .slice(0, 3)
+            .map(element => `${element.tagName.toLowerCase()}.${String(element.className).slice(0, 60)}`),
+        }));
+        assert.ok(result.overflow <= 0, `${path} at ${width}px overflows by ${result.overflow}px: ${result.offenders.join(" | ")}`);
+      }
+      await context.close();
+    }
   } finally {
     await browser.close();
   }

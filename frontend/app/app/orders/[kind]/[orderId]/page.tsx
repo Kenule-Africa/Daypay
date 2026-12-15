@@ -1,7 +1,6 @@
-import { ArrowLeft } from "lucide-react";
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound } from "next/navigation";
+import { PageHeader } from "@/components/account/page-header";
 import { ActivityUnavailable } from "@/components/account/activity";
 import { PaymentReceipt } from "@/components/account/payment-receipt";
 import { loadPaymentOrder, requireCustomer } from "@/lib/server/session";
@@ -15,12 +14,7 @@ export default async function OrderPage({ params }: { params: Promise<{ kind: st
   if (result.state === "not_found") notFound();
   return (
     <>
-      <Link
-        href="/app/activity"
-        className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-ink-600 transition-colors hover:text-ink-900"
-      >
-        <ArrowLeft aria-hidden className="size-4" /> Transactions
-      </Link>
+      <PageHeader title="Receipt" back={{ href: "/app/activity" }} />
       {result.state === "ok" ? (
         <PaymentReceipt order={result.order} />
       ) : (

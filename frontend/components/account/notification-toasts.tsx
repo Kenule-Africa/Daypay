@@ -114,7 +114,7 @@ function Toast({ item, onDismiss }: { item: Shown; onDismiss: (key: string) => v
         <Icon aria-hidden className="size-5" />
       </span>
       <span className="min-w-0 flex-1 pr-6">
-        <span className="block font-display text-[0.9375rem] font-semibold text-ink-950">{headline}</span>
+        <span className="block font-display text-sm font-semibold text-ink-950">{headline}</span>
         <span className="mt-0.5 block text-sm leading-snug text-ink-600">{item.body}</span>
       </span>
     </>

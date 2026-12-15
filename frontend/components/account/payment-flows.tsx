@@ -206,9 +206,9 @@ function ReviewCard({
 
   const debit = kind !== "onramp";
   return (
-    <section className="rounded-feature bg-surface p-5 shadow-soft sm:p-8" aria-labelledby="review-title">
+    <section className="rounded-feature bg-surface p-5 shadow-soft sm:p-6" aria-labelledby="review-title">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 id="review-title" className="font-display text-xl font-semibold text-ink-950">
+        <h2 id="review-title" className="font-display text-lg font-semibold text-ink-950">
           Check and confirm
         </h2>
         {!review.token && left !== null && (
@@ -343,7 +343,7 @@ function AssetPicker({
             disabled={disabled}
             onClick={() => onChange(asset)}
             className={cn(
-              "flex h-11 items-center justify-center gap-2 rounded-control text-[0.9375rem] font-semibold transition-colors",
+              "flex h-11 items-center justify-center gap-2 rounded-control text-sm font-semibold transition-colors",
               asset === value ? "bg-surface text-ink-950 shadow-soft" : "text-ink-600 hover:text-ink-900",
             )}
           >
@@ -374,7 +374,7 @@ function NetworkPicker({
         Network
       </h2>
       {networks.length === 0 ? (
-        <p className="mt-3 text-[0.9375rem] leading-relaxed text-ink-600">
+        <p className="mt-3 text-sm leading-relaxed text-ink-600">
           Request a deposit address for this stablecoin first; payments use the same wallet.
         </p>
       ) : (
@@ -510,10 +510,10 @@ function useRoute(wallets: WalletDetail[], initialAsset?: string) {
 function FlowLayout({ picker, children, onSubmit }: { picker: React.ReactNode; children: React.ReactNode; onSubmit: (e: React.FormEvent) => void }) {
   return (
     <form onSubmit={onSubmit} noValidate className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,19rem)_minmax(0,1fr)] lg:gap-6">
-      <section aria-label="Stablecoin and network" className="grid min-w-0 content-start gap-6 rounded-feature bg-surface p-5 shadow-soft sm:p-6">
+      <section aria-label="Stablecoin and network" className="grid min-w-0 content-start gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-6">
         {picker}
       </section>
-      <section aria-label="Payment details" className="grid min-w-0 content-start gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-7">
+      <section aria-label="Payment details" className="grid min-w-0 content-start gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-6">
         {children}
       </section>
     </form>
@@ -566,7 +566,7 @@ export function ConvertFlow({ wallets, initialAsset }: { wallets: WalletDetail[]
         </Notice>
       ) : (
         <>
-          <p className="text-[0.9375rem] leading-relaxed text-ink-600">
+          <p className="text-sm leading-relaxed text-ink-600">
             {`Convert ${route.asset} to ${to} on ${route.network.name}. DeyPay charges no conversion fee; you see the exact rate and network cost before you confirm.`}
           </p>
           <AmountSide
@@ -642,7 +642,7 @@ export function AddMoneyFlow({ wallets, initialAsset }: { wallets: WalletDetail[
         </Notice>
       ) : (
         <>
-          <p className="text-[0.9375rem] leading-relaxed text-ink-600">
+          <p className="text-sm leading-relaxed text-ink-600">
             {`Pay in naira by bank transfer and receive ${route.asset} on ${route.network.name} in your DeyPay wallet. Nothing leaves your balance.`}
           </p>
           <AmountSide

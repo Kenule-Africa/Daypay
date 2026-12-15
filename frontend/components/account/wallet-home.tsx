@@ -3,25 +3,28 @@
 import {
   ArrowDownToLine,
   ArrowLeftRight,
+  AtSign,
   Banknote,
   ChevronRight,
   Eye,
   EyeOff,
+  History,
   Info,
-  QrCode,
   ScanFace,
   Send,
+  Wallet as WalletIcon,
 } from "lucide-react";
 import Link from "next/link";
 import { Popover } from "radix-ui";
 import * as React from "react";
 import { useAccount } from "@/components/account/account-context";
-import { SendChooser } from "@/components/account/send-chooser";
+import { ActionSheet, OptionList, type SheetOption } from "@/components/account/action-sheet";
+import { DepositChooser, SendChooser } from "@/components/account/send-chooser";
 import { TokenIcon } from "@/components/ui/token-icon";
 import type { Wallet } from "@/lib/contracts";
 import { KYC_PATH } from "@/lib/kyc";
 import { cn } from "@/lib/utils";
-import { displayAmount, nairaEstimate, stablecoinTotal } from "@/lib/wallets";
+import { assetShares, displayAmount, nairaEstimate, restrictionText, stablecoinTotal } from "@/lib/wallets";
 
 const HIDE_KEY = "deypay:hide-balance";
 const HIDDEN = "••••••";
@@ -48,42 +51,57 @@ function useHiddenBalance(): [boolean, () => void] {
   return [hidden, toggle];
 }
 
-/** "≈ ₦1,234.56" → { sign: "≈", value: "₦1,234.56" }, or null when there is no estimate. */
+/** "≈ ₦1,234.56" → "₦1,234.56", or null when there is no estimate. */
 function splitEstimate(text: string): string | null {
   return text.startsWith("≈ ₦") ? text.slice(2) : null;
 }
 
+/** Large balances step down in size so they stay on one line on the narrowest phones. */
+function amountSize(whole: string): string {
+  if (whole.length > 12) return "text-[1.375rem] min-[380px]:text-[1.5rem] sm:text-[1.875rem]";
+  if (whole.length > 9) return "text-[1.5rem] min-[380px]:text-[1.625rem] sm:text-[2rem]";
+  return "text-[1.75rem] sm:text-[2.25rem]";
+}
+
+/** "₦1,234.56" → ["₦", "1,234", ".56"]: the whole naira carry the weight, the kobo recede. */
+function amountParts(text: string): [string, string, string] {
+  const match = /^(\D*)([\d,]+)(\.\d+)?$/.exec(text);
+  return match ? [match[1], match[2], match[3] ?? ""] : ["", text, ""];
+}
+
+// The quick actions. Deposit and Send open choosers; each option leads straight into its flow.
 const actions = [
-  { href: "/app/deposits", label: "Deposit", icon: ArrowDownToLine },
-  { label: "Send", icon: Send },
-  { href: "/app/receive", label: "Receive", icon: QrCode },
-  { href: "/app/convert", label: "Convert", icon: ArrowLeftRight },
-  { href: "/app/cash-out", label: "Cash Out", icon: Banknote },
+  { label: "Deposit", icon: ArrowDownToLine, chooser: DepositChooser },
+  { label: "Send", icon: Send, chooser: SendChooser },
+  { label: "Convert", icon: ArrowLeftRight, href: "/app/convert" },
+  { label: "Cash Out", icon: Banknote, href: "/app/cash-out" },
 ] as const;
 
-function ActionButton({ label, icon: Icon, href }: { label: string; icon: typeof Send; href?: string }) {
+function ActionButton({ action }: { action: (typeof actions)[number] }) {
+  const { label, icon: Icon } = action;
+  const className = "group flex w-full min-w-0 flex-col items-center gap-2 rounded-panel py-1 outline-offset-4";
   const inner = (
     <>
-      <span className="inline-flex size-[3.25rem] items-center justify-center rounded-full bg-surface text-ink-900 shadow-soft transition-[background-color,color,transform,box-shadow] duration-300 ease-out-expo group-hover:-translate-y-0.5 group-hover:bg-brand-500 group-hover:text-white group-hover:shadow-glow group-active:scale-95 sm:size-14">
-        <Icon aria-hidden className="size-[1.3rem]" strokeWidth={1.9} />
+      <span className="inline-flex size-11 items-center justify-center rounded-full bg-white/[0.08] text-white ring-1 ring-inset ring-white/[0.12] transition-[background-color,transform] duration-300 ease-out-expo group-hover:-translate-y-0.5 group-hover:bg-brand-500 group-hover:ring-brand-400 group-active:scale-95 sm:size-12">
+        <Icon aria-hidden className="size-[1.125rem]" strokeWidth={1.9} />
       </span>
-      <span className="text-xs font-medium text-ink-700 sm:text-[0.8125rem]">{label}</span>
+      <span className="text-xs font-medium text-white/80">{label}</span>
     </>
   );
-  const className = "group flex w-full min-w-0 flex-col items-center gap-2 rounded-panel py-1";
-  if (href) {
+  if ("href" in action) {
     return (
-      <Link href={href} className={className}>
+      <Link href={action.href} className={className}>
         {inner}
       </Link>
     );
   }
+  const Chooser = action.chooser;
   return (
-    <SendChooser>
+    <Chooser>
       <button type="button" className={className}>
         {inner}
       </button>
-    </SendChooser>
+    </Chooser>
   );
 }
 
@@ -101,65 +119,13 @@ export function WalletHome({
   const { profile } = useAccount();
   const [hidden, toggle] = useHiddenBalance();
   const list = wallets ?? [];
-  const usd = stablecoinTotal(list, "available");
-  const ngn = list.length > 0 ? splitEstimate(nairaEstimate(list, "available")) : null;
-  const empty = usd === "0.00";
   const verify = profile.account_status === "contact_verified" || profile.account_status === "kyc_required";
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] lg:items-start lg:gap-8">
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] lg:items-start lg:gap-8">
       <h1 className="sr-only">Wallet</h1>
-      <div className="grid gap-6">
-        {/* Balance */}
-        <section aria-label="Available balance" className="relative isolate overflow-hidden rounded-hero bg-ink-950 p-6 text-white shadow-pop sm:p-8">
-          <div aria-hidden className="absolute -right-20 -top-24 -z-10 size-72 rounded-full bg-brand-500/45 blur-[90px]" />
-          <div aria-hidden className="absolute -bottom-28 -left-16 -z-10 size-64 rounded-full bg-brand-800/60 blur-[90px]" />
-          <div className="flex items-center justify-between gap-3">
-            <span className="flex items-center gap-1.5 text-sm text-ink-300">
-              Available balance
-              <EstimateInfo />
-            </span>
-            <button
-              type="button"
-              onClick={toggle}
-              aria-pressed={hidden}
-              aria-label={hidden ? "Show balance" : "Hide balance"}
-              className="-mr-2 inline-flex size-10 items-center justify-center rounded-full text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
-            >
-              {hidden ? <EyeOff aria-hidden className="size-[1.15rem]" /> : <Eye aria-hidden className="size-[1.15rem]" />}
-            </button>
-          </div>
-
-          {wallets === null ? (
-            <p className="mt-4 text-[0.9375rem] text-ink-300">Your balance isn&apos;t available right now. Please try again shortly.</p>
-          ) : (
-            <>
-              <p className="mt-3 min-w-0 font-display text-[2.35rem] font-semibold leading-none tracking-tight tabular-nums min-[380px]:text-[2.6rem] sm:text-5xl">
-                {hidden ? HIDDEN : ngn ? (
-                  <>
-                    <span className="mr-1 align-top text-[0.5em] font-medium text-ink-400">≈</span>
-                    <span className="break-all">{ngn}</span>
-                  </>
-                ) : usd ? `$${usd}` : "—"}
-              </p>
-              <p className="mt-3 text-[0.9375rem] tabular-nums text-ink-300">
-                {hidden ? "Balance hidden" : ngn && usd ? `$${usd} USD` : ngn === null && usd ? "Naira estimate unavailable" : null}
-              </p>
-              {empty && !hidden && <p className="mt-5 text-sm text-brand-200">Ready when you are. Deposit to get started.</p>}
-            </>
-          )}
-        </section>
-
-        {/* Quick actions */}
-        <nav aria-label="Quick actions">
-          <ul className="grid grid-cols-5 gap-1">
-            {actions.map(action => (
-              <li key={action.label}>
-                <ActionButton label={action.label} icon={action.icon} href={"href" in action ? action.href : undefined} />
-              </li>
-            ))}
-          </ul>
-        </nav>
+      <div className="grid min-w-0 grid-cols-1 gap-5">
+        <BalanceCard wallets={wallets} hidden={hidden} toggle={toggle} />
 
         {setupNotice && (
           <Link href="/app/setup" className="flex items-center gap-3 rounded-panel bg-paper-2 p-4 text-sm text-ink-800 transition-colors hover:bg-paper-3">
@@ -180,44 +146,24 @@ export function WalletHome({
               <ScanFace aria-hidden className="size-5" />
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-[0.9375rem] font-semibold">Verify your identity</span>
+              <span className="block text-sm font-semibold">Verify your identity</span>
               <span className="block text-sm text-brand-800/80">Needed to send, convert and cash out.</span>
             </span>
             <ChevronRight aria-hidden className="size-4 shrink-0 text-brand-500 transition-transform group-hover:translate-x-0.5" />
           </Link>
         )}
 
-        {/* Assets */}
         {list.length > 0 && (
           <section aria-labelledby="assets-title" className="rounded-feature bg-surface p-2 shadow-soft sm:p-3">
-            <h2 id="assets-title" className="px-3 pb-1 pt-3 font-display text-lg font-semibold text-ink-900 sm:px-4">
+            <h2 id="assets-title" className="px-3 pb-1 pt-3 font-display text-base font-semibold text-ink-900 sm:px-4">
               Assets
             </h2>
             <ul>
-              {list.map(wallet => {
-                const amount = wallet.balance ? displayAmount(wallet.balance.available) : null;
-                const naira = splitEstimate(nairaEstimate([wallet], "available"));
-                return (
-                  <li key={wallet.id}>
-                    <Link
-                      href={`/app/wallets/${wallet.id}`}
-                      className="flex items-center gap-3.5 rounded-panel p-3 transition-colors hover:bg-paper sm:p-4"
-                    >
-                      <TokenIcon asset={wallet.asset} className="size-11" />
-                      <span className="min-w-0 flex-1">
-                        <span className="block font-semibold text-ink-900">{wallet.asset}</span>
-                        <span className="block truncate text-sm text-ink-500">{wallet.asset_name}</span>
-                      </span>
-                      <span className="flex min-w-0 flex-col items-end">
-                        <span className="font-semibold tabular-nums text-ink-950">
-                          {hidden ? "••••" : amount ? `$${amount}` : "Unavailable"}
-                        </span>
-                        {!hidden && naira && <span className="text-xs tabular-nums text-ink-400">≈ {naira}</span>}
-                      </span>
-                    </Link>
-                  </li>
-                );
-              })}
+              {list.map(wallet => (
+                <li key={wallet.id}>
+                  <AssetRow wallet={wallet} hidden={hidden} />
+                </li>
+              ))}
             </ul>
           </section>
         )}
@@ -225,6 +171,183 @@ export function WalletHome({
 
       <div className={cn("min-w-0", hidden && "[&_.tabular-nums]:blur-[6px]")}>{children}</div>
     </div>
+  );
+}
+
+function BalanceCard({ wallets, hidden, toggle }: { wallets: Wallet[] | null; hidden: boolean; toggle: () => void }) {
+  const list = wallets ?? [];
+  const usd = stablecoinTotal(list, "available");
+  const ngn = list.length > 0 ? splitEstimate(nairaEstimate(list, "available")) : null;
+  const shares = assetShares(list);
+  const headline = ngn ?? (usd ? `$${usd}` : null);
+  const [symbol, whole, fraction] = headline ? amountParts(headline) : ["", "—", ""];
+
+  return (
+    <section
+      aria-label="Available balance"
+      className="relative isolate overflow-hidden rounded-hero bg-ink-950 text-white shadow-pop ring-1 ring-inset ring-white/[0.06]"
+    >
+      {/* One quiet light from the brand, nothing more. */}
+      <div aria-hidden className="absolute -right-24 -top-32 -z-10 size-80 rounded-full bg-brand-600/35 blur-[100px]" />
+      <div className="px-5 pb-5 pt-4 sm:px-7 sm:pb-6 sm:pt-6">
+        <div className="flex items-center justify-between gap-3">
+          <span className="flex items-center gap-1.5 text-[0.8125rem] font-medium tracking-wide text-ink-300">
+            Available balance
+            <EstimateInfo />
+          </span>
+          <button
+            type="button"
+            onClick={toggle}
+            aria-pressed={hidden}
+            aria-label={hidden ? "Show balance" : "Hide balance"}
+            className="-mr-2 inline-flex size-10 items-center justify-center rounded-full text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            {hidden ? <EyeOff aria-hidden className="size-[1.15rem]" /> : <Eye aria-hidden className="size-[1.15rem]" />}
+          </button>
+        </div>
+
+        {wallets === null ? (
+          <p className="mt-4 text-sm text-ink-300">Your balance isn&apos;t available right now. Please try again shortly.</p>
+        ) : (
+          <>
+            <p className="mt-4 min-w-0 font-display font-semibold leading-none tracking-tight tabular-nums">
+              {hidden ? (
+                <span className="text-[1.75rem] sm:text-[2.25rem]">{HIDDEN}</span>
+              ) : (
+                <>
+                  <span className="sr-only">{ngn ? `≈ ${ngn}` : headline ?? "Unavailable"}</span>
+                  <span aria-hidden className="flex min-w-0 flex-wrap items-baseline">
+                    {ngn && <span className="mr-1 self-start pt-0.5 text-sm font-medium text-ink-400">≈</span>}
+                    <span className="mr-0.5 text-lg font-medium text-ink-300 sm:text-xl">{symbol}</span>
+                    <span className={cn("min-w-0 break-all", amountSize(whole))}>{whole}</span>
+                    <span className="text-lg text-ink-400 sm:text-xl">{fraction}</span>
+                  </span>
+                </>
+              )}
+            </p>
+            <p className="mt-2.5 flex flex-wrap items-center gap-2 text-[0.8125rem] tabular-nums text-ink-300">
+              {hidden ? (
+                "Balance hidden"
+              ) : ngn && usd ? (
+                <span className="rounded-full bg-white/[0.07] px-2.5 py-1 font-medium text-ink-200">{`$${usd} USD`}</span>
+              ) : ngn === null && usd ? (
+                "Naira estimate unavailable"
+              ) : null}
+            </p>
+            {!hidden && shares.length > 0 && (
+              <div className="mt-5">
+                <div aria-hidden className="flex h-1.5 gap-0.5 overflow-hidden rounded-full bg-white/[0.06]">
+                  {shares.map((share, index) => (
+                    <span
+                      key={share.asset}
+                      style={{ width: `${share.percent}%` }}
+                      className={cn("h-full rounded-full", index === 0 ? "bg-brand-300" : "bg-white/70")}
+                    />
+                  ))}
+                </div>
+                <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-400" aria-label="Balance by asset">
+                  {shares.map((share, index) => (
+                    <li key={share.asset} className="inline-flex items-center gap-1.5">
+                      <span aria-hidden className={cn("size-1.5 rounded-full", index === 0 ? "bg-brand-300" : "bg-white/70")} />
+                      {`${share.asset} ${share.percent}%`}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      <nav aria-label="Quick actions" className="border-t border-white/[0.07] px-3 pb-4 pt-4 sm:px-5 sm:pb-5">
+        <ul className="grid grid-cols-4 gap-1">
+          {actions.map(action => (
+            <li key={action.label}>
+              <ActionButton action={action} />
+            </li>
+          ))}
+        </ul>
+      </nav>
+    </section>
+  );
+}
+
+/** An asset opens its actions in place: there is no separate screen repeating its balance. */
+function AssetRow({ wallet, hidden }: { wallet: Wallet; hidden: boolean }) {
+  const amount = wallet.balance ? displayAmount(wallet.balance.available) : null;
+  const naira = splitEstimate(nairaEstimate([wallet], "available"));
+  const asset = encodeURIComponent(wallet.asset);
+  const options: SheetOption[] = [
+    {
+      href: `/app/deposits?asset=${asset}`,
+      title: "Deposit",
+      text: `Receive ${wallet.asset} from a crypto wallet`,
+      icon: ArrowDownToLine,
+      unavailable: wallet.capabilities.deposit ? undefined : "Not available yet",
+    },
+    {
+      href: `/app/payments/send?asset=${asset}`,
+      title: "To DeyPay",
+      text: "Send to another DeyPay user",
+      icon: AtSign,
+      unavailable: wallet.capabilities.send && wallet.balance ? undefined : "Not available yet",
+    },
+    { href: `/app/withdraw?asset=${asset}`, title: "To Crypto Wallet", text: "Send to an external wallet", icon: WalletIcon },
+    { href: `/app/convert?asset=${asset}`, title: "Convert", text: "Swap USDC and USDT", icon: ArrowLeftRight },
+    { href: `/app/cash-out?asset=${asset}`, title: "Cash Out", text: "Receive naira in your bank account", icon: Banknote },
+    { href: "/app/activity", title: "Transactions", text: "Everything you've sent and received", icon: History },
+  ];
+  return (
+    <ActionSheet
+      title={wallet.asset}
+      description={`Actions for your ${wallet.asset} wallet.`}
+      heading={
+        <span className="flex min-w-0 items-center gap-3">
+          <TokenIcon asset={wallet.asset} className="size-9" />
+          <span className="min-w-0">
+            <span className="block truncate">{wallet.asset}</span>
+            <span className="block truncate font-sans text-sm font-normal tabular-nums text-ink-500">
+              {hidden ? "Balance hidden" : amount ? `$${amount} available` : wallet.asset_name}
+            </span>
+          </span>
+        </span>
+      }
+      trigger={
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          data-asset={wallet.asset}
+          className="flex w-full items-center gap-3.5 rounded-panel p-3 text-left transition-colors hover:bg-paper sm:p-4"
+        >
+          <TokenIcon asset={wallet.asset} className="size-10" />
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-semibold text-ink-900">{wallet.asset}</span>
+            <span className="block truncate text-sm text-ink-500">{wallet.asset_name}</span>
+          </span>
+          <span className="flex min-w-0 flex-col items-end">
+            <span className="text-sm font-semibold tabular-nums text-ink-950">{hidden ? "••••" : amount ? `$${amount}` : "Unavailable"}</span>
+            {!hidden && naira && <span className="text-xs tabular-nums text-ink-400">≈ {naira}</span>}
+          </span>
+          <ChevronRight aria-hidden className="size-4 shrink-0 text-ink-300" />
+        </button>
+      }
+    >
+      {close => (
+        <>
+          {wallet.restrictions.length > 0 && (
+            <ul className="mx-2 mb-3 grid gap-1.5 rounded-panel bg-paper p-3">
+              {wallet.restrictions.map(code => (
+                <li key={code} className="flex items-start gap-2 text-sm leading-snug text-ink-600">
+                  <Info aria-hidden className="mt-0.5 size-4 shrink-0 text-ink-400" />
+                  {restrictionText[code]}
+                </li>
+              ))}
+            </ul>
+          )}
+          <OptionList options={options} onPick={close} />
+        </>
+      )}
+    </ActionSheet>
   );
 }
 
@@ -244,8 +367,8 @@ function EstimateInfo() {
           sideOffset={8}
           className="z-50 max-w-[17rem] rounded-panel bg-surface p-3.5 text-[0.8125rem] leading-relaxed text-ink-700 shadow-lift data-[state=open]:animate-fade"
         >
-          Your money is held in USDC and USDT. Naira values are estimates at DeyPay&apos;s current display rate,
-          not a conversion quote. You&apos;ll always see the exact rate before you convert or cash out.
+          Your money is held in USDC and USDT. Naira values are estimates at DeyPay&apos;s current display rate, not a
+          conversion quote. You&apos;ll always see the exact rate before you convert or cash out.
           <Popover.Arrow className="fill-surface" />
         </Popover.Content>
       </Popover.Portal>

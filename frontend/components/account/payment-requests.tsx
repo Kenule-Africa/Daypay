@@ -59,8 +59,8 @@ export function NewPaymentRequest({ assets }: { assets: ("USDC" | "USDT")[] }) {
   }
 
   return (
-    <form onSubmit={submit} className="grid max-w-xl gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-7" noValidate>
-      <fieldset className="grid gap-2">
+    <form onSubmit={submit} className="grid max-w-xl gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-6" noValidate>
+      <fieldset className="grid grid-cols-1 gap-2">
         <legend className="mb-1 text-sm font-medium text-ink-800">Stablecoin</legend>
         <div className="flex gap-2">
           {(["USDC", "USDT"] as const).map(option => (
@@ -111,7 +111,7 @@ export function NewPaymentRequest({ assets }: { assets: ("USDC" | "USDT")[] }) {
           />
         )}
       </Field>
-      <fieldset className="grid gap-2">
+      <fieldset className="grid grid-cols-1 gap-2">
         <legend className="mb-1 text-sm font-medium text-ink-800">Expires after</legend>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {EXPIRY.map(option => (
@@ -199,7 +199,7 @@ export function PaymentRequestActions({ paymentRequest }: { paymentRequest: Paym
 
   const open = paymentRequest.status === "open";
   return (
-    <div className="grid gap-4">
+    <div className="grid grid-cols-1 gap-4">
       {open && (
         <>
           <div className="flex min-w-0 items-center gap-2 rounded-control bg-paper px-3 py-2.5">

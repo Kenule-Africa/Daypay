@@ -20,13 +20,13 @@ export function ProfileDetails() {
   return (
     <>
       <PageHeader title="Personal information" back={{ href: "/app/profile", label: "Profile" }} />
-      <div className="grid gap-5 lg:gap-6">
-        <Section title="Profile photo" description="Shown to you in DeyPay. Only you can see or change it.">
+      <div className="grid grid-cols-1 gap-5 lg:gap-6">
+        <Section title="Profile photo" description="Only you can see this.">
           <ProfilePhoto />
         </Section>
         <NameForm />
         <Section title="Contact" description="Changing your email or phone number isn't available yet.">
-          <dl className="grid gap-1">
+          <dl className="grid grid-cols-1 gap-1">
             <Detail icon={Mail} term="Email" value={profile.email}>
               {profile.email_verified ? (
                 <Badge tone="live">
@@ -50,7 +50,7 @@ export function ProfileDetails() {
           </dl>
         </Section>
         <Section title="Account">
-          <dl className="grid gap-1">
+          <dl className="grid grid-cols-1 gap-1">
             <Detail icon={AtSign} term="Username" value={`@${profile.username}`}>
               <span className="text-xs text-ink-400">Can&apos;t be changed yet</span>
             </Detail>
@@ -110,7 +110,7 @@ function NameForm() {
           </Badge>
         }
       >
-        <p className="font-display text-xl font-semibold text-ink-900">
+        <p className="font-display text-lg font-semibold text-ink-900">
           {profile.first_name} {profile.last_name}
         </p>
       </Section>
@@ -157,8 +157,8 @@ function NameForm() {
 
   return (
     <Section title="Legal name" description="Use your name exactly as it appears on your government ID.">
-      <form noValidate onSubmit={save} className="grid gap-5">
-        <div className="grid gap-5 sm:grid-cols-2">
+      <form noValidate onSubmit={save} className="grid grid-cols-1 gap-5">
+        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
           <Field label="First name" error={errors.first}>
             {({ id, describedBy, invalid }) => (
               <Input

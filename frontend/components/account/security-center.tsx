@@ -6,6 +6,7 @@ import { useAccount } from "@/components/account/account-context";
 import { PageHeader, Section } from "@/components/account/page-header";
 import { useSignOut } from "@/components/account/use-sign-out";
 import { NewPasswordFields } from "@/components/auth/new-password-fields";
+import { AppLoader } from "@/components/brand/app-loader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmAction, ConfirmCancel, ConfirmContent, ConfirmDialog, ConfirmTrigger } from "@/components/ui/dialog";
@@ -26,7 +27,7 @@ export function SecurityCenter() {
   return (
     <>
       <PageHeader title="Security" back={{ href: "/app/profile", label: "Profile" }} />
-      <div className="grid gap-5 lg:gap-6">
+      <div className="grid grid-cols-1 gap-5 lg:gap-6">
         <Sessions />
         <ChangePassword />
         <LoginActivity />
@@ -104,7 +105,7 @@ function Sessions() {
   return (
     <Section
       title="Active sessions"
-      description="Each sign-in creates a session. Sign out any you don't recognise."
+      description="Sign out any you don't recognise."
       action={
         others.length > 0 ? (
           <ConfirmDialog>
@@ -131,17 +132,7 @@ function Sessions() {
       }
     >
       {load.state === "loading" && (
-        <ul aria-busy className="grid gap-2" aria-label="Loading sessions">
-          {[0, 1].map(i => (
-            <li key={i} className="flex animate-pulse items-center gap-4 py-2">
-              <span className="size-10 rounded-full bg-paper-2" />
-              <span className="grid flex-1 gap-2">
-                <span className="h-3.5 w-40 rounded bg-paper-2" />
-                <span className="h-3 w-56 rounded bg-paper-2" />
-              </span>
-            </li>
-          ))}
-        </ul>
+        <AppLoader placement="inline" label="Loading sessions" />
       )}
       {load.state === "error" && (
         <div>
@@ -152,7 +143,7 @@ function Sessions() {
         </div>
       )}
       {load.state === "ready" && (
-        <ul className="grid gap-1">
+        <ul className="grid grid-cols-1 gap-1">
           {load.sessions.map(session => (
             <li key={session.session_id} className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-panel py-3 sm:flex-nowrap">
               <span
@@ -165,11 +156,11 @@ function Sessions() {
               </span>
               <div className="min-w-0 flex-1">
                 <p className="flex flex-wrap items-center gap-2 font-medium text-ink-900">
-                  {session.device ?? (session.is_current ? "This device" : "Another session")}
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{session.device ?? (session.is_current ? "This device" : "Another session")}</span>
                   {session.is_current && <Badge tone="live">Current</Badge>}
                   {session.remembered && <Badge tone="soon">Kept signed in</Badge>}
                 </p>
-                <p className="text-sm text-ink-500">
+                <p className="text-sm text-ink-500 [overflow-wrap:anywhere]">
                   Signed in {formatMoment(session.created_at)}
                   {session.last_active_at && <> · Last active {formatMoment(session.last_active_at)}</>}
                   {" "}· Expires {formatMoment(session.expires_at)}
@@ -272,7 +263,7 @@ function ChangePassword() {
   return (
     <Section
       title="Password"
-      description="Changing your password keeps you signed in here and signs out your other sessions."
+      description="Other devices will be signed out."
     >
       <form onSubmit={submit} className="grid max-w-md gap-4" noValidate>
         <Field label="Current password" error={errors.current}>
@@ -395,17 +386,10 @@ function LoginActivity() {
   return (
     <Section
       title="Login activity"
-      description="Sign-ins and security changes on your account over the last 90 days. If something looks unfamiliar, change your password."
+      description="Last 90 days. Anything unfamiliar? Change your password."
     >
       {load.state === "loading" && (
-        <ul aria-busy className="grid gap-2" aria-label="Loading login activity">
-          {[0, 1, 2].map(i => (
-            <li key={i} className="flex animate-pulse items-center gap-4 py-2">
-              <span className="size-9 rounded-full bg-paper-2" />
-              <span className="h-3.5 w-48 rounded bg-paper-2" />
-            </li>
-          ))}
-        </ul>
+        <AppLoader placement="inline" label="Loading login activity" />
       )}
       {load.state === "error" && (
         <div>
@@ -433,14 +417,14 @@ function LoginActivity() {
                   <History aria-hidden className="size-4" />
                 </span>
                 <div className="min-w-0 flex-1">
-                  <p className="flex flex-wrap items-center gap-2 text-[0.9375rem] font-medium text-ink-900">
+                  <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-ink-900">
                     {ACTIVITY_LABELS[event.activity]}
                     {event.detail && event.activity === "session_ended" && (
                       <span className="font-normal text-ink-500">· {DETAIL_LABELS[event.detail]}</span>
                     )}
                     {event.is_current && <Badge tone="live">This session</Badge>}
                   </p>
-                  <p className="text-sm text-ink-500">
+                  <p className="text-sm text-ink-500 [overflow-wrap:anywhere]">
                     {formatMoment(event.occurred_at)}
                     {event.device && <> · {event.device}</>}
                   </p>

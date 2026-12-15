@@ -51,12 +51,12 @@ function headline(transaction: Transaction): string {
 
 export function PaymentsUnavailable() {
   return (
-    <section className="rounded-feature bg-surface p-6 shadow-soft sm:p-8">
+    <section className="rounded-feature bg-surface p-5 shadow-soft sm:p-6">
       <span className="inline-flex size-12 items-center justify-center rounded-feature bg-caution-soft text-caution">
         <ServerCrash aria-hidden className="size-6" />
       </span>
-      <h2 className="mt-5 font-display text-xl font-semibold text-ink-950">Payments aren&apos;t loading</h2>
-      <p className="mt-2 max-w-xl text-[0.9375rem] leading-relaxed text-ink-600">
+      <h2 className="mt-5 font-display text-lg font-semibold text-ink-950">Payments aren&apos;t loading</h2>
+      <p className="mt-2 max-w-xl text-sm leading-relaxed text-ink-600">
         Nothing is lost. Please try again in a moment.
       </p>
     </section>
@@ -66,18 +66,18 @@ export function PaymentsUnavailable() {
 export function TransactionList({ transactions, next }: { transactions: Transaction[]; next: string | null }) {
   if (transactions.length === 0) {
     return (
-      <section className="rounded-feature bg-surface p-5 shadow-soft sm:p-7">
-        <h2 className="font-display text-lg font-semibold text-ink-900">DeyPay transfers</h2>
-        <p className="mt-1.5 text-[0.9375rem] text-ink-500">Your money moves will show here.</p>
+      <section className="rounded-feature bg-surface p-5 shadow-soft sm:p-6">
+        <h2 className="font-display text-base font-semibold text-ink-900">DeyPay transfers</h2>
+        <p className="mt-1.5 text-sm text-ink-500">Your money moves will show here.</p>
       </section>
     );
   }
   return (
     <section aria-labelledby="transfers-title" className="rounded-feature bg-surface p-2 shadow-soft sm:p-3">
-      <h2 id="transfers-title" className="px-3 pb-1 pt-3 font-display text-lg font-semibold text-ink-900 sm:px-4">
+      <h2 id="transfers-title" className="px-3 pb-1 pt-3 font-display text-base font-semibold text-ink-900 sm:px-4">
         DeyPay transfers
       </h2>
-      <ul className="grid">
+      <ul className="grid grid-cols-1">
         {transactions.map(transaction => (
           <li key={transaction.id}>
             <Link
@@ -103,7 +103,7 @@ export function TransactionList({ transactions, next }: { transactions: Transact
                   {when(transaction.created_at)} · {transaction.reference}
                 </span>
               </span>
-              <span className="flex flex-col items-end gap-1">
+              <span className="flex shrink-0 flex-col items-end gap-1">
                 <SignedAmount transaction={transaction} className="font-medium" />
                 <StatusPill transaction={transaction} />
               </span>
@@ -152,7 +152,7 @@ export function TransactionDetailView({ transaction }: { transaction: Transactio
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-sm text-ink-500">{headline(transaction)}</p>
-          <SignedAmount transaction={transaction} className="mt-1 block font-display text-3xl font-semibold" />
+          <SignedAmount transaction={transaction} className="mt-1 block font-display text-2xl font-semibold" />
         </div>
         <StatusPill transaction={transaction} />
       </div>

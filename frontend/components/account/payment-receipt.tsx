@@ -59,7 +59,7 @@ function Instructions({ order }: { order: PaymentOrder }) {
       <dl className="mt-3 grid gap-3 text-sm sm:grid-cols-2">
         <div>
           <dt className="text-ink-500">Amount</dt>
-          <dd className="mt-0.5 font-display text-xl font-semibold text-ink-950" data-testid="pay-amount">
+          <dd className="mt-0.5 font-display text-lg font-semibold text-ink-950" data-testid="pay-amount">
             {money(instructions.amount, "NGN")}
           </dd>
         </div>
@@ -194,7 +194,7 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
   if (order.transaction_hash) {
     rows.push([
       "Transaction",
-      <span key="hash" className="grid gap-1">
+      <span key="hash" className="grid grid-cols-1 gap-1">
         <span className="break-all font-mono text-[0.8125rem]">{order.transaction_hash}</span>
         {explorer && (
           <a href={explorer} target="_blank" rel="noopener noreferrer" className="inline-flex w-fit items-center gap-1 text-brand-600 hover:underline">
@@ -223,8 +223,8 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
         <div className="flex min-w-0 items-center gap-3.5">
           <TokenIcon asset={asset} className="size-12" />
           <div className="min-w-0">
-            <h1 className="text-sm font-normal text-ink-500">{paymentKindName[kind]}</h1>
-            <p className="mt-0.5 font-display text-3xl font-semibold tabular-nums text-ink-950">
+            <h2 className="text-sm font-normal text-ink-500">{paymentKindName[kind]}</h2>
+            <p className="mt-0.5 font-display text-2xl font-semibold tabular-nums text-ink-950">
               {kind === "onramp" ? "+" : "−"}
               {displayAmount(kind === "onramp" ? order.destination.amount : order.source.amount) ?? "—"}{" "}
               <span className="text-[0.6em] font-medium text-ink-500">{asset}</span>
@@ -235,7 +235,7 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
           {stage.label}
         </span>
       </div>
-      <p className="mt-5 max-w-2xl text-[0.9375rem] leading-relaxed text-ink-600">{stage.detail}</p>
+      <p className="mt-5 max-w-2xl text-sm leading-relaxed text-ink-600">{stage.detail}</p>
       {(isPaymentInProgress(order.status) || isRefundInProgress(order)) && (
         <div className="mt-2">
           <DepositRefresh active />
