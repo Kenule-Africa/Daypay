@@ -78,6 +78,47 @@ export function incompatibleList(text) {
   return text.split(/\r?\n/).map(line => line.replace(/#.*/, "").trim()).filter(line => /^\d{12,}$/.test(line));
 }
 
+const MANIFEST_ARTIFACT = "deypay-production-manifest";
+// The jobs whose success the production manifest depends on; publish runs only on a push to main.
+const RELEASE_JOBS = ["release", "production", "publish"];
+
+/**
+ * The Phase 1 verification runs that may ship `revision`, newest first: successful, completed
+ * pushes to main of this repository for exactly that commit. A feature-branch push or pull
+ * request of the same commit also succeeds but never publishes, so it never qualifies.
+ */
+export function releaseCandidates({ revision, repository, runs }) {
+  return runs
+    .filter(run =>
+      run.head_sha === revision && run.head_branch === "main" && run.event === "push" &&
+      run.status === "completed" && run.conclusion === "success" &&
+      run.repository?.full_name === repository && run.head_repository?.full_name === repository)
+    .sort((a, b) => b.id - a.id);
+}
+
+/**
+ * The one run to download the production manifest from: a release candidate whose release,
+ * production and publish jobs succeeded and whose manifest artifact is still available.
+ * `evidence(id)` returns that run's `{ jobs, artifacts }` as the GitHub API lists them.
+ */
+export function releaseRun({ revision, repository, runs, evidence }) {
+  const candidates = releaseCandidates({ revision, repository, runs });
+  if (candidates.length === 0) throw new Error(`No successful push to main ran Phase 1 verification for ${revision}`);
+  const reasons = [];
+  for (const run of candidates) {
+    const { jobs = [], artifacts = [] } = evidence(run.id) ?? {};
+    const failed = RELEASE_JOBS.filter(name => !jobs.some(job => job.name === name && job.conclusion === "success"));
+    const manifest = artifacts.some(artifact => artifact.name === MANIFEST_ARTIFACT && artifact.expired === false);
+    if (failed.length === 0 && manifest) return { runId: run.id };
+    reasons.push(`run ${run.id}: ${[...failed.map(name => `${name} did not succeed`), ...(manifest ? [] : [`no available ${MANIFEST_ARTIFACT}`])].join(", ")}`);
+  }
+  throw new Error(`No release run for ${revision} published images with an available manifest (${reasons.join("; ")})`);
+}
+
+function readJson(path) {
+  return JSON.parse(readFileSync(path, "utf8"));
+}
+
 function readArg(name) {
   const index = process.argv.indexOf(name);
   if (index < 0 || !process.argv[index + 1]) throw new Error(`Missing ${name}`);
@@ -111,7 +152,28 @@ function main() {
     if (result.action === "rollback-images") process.exit(10);
     return;
   }
-  throw new Error("Expected manifest, gate or rollback");
+  if (command === "release-candidates" || command === "release-run") {
+    const revision = readArg("--revision");
+    const repository = readArg("--repository");
+    const runs = readJson(readArg("--runs")).workflow_runs ?? [];
+    if (command === "release-candidates") {
+      for (const run of releaseCandidates({ revision, repository, runs })) console.log(run.id);
+      return;
+    }
+    const dir = readArg("--dir");
+    const evidence = id => ({
+      jobs: readJson(`${dir}/${id}.jobs.json`).jobs,
+      artifacts: readJson(`${dir}/${id}.artifacts.json`).artifacts,
+    });
+    try {
+      console.log(releaseRun({ revision, repository, runs, evidence }).runId);
+    } catch (error) {
+      console.error(error.message);
+      process.exit(13);
+    }
+    return;
+  }
+  throw new Error("Expected manifest, gate, rollback, release-candidates or release-run");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
