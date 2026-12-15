@@ -584,6 +584,7 @@ dependencies = [
  "deypay-shared",
  "hex",
  "hmac",
+ "httpdate",
  "reqwest",
  "serde",
  "serde_json",

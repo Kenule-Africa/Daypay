@@ -43,10 +43,17 @@ pub struct ProviderResponse {
 impl ProviderResponse {
     /// The canonical error for a non-success answer.
     pub fn failure(&self, kind: RequestKind) -> Option<ProviderError> {
-        classify(self.status, kind).map(|error| ProviderError {
-            retry_after_seconds: self.retry_after_seconds,
-            ..error
-        })
+        let mut error = classify(self.status, kind)?;
+        if matches!(kind, RequestKind::Read)
+            && self.status == StatusCode::BAD_REQUEST
+            && let Ok(body) = serde_json::from_slice::<serde_json::Value>(&self.body)
+            && body["success"] == false
+            && body["message"] == "API access is unavailable on the Free plan"
+        {
+            error.kind = ProviderErrorKind::SubscriptionRestricted;
+        }
+        error.retry_after_seconds = self.retry_after_seconds;
+        Some(error)
     }
 }
 
@@ -186,7 +193,14 @@ impl ProviderHttp {
             .headers()
             .get(RETRY_AFTER)
             .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse().ok());
+            .and_then(|value| {
+                let value = value.trim();
+                value.parse().ok().or_else(|| {
+                    let date = httpdate::parse_http_date(value).ok()?;
+                    let delay = date.duration_since(std::time::SystemTime::now()).ok()?;
+                    u32::try_from(delay.as_secs().saturating_add(1)).ok()
+                })
+            });
         let unread = match kind {
             RequestKind::Read => Delivery::Answered,
             RequestKind::StateChanging => Delivery::Uncertain,

@@ -39,6 +39,7 @@ pub enum ProviderErrorKind {
     Authorization,
     /// The provider, or DEYPAY's adapter, does not support the capability.
     UnsupportedCapability,
+    SubscriptionRestricted,
     /// The provider refused the request as invalid.
     InvalidRequest,
     /// The provider has no such resource.
@@ -93,6 +94,7 @@ impl ProviderError {
             ProviderErrorKind::Configuration => "PROVIDER_CONFIGURATION",
             ProviderErrorKind::Authentication => "PROVIDER_AUTHENTICATION",
             ProviderErrorKind::Authorization => "PROVIDER_AUTHORIZATION",
+            ProviderErrorKind::SubscriptionRestricted => "PROVIDER_SUBSCRIPTION",
             ProviderErrorKind::UnsupportedCapability => "PROVIDER_UNSUPPORTED",
             ProviderErrorKind::InvalidRequest => "PROVIDER_INVALID_REQUEST",
             ProviderErrorKind::NotFound => "PROVIDER_NOT_FOUND",

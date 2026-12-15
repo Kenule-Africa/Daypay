@@ -1080,6 +1080,7 @@ struct Onswitch {
     initiation: Mutex<Option<Result<PaymentRecord, ProviderError>>>,
     initiated: std::sync::Arc<Mutex<Vec<InitiateRequest>>>,
     status: Mutex<Option<PaymentRecord>>,
+    history_failure: Option<(u32, ProviderError)>,
     revenue_history: Mutex<Vec<ProviderTransfer>>,
 }
 
@@ -1217,10 +1218,16 @@ impl TransferProvider for Onswitch {
     async fn history(
         &self,
         _: &str,
-        _: u32,
+        page: u32,
     ) -> Result<Evidenced<(Vec<ProviderTransfer>, bool)>, ProviderError> {
+        if let Some((failed_page, error)) = self.history_failure
+            && page == failed_page
+        {
+            return Err(error);
+        }
+        let more = self.history_failure.is_some();
         Ok(evidenced(
-            (self.revenue_history.lock().unwrap().clone(), false),
+            (self.revenue_history.lock().unwrap().clone(), more),
             0x19,
         ))
     }
@@ -3278,4 +3285,64 @@ async fn revenue_verification_recovers_on_canonical_match_and_preserves_evidence
         .unwrap();
     assert_eq!(status, "MISMATCH");
     assert_eq!(scalar::<i64>(&world.pool, eligible).await, 0);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn corporate_reads_are_independent_leased_and_recover_after_restart(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let wallet: Uuid = scalar(&world.pool, "SELECT id FROM payments.revenue_wallets").await;
+    let first = PgPaymentExecution::new(acting_as(&world.pool, "deypay_withdrawal_executor"));
+    let second = PgPaymentExecution::new(acting_as(&world.pool, "deypay_withdrawal_executor"));
+    let (a, b) = tokio::join!(
+        first.claim_sync(wallet, "HISTORY"),
+        second.claim_sync(wallet, "HISTORY")
+    );
+    let claims: Vec<_> = [a.unwrap(), b.unwrap()].into_iter().flatten().collect();
+    assert_eq!(claims.len(), 1);
+    let mut limited = ProviderError::new(ProviderErrorKind::RateLimited, Delivery::Answered);
+    limited.retry_after_seconds = Some(900);
+    first
+        .finish_sync(&claims[0], RevenueRead::Failed(limited.with_status(429)))
+        .await
+        .unwrap();
+    let pool = &world.pool;
+    let state = "FROM payments.revenue_sync WHERE operation='HISTORY'";
+    assert!(scalar::<bool>(pool, &format!("SELECT retry_at>=attempted_at+interval '900 seconds' {state}")).await);
+    let expire = "UPDATE payments.revenue_sync SET retry_at=now(),retry_floor=NULL WHERE operation='HISTORY'";
+    let incomplete = "SELECT history_checked_at IS NULL FROM payments.revenue_wallets";
+    let fresh = executor(&world, Onswitch::default());
+    fresh.run_once(10).await.unwrap();
+    assert!(scalar::<bool>(pool, incomplete).await);
+    assert_eq!(scalar::<i64>(pool, "SELECT count(*) FROM payments.revenue_balance_observations").await, 1);
+    for (page, kind, expected) in [
+        (2, ProviderErrorKind::Transport, "PROVIDER_TRANSPORT"),
+        (4, ProviderErrorKind::Transport, "HISTORY_INCOMPLETE"),
+        (1, ProviderErrorKind::SubscriptionRestricted, "PROVIDER_SUBSCRIPTION"),
+    ] {
+        sqlx::query(expire).execute(pool).await.unwrap();
+        let provider = Onswitch {
+            history_failure: Some((page, ProviderError::new(kind, Delivery::Answered))),
+            ..Onswitch::default()
+        };
+        executor(&world, provider).run_once(10).await.unwrap();
+        assert!(scalar::<bool>(pool, incomplete).await);
+        assert_eq!(scalar::<String>(pool, &format!("SELECT failure {state}")).await, expected);
+        assert!(first.claim_sync(wallet, "HISTORY").await.unwrap().is_none());
+        if page == 2 {
+            assert!(scalar::<bool>(pool, &format!("SELECT retry_at>=attempted_at+interval '120 seconds' {state}")).await);
+        }
+    }
+    assert!(scalar::<bool>(pool, &format!("SELECT retry_at>=attempted_at+interval '1 day' {state}")).await);
+    sqlx::query("UPDATE payments.revenue_wallets SET verified_at=now()-interval '1 day'")
+        .execute(pool).await.unwrap();
+    assert_eq!(fresh.run_once(10).await.unwrap().revenue_reads, 1);
+    sqlx::query(expire).execute(pool).await.unwrap();
+    fresh.run_once(10).await.unwrap();
+    assert!(!scalar::<bool>(pool, incomplete).await);
+    let reset = "SELECT failures=0 AND retry_at IS NULL AND failure IS NULL AND succeeded_at IS NOT NULL";
+    assert!(scalar::<bool>(pool, &format!("{reset} {state}")).await);
+    assert_eq!(world.violations().await, 0);
 }
