@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { BankLogo } from "@/components/ui/bank-logo";
 import { Field, Input, inputClass } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
+import { PasteButton, usePasteDigits } from "@/components/account/paste-digits";
 import { Spinner } from "@/components/ui/spinner";
 import { request, type ApiFailure } from "@/lib/api";
 import type { Bank, Beneficiary, VerifiedAccount } from "@/lib/contracts";
@@ -99,7 +100,7 @@ function BankPicker({
           className="fixed inset-x-0 bottom-0 z-50 flex max-h-[85dvh] flex-col rounded-t-[1.75rem] bg-surface px-3 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 shadow-pop data-[state=open]:animate-rise sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:max-h-[min(36rem,85dvh)] sm:w-full sm:max-w-md sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-feature sm:p-4">
           <span aria-hidden className="mx-auto mb-3 block h-1 w-10 shrink-0 rounded-full bg-paper-3 sm:hidden" />
           <div className="flex items-center justify-between gap-3 px-1 pb-3">
-            <Dialog.Title className="font-display text-xl font-semibold text-ink-950">Choose your bank</Dialog.Title>
+            <Dialog.Title className="font-display text-lg font-semibold text-ink-950">Choose your bank</Dialog.Title>
             <Dialog.Close
               aria-label="Close"
               className="inline-flex size-9 shrink-0 items-center justify-center rounded-full text-ink-500 transition-colors hover:bg-paper hover:text-ink-900"
@@ -136,7 +137,7 @@ function BankPicker({
                     setFilter("");
                   }}
                   className={cn(
-                    "flex min-h-12 items-center gap-3 rounded-control px-2.5 py-1.5 text-left text-[0.9375rem] transition-colors",
+                    "flex min-h-12 items-center gap-3 rounded-control px-2.5 py-1.5 text-left text-sm transition-colors",
                     bank.code === value ? "bg-brand-50 font-semibold text-ink-950" : "text-ink-800 hover:bg-paper",
                   )}
                 >
@@ -175,6 +176,8 @@ function AddAccount({ onSaved, onCancel, openFirst }: { onSaved: (item: Benefici
   const [banksError, setBanksError] = React.useState<string | null>(null);
   const [bankCode, setBankCode] = React.useState("");
   const [number, setNumber] = React.useState("");
+  // A copied account number fills the field: on paste, via Paste, or on return to the app.
+  const pasteNumber = usePasteDigits(10, number, setNumber);
   const [lookup, setLookup] = React.useState<Lookup>({ state: "idle" });
   const [attempt, setAttempt] = React.useState(0);
   const [holder, setHolder] = React.useState<"individual" | "business">("individual");
@@ -274,18 +277,26 @@ function AddAccount({ onSaved, onCancel, openFirst }: { onSaved: (item: Benefici
         error={touched && bankCode && !validAccountNumber(number) ? "Enter the 10-digit account number." : undefined}
       >
         {({ id, describedBy, invalid }) => (
-          <Input
-            ref={numberInput}
-            id={id}
-            aria-describedby={describedBy}
-            invalid={invalid}
-            inputMode="numeric"
-            placeholder="10 digits"
-            className="tabular-nums tracking-wide"
-            autoComplete="off"
-            value={number}
-            onChange={e => setNumber(e.target.value.replace(/\D/g, "").slice(0, 10))}
-          />
+          <div className="relative">
+            <Input
+              ref={numberInput}
+              id={id}
+              aria-describedby={describedBy}
+              invalid={invalid}
+              inputMode="numeric"
+              placeholder="10 digits"
+              className="pr-24 tabular-nums tracking-wide"
+              autoComplete="off"
+              value={number}
+              onPaste={pasteNumber}
+              onChange={e => setNumber(e.target.value.replace(/\D/g, "").slice(0, 10))}
+            />
+            {!number && (
+              <span className="absolute inset-y-0 right-2 flex items-center">
+                <PasteButton length={10} onDigits={setNumber} />
+              </span>
+            )}
+          </div>
         )}
       </Field>
       <div aria-live="polite" className="empty:hidden">
@@ -467,7 +478,7 @@ export function BankAccounts({ initial, next }: { initial: Beneficiary[]; next?:
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,24rem)] lg:items-start">
       <section aria-labelledby="accounts-title" className="min-w-0 rounded-feature bg-surface p-2 shadow-soft sm:p-3">
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-1 pt-3 sm:px-4">
-          <h2 id="accounts-title" className="font-display text-lg font-semibold text-ink-900">
+          <h2 id="accounts-title" className="font-display text-base font-semibold text-ink-900">
             Saved bank accounts
           </h2>
           {!adding && (
@@ -485,7 +496,7 @@ export function BankAccounts({ initial, next }: { initial: Beneficiary[]; next?:
           )}
         </div>
         {items.length === 0 ? (
-          <p className="px-3 pb-4 pt-2 text-[0.9375rem] leading-relaxed text-ink-600 sm:px-4">
+          <p className="px-3 pb-4 pt-2 text-sm leading-relaxed text-ink-600 sm:px-4">
             No bank accounts yet. Add one to cash out or pay someone in naira.
           </p>
         ) : (
@@ -504,7 +515,7 @@ export function BankAccounts({ initial, next }: { initial: Beneficiary[]; next?:
       </section>
       {adding && (
         <section aria-labelledby="add-title" className="min-w-0 rounded-feature bg-surface p-5 shadow-soft sm:p-6">
-          <h2 id="add-title" className="font-display text-lg font-semibold text-ink-900">
+          <h2 id="add-title" className="font-display text-base font-semibold text-ink-900">
             Add a bank account
           </h2>
           <p className="mt-1 text-sm leading-relaxed text-ink-500">

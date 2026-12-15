@@ -122,7 +122,7 @@ export function QrScanner() {
         <div className="relative aspect-square w-full overflow-hidden rounded-panel bg-ink-950">
           <video ref={video} muted playsInline aria-label="Camera preview" className="size-full object-cover" />
           {!scanning && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-ink-300">
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-5 text-center text-ink-300">
               <ScanLine aria-hidden className="size-10" />
               <p className="text-sm">Point your camera at a DeyPay QR code</p>
             </div>
@@ -141,7 +141,7 @@ export function QrScanner() {
               <Camera aria-hidden /> Scan with camera
             </Button>
           )}
-          <label className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-control bg-paper-2 px-5 text-[0.9375rem] font-medium text-ink-800 hover:bg-paper-3 focus-within:ring-2 focus-within:ring-brand-500/40">
+          <label className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-control bg-paper-2 px-5 text-sm font-medium text-ink-800 hover:bg-paper-3 focus-within:ring-2 focus-within:ring-brand-500/40">
             <ImageUp aria-hidden className="size-[1.125rem]" /> Choose a picture
             <input type="file" accept="image/*" onChange={fromImage} className="sr-only" />
           </label>
@@ -171,12 +171,12 @@ function ScanResult({ code, raw }: { code: ScannedCode; raw: string }) {
       return (
         <div className="rounded-feature bg-surface p-5 shadow-soft">
           <p className="text-xs font-semibold uppercase tracking-[0.12em] text-brand-600">DeyPay payment request</p>
-          <p className="mt-2 text-[0.9375rem] text-ink-700">
+          <p className="mt-2 text-sm text-ink-700">
             Open it to see who is requesting and how much. You&apos;ll review and confirm before paying.
           </p>
           <Link
             href={`/pay/${code.token}`}
-            className="mt-4 inline-flex h-11 items-center rounded-control bg-brand-500 px-5 text-[0.9375rem] font-medium text-white hover:bg-brand-600"
+            className="mt-4 inline-flex h-11 items-center rounded-control bg-brand-500 px-5 text-sm font-medium text-white hover:bg-brand-600"
           >
             Review request
           </Link>
@@ -186,11 +186,11 @@ function ScanResult({ code, raw }: { code: ScannedCode; raw: string }) {
       return (
         <div className="rounded-feature bg-surface p-5 shadow-soft">
           <p className="text-xs font-semibold uppercase tracking-[0.12em] text-brand-600">DeyPay customer</p>
-          <p className="mt-2 font-display text-xl font-semibold text-ink-950">@{code.username}</p>
+          <p className="mt-2 font-display text-lg font-semibold text-ink-950">@{code.username}</p>
           <p className="mt-1 text-sm text-ink-600">Check that this is the person you mean to pay.</p>
           <Link
             href={`/app/payments/send?to=${encodeURIComponent(code.username)}`}
-            className="mt-4 inline-flex h-11 items-center rounded-control bg-brand-500 px-5 text-[0.9375rem] font-medium text-white hover:bg-brand-600"
+            className="mt-4 inline-flex h-11 items-center rounded-control bg-brand-500 px-5 text-sm font-medium text-white hover:bg-brand-600"
           >
             Send to @{code.username}
           </Link>
@@ -223,7 +223,7 @@ function ScanResult({ code, raw }: { code: ScannedCode; raw: string }) {
             </Button>
             <Link
               href="/app/withdraw"
-              className="inline-flex h-11 items-center rounded-control bg-paper-2 px-5 text-[0.9375rem] font-medium text-ink-800 hover:bg-paper-3"
+              className="inline-flex h-11 items-center rounded-control bg-paper-2 px-5 text-sm font-medium text-ink-800 hover:bg-paper-3"
             >
               Go to Withdraw
             </Link>

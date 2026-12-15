@@ -21,7 +21,7 @@ export function ProfileDetails() {
     <>
       <PageHeader title="Personal information" back={{ href: "/app/profile", label: "Profile" }} />
       <div className="grid gap-5 lg:gap-6">
-        <Section title="Profile photo" description="Shown to you in DeyPay. Only you can see or change it.">
+        <Section title="Profile photo" description="Only you can see this.">
           <ProfilePhoto />
         </Section>
         <NameForm />
@@ -110,7 +110,7 @@ function NameForm() {
           </Badge>
         }
       >
-        <p className="font-display text-xl font-semibold text-ink-900">
+        <p className="font-display text-lg font-semibold text-ink-900">
           {profile.first_name} {profile.last_name}
         </p>
       </Section>

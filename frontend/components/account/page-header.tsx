@@ -25,7 +25,7 @@ export function PageHeader({
     <>
       <header
         data-app-header
-        className="sticky top-0 z-30 -mx-4 mb-4 bg-paper/88 px-3 pt-[env(safe-area-inset-top)] backdrop-blur-xl sm:-mx-6 sm:px-5 lg:-mx-10 lg:mb-6 lg:px-9 print:static print:mx-0 print:bg-transparent print:px-0"
+        className="sticky top-0 z-30 -mx-4 mb-4 bg-paper/88 px-3 pt-[env(safe-area-inset-top)] backdrop-blur-xl sm:-mx-6 sm:px-5 lg:-mx-8 lg:mb-5 lg:px-7 print:static print:mx-0 print:bg-transparent print:px-0"
       >
         <div className="flex h-14 items-center gap-1.5 lg:h-16">
           <span className="print:hidden">
@@ -38,7 +38,7 @@ export function PageHeader({
         </div>
       </header>
       <KycReminder />
-      {description && <p className="-mt-1 mb-5 max-w-2xl text-[0.9375rem] leading-relaxed text-ink-500 lg:mb-7">{description}</p>}
+      {description && <p className="-mt-1 mb-5 max-w-2xl text-sm leading-relaxed text-ink-500 lg:mb-7">{description}</p>}
     </>
   );
 }
@@ -58,11 +58,11 @@ export function Section({
   className?: string;
 }) {
   return (
-    <section className={`rounded-feature bg-surface p-5 shadow-soft sm:p-7 ${className ?? ""}`}>
+    <section className={`rounded-feature bg-surface p-5 shadow-soft sm:p-6 ${className ?? ""}`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="font-display text-lg font-semibold text-ink-900">{title}</h2>
-          {description && <p className="mt-1 text-[0.9375rem] leading-relaxed text-ink-500">{description}</p>}
+          <h2 className="font-display text-base font-semibold text-ink-900">{title}</h2>
+          {description && <p className="mt-1 text-sm leading-relaxed text-ink-500">{description}</p>}
         </div>
         {action}
       </div>

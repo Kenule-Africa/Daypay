@@ -81,12 +81,12 @@ export function ProfileHub() {
   return (
     <>
       <PageHeader title="Profile" back={{ href: "/app" }} />
-      <div className="mx-auto grid max-w-2xl gap-6">
+      <div className="mx-auto grid max-w-2xl grid-cols-1 gap-5">
         <section aria-label="Your account" className="flex flex-col items-center pt-1 text-center sm:flex-row sm:gap-5 sm:text-left">
-          <Avatar profile={profile} className="size-20 text-2xl ring-4 ring-surface sm:size-[4.5rem]" />
-          <div className="mt-4 min-w-0 sm:mt-0">
-            <h2 className="truncate font-display text-2xl font-semibold tracking-tight text-ink-950 sm:text-[1.75rem]">{fullName(profile)}</h2>
-            <p className="mt-0.5 truncate text-[0.9375rem] text-ink-500">@{profile.username}</p>
+          <Avatar profile={profile} className="size-16 text-xl ring-4 ring-surface sm:size-[4.5rem]" />
+          <div className="mt-3 w-full min-w-0 sm:mt-0 sm:w-auto">
+            <h2 className="truncate font-display text-xl font-semibold tracking-tight text-ink-950 sm:text-2xl">{fullName(profile)}</h2>
+            <p className="mt-0.5 truncate text-sm text-ink-500">@{profile.username}</p>
             <span className={cn("mt-2.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold", status.className)}>
               <StatusIcon aria-hidden className="size-3.5" />
               {status.label}
@@ -106,8 +106,8 @@ export function ProfileHub() {
                     <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-paper text-ink-600 transition-colors group-hover:bg-brand-50 group-hover:text-brand-600">
                       <Icon aria-hidden className="size-[1.1rem]" />
                     </span>
-                    <span className="min-w-0 flex-1 truncate text-[0.9375rem] font-medium text-ink-900">{label}</span>
-                    {value && <span className="shrink-0 text-sm text-ink-500">{value}</span>}
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink-900">{label}</span>
+                    {value && <span className="min-w-0 max-w-[45%] truncate text-sm text-ink-500">{value}</span>}
                     <ChevronRight aria-hidden className="size-4 shrink-0 text-ink-300 transition-transform group-hover:translate-x-0.5" />
                   </Link>
                 </li>
@@ -121,7 +121,7 @@ export function ProfileHub() {
           type="button"
           onClick={signOut}
           disabled={pending}
-          className="flex min-h-14 items-center justify-center gap-2 rounded-feature bg-surface text-[0.9375rem] font-semibold text-danger shadow-soft transition-colors hover:bg-danger-soft disabled:opacity-60"
+          className="flex min-h-14 items-center justify-center gap-2 rounded-feature bg-surface text-sm font-semibold text-danger shadow-soft transition-colors hover:bg-danger-soft disabled:opacity-60"
         >
           {pending ? <Spinner /> : <LogOut aria-hidden className="size-[1.1rem]" />} Sign out
         </button>

@@ -59,7 +59,7 @@ export function NewPaymentRequest({ assets }: { assets: ("USDC" | "USDT")[] }) {
   }
 
   return (
-    <form onSubmit={submit} className="grid max-w-xl gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-7" noValidate>
+    <form onSubmit={submit} className="grid max-w-xl gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-6" noValidate>
       <fieldset className="grid gap-2">
         <legend className="mb-1 text-sm font-medium text-ink-800">Stablecoin</legend>
         <div className="flex gap-2">

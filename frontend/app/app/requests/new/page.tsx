@@ -11,7 +11,7 @@ export default async function NewRequestPage() {
   const profile = await requireCustomer("/app/requests/new");
   return (
     <>
-      <PageHeader title="Request money" description="Create a link any DeyPay user can pay once." back={{ href: "/app/payments", label: "Payments" }} />
+      <PageHeader title="Request money" description="A link any DeyPay user can pay once." back={{ href: "/app/payments", label: "Payments" }} />
       {profile.username ? (
         <NewPaymentRequest assets={["USDC", "USDT"]} />
       ) : (

@@ -51,18 +51,18 @@ export default async function RequestPage({ params }: { params: Promise<{ reques
   return (
     <>
       {back}
-      <section className="grid gap-6 rounded-feature bg-surface p-6 shadow-soft sm:p-8 lg:grid-cols-[minmax(0,1fr)_auto] lg:gap-10">
+      <section className="grid gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-6 lg:grid-cols-[minmax(0,1fr)_auto] lg:gap-10">
         <div className="min-w-0">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
               <h2 className="text-sm font-normal text-ink-500">Amount</h2>
-              <p className="mt-0.5 font-display text-3xl font-semibold tabular-nums text-ink-950">
+              <p className="mt-0.5 font-display text-2xl font-semibold tabular-nums text-ink-950">
                 {item.amount ? `${displayAmount(item.amount) ?? item.amount} ${item.asset}` : `Any amount of ${item.asset}`}
               </p>
             </div>
             <StatusPill label={status.label} tone={status.tone} />
           </div>
-          <p className="mt-3 max-w-xl text-[0.9375rem] leading-relaxed text-ink-600">{status.detail}</p>
+          <p className="mt-3 max-w-xl text-sm leading-relaxed text-ink-600">{status.detail}</p>
           <dl className="mt-6 grid gap-3 rounded-panel bg-paper p-4 text-sm sm:grid-cols-2">
             {rows.map(([label, value]) => (
               <div key={label} className="min-w-0">

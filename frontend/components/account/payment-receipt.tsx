@@ -59,7 +59,7 @@ function Instructions({ order }: { order: PaymentOrder }) {
       <dl className="mt-3 grid gap-3 text-sm sm:grid-cols-2">
         <div>
           <dt className="text-ink-500">Amount</dt>
-          <dd className="mt-0.5 font-display text-xl font-semibold text-ink-950" data-testid="pay-amount">
+          <dd className="mt-0.5 font-display text-lg font-semibold text-ink-950" data-testid="pay-amount">
             {money(instructions.amount, "NGN")}
           </dd>
         </div>
@@ -224,7 +224,7 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
           <TokenIcon asset={asset} className="size-12" />
           <div className="min-w-0">
             <h2 className="text-sm font-normal text-ink-500">{paymentKindName[kind]}</h2>
-            <p className="mt-0.5 font-display text-3xl font-semibold tabular-nums text-ink-950">
+            <p className="mt-0.5 font-display text-2xl font-semibold tabular-nums text-ink-950">
               {kind === "onramp" ? "+" : "−"}
               {displayAmount(kind === "onramp" ? order.destination.amount : order.source.amount) ?? "—"}{" "}
               <span className="text-[0.6em] font-medium text-ink-500">{asset}</span>
@@ -235,7 +235,7 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
           {stage.label}
         </span>
       </div>
-      <p className="mt-5 max-w-2xl text-[0.9375rem] leading-relaxed text-ink-600">{stage.detail}</p>
+      <p className="mt-5 max-w-2xl text-sm leading-relaxed text-ink-600">{stage.detail}</p>
       {(isPaymentInProgress(order.status) || isRefundInProgress(order)) && (
         <div className="mt-2">
           <DepositRefresh active />

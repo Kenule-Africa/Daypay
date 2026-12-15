@@ -112,7 +112,7 @@ export function WalletSetupProgress({ initial }: { initial: WalletSetup | null }
   return (
     <section
       aria-labelledby="setup-title"
-      className="mx-auto w-full max-w-xl rounded-hero bg-surface p-6 shadow-soft sm:p-10"
+      className="mx-auto w-full max-w-xl rounded-hero bg-surface p-5 shadow-soft sm:p-10"
     >
       <span
         className={cn(
@@ -123,10 +123,10 @@ export function WalletSetupProgress({ initial }: { initial: WalletSetup | null }
         {setup?.stage === "ready" ? <Check aria-hidden className="size-7" /> : <ShieldCheck aria-hidden className="size-7" />}
       </span>
       <div role="status" aria-live="polite" className="mt-6">
-        <h2 id="setup-title" className="font-display text-2xl font-semibold tracking-[-0.02em] text-ink-950 sm:text-3xl">
+        <h2 id="setup-title" className="font-display text-xl font-semibold tracking-[-0.02em] text-ink-950 sm:text-2xl">
           {message?.title ?? "Setting up your secure wallet"}
         </h2>
-        <p className="mt-2 text-[0.9375rem] leading-relaxed text-ink-600">
+        <p className="mt-2 text-sm leading-relaxed text-ink-600">
           {message?.detail ?? "Checking your wallet setup…"}
         </p>
       </div>
@@ -188,14 +188,14 @@ export function WalletSetupProgress({ initial }: { initial: WalletSetup | null }
         {setup?.stage === "ready" ? (
           <Link
             href={DASHBOARD}
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-control bg-brand-500 px-5 text-[0.9375rem] font-medium text-white hover:bg-brand-600"
+            className="inline-flex h-11 items-center justify-center gap-2 rounded-control bg-brand-500 px-5 text-sm font-medium text-white hover:bg-brand-600"
           >
             Open my wallet <ArrowRight aria-hidden className="size-4" />
           </Link>
         ) : (
           <Link
             href="/app"
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-control bg-paper-2 px-5 text-[0.9375rem] font-medium text-ink-800 hover:bg-paper-3"
+            className="inline-flex h-11 items-center justify-center gap-2 rounded-control bg-paper-2 px-5 text-sm font-medium text-ink-800 hover:bg-paper-3"
           >
             Continue to my account
           </Link>

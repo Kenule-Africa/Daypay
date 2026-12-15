@@ -11,7 +11,7 @@ export default async function ConvertPage({ searchParams }: { searchParams: Prom
   return (
     <PaymentPage
       title="Convert"
-      description="Swap USDC and USDT on the same network. No DeyPay fee."
+      description="USDC ⇄ USDT on the same network. No DeyPay fee."
       back="/app"
       wallets={wallets}
     >

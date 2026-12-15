@@ -58,9 +58,9 @@ function splitEstimate(text: string): string | null {
 
 /** Large balances step down in size so they stay on one line on the narrowest phones. */
 function amountSize(whole: string): string {
-  if (whole.length > 12) return "text-[1.75rem] min-[380px]:text-[2rem] sm:text-[2.75rem]";
-  if (whole.length > 9) return "text-[2.1rem] min-[380px]:text-[2.4rem] sm:text-[3rem]";
-  return "text-[2.5rem] min-[380px]:text-[2.75rem] sm:text-[3.25rem]";
+  if (whole.length > 12) return "text-[1.5rem] min-[380px]:text-[1.625rem] sm:text-[2rem]";
+  if (whole.length > 9) return "text-[1.75rem] min-[380px]:text-[1.875rem] sm:text-[2.25rem]";
+  return "text-[2rem] sm:text-[2.5rem]";
 }
 
 /** "₦1,234.56" → ["₦", "1,234", ".56"]: the whole naira carry the weight, the kobo recede. */
@@ -82,10 +82,10 @@ function ActionButton({ action }: { action: (typeof actions)[number] }) {
   const className = "group flex w-full min-w-0 flex-col items-center gap-2 rounded-panel py-1 outline-offset-4";
   const inner = (
     <>
-      <span className="inline-flex size-12 items-center justify-center rounded-full bg-white/[0.08] text-white ring-1 ring-inset ring-white/[0.12] transition-[background-color,transform] duration-300 ease-out-expo group-hover:-translate-y-0.5 group-hover:bg-brand-500 group-hover:ring-brand-400 group-active:scale-95 sm:size-[3.25rem]">
-        <Icon aria-hidden className="size-[1.2rem]" strokeWidth={1.9} />
+      <span className="inline-flex size-11 items-center justify-center rounded-full bg-white/[0.08] text-white ring-1 ring-inset ring-white/[0.12] transition-[background-color,transform] duration-300 ease-out-expo group-hover:-translate-y-0.5 group-hover:bg-brand-500 group-hover:ring-brand-400 group-active:scale-95 sm:size-12">
+        <Icon aria-hidden className="size-[1.125rem]" strokeWidth={1.9} />
       </span>
-      <span className="text-xs font-medium text-white/80 sm:text-[0.8125rem]">{label}</span>
+      <span className="text-xs font-medium text-white/80">{label}</span>
     </>
   );
   if ("href" in action) {
@@ -122,9 +122,9 @@ export function WalletHome({
   const verify = profile.account_status === "contact_verified" || profile.account_status === "kyc_required";
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] lg:items-start lg:gap-8">
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] lg:items-start lg:gap-8">
       <h1 className="sr-only">Wallet</h1>
-      <div className="grid min-w-0 grid-cols-1 gap-6">
+      <div className="grid min-w-0 grid-cols-1 gap-5">
         <BalanceCard wallets={wallets} hidden={hidden} toggle={toggle} />
 
         {setupNotice && (
@@ -146,7 +146,7 @@ export function WalletHome({
               <ScanFace aria-hidden className="size-5" />
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-[0.9375rem] font-semibold">Verify your identity</span>
+              <span className="block text-sm font-semibold">Verify your identity</span>
               <span className="block text-sm text-brand-800/80">Needed to send, convert and cash out.</span>
             </span>
             <ChevronRight aria-hidden className="size-4 shrink-0 text-brand-500 transition-transform group-hover:translate-x-0.5" />
@@ -155,7 +155,7 @@ export function WalletHome({
 
         {list.length > 0 && (
           <section aria-labelledby="assets-title" className="rounded-feature bg-surface p-2 shadow-soft sm:p-3">
-            <h2 id="assets-title" className="px-3 pb-1 pt-3 font-display text-lg font-semibold text-ink-900 sm:px-4">
+            <h2 id="assets-title" className="px-3 pb-1 pt-3 font-display text-base font-semibold text-ink-900 sm:px-4">
               Assets
             </h2>
             <ul>
@@ -190,7 +190,7 @@ function BalanceCard({ wallets, hidden, toggle }: { wallets: Wallet[] | null; hi
     >
       {/* One quiet light from the brand, nothing more. */}
       <div aria-hidden className="absolute -right-24 -top-32 -z-10 size-80 rounded-full bg-brand-600/35 blur-[100px]" />
-      <div className="px-6 pb-6 pt-5 sm:px-8 sm:pb-7 sm:pt-7">
+      <div className="px-5 pb-5 pt-4 sm:px-7 sm:pb-6 sm:pt-6">
         <div className="flex items-center justify-between gap-3">
           <span className="flex items-center gap-1.5 text-[0.8125rem] font-medium tracking-wide text-ink-300">
             Available balance
@@ -208,25 +208,25 @@ function BalanceCard({ wallets, hidden, toggle }: { wallets: Wallet[] | null; hi
         </div>
 
         {wallets === null ? (
-          <p className="mt-4 text-[0.9375rem] text-ink-300">Your balance isn&apos;t available right now. Please try again shortly.</p>
+          <p className="mt-4 text-sm text-ink-300">Your balance isn&apos;t available right now. Please try again shortly.</p>
         ) : (
           <>
             <p className="mt-4 min-w-0 font-display font-semibold leading-none tracking-tight tabular-nums">
               {hidden ? (
-                <span className="text-[2.5rem] sm:text-5xl">{HIDDEN}</span>
+                <span className="text-[2rem] sm:text-[2.5rem]">{HIDDEN}</span>
               ) : (
                 <>
                   <span className="sr-only">{ngn ? `≈ ${ngn}` : headline ?? "Unavailable"}</span>
                   <span aria-hidden className="flex min-w-0 flex-wrap items-baseline">
-                    {ngn && <span className="mr-1.5 self-start pt-1 text-base font-medium text-ink-400">≈</span>}
-                    <span className="mr-0.5 text-[1.6rem] font-medium text-ink-300 sm:text-3xl">{symbol}</span>
+                    {ngn && <span className="mr-1 self-start pt-0.5 text-sm font-medium text-ink-400">≈</span>}
+                    <span className="mr-0.5 text-xl font-medium text-ink-300 sm:text-2xl">{symbol}</span>
                     <span className={cn("min-w-0 break-all", amountSize(whole))}>{whole}</span>
-                    <span className="text-[1.6rem] text-ink-400 sm:text-3xl">{fraction}</span>
+                    <span className="text-xl text-ink-400 sm:text-2xl">{fraction}</span>
                   </span>
                 </>
               )}
             </p>
-            <p className="mt-3 flex flex-wrap items-center gap-2 text-sm tabular-nums text-ink-300">
+            <p className="mt-2.5 flex flex-wrap items-center gap-2 text-[0.8125rem] tabular-nums text-ink-300">
               {hidden ? (
                 "Balance hidden"
               ) : ngn && usd ? (
@@ -321,13 +321,13 @@ function AssetRow({ wallet, hidden }: { wallet: Wallet; hidden: boolean }) {
           data-asset={wallet.asset}
           className="flex w-full items-center gap-3.5 rounded-panel p-3 text-left transition-colors hover:bg-paper sm:p-4"
         >
-          <TokenIcon asset={wallet.asset} className="size-11" />
+          <TokenIcon asset={wallet.asset} className="size-10" />
           <span className="min-w-0 flex-1">
-            <span className="block font-semibold text-ink-900">{wallet.asset}</span>
+            <span className="block text-sm font-semibold text-ink-900">{wallet.asset}</span>
             <span className="block truncate text-sm text-ink-500">{wallet.asset_name}</span>
           </span>
           <span className="flex min-w-0 flex-col items-end">
-            <span className="font-semibold tabular-nums text-ink-950">{hidden ? "••••" : amount ? `$${amount}` : "Unavailable"}</span>
+            <span className="text-sm font-semibold tabular-nums text-ink-950">{hidden ? "••••" : amount ? `$${amount}` : "Unavailable"}</span>
             {!hidden && naira && <span className="text-xs tabular-nums text-ink-400">≈ {naira}</span>}
           </span>
           <ChevronRight aria-hidden className="size-4 shrink-0 text-ink-300" />

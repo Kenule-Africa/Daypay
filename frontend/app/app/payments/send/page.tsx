@@ -19,7 +19,7 @@ export default async function SendPage({ searchParams }: { searchParams: Promise
   const canStart = asset === undefined ? sendable.length > 0 : sendable.some(wallet => wallet.asset === asset);
   return (
     <>
-      <PageHeader title="To DeyPay" description="Send to another DeyPay user by their username." back={{ href: "/app/payments", label: "Payments" }} />
+      <PageHeader title="To DeyPay" description="Send by username." back={{ href: "/app/payments", label: "Payments" }} />
       {review.length > 0 && (
         <Notice tone="warning" title="Sending is paused for review" className="mb-6">
           {`DeyPay is reviewing your ${[...new Set(review)].join(" and ")} balance against the network.`} Your funds

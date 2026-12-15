@@ -15,7 +15,7 @@ export default async function PayAnyonePage({ searchParams }: { searchParams: Pr
     searchParams,
   ]);
   return (
-    <PaymentPage title="To Bank Account" description="Pay naira to any verified Nigerian bank account. You'll see the rate, fees and total first." wallets={wallets}>
+    <PaymentPage title="To Bank Account" description="Pay naira to any Nigerian bank account." wallets={wallets}>
       {list =>
         beneficiaries.state === "ok" ? (
           <BankPayoutFlow kind="bank_payment" wallets={list} beneficiaries={eligibleBeneficiaries(beneficiaries.items, "bank_payment")} initialAsset={assetParam(asset)} />

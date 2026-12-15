@@ -51,12 +51,12 @@ function Pill({ label, tone }: { label: string; tone: Tone }) {
 
 export function ActivityUnavailable({ title, text }: { title: string; text: string }) {
   return (
-    <section className="rounded-feature bg-surface p-6 shadow-soft sm:p-8">
+    <section className="rounded-feature bg-surface p-5 shadow-soft sm:p-6">
       <span className="inline-flex size-12 items-center justify-center rounded-feature bg-caution-soft text-caution">
         <ServerCrash aria-hidden className="size-6" />
       </span>
-      <h2 className="mt-5 font-display text-xl font-semibold text-ink-950">{title}</h2>
-      <p className="mt-2 max-w-xl text-[0.9375rem] leading-relaxed text-ink-600">{text}</p>
+      <h2 className="mt-5 font-display text-lg font-semibold text-ink-950">{title}</h2>
+      <p className="mt-2 max-w-xl text-sm leading-relaxed text-ink-600">{text}</p>
     </section>
   );
 }
@@ -157,7 +157,7 @@ export function ActivityList({
   return (
     <section aria-labelledby="activity-title" className="min-w-0 rounded-feature bg-surface p-2 shadow-soft sm:p-3">
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-1 pt-3 sm:px-4">
-        <h2 id="activity-title" className="font-display text-lg font-semibold text-ink-900">
+        <h2 id="activity-title" className="font-display text-base font-semibold text-ink-900">
           {title}
         </h2>
         <span className="flex items-center gap-2">
@@ -170,7 +170,7 @@ export function ActivityList({
         </span>
       </div>
       {items.length === 0 ? (
-        <div className="px-3 pb-5 pt-2 text-[0.9375rem] leading-relaxed text-ink-500 sm:px-4">
+        <div className="px-3 pb-5 pt-2 text-sm leading-relaxed text-ink-500 sm:px-4">
           {empty ?? "Your money moves will show here."}
         </div>
       ) : (
@@ -364,7 +364,7 @@ export function WithdrawalDetailView({ withdrawal }: { withdrawal: Withdrawal })
           <TokenOnNetwork asset={withdrawal.asset} network={withdrawal.network} className="size-12" />
           <div className="min-w-0">
             <h2 className="text-sm font-normal text-ink-500">{`${withdrawal.asset} ${withdrawal.type === "internal_transfer" ? "transfer" : "withdrawal"} on ${withdrawal.network_name}`}</h2>
-            <p className="mt-0.5 font-display text-3xl font-semibold tabular-nums text-ink-950">
+            <p className="mt-0.5 font-display text-2xl font-semibold tabular-nums text-ink-950">
               −{displayAmount(withdrawal.amount) ?? withdrawal.amount}{" "}
               <span className="text-[0.6em] font-medium text-ink-500">{withdrawal.asset}</span>
             </p>
@@ -373,7 +373,7 @@ export function WithdrawalDetailView({ withdrawal }: { withdrawal: Withdrawal })
         <Pill label={stage.label} tone={stage.tone} />
       </div>
       <Progress withdrawal={withdrawal} />
-      <p className="mt-5 max-w-2xl text-[0.9375rem] leading-relaxed text-ink-600">{stage.detail}</p>
+      <p className="mt-5 max-w-2xl text-sm leading-relaxed text-ink-600">{stage.detail}</p>
       {isWithdrawalInProgress(withdrawal.stage) && (
         <div className="mt-2">
           <DepositRefresh active />

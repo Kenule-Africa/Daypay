@@ -11,7 +11,7 @@ export default async function AddMoneyPage({ searchParams }: { searchParams: Pro
   return (
     <PaymentPage
       title="Add Money"
-      description="Pay naira by bank transfer and receive USDC or USDT. You'll see the rate and fees first."
+      description="Pay naira by bank transfer, receive USDC or USDT."
       back="/app"
       wallets={wallets}
     >

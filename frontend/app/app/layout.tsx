@@ -38,7 +38,7 @@ function AccountUnavailable() {
         <span className="inline-flex size-14 items-center justify-center rounded-feature bg-caution-soft text-caution">
           <ServerCrash aria-hidden className="size-7" />
         </span>
-        <h1 className="mt-7 font-display text-3xl font-semibold text-ink-950">We can&apos;t load your account right now</h1>
+        <h1 className="mt-7 font-display text-2xl font-semibold text-ink-950">We can&apos;t load your account right now</h1>
         <p className="mt-3 text-[1.0625rem] leading-relaxed text-ink-600">
           DeyPay&apos;s account service isn&apos;t responding. Your account is safe; please try again in a moment.
         </p>

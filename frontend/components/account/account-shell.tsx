@@ -99,7 +99,7 @@ export function AccountShell({ children, unread }: { children: React.ReactNode; 
                     href={href}
                     aria-current={active ? "page" : undefined}
                     className={cn(
-                      "group flex h-11 items-center gap-3 rounded-control px-3 text-[0.9375rem] font-medium transition-colors duration-200",
+                      "group flex h-11 items-center gap-3 rounded-control px-3 text-sm font-medium transition-colors duration-200",
                       active ? "bg-brand-50 text-brand-700" : "text-ink-600 hover:bg-paper hover:text-ink-900",
                     )}
                   >
@@ -160,7 +160,7 @@ export function AccountShell({ children, unread }: { children: React.ReactNode; 
       <main
         id="main"
         className={cn(
-          "mx-auto w-full max-w-app px-4 sm:px-6 lg:px-10 lg:pb-16",
+          "mx-auto w-full max-w-app px-4 sm:px-6 lg:px-8 lg:pb-14",
           home ? "pt-3 lg:pt-10" : "pt-0 lg:pt-2",
           tabs ? "pb-[calc(6.5rem+env(safe-area-inset-bottom))]" : "pb-[calc(2.5rem+env(safe-area-inset-bottom))]",
         )}

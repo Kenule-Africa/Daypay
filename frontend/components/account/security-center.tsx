@@ -104,7 +104,7 @@ function Sessions() {
   return (
     <Section
       title="Active sessions"
-      description="Each sign-in creates a session. Sign out any you don't recognise."
+      description="Sign out any you don't recognise."
       action={
         others.length > 0 ? (
           <ConfirmDialog>
@@ -272,7 +272,7 @@ function ChangePassword() {
   return (
     <Section
       title="Password"
-      description="Changing your password keeps you signed in here and signs out your other sessions."
+      description="Other devices will be signed out."
     >
       <form onSubmit={submit} className="grid max-w-md gap-4" noValidate>
         <Field label="Current password" error={errors.current}>
@@ -395,7 +395,7 @@ function LoginActivity() {
   return (
     <Section
       title="Login activity"
-      description="Sign-ins and security changes on your account over the last 90 days. If something looks unfamiliar, change your password."
+      description="Last 90 days. Anything unfamiliar? Change your password."
     >
       {load.state === "loading" && (
         <ul aria-busy className="grid grid-cols-1 gap-2" aria-label="Loading login activity">
@@ -433,7 +433,7 @@ function LoginActivity() {
                   <History aria-hidden className="size-4" />
                 </span>
                 <div className="min-w-0 flex-1">
-                  <p className="flex flex-wrap items-center gap-2 text-[0.9375rem] font-medium text-ink-900">
+                  <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-ink-900">
                     {ACTIVITY_LABELS[event.activity]}
                     {event.detail && event.activity === "session_ended" && (
                       <span className="font-normal text-ink-500">· {DETAIL_LABELS[event.detail]}</span>

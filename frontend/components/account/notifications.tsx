@@ -173,7 +173,7 @@ export function NotificationList({ items, unread }: { items: AppNotification[]; 
         </Notice>
       )}
       {items.length === 0 ? (
-        <p className="px-3 pb-4 pt-1 text-[0.9375rem] leading-relaxed text-ink-600 sm:px-4">
+        <p className="px-3 pb-4 pt-1 text-sm leading-relaxed text-ink-600 sm:px-4">
           Nothing here yet. Your money moves will show here.
         </p>
       ) : (
@@ -185,7 +185,7 @@ export function NotificationList({ items, unread }: { items: AppNotification[]; 
               <>
                 <span aria-hidden className={cn("mt-2 size-2 shrink-0 rounded-full", unseen ? toneDot[item.tone] : "bg-transparent")} />
                 <span className="min-w-0 flex-1">
-                  <span className={cn("block text-[0.9375rem] text-ink-900", unseen ? "font-semibold" : "font-medium")}>
+                  <span className={cn("block text-sm text-ink-900", unseen ? "font-semibold" : "font-medium")}>
                     {notificationHeadline(item)}
                   </span>
                   <span className="mt-0.5 block text-sm leading-relaxed text-ink-600">{item.body}</span>

@@ -26,7 +26,7 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
       <div className="mb-6">
         <Link
           href="/app/requests/new"
-          className="inline-flex h-11 items-center gap-2 rounded-control bg-brand-500 px-5 text-[0.9375rem] font-medium text-white shadow-glow hover:bg-brand-600"
+          className="inline-flex h-11 items-center gap-2 rounded-control bg-brand-500 px-5 text-sm font-medium text-white shadow-glow hover:bg-brand-600"
         >
           <HandCoins aria-hidden className="size-[1.125rem]" /> New request
         </Link>
@@ -39,7 +39,7 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
       ) : (
         <section aria-label="Your payment requests" className="rounded-feature bg-surface p-2 shadow-soft sm:p-3">
           {list.items.length === 0 ? (
-            <p className="p-4 text-[0.9375rem] leading-relaxed text-ink-600">
+            <p className="p-4 text-sm leading-relaxed text-ink-600">
               No requests yet. Create one and share the link or QR code with the person paying you.
             </p>
           ) : (

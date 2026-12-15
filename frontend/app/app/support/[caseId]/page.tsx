@@ -30,9 +30,9 @@ export default async function SupportCasePage({ params }: { params: Promise<{ ca
     <>
       {back}
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_18rem] lg:gap-6">
-        <section className="min-w-0 rounded-feature bg-surface p-5 shadow-soft sm:p-7">
+        <section className="min-w-0 rounded-feature bg-surface p-5 shadow-soft sm:p-6">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <h2 className="min-w-0 break-words font-display text-xl font-semibold text-ink-950 sm:text-2xl">{item.subject}</h2>
+            <h2 className="min-w-0 break-words font-display text-lg font-semibold text-ink-950 sm:text-xl">{item.subject}</h2>
             <StatusPill label={status.label} tone={status.tone} />
           </div>
           <ol className="mt-6 grid gap-3" aria-label="Conversation">
@@ -47,7 +47,7 @@ export default async function SupportCasePage({ params }: { params: Promise<{ ca
                 <p className="text-xs font-semibold text-ink-500">
                   {`${message.author === "customer" ? "You" : "DeyPay support"} · ${when(message.created_at)}`}
                 </p>
-                <p className="mt-1 whitespace-pre-wrap break-words text-[0.9375rem] leading-relaxed text-ink-900">
+                <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-ink-900">
                   {message.body}
                 </p>
               </li>

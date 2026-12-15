@@ -30,16 +30,16 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
   return (
     <>
       <PageHeader title="Payments" back={{ href: "/app" }} />
-      <div className="mb-6 grid grid-cols-1 gap-6 lg:mb-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-8">
+      <div className="mb-6 grid grid-cols-1 gap-5 lg:mb-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-8">
         <section aria-labelledby="send-title" className="min-w-0 rounded-feature bg-surface p-2 shadow-soft sm:p-3">
-          <h2 id="send-title" className="px-3 pb-1 pt-3 font-display text-lg font-semibold text-ink-900">
+          <h2 id="send-title" className="px-3 pb-1 pt-3 font-display text-base font-semibold text-ink-900">
             Send Money
           </h2>
           <SendOptions />
         </section>
-        <div className="grid min-w-0 gap-6">
+        <div className="grid min-w-0 gap-5">
           <section aria-labelledby="deposit-title" className="min-w-0 rounded-feature bg-surface p-2 shadow-soft sm:p-3">
-            <h2 id="deposit-title" className="px-3 pb-1 pt-3 font-display text-lg font-semibold text-ink-900">
+            <h2 id="deposit-title" className="px-3 pb-1 pt-3 font-display text-base font-semibold text-ink-900">
               Deposit
             </h2>
             <DepositOptions />

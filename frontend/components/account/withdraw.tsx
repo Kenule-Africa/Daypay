@@ -165,12 +165,12 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
   if (step.name === "done") {
     const { withdrawal } = step;
     return (
-      <section className="rounded-feature bg-surface p-6 shadow-soft sm:p-8">
+      <section className="rounded-feature bg-surface p-5 shadow-soft sm:p-6">
         <span className="inline-flex size-12 items-center justify-center rounded-feature bg-positive-soft text-positive">
           <CircleCheck aria-hidden className="size-6" />
         </span>
-        <h2 className="mt-5 font-display text-xl font-semibold text-ink-950">Withdrawal accepted</h2>
-        <p className="mt-2 max-w-xl text-[0.9375rem] leading-relaxed text-ink-600">
+        <h2 className="mt-5 font-display text-lg font-semibold text-ink-950">Withdrawal accepted</h2>
+        <p className="mt-2 max-w-xl text-sm leading-relaxed text-ink-600">
           {displayAmount(withdrawal.amount)} {withdrawal.asset} on {withdrawal.network_name}. {withdrawalStage[withdrawal.stage].detail}
         </p>
         <p className="mt-2 text-sm text-ink-500">
@@ -191,9 +191,9 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
   if (step.name === "review") {
     const { terms } = step.quote;
     return (
-      <section className="rounded-feature bg-surface p-5 shadow-soft sm:p-8" aria-labelledby="review-title">
+      <section className="rounded-feature bg-surface p-5 shadow-soft sm:p-6" aria-labelledby="review-title">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 id="review-title" className="font-display text-xl font-semibold text-ink-950">
+          <h2 id="review-title" className="font-display text-lg font-semibold text-ink-950">
             Check and confirm
           </h2>
           {!step.token && left !== null && (
@@ -212,7 +212,7 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
         <div className="mt-5 flex items-center gap-3">
           <TokenOnNetwork asset={terms.asset} network={terms.network} className="size-11" />
           <div className="min-w-0">
-            <p className="font-display text-2xl font-semibold text-ink-950">
+            <p className="font-display text-xl font-semibold text-ink-950">
               <Amount value={terms.amount} asset={terms.asset} />
             </p>
             <p className="text-sm text-ink-500">{`${terms.asset} on ${terms.network_name}`}</p>
@@ -329,7 +329,7 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
                 disabled={pending}
                 onClick={() => chooseWallet(w.id)}
                 className={cn(
-                  "flex h-11 items-center justify-center gap-2 rounded-control text-[0.9375rem] font-semibold transition-colors",
+                  "flex h-11 items-center justify-center gap-2 rounded-control text-sm font-semibold transition-colors",
                   current ? "bg-surface text-ink-950 shadow-soft" : "text-ink-600 hover:text-ink-900",
                 )}
               >
@@ -343,7 +343,7 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
           Network
         </h2>
         {wallet.networks.length === 0 ? (
-          <p className="mt-3 text-[0.9375rem] leading-relaxed text-ink-600">
+          <p className="mt-3 text-sm leading-relaxed text-ink-600">
             {`No network is available for ${wallet.asset} yet.`}
           </p>
         ) : (
@@ -384,7 +384,7 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
         )}
       </section>
 
-      <section aria-label="Withdrawal details" className="grid min-w-0 content-start gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-7">
+      <section aria-label="Withdrawal details" className="grid min-w-0 content-start gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-6">
         {!network ? (
           <Notice tone="info" title={`${wallet.asset} withdrawals aren't open yet`} live={false}>
             Withdrawals open per network once DeyPay has completed its approvals. Your balance stays safe in the

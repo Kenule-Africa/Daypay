@@ -82,7 +82,7 @@ export function ActionSheet({
         <Dialog.Content className="fixed inset-x-0 bottom-0 z-50 max-h-[88dvh] overflow-y-auto rounded-t-[1.75rem] bg-surface px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-3 shadow-pop data-[state=open]:animate-rise sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-w-md sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-feature sm:p-5">
           <span aria-hidden className="mx-auto mb-3 block h-1 w-10 rounded-full bg-paper-3 sm:hidden" />
           <div className="flex items-center justify-between gap-3 px-2 pb-2">
-            <Dialog.Title className="min-w-0 font-display text-xl font-semibold text-ink-950">{heading ?? title}</Dialog.Title>
+            <Dialog.Title className="min-w-0 font-display text-lg font-semibold text-ink-950">{heading ?? title}</Dialog.Title>
             <Dialog.Close
               aria-label="Close"
               className="inline-flex size-9 shrink-0 items-center justify-center rounded-full text-ink-500 transition-colors hover:bg-paper hover:text-ink-900"

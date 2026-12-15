@@ -26,9 +26,9 @@ export default async function ReceivePage() {
   const payload = origin && profile.username ? usernameQrPayload(origin, profile.username) : null;
   return (
     <>
-      <PageHeader title="DeyPay Username" description="DeyPay users can pay you by your username or by scanning this code." back={{ href: "/app" }} />
+      <PageHeader title="DeyPay Username" description="Share your username or code to get paid." back={{ href: "/app" }} />
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-6">
-        <section className="flex flex-col items-center gap-5 rounded-feature bg-surface p-6 text-center shadow-soft sm:p-8">
+        <section className="flex flex-col items-center gap-5 rounded-feature bg-surface p-5 text-center shadow-soft sm:p-6">
           {payload ? (
             <>
               <QrCode
@@ -36,7 +36,7 @@ export default async function ReceivePage() {
                 label={`DeyPay QR code for @${profile.username}`}
                 caption="For DeyPay customers only. It opens a transfer to you that they review and confirm."
               />
-              <p className="font-display text-xl font-semibold text-ink-950">@{profile.username}</p>
+              <p className="font-display text-lg font-semibold text-ink-950">@{profile.username}</p>
             </>
           ) : (
             <Notice tone="info" title="Choose a username first">

@@ -29,7 +29,7 @@ export function MarketPreview({ size = "md" }: { size?: "md" | "lg" }) {
         <span className="flex items-center gap-1.5 text-[0.6875rem] font-medium text-ink-500">
           <ChartLine className="size-3.5 text-brand-500" /> {questions[0].topic}
         </span>
-        <span className="mt-2 block text-[0.9375rem] font-semibold leading-snug">{questions[0].question}</span>
+        <span className="mt-2 block text-sm font-semibold leading-snug">{questions[0].question}</span>
         <span className="mt-3.5 grid grid-cols-2 gap-2">
           <span className="rounded-[0.7rem] bg-brand-50 py-2 text-center text-sm font-semibold text-brand-700">Yes</span>
           <span className="rounded-[0.7rem] bg-paper-2 py-2 text-center text-sm font-semibold text-ink-700">No</span>
@@ -40,7 +40,7 @@ export function MarketPreview({ size = "md" }: { size?: "md" | "lg" }) {
           <span className="flex items-center gap-1.5 text-[0.6875rem] font-medium text-ink-500">
             <ChartLine className="size-3.5 text-brand-500" /> {questions[1].topic}
           </span>
-          <span className="mt-2 block text-[0.9375rem] font-semibold leading-snug">{questions[1].question}</span>
+          <span className="mt-2 block text-sm font-semibold leading-snug">{questions[1].question}</span>
         </div>
       )}
     </div>
@@ -82,7 +82,7 @@ export function TradeCard({
     <Link
       href={href}
       className={cn(
-        "group relative isolate flex min-h-[22rem] flex-col overflow-hidden rounded-hero p-6 transition-[transform,box-shadow] duration-500 ease-out-expo hover:-translate-y-1 sm:p-8",
+        "group relative isolate flex min-h-[22rem] flex-col overflow-hidden rounded-hero p-5 transition-[transform,box-shadow] duration-500 ease-out-expo hover:-translate-y-1 sm:p-6",
         tone === "dark" ? "bg-ink-950 text-white shadow-pop" : "bg-brand-50 text-ink-950 shadow-soft hover:shadow-lift",
       )}
     >
@@ -102,8 +102,8 @@ export function TradeCard({
       </div>
       <div className="flex flex-1 items-center justify-center py-8">{children}</div>
       <div>
-        <h2 className="font-display text-2xl font-semibold tracking-tight">{title}</h2>
-        <p className={cn("mt-1.5 text-[0.9375rem]", tone === "dark" ? "text-ink-300" : "text-ink-600")}>{tagline}</p>
+        <h2 className="font-display text-xl font-semibold tracking-tight">{title}</h2>
+        <p className={cn("mt-1.5 text-sm", tone === "dark" ? "text-ink-300" : "text-ink-600")}>{tagline}</p>
       </div>
     </Link>
   );
@@ -135,7 +135,7 @@ export function TradePreview({
           <span className="flex items-center gap-2 text-sm text-ink-300">
             <Icon aria-hidden className="size-4 text-brand-300" /> {title}
           </span>
-          <h2 className="mt-4 font-display text-[2.4rem] font-semibold leading-[1.05] tracking-tight sm:text-5xl">{headline}</h2>
+          <h2 className="mt-4 font-display text-[1.875rem] font-semibold leading-[1.1] tracking-tight sm:text-4xl">{headline}</h2>
           <p className="mt-4 max-w-md text-[1.0625rem] leading-relaxed text-ink-300">{line}</p>
           <ComingSoon className="mt-6 bg-white/10 text-white" />
         </div>
@@ -143,7 +143,7 @@ export function TradePreview({
       </section>
       <ul className="mt-6 grid gap-3 sm:grid-cols-3">
         {points.map(point => (
-          <li key={point} className="flex items-start gap-3 rounded-panel bg-surface p-4 text-[0.9375rem] text-ink-800 shadow-soft">
+          <li key={point} className="flex items-start gap-3 rounded-panel bg-surface p-4 text-sm text-ink-800 shadow-soft">
             <span className="mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-brand-50 text-brand-600">
               <Check aria-hidden className="size-3.5" />
             </span>

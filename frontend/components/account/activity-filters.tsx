@@ -9,7 +9,7 @@ import {
 import { cn } from "@/lib/utils";
 
 const control =
-  "h-11 w-full min-w-0 rounded-control border border-ink-900/10 bg-surface px-3 text-[0.9375rem] text-ink-900 outline-none transition-colors focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20";
+  "h-11 w-full min-w-0 rounded-control border border-ink-900/10 bg-surface px-3 text-sm text-ink-900 outline-none transition-colors focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20";
 
 /**
  * Search and filters for the activity history: a plain GET form, so it works

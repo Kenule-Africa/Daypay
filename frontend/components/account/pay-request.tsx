@@ -116,14 +116,14 @@ export function PayRequest({ token, paymentRequest }: { token: string; paymentRe
   if (step.name === "done") {
     const { transfer } = step;
     return (
-      <section className="rounded-feature bg-surface p-6 shadow-soft sm:p-8">
+      <section className="rounded-feature bg-surface p-5 shadow-soft sm:p-6">
         <span className="inline-flex size-12 items-center justify-center rounded-feature bg-positive-soft text-positive">
           <CircleCheck aria-hidden className="size-6" />
         </span>
-        <h2 className="mt-5 font-display text-xl font-semibold text-ink-950">
+        <h2 className="mt-5 font-display text-lg font-semibold text-ink-950">
           {`${displayAmount(transfer.amount) ?? transfer.amount} ${transfer.asset} to @${transfer.recipient_username} · ${withdrawalStage[transfer.stage].label}`}
         </h2>
-        <p className="mt-2 text-[0.9375rem] leading-relaxed text-ink-600">
+        <p className="mt-2 text-sm leading-relaxed text-ink-600">
           {`Reference ${transfer.reference}. The request shows as paid once ${transfer.network_name} has finalised the transfer.`}
         </p>
         <Link
@@ -147,8 +147,8 @@ export function PayRequest({ token, paymentRequest }: { token: string; paymentRe
       </div>
     );
     return (
-      <section className="rounded-feature bg-surface p-6 shadow-soft sm:p-8">
-        <h2 className="font-display text-xl font-semibold text-ink-950">Check and confirm</h2>
+      <section className="rounded-feature bg-surface p-5 shadow-soft sm:p-6">
+        <h2 className="font-display text-lg font-semibold text-ink-950">Check and confirm</h2>
         <dl className="mt-5 grid gap-3 rounded-panel bg-paper p-4 text-sm sm:grid-cols-2">
           {row("To", `@${terms.recipient_username}`)}
           {row("Network", terms.network_name)}
@@ -188,7 +188,7 @@ export function PayRequest({ token, paymentRequest }: { token: string; paymentRe
   }
 
   return (
-    <form onSubmit={quote} className="grid gap-4 rounded-feature bg-surface p-6 shadow-soft sm:p-8" noValidate>
+    <form onSubmit={quote} className="grid gap-4 rounded-feature bg-surface p-5 shadow-soft sm:p-6" noValidate>
       {!paymentRequest.amount && (
         <Field label={`Amount in ${paymentRequest.asset}`} error={amountError}>
           {({ id, describedBy, invalid }) => (

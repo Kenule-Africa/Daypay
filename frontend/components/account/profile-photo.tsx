@@ -107,7 +107,7 @@ export function ProfilePhoto() {
               </ConfirmTrigger>
               <ConfirmContent
                 title="Remove your profile photo?"
-                description="Your initials will be shown instead. You can upload a new photo at any time."
+                description="Your initials will show instead."
               >
                 <ConfirmCancel asChild>
                   <Button variant="quiet">Keep photo</Button>
