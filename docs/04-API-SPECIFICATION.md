@@ -812,6 +812,16 @@ A malformed, unknown, expired, superseded, already used or exhausted link return
 - **Change password.** `POST /api/v1/auth/password` with `{"current_password","new_password"}` and the browser `Origin`. On success, every other session is revoked and the caller's session rotates (new cookie). Errors: 422 `VALIDATION_ERROR` with `details.reason` `current_password_incorrect`, `password_rejected` or `password_unchanged`; 409 `PASSWORD_CHANGED` when the password changed meanwhile (sign in again); 429 after five wrong current passwords in 15 minutes; 401 without a live session.
 - **Login activity.** `GET /api/v1/auth/activity` returns the account's own events of the last 90 days, newest first: `{"data":[{"occurred_at","activity","detail","device","is_current"}]}`. `activity` is `sign_in`, `sign_in_failed`, `password_changed`, `password_change_failed`, `password_reset`, `session_ended` or `other`. No address, token or hash is returned.
 
+## 14.10b Transaction PIN (DEC-055)
+
+All four routes are served by Auth, need a live session and, for POST, the browser `Origin`.
+
+- `GET /api/v1/auth/transaction-pin` returns `{"data":{"configured":bool,"locked_until":timestamp|null}}`.
+- `POST /api/v1/auth/transaction-pin` with `{"pin"}` to create, or `{"pin","current_pin"}` to change, returns `{"data":{"configured":true}}`. Errors: 422 `VALIDATION_ERROR` (`details.reason` `pin_too_simple` or `pin_unchanged`); 409 `TRANSACTION_PIN_EXISTS` when changing without `current_pin`; the wrong-PIN errors below for a wrong `current_pin`.
+- `POST /api/v1/auth/transaction-pin/reset` with `{}` returns 202 `{"data":{"sent":true}}` and emails a 6-digit code. 409 `TRANSACTION_PIN_NOT_SET`; 429 when throttled; 403 when the account cannot receive email; 503 when recovery is off.
+- `POST /api/v1/auth/transaction-pin/reset/confirm` with `{"code","pin"}` returns `{"data":{"configured":true}}`. 422 `TRANSACTION_PIN_CODE_INCORRECT`, `TRANSACTION_PIN_CODE_EXPIRED`, or `VALIDATION_ERROR` (`code_invalid`, `pin_too_simple`).
+- **Debit confirmation.** `POST /api/v1/withdrawals/authorizations/{challenge_id}/confirm` takes `{"confirm":true,"pin":"dddd"}`. Errors before the confirmation runs: 422 `TRANSACTION_PIN_REQUIRED`; 409 `TRANSACTION_PIN_NOT_SET`; 422 `TRANSACTION_PIN_INCORRECT` with `details.attempts_remaining`; 423 `TRANSACTION_PIN_LOCKED` with `details.locked_until`; 409 `TRANSACTION_PIN_CHANGED`.
+
 ## 14.11 Authentication Requirements
 
 - Login attempts must be rate-limited.
@@ -1440,7 +1450,7 @@ Branch `feat/deypay-complete-wallet-onswitch`. These routes follow §20.7's auth
   - `terms`: `asset`, `network`, `network_name`, `chain_family`, `destination_address`, `amount`, `network_fee`, `service_fee`, `total`, `receive` and `available`.
 - ◆ The quote carries its confirmation challenge, so one call replaces §20's separate authorization request. ◆ The §21.2 `fee` and `total_debit` are split into `network_fee` and `service_fee`, and named `total`. `receive` equals `amount`, because fees are charged on top.
 
-**Confirmation.** ◆ `POST /api/v1/withdrawals/authorizations/{challenge_id}/confirm` takes exactly `{"confirm": true}` in the same session. It returns the single-use `authorization_token` once, with `expires_at` (2 minutes). An unknown, foreign or expired challenge returns 403 `AUTHORIZATION_INVALID`.
+**Confirmation.** ◆ `POST /api/v1/withdrawals/authorizations/{challenge_id}/confirm` takes exactly `{"confirm": true, "pin": "dddd"}` in the same session (§14.10b, DEC-055). It returns the single-use `authorization_token` once, with `expires_at` (2 minutes). An unknown, foreign or expired challenge returns 403 `AUTHORIZATION_INVALID`.
 
 **Execute.** `POST /api/v1/withdrawals` (§21.3) needs exactly one `Idempotency-Key` header and the body `quote_id` and `authorization_token`.
 

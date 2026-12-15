@@ -8,6 +8,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 mod controls;
+mod pin;
 pub mod recovery;
 mod security;
 

@@ -212,7 +212,9 @@ The preflight and the deploy step both use `scripts/production-release-run.sh` t
 
 The workflow checks the SHA is on `main`, downloads the digest manifest from the chosen run, copies the Compose files to `/opt/deypay/app`, and runs `production.sh deploy`. That command takes an exclusive lock, pulls the new images while the old containers keep serving, applies migrations, then recreates frontend, API and ingress one at a time. PostgreSQL's volume is kept. Workers receive SIGTERM and have 90 seconds to finish their leases.
 
-If the new migration is listed in `infrastructure/production/incompatible-migrations.txt`, the deploy stops unless `DEYPAY_MAINTENANCE=1` was set to drain the API first. The checked-in list is empty.
+If the new migration is listed in `infrastructure/production/incompatible-migrations.txt`, the deploy stops unless `DEYPAY_MAINTENANCE=1` was set to drain the API first. The checked-in list is empty. The workflow's `maintenance` input sets `DEYPAY_MAINTENANCE=1` for the host deploy: the API stops before migrations and starts on the new image, so no old process serves the new schema. Customers see the API unavailable for the minutes the migration and restart take.
+
+`migrate` runs on every deploy: roles, migrations, every module's grants (including `auth-grants.psql`), the stablecoin registry and, when the `deypay_email` login exists, the three email worker grant files. A release that adds an Auth function or an email operation needs no manual grant step.
 
 ## 9. Provision administrators
 
@@ -301,3 +303,56 @@ docker network inspect deypay-production_database --format '{{.Internal}}'
 ```
 
 Expect false for the API outbound bridge and true for the database bridge. PostgreSQL joins only the database network. Validate host outbound firewall and DNS with the approved diagnostics. The dedicated bridge name also supports upgrading a host whose old egress bridge was created as internal. Preserve the backup and old KEK versions. Repeat the read-only inventory and compare the preserved records. On a migration or health failure keep processing stopped for investigation; schema-changing rollback uses a reviewed forward correction. Do not restore an old database over later financial activity. Financial testing follows separate sign-off and the [fourteen-case acceptance procedure](../engineering/ONSWITCH-WALLET-RECOVERY.md#controlled-production-acceptance).
+
+## Customer UI and transaction PIN rollout (DEC-053, DEC-054, DEC-055)
+
+PRs #53 (customer UI) and #54 (transaction PIN, built on #53) ship as one release. It adds migration `202612150002_transaction_pin.sql` after `202612150001`. No runtime setting, provider credential, payment configuration or corporate wallet changes. Every customer debit confirmation needs the four-digit PIN once the new API runs. Customers without a PIN create one at their next payment.
+
+**Before.** The owner merges #53, then #54. Wait for the Phase 1 run of the **push to `main`** for the merged SHA. Its `release`, `production`, `upgrade` and `publish` jobs must succeed. `upgrade` installs the previous published main release, adds a customer and a corporate revenue wallet, and upgrades it with this `production.sh deploy`. It proves configuration, credentials, the auth release, custody keys and the wallet are unchanged; Auth and every worker start; and missing or wrong PINs never reach authorization.
+
+**On the host,** as `deploy`:
+
+```bash
+cd /opt/deypay/app
+export DEYPAY_DOCKER_CONFIG=/var/lib/deypay/production
+bash scripts/production.sh backup
+install -d -m 700 "$HOME/deypay-key-backups"
+bash scripts/production.sh keys-backup "$HOME/deypay-key-backups/pin-release-$(date -u +%Y%m%dT%H%M%SZ).enc"
+grep -E '^(AUTH|EMAIL)_PASSWORD_RECOVERY_ENABLED=true$' "$DEYPAY_DOCKER_CONFIG/runtime.env"
+```
+
+The last command must print both lines. Production sets them in `auth-release` and the email lane. With them, Auth serves PIN reset and the email worker sends reset codes. Without them, PIN reset answers 503, and the PIN is still required.
+
+**Deploy with maintenance,** from the authorized release workstation:
+
+```bash
+read -r -p 'Approved merged commit SHA: ' REVISION
+gh run list -R Kenule-Africa/Daypay --workflow phase-one.yml --commit "$REVISION" --branch main --event push
+gh workflow run production-deploy.yml -R Kenule-Africa/Daypay --ref main -f revision="$REVISION" -f action=deploy -f maintenance=true
+gh run list -R Kenule-Africa/Daypay --workflow production-deploy.yml --limit 3
+```
+
+The host then:
+1. stops the API;
+2. migrates and applies the grants, including the Auth and email worker grants;
+3. starts frontend, API and ingress;
+4. checks health.
+
+**After,** on the host:
+
+```bash
+cd /opt/deypay/app
+export DEYPAY_DOCKER_CONFIG=/var/lib/deypay/production
+bash scripts/production.sh health
+bash scripts/production.sh monitor
+bash scripts/production.sh schema | tail -n 2
+docker compose -p deypay-production --env-file "$DEYPAY_DOCKER_CONFIG/images.env" \
+  -f infrastructure/production/compose.yaml logs --no-color api | grep -E 'Worker database check failed|A required process exited' || echo "no startup failures"
+```
+
+What to expect:
+- `schema` ends with `202612150002`.
+- The log check prints `no startup failures`.
+- Signed in as a test customer, Security shows "Transaction PIN". Any payment asks for the PIN before it confirms.
+
+**If it fails.** This release changes the schema. `production-ship.sh` refuses an image rollback, and the database is never restored. Keep the API stopped if health fails, read the API logs and fix forward.

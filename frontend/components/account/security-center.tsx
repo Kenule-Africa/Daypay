@@ -4,6 +4,7 @@ import { History, KeyRound, LogOut, MonitorSmartphone, RotateCw, ShieldCheck } f
 import * as React from "react";
 import { useAccount } from "@/components/account/account-context";
 import { PageHeader, Section } from "@/components/account/page-header";
+import { TransactionPinSettings } from "@/components/account/transaction-pin";
 import { useSignOut } from "@/components/account/use-sign-out";
 import { NewPasswordFields } from "@/components/auth/new-password-fields";
 import { AppLoader } from "@/components/brand/app-loader";
@@ -28,6 +29,7 @@ export function SecurityCenter() {
     <>
       <PageHeader title="Security" back={{ href: "/app/profile", label: "Profile" }} />
       <div className="grid grid-cols-1 gap-5 lg:gap-6">
+        <TransactionPinSettings />
         <Sessions />
         <ChangePassword />
         <LoginActivity />

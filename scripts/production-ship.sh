@@ -8,6 +8,8 @@ cd "$root"
 [[ ${REVISION:-} =~ ^[0-9a-f]{40}$ ]] || { echo "Expected a commit SHA" >&2; exit 1; }
 [[ -n ${SSH_KEY:-} && -n ${KNOWN_HOSTS:-} && -n ${HOST:-} && -n ${USER:-} ]] || { echo "The production environment is missing SSH settings" >&2; exit 1; }
 case ${ACTION:-deploy} in deploy|rollback) ;; *) echo "Unexpected action" >&2; exit 1;; esac
+# Maintenance stops the API before migrating, so no old process serves the new schema.
+case ${MAINTENANCE:-false} in true) maintenance='DEYPAY_MAINTENANCE=1 ';; false) maintenance='';; *) echo "Unexpected maintenance setting" >&2; exit 1;; esac
 install -d -m 700 "$HOME/.ssh"
 printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
 printf '%s\n' "$SSH_KEY" > "$HOME/.ssh/id_deploy"
@@ -37,7 +39,7 @@ if [[ $ACTION = rollback ]]; then
     remote 'cd /opt/deypay/app && DEYPAY_DOCKER_CONFIG=/var/lib/deypay/production DEYPAY_ROLLBACK_SCHEMA_OK=yes bash scripts/production.sh rollback'
 else
     copy "$RUNNER_TEMP/manifest/images.env" /tmp/deypay-images.env
-    remote 'cd /opt/deypay/app && DEYPAY_DOCKER_CONFIG=/var/lib/deypay/production bash scripts/production.sh deploy /tmp/deypay-images.env && rm -f /tmp/deypay-images.env'
+    remote "cd /opt/deypay/app && ${maintenance}DEYPAY_DOCKER_CONFIG=/var/lib/deypay/production bash scripts/production.sh deploy /tmp/deypay-images.env && rm -f /tmp/deypay-images.env"
 fi
 rm -f "$HOME/.ssh/id_deploy"
 echo "$ACTION requested for $REVISION"

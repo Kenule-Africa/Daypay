@@ -88,7 +88,19 @@ SQL
         admin < "$root/infrastructure/postgres/$module-grants.psql"
     done
     admin < "$root/infrastructure/postgres/stablecoin-registry.psql"
+    # An upgrade must also give the existing email login the operations its new
+    # release delivers, or the email workload refuses to start. A first install
+    # grants them in provision, once the login exists.
+    if admin -At -c "SELECT 1 FROM pg_roles WHERE rolname='deypay_email' AND rolcanlogin" | grep -q 1; then
+        email_worker_grants
+    fi
     echo "Database roles, migrations, grants and the stablecoin registry are installed."
+}
+email_worker_grants() {
+    local role
+    for role in email-verification password-recovery notification-mailer; do
+        admin -v worker_role=deypay_email < "$root/infrastructure/postgres/$role-worker-grants.psql"
+    done
 }
 # Create a LOGIN role once. A second run keeps the existing password.
 lane_login() {
@@ -127,9 +139,7 @@ provision_logins() {
     migrate
     lane_login auth deypay_auth "" 4
     lane_login email deypay_email "" 3
-    for role in email-verification password-recovery notification-mailer; do
-        admin -v worker_role=deypay_email < "$root/infrastructure/postgres/$role-worker-grants.psql"
-    done
+    email_worker_grants
     lane_login webhooks deypay_webhooks deypay_provider_webhooks 2
     lane_login provider deypay_provider deypay_provider_worker 3
     lane_login deposits deypay_deposits deypay_deposit_processor 2

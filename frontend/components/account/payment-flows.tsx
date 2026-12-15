@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
+import { usePinConfirmation } from "@/components/account/transaction-pin";
 import { BankLogo } from "@/components/ui/bank-logo";
 import { Field, Input } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
@@ -19,7 +20,6 @@ import type {
   PaymentQuote,
   WalletDetail,
   WalletNetwork,
-  WithdrawalProof,
 } from "@/lib/contracts";
 import {
   beneficiaryLabel,
@@ -160,6 +160,7 @@ function ReviewCard({
 }) {
   const router = useRouter();
   const [pending, setPending] = React.useState(false);
+  const pin = usePinConfirmation();
   const [error, setError] = React.useState<string | null>(null);
   const left = useCountdown(review.token ? null : review.quote.expires_at);
   const expired = left === 0 && !review.token;
@@ -169,12 +170,10 @@ function ReviewCard({
     setPending(true);
     let token = review.token;
     if (!token && review.quote.challenge_id) {
-      const confirmed = await request<WithdrawalProof>(
-        `/api/v1/withdrawals/authorizations/${review.quote.challenge_id}/confirm`,
-        { method: "POST", json: { confirm: true } },
-      );
+      const confirmed = await pin.confirm(review.quote.challenge_id);
       if (!confirmed.ok) {
         setPending(false);
+        if (confirmed.code === "CANCELLED") return;
         if (RESTART_CODES.has(confirmed.code)) setReview(null);
         setError(failure(confirmed));
         return;
@@ -211,6 +210,7 @@ function ReviewCard({
         <h2 id="review-title" className="font-display text-lg font-semibold text-ink-950">
           Check and confirm
         </h2>
+        {pin.dialog}
         {!review.token && left !== null && (
           <span
             className={cn(

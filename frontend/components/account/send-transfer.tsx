@@ -5,11 +5,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
+import { usePinConfirmation } from "@/components/account/transaction-pin";
 import { Field, Input } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { request, type ApiFailure } from "@/lib/api";
-import type { InternalTransferQuote, Recipient, Wallet, Withdrawal, WithdrawalProof } from "@/lib/contracts";
+import type { InternalTransferQuote, Recipient, Wallet, Withdrawal } from "@/lib/contracts";
 import { counterpartyName, newIdempotencyKey, normalizeHandle, transferFailure, validAmount } from "@/lib/transfers";
 import { displayAmount } from "@/lib/wallets";
 import { countdown, secondsLeft, withdrawalFailure, withdrawalStage } from "@/lib/withdrawals";
@@ -47,6 +48,7 @@ export function SendTransfer({
   const [asset, setAsset] = React.useState(initialAsset ?? wallets[0]?.asset);
   const [amount, setAmount] = React.useState("");
   const [pending, setPending] = React.useState(false);
+  const pin = usePinConfirmation();
   const [error, setError] = React.useState<string | null>(null);
   const [fieldError, setFieldError] = React.useState<{ username?: string; amount?: string }>({});
   const [now, setNow] = React.useState(() => Date.now());
@@ -108,12 +110,10 @@ export function SendTransfer({
     setPending(true);
     let token = step.token;
     if (!token) {
-      const confirmed = await request<WithdrawalProof>(
-        `/api/v1/withdrawals/authorizations/${step.quote.challenge_id}/confirm`,
-        { method: "POST", json: { confirm: true } },
-      );
+      const confirmed = await pin.confirm(step.quote.challenge_id);
       if (!confirmed.ok) {
         setPending(false);
+        if (confirmed.code === "CANCELLED") return;
         if (confirmed.code === "AUTHORIZATION_INVALID") setStep({ name: "compose" });
         setError(sendFailure(confirmed));
         return;
@@ -182,6 +182,7 @@ export function SendTransfer({
     return (
       <section className="rounded-feature bg-surface p-5 shadow-soft sm:p-6">
         <h2 className="font-display text-lg font-semibold text-ink-950">Check and confirm</h2>
+        {pin.dialog}
         <dl className="mt-5 grid gap-3 rounded-panel bg-paper p-4 text-sm sm:grid-cols-2">
           {row("To", `@${terms.recipient_username}`)}
           {row("Network", terms.network_name)}

@@ -25,6 +25,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 mod controls;
+pub mod pin;
 pub mod recovery;
 pub mod security;
 
@@ -121,12 +122,13 @@ impl CustomerAuth {
 }
 impl VerifierAuth {
     /// Only the verifier receives these handlers and its database login.
-    /// Auth validates the origin and session before a handler can issue a proof.
+    /// Auth validates the origin, session and transaction PIN before a handler can issue a proof.
     pub fn confirmation_routes(
         self: &Arc<Self>,
         transfer: axum::routing::MethodRouter,
         withdrawal: axum::routing::MethodRouter,
     ) -> Router {
+        // The session check runs first, then the transaction PIN (DEC-055).
         self.protect(
             Router::new()
                 .route(
@@ -136,7 +138,11 @@ impl VerifierAuth {
                 .route(
                     "/api/v1/withdrawals/authorizations/{challenge_id}/confirm",
                     withdrawal,
-                ),
+                )
+                .route_layer(middleware::from_fn_with_state(
+                    self.clone(),
+                    Self::require_pin,
+                )),
         )
     }
 

@@ -200,6 +200,10 @@ impl WorkloadAccess {
                         "integrations.claim_password_reset_email(text,integer,integer)",
                         "integrations.prepare_password_reset_email(uuid,uuid,text,text)",
                         "integrations.finish_password_reset_email(uuid,uuid,text,bigint,uuid)",
+                        "integrations.dispatch_transaction_pin_reset_email(integer)",
+                        "integrations.claim_transaction_pin_reset_email(text,integer,integer)",
+                        "integrations.prepare_transaction_pin_reset_email(uuid,uuid,text,text)",
+                        "integrations.finish_transaction_pin_reset_email(uuid,uuid,text,bigint,uuid)",
                     ]);
                 }
                 (roles, functions)
@@ -225,7 +229,9 @@ impl WorkloadAccess {
                  AND NOT EXISTS (SELECT FROM unnest($2::text[]) signature WHERE p.oid = to_regprocedure(signature))
                  AND NOT ($3 AND n.nspname = 'integrations' AND p.proname IN
                    ('dispatch_verification_email','claim_verification_email','prepare_verification_email','finish_verification_email',
-                    'dispatch_password_reset_email','claim_password_reset_email','prepare_password_reset_email','finish_password_reset_email'))
+                    'dispatch_password_reset_email','claim_password_reset_email','prepare_password_reset_email','finish_password_reset_email',
+                    'dispatch_transaction_pin_reset_email','claim_transaction_pin_reset_email',
+                    'prepare_transaction_pin_reset_email','finish_transaction_pin_reset_email'))
                  AND NOT ($3 AND n.nspname = 'withdrawals' AND p.proname IN ('claim_notification_emails','finish_notification_email')))"
         ).bind(roles).bind(required).bind(email).fetch_one(pool);
         matches!(

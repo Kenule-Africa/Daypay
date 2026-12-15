@@ -89,9 +89,12 @@ export type ApiErrorBody = {
   error?: {
     code?: string;
     message?: string;
-    details?: { reason?: string; fields?: string[] };
+    details?: { reason?: string; fields?: string[]; attempts_remaining?: number; locked_until?: string };
   };
 };
+
+// Transaction PIN (DEC-055), served by the isolated verifier.
+export type TransactionPinStatus = { configured: boolean; locked_until: string | null };
 
 // Wallet APIs (API §§18–19, backend deypay-api wallets.rs). Amounts are exact
 // decimal strings from the DeyPay ledger; they are never computed here.

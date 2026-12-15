@@ -1,5 +1,15 @@
 # Engineering handoff
 
+## Transaction PIN · 15 December 2026 · DEC-055
+
+Branch `feat/claude-dec-055-transaction-pin` (built on `feat/customer-ui-ux-redesign`; merge that PR first).
+
+- **Backend.** Migration `202612150002_transaction_pin.sql`; Auth routes `/api/v1/auth/transaction-pin` (+ `/reset`, `/reset/confirm`); the debit confirmation route checks the PIN before the unchanged confirmation; reset codes go out through the recovery worker. Integration cases in `backend/tests/integration/cases/transaction_pin.rs`.
+- **Frontend.** Security shows a Transaction PIN section (create, change, reset by email code). Every debit asks for the PIN in a sheet and can create one on the spot.
+- **Deployment.** `production.sh deploy` now applies the email worker grants too, so the migration and all grants are automatic. Deploy with `maintenance=true`. The exact procedure is in the [production runbook](../deployment/HARMONWEB-PRODUCTION.md#customer-ui-and-transaction-pin-rollout-dec-053-dec-054-dec-055).
+- **Upgrade test.** The new CI job `upgrade` (`scripts/production-upgrade-ci.sh`) upgrades the published main release with this deploy and checks that data, configuration and credentials are kept and that the PIN is required.
+- Customers without a PIN create one at their next payment.
+
 ## DEC-030 · Corporate revenue wallet verification · 15 December 2026
 
 Accepted base 8b8e91a (PR #51). After owner review and approved deployment, the enabled payment executor retries MISMATCH automatically. Expect VERIFIED on valid evidence and balance synchronization on the next due poll. Do not reset or re-register the wallet. Follow the [four-route acceptance procedure](ONSWITCH-WALLET-RECOVERY.md#first-controlled-ngn-on-ramp). Live fee receipt and reconciliation remain outstanding.

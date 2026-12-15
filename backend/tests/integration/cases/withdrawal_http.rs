@@ -22,6 +22,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
+const PIN: &str = "4829";
 const ORIGIN: &str = "https://sandbox.example.test";
 const SCRIPTS: [&str; 15] = [
     include_str!("../../../../infrastructure/postgres/ledger-roles.psql"),
@@ -107,6 +108,7 @@ async fn app(pool: &PgPool) -> sqlx::Result<Router> {
     );
     Ok(auth
         .routes()
+        .merge(auth.pin_routes(false))
         .merge(confirmations)
         .merge(
             auth.protect(withdrawals::routes(withdrawals::WithdrawalApi::new(
@@ -205,7 +207,19 @@ async fn funded_customer(
     .execute(pool)
     .await
     .unwrap();
-    (id, login(app, name).await)
+    let cookie = login(app, name).await;
+    // Every debit confirmation needs the customer's transaction PIN (DEC-055).
+    let (status, _, _) = call(
+        app,
+        Method::POST,
+        "/api/v1/auth/transaction-pin",
+        Some(&cookie),
+        &[],
+        Some(json!({"pin": PIN})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    (id, cookie)
 }
 
 async fn call(
@@ -373,7 +387,7 @@ async fn a_withdrawal_is_quoted_confirmed_accepted_once_and_cancelled_over_http(
         &confirm,
         bob_cookie,
         &[],
-        Some(json!({"confirm": true})),
+        Some(json!({"confirm": true, "pin": PIN})),
     )
     .await;
     assert_eq!(
@@ -386,7 +400,7 @@ async fn a_withdrawal_is_quoted_confirmed_accepted_once_and_cancelled_over_http(
         &confirm,
         alice_cookie,
         &[],
-        Some(json!({"confirm": false})),
+        Some(json!({"confirm": false, "pin": PIN})),
     )
     .await;
     assert_eq!(
@@ -399,7 +413,7 @@ async fn a_withdrawal_is_quoted_confirmed_accepted_once_and_cancelled_over_http(
         &confirm,
         alice_cookie,
         &[],
-        Some(json!({"confirm": true})),
+        Some(json!({"confirm": true, "pin": PIN})),
     )
     .await;
     assert_eq!(status, StatusCode::OK);

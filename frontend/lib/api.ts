@@ -12,6 +12,10 @@ export type ApiFailure = {
   code: string;
   reason?: string;
   fields?: string[];
+  /** Transaction PIN (DEC-055): wrong guesses left before the PIN pauses. */
+  attemptsRemaining?: number;
+  /** Transaction PIN (DEC-055): when a paused PIN can be used again. */
+  lockedUntil?: string;
 };
 export type ApiSuccess<T> = { ok: true; status: number; data: T };
 export type ApiResult<T> = ApiSuccess<T> | ApiFailure;
@@ -116,6 +120,8 @@ export async function request<T = Record<string, never>>(
     code: error?.code ?? "UNKNOWN",
     reason: error?.details?.reason,
     fields: error?.details?.fields,
+    attemptsRemaining: error?.details?.attempts_remaining,
+    lockedUntil: error?.details?.locked_until,
   };
 }
 
