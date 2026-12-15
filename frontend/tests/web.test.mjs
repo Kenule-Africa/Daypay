@@ -422,7 +422,7 @@ test("the landing page renders with a nonce CSP and anti-framing headers", async
   assert.equal(response.headers.get("x-frame-options"), "DENY");
   const html = await response.text();
   assert.ok(html.includes('href="/register"'));
-  assert.ok(html.includes("In development"));
+  assert.ok(html.includes("Coming soon"), "unreleased features are labelled");
   assert.equal(state.seen.length, 0, "the landing page makes no API calls");
 });
 
@@ -1056,7 +1056,7 @@ test("activity lists deposits, withdrawals and transfers exactly, each linked to
     assert.ok(html.includes(shown), shown);
   }
   const older = await (await get(`/app/activity?before=${encodeURIComponent(ACTIVITY_CURSOR.before)}&before_id=${sent.id}`, signedIn)).text();
-  assert.ok(older.includes("No activity yet") && !older.includes(sent.reference));
+  assert.ok(older.includes("Your money moves will show here.") && !older.includes(sent.reference));
   state.activity = 503;
   const down = await (await get("/app/activity", signedIn)).text();
   assert.ok(down.includes("Transactions aren&#x27;t loading"));

@@ -43,17 +43,28 @@ function MobileIntro({ onFinish }: { onFinish: (target?: "login" | "register") =
   const [index, setIndex] = React.useState(0);
   const last = index === slides.length - 1;
 
+  // The slide a Continue tap is moving to. While the smooth scroll runs, intermediate scroll
+  // positions are ignored, so quick taps advance one slide each instead of repeating one.
+  const heading = React.useRef<{ to: number; until: number } | null>(null);
+
   const onScroll = () => {
     const node = track.current;
     if (!node) return;
-    setIndex(Math.round(node.scrollLeft / node.clientWidth));
+    const position = Math.round(node.scrollLeft / node.clientWidth);
+    const moving = heading.current;
+    if (moving && position !== moving.to && Date.now() < moving.until) return;
+    heading.current = null;
+    setIndex(position);
   };
 
   const go = (next: number) => {
     const node = track.current;
     if (!node) return;
+    const to = Math.max(0, Math.min(slides.length - 1, next));
     const smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    node.scrollTo({ left: next * node.clientWidth, behavior: smooth ? "smooth" : "auto" });
+    heading.current = { to, until: Date.now() + 1000 };
+    setIndex(to);
+    node.scrollTo({ left: to * node.clientWidth, behavior: smooth ? "smooth" : "auto" });
   };
 
   return (

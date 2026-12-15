@@ -250,11 +250,13 @@ assert.equal(wallets.status, 200, wallets.text.slice(0, 200));
 const balances = JSON.stringify(wallets.body);
 for (const asset of ["USDC", "USDT"]) assert.ok(balances.includes(asset), `${asset} wallet is listed`);
 assert.ok(!/"(available|balance|amount)[a-z_]*":\s*"?[1-9]/i.test(balances), "new wallets hold no funds");
-for (const page of ["/app", "/app/wallets", "/app/profile", "/app/security"]) {
+for (const page of ["/app", "/app/payments", "/app/trade", "/app/profile", "/app/security"]) {
   const response = await call(page, { session });
   assert.ok(response.status === 200, `${page} renders for the customer (HTTP ${response.status})`);
 }
-ok("dashboard, profile, security and wallet pages load with zero balances");
+const walletsPage = await call("/app/wallets", { session });
+assert.ok([307, 308].includes(walletsPage.status), `/app/wallets redirects to the wallet home (HTTP ${walletsPage.status})`);
+ok("wallet home, payments, trade, profile and security pages load with zero balances");
 
 const refreshed = await call("/api/v1/auth/refresh", { method: "POST", json: {}, session });
 assert.equal(refreshed.status, 200);

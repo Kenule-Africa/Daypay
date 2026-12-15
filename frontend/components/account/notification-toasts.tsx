@@ -4,7 +4,7 @@ import { ArrowDownLeft, BadgeCheck, CircleAlert, CircleCheck, Info, LifeBuoy, Sh
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import * as React from "react";
-import { lowerUnread, subscribeUnread } from "@/components/account/notifications";
+import { currentUnread, lowerUnread, subscribeUnread } from "@/components/account/notifications";
 import { request } from "@/lib/api";
 import type { AppNotification } from "@/lib/contracts";
 import { notificationHeadline, notificationHref } from "@/lib/experience";
@@ -48,60 +48,51 @@ type Shown = AppNotification & { key: string };
  * In-app banners for notifications that arrive while DeyPay is open. Built only from the
  * notification API, so every banner reflects an event the backend has recorded. Whatever is
  * already unread when the account opens is history: it stays in the notification centre and is
- * never replayed as new, including after a reload. Banners never cover payment confirmation
+ * never replayed as new, including after a reload. Nothing is requested until the unread count rises. Banners never cover payment confirmation
  * screens: they wait until the customer leaves them.
  */
 export function NotificationToasts() {
   const pathname = usePathname();
   const [toasts, setToasts] = React.useState<Shown[]>([]);
-  const mark = React.useRef<string | null | undefined>(undefined);
   const seen = React.useRef(new Set<string>());
-  const queue = React.useRef<Shown[]>([]);
+  // How many notifications arrived (the unread count rose) and have not been fetched yet.
+  const arrived = React.useRef(0);
   const quiet = QUIET.some(base => pathname === base || pathname.startsWith(`${base}/`));
   const quietRef = React.useRef(quiet);
   quietRef.current = quiet;
 
-  const release = React.useCallback(() => {
-    if (quietRef.current || queue.current.length === 0) return;
-    const next = queue.current.splice(0, MAX_TOASTS);
-    setToasts(current => [...next, ...current].slice(0, MAX_TOASTS));
-  }, []);
-
-  const check = React.useCallback(async () => {
+  // Nothing is fetched until the shared unread count rises, so opening the app never replays
+  // history and money flows make no extra requests. On a rise of n, the n newest unread items are
+  // the new ones; during a money flow the fetch waits until the customer leaves it.
+  const flush = React.useCallback(async () => {
+    if (quietRef.current || arrived.current === 0) return;
+    const count = Math.min(arrived.current, MAX_TOASTS);
+    arrived.current = 0;
     const result = await request<AppNotification[]>("/api/v1/notifications?limit=10&unread=true");
     if (!result.ok || !Array.isArray(result.data)) return;
-    const items = result.data;
-    const newest = items.reduce<string | null>((max, item) => (max === null || item.created_at > max ? item.created_at : max), null);
-    if (mark.current === undefined) {
-      // First look: everything already here is history.
-      mark.current = newest;
-      for (const item of items) seen.current.add(item.id);
-      return;
-    }
-    const baseline = mark.current;
-    const fresh = items
-      .filter(item => !seen.current.has(item.id) && (baseline === null || item.created_at >= baseline))
-      .sort((a, b) => b.created_at.localeCompare(a.created_at));
-    for (const item of items) seen.current.add(item.id);
-    if (newest && (mark.current === null || newest > mark.current)) mark.current = newest;
+    const fresh = [...result.data]
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .slice(0, count)
+      .filter(item => !seen.current.has(item.id));
+    for (const item of fresh) seen.current.add(item.id);
     if (fresh.length === 0) return;
-    queue.current = [...fresh.map(item => ({ ...item, key: item.id })), ...queue.current].slice(0, MAX_TOASTS);
-    release();
-  }, [release]);
+    setToasts(current => [...fresh.map(item => ({ ...item, key: item.id })), ...current].slice(0, MAX_TOASTS));
+  }, []);
 
-  // Set the baseline once, then look again whenever the shared unread count rises.
   React.useEffect(() => {
-    void check();
-    let last: number | null = null;
+    let last: number | null = currentUnread();
     return subscribeUnread(value => {
-      if (value !== null && last !== null && value > last) void check();
+      if (value !== null && last !== null && value > last) {
+        arrived.current += value - last;
+        void flush();
+      }
       if (value !== null) last = value;
     });
-  }, [check]);
+  }, [flush]);
 
   React.useEffect(() => {
-    if (!quiet) release();
-  }, [quiet, release]);
+    if (!quiet) void flush();
+  }, [quiet, flush]);
 
   const dismiss = React.useCallback((key: string) => setToasts(current => current.filter(item => item.key !== key)), []);
 

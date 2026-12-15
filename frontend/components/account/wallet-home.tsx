@@ -163,7 +163,10 @@ export function WalletHome({
 
         {setupNotice && (
           <Link href="/app/setup" className="flex items-center gap-3 rounded-panel bg-paper-2 p-4 text-sm text-ink-800 transition-colors hover:bg-paper-3">
-            <span className="min-w-0 flex-1">{setupNotice}</span>
+            <span className="min-w-0 flex-1">
+              {setupNotice}
+              <span className="sr-only"> View wallet setup</span>
+            </span>
             <ChevronRight aria-hidden className="size-4 shrink-0 text-ink-400" />
           </Link>
         )}

@@ -24,6 +24,11 @@ function publishUnread(value: number | null) {
   for (const listener of listeners) listener(value);
 }
 
+/** The last known unread count, or null before the first reading. */
+export function currentUnread(): number | null {
+  return unreadCount;
+}
+
 /** Lowers the shared count after the customer reads notifications here. */
 export function lowerUnread(by: number | "all") {
   if (by === "all") publishUnread(0);
