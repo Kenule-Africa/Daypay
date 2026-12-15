@@ -3310,17 +3310,34 @@ async fn corporate_reads_are_independent_leased_and_recover_after_restart(pool: 
         .unwrap();
     let pool = &world.pool;
     let state = "FROM payments.revenue_sync WHERE operation='HISTORY'";
-    assert!(scalar::<bool>(pool, &format!("SELECT retry_at>=attempted_at+interval '900 seconds' {state}")).await);
+    assert!(
+        scalar::<bool>(
+            pool,
+            &format!("SELECT retry_at>=attempted_at+interval '900 seconds' {state}")
+        )
+        .await
+    );
     let expire = "UPDATE payments.revenue_sync SET retry_at=now(),retry_floor=NULL WHERE operation='HISTORY'";
     let incomplete = "SELECT history_checked_at IS NULL FROM payments.revenue_wallets";
     let fresh = executor(&world, Onswitch::default());
     fresh.run_once(10).await.unwrap();
     assert!(scalar::<bool>(pool, incomplete).await);
-    assert_eq!(scalar::<i64>(pool, "SELECT count(*) FROM payments.revenue_balance_observations").await, 1);
+    assert_eq!(
+        scalar::<i64>(
+            pool,
+            "SELECT count(*) FROM payments.revenue_balance_observations"
+        )
+        .await,
+        1
+    );
     for (page, kind, expected) in [
         (2, ProviderErrorKind::Transport, "PROVIDER_TRANSPORT"),
         (4, ProviderErrorKind::Transport, "HISTORY_INCOMPLETE"),
-        (1, ProviderErrorKind::SubscriptionRestricted, "PROVIDER_SUBSCRIPTION"),
+        (
+            1,
+            ProviderErrorKind::SubscriptionRestricted,
+            "PROVIDER_SUBSCRIPTION",
+        ),
     ] {
         sqlx::query(expire).execute(pool).await.unwrap();
         let provider = Onswitch {
@@ -3329,20 +3346,38 @@ async fn corporate_reads_are_independent_leased_and_recover_after_restart(pool: 
         };
         executor(&world, provider).run_once(10).await.unwrap();
         assert!(scalar::<bool>(pool, incomplete).await);
-        assert_eq!(scalar::<String>(pool, &format!("SELECT failure {state}")).await, expected);
+        assert_eq!(
+            scalar::<String>(pool, &format!("SELECT failure {state}")).await,
+            expected
+        );
         assert!(first.claim_sync(wallet, "HISTORY").await.unwrap().is_none());
         if page == 2 {
-            assert!(scalar::<bool>(pool, &format!("SELECT retry_at>=attempted_at+interval '120 seconds' {state}")).await);
+            assert!(
+                scalar::<bool>(
+                    pool,
+                    &format!("SELECT retry_at>=attempted_at+interval '120 seconds' {state}")
+                )
+                .await
+            );
         }
     }
-    assert!(scalar::<bool>(pool, &format!("SELECT retry_at>=attempted_at+interval '1 day' {state}")).await);
+    assert!(
+        scalar::<bool>(
+            pool,
+            &format!("SELECT retry_at>=attempted_at+interval '1 day' {state}")
+        )
+        .await
+    );
     sqlx::query("UPDATE payments.revenue_wallets SET verified_at=now()-interval '1 day'")
-        .execute(pool).await.unwrap();
+        .execute(pool)
+        .await
+        .unwrap();
     assert_eq!(fresh.run_once(10).await.unwrap().revenue_reads, 1);
     sqlx::query(expire).execute(pool).await.unwrap();
     fresh.run_once(10).await.unwrap();
     assert!(!scalar::<bool>(pool, incomplete).await);
-    let reset = "SELECT failures=0 AND retry_at IS NULL AND failure IS NULL AND succeeded_at IS NOT NULL";
+    let reset =
+        "SELECT failures=0 AND retry_at IS NULL AND failure IS NULL AND succeeded_at IS NOT NULL";
     assert!(scalar::<bool>(pool, &format!("{reset} {state}")).await);
     assert_eq!(world.violations().await, 0);
 }

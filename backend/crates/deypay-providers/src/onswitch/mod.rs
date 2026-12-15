@@ -1077,7 +1077,11 @@ impl TransferProvider for OnSwitch {
         let Payload::Present(records) = parse::<Vec<WalletTransferRecord>>(&response)? else {
             return Err(invalid(&response));
         };
-        if records.len() > 100 || records.iter().any(|r| r.status.is_none() || r.kind.is_none()) {
+        if records.len() > 100
+            || records
+                .iter()
+                .any(|r| r.status.is_none() || r.kind.is_none())
+        {
             return Err(invalid(&response));
         }
         let more = records.len() == 100;
@@ -1614,13 +1618,23 @@ mod tests {
             ("400 Bad Request", "{}", "PROVIDER_INVALID_REQUEST"),
             ("503 Unavailable", "{}", "PROVIDER_UNAVAILABLE"),
             ("429 Slow", "{}", "PROVIDER_RATE_LIMITED"),
-            ("200 OK", r#"{"success":true,"data":null}"#, "PROVIDER_INVALID_RESPONSE"),
-            ("200 OK", r#"{"success":true,"data":[{}]}"#, "PROVIDER_INVALID_RESPONSE"),
+            (
+                "200 OK",
+                r#"{"success":true,"data":null}"#,
+                "PROVIDER_INVALID_RESPONSE",
+            ),
+            (
+                "200 OK",
+                r#"{"success":true,"data":[{}]}"#,
+                "PROVIDER_INVALID_RESPONSE",
+            ),
             ("200 OK", r#"{"success":true,"data":[]}"#, "EMPTY"),
         ] {
             let reply = answer(status, body).replacen("\r\n", "\r\nRetry-After: 90\r\n", 1);
             let (origin, server) = serve_once(Some(reply));
-            let result = OnSwitch::on_loopback(origin, &key()).history(wallet, 1).await;
+            let result = OnSwitch::on_loopback(origin, &key())
+                .history(wallet, 1)
+                .await;
             server.join().unwrap();
             match result {
                 Ok(page) => {

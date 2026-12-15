@@ -809,7 +809,9 @@ impl PaymentWorkStore for PgPaymentExecution {
             return Ok(None);
         }
         let added: i32 = get(row, "added")?;
-        Ok(Some(u32::try_from(added).map_err(|_| PaymentError::Corrupt)?))
+        Ok(Some(
+            u32::try_from(added).map_err(|_| PaymentError::Corrupt)?,
+        ))
     }
 
     async fn record_revenue_wallet(

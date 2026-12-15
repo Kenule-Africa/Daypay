@@ -1151,7 +1151,9 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
                     continue;
                 };
                 for page in 1..=REVENUE_HISTORY_PAGES {
-                    let result = self.read_page(&wallet.external_wallet, operation, page).await;
+                    let result = self
+                        .read_page(&wallet.external_wallet, operation, page)
+                        .await;
                     let more = result.as_ref().is_ok_and(|p| p.more);
                     let outcome = match result {
                         Ok(data) => {

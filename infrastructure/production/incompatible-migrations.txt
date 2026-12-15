@@ -5,3 +5,5 @@
 # Do not list a version merely because it is new. Forward-only migrations
 # that the running image can ignore stay off this list.
 # The database is never restored automatically.
+# Legacy workers bypass read leases and cannot finalize paginated scans.
+202612160001

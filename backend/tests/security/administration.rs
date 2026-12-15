@@ -375,6 +375,24 @@ async fn only_the_gateway_reaches_the_interface_and_the_operator_comes_from_the_
         .await
         .unwrap();
     assert!(dashboard.is_object());
+    let revenue = acting(
+        &gateway,
+        &admin.session,
+        "SELECT admin.revenue(now()-interval '1 day',now())",
+    )
+    .await
+    .unwrap();
+    assert!(revenue["sync"].as_array().unwrap().is_empty());
+    assert_eq!(
+        acting(
+            &gateway,
+            &admin.session,
+            "SELECT admin.recheck_revenue('ONSWITCH','HISTORY','Restored access')"
+        )
+        .await
+        .unwrap_err(),
+        "LE013"
+    );
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

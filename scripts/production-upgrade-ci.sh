@@ -112,6 +112,9 @@ SELECT 'limits '||md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) F
 SELECT 'revenue-wallets '||md5(coalesce(string_agg(concat_ws(',', id, provider_id, environment, external_wallet_id, approval_reference, configured_by, configured_at, retired_at), '|' ORDER BY id), '')) FROM payments.revenue_wallets;
 SELECT 'revenue-recipients '||md5(coalesce(string_agg(concat_ws(',', id, revenue_wallet_id, asset_network_id, address, approval_reference, retired_at), '|' ORDER BY id), '')) FROM payments.revenue_recipients;
 SELECT 'platform-accounts '||md5(coalesce(string_agg(t::text, '|' ORDER BY t.id), '')) FROM ledger.accounts t WHERE t.owner_type = 'PLATFORM';
+SELECT 'customer-balances '||md5(coalesce(string_agg(b::text, '|' ORDER BY b.account_id), '')) FROM ledger.balances b JOIN ledger.accounts a ON a.id=b.account_id WHERE a.owner_type='CUSTOMER';
+SELECT 'transaction-pins '||md5(coalesce(string_agg(p.pin_hash, '|' ORDER BY p.user_id), '')) FROM identity.transaction_pins p;
+SELECT 'sessions '||md5(coalesce(string_agg(s.id::text, '|' ORDER BY s.id), '')) FROM identity.sessions s;
 SELECT 'platform-balances '||md5(coalesce(string_agg(b::text, '|' ORDER BY b.account_id), '')) FROM ledger.balances b JOIN ledger.accounts a ON a.id = b.account_id WHERE a.owner_type = 'PLATFORM';
 SELECT 'journals '||count(*) FROM ledger.journals;
 SELECT 'provider-environment '||md5(coalesce(string_agg(t::text, '|'), '')) FROM integrations.provider_environment t;
@@ -132,8 +135,9 @@ export DEYPAY_ALLOW_LOCAL_IMAGES=yes
 export DEYPAY_COMPOSE_FILE=$root/infrastructure/production/compose.ci-sink.yaml
 DEYPAY_MAINTENANCE=1 new deploy "$release/images.env"
 grep -qx "REVISION=$(awk -F= '$1=="REVISION"{print $2}' "$release/images.env")" "$DEYPAY_DOCKER_CONFIG/images.env"
-new schema | grep -qx 202612150002
+new schema | grep -qx 202612160001
 new health
+test "$(sql -c "SELECT has_function_privilege('deypay_withdrawal_executor','withdrawals.claim_revenue_sync(uuid,text)','EXECUTE') AND NOT has_table_privilege('deypay_app','payments.revenue_sync','SELECT')")" = t
 
 # 5. Auth and every worker started on the new release and stay up.
 sleep 20

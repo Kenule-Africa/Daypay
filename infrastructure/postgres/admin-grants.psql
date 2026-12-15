@@ -48,6 +48,13 @@ GRANT INSERT (actor_type, actor_id, action, resource_type, resource_id, reason, 
 GRANT INSERT (user_id, role_id, assigned_by, approval_request_id),
     UPDATE (revoked_at, revoked_by, revoke_reason) ON audit.admin_assignments TO deypay_admin_owner;
 
+GRANT EXECUTE ON FUNCTION withdrawals.request_revenue_read(uuid,text) TO deypay_admin_owner;
+GRANT SELECT ON integrations.provider_environment TO deypay_admin_owner;
+GRANT SELECT (id, provider_id, environment, verification_status, verified_at, retired_at)
+    ON payments.revenue_wallets TO deypay_admin_owner;
+GRANT SELECT (wallet_id, operation, attempted_at, succeeded_at, failures, failure, http_status,
+    retry_at, retry_floor, lease, lease_until) ON payments.revenue_sync TO deypay_admin_owner;
+
 -- Financial records, read only.
 GRANT SELECT ON ledger.accounts, ledger.balances, ledger.journals, ledger.entries, ledger.accounting_events,
     ledger.chart_accounts, ledger.correction_requests, ledger.reservations, ledger.asset_holds,
@@ -189,6 +196,7 @@ GRANT EXECUTE ON FUNCTION
     admin.journal_detail(uuid),
     admin.treasury(),
     admin.revenue(timestamptz,timestamptz),
+    admin.recheck_revenue(text,text,text),
     admin.corrections(text,integer),
     admin.request_correction(text,uuid,jsonb,text,text),
     admin.decide_correction(uuid,boolean,text),

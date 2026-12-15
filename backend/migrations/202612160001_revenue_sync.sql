@@ -196,3 +196,98 @@ $$;
 REVOKE ALL ON FUNCTION withdrawals.claim_revenue_sync(uuid,text),
     withdrawals.finish_revenue_sync(uuid,text,uuid,jsonb,bytea,text,integer,bigint,boolean) FROM PUBLIC;
 
+-- The administrative owner may request a due read, never record a result.
+CREATE FUNCTION withdrawals.request_revenue_read(p_wallet uuid,p_operation text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    UPDATE payments.revenue_sync s SET retry_at=clock_timestamp()
+    FROM payments.revenue_wallets w
+    WHERE w.id=p_wallet AND w.retired_at IS NULL AND w.environment=integrations.declared_environment()
+      AND s.wallet_id=w.id AND s.operation=p_operation AND s.failure IS NOT NULL
+      AND s.retry_at>now() AND s.lease IS NULL AND s.attempted_at<=now()-interval '5 minutes'
+      AND (s.retry_floor IS NULL OR s.retry_floor<=now());
+    RETURN FOUND;
+END;
+$$;
+
+CREATE FUNCTION admin.recheck_revenue(p_provider text,p_operation text,p_reason text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_actor uuid := admin.sensitive_actor('PROVIDER_OPERATIONS_RECOVER');
+    v_wallet uuid;
+BEGIN
+    PERFORM admin.actor('REVENUE_VIEW');
+    PERFORM admin.require(admin.text_ok(p_reason,10,500),'AD422','provide a reason');
+    SELECT w.id INTO v_wallet FROM payments.revenue_wallets w
+    JOIN integrations.providers p ON p.id=w.provider_id
+    JOIN integrations.provider_environment env ON env.environment=w.environment
+    WHERE p.provider_code=p_provider AND w.retired_at IS NULL;
+    PERFORM admin.require(withdrawals.request_revenue_read(v_wallet,p_operation),'AD409','recheck unavailable');
+    PERFORM admin.audit(v_actor,'REVENUE_READ_REQUESTED','REVENUE_WALLET',v_wallet,btrim(p_reason),
+        jsonb_build_object('operation',p_operation));
+    RETURN jsonb_build_object('status','SCHEDULED');
+END;
+$$;
+REVOKE ALL ON FUNCTION withdrawals.request_revenue_read(uuid,text),admin.recheck_revenue(text,text,text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION admin.revenue(p_from timestamptz, p_to timestamptz) RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_actor uuid := admin.actor('REVENUE_VIEW');
+BEGIN
+    PERFORM admin.require(p_from IS NOT NULL AND p_to > p_from AND p_to - p_from <= interval '366 days', 'AD422',
+        'a period of at most one year is required');
+    RETURN jsonb_build_object('from', p_from, 'to', p_to,
+        'report', coalesce((SELECT jsonb_agg(to_jsonb(r)) FROM operations.revenue_report(v_actor, p_from, p_to) r), '[]'),
+        'wallet', coalesce((SELECT jsonb_agg(to_jsonb(r)||jsonb_build_object(
+            'precision',a.accounting_precision,'freshness',CASE
+                WHEN r.reported_at IS NULL THEN 'UNAVAILABLE'
+                WHEN r.reported_at<now()-interval '10 minutes' THEN 'STALE'
+                ELSE 'CURRENT' END) ORDER BY r.asset,r.network_code)
+            FROM operations.revenue_wallet_position(v_actor) r JOIN wallets.assets a ON a.symbol=r.asset), '[]'),
+        'sync', coalesce((SELECT jsonb_agg(jsonb_build_object(
+            'provider',p.provider_code,'environment',w.environment,'operation',k.op,
+            'configured',p.enabled,'verification',w.verification_status,'verified_at',w.verified_at,
+            'verification_fresh',coalesce(w.verification_status='VERIFIED' AND w.verified_at>now()-interval '2 days',false),
+            'availability',CASE
+              WHEN s.failure='PROVIDER_SUBSCRIPTION' THEN 'SUBSCRIPTION_RESTRICTED'
+              WHEN s.failure='PROVIDER_UNSUPPORTED' THEN 'UNSUPPORTED'
+              WHEN s.failure IS NOT NULL THEN 'UNAVAILABLE'
+              WHEN s.succeeded_at IS NULL THEN 'UNVERIFIED'
+              WHEN s.succeeded_at<now()-k.cadence THEN 'STALE'
+              ELSE 'OPERATIONAL' END,
+            'attempted_at',s.attempted_at,'succeeded_at',s.succeeded_at,'failure',s.failure,
+            'http_status',s.http_status,'failures',s.failures,'retry_at',s.retry_at,
+            'in_progress',coalesce(s.lease_until>now(),false),
+            'recheck_allowed',coalesce(s.failure IS NOT NULL AND s.retry_at>now()
+                AND s.attempted_at<=now()-interval '5 minutes' AND (s.retry_floor IS NULL OR s.retry_floor<=now())
+                AND s.lease IS NULL AND admin.holds(v_actor,'PROVIDER_OPERATIONS_RECOVER'),false)
+            ) ORDER BY k.op)
+            FROM payments.revenue_wallets w JOIN integrations.providers p ON p.id=w.provider_id
+            JOIN integrations.provider_environment env ON env.environment=w.environment
+            CROSS JOIN (VALUES ('VERIFY',interval '12 hours'),('BALANCE',interval '10 minutes'),
+                ('HISTORY',interval '5 minutes')) k(op,cadence)
+            LEFT JOIN payments.revenue_sync s ON s.wallet_id=w.id AND s.operation=k.op
+            WHERE w.retired_at IS NULL),'[]'),
+        'receipt_counts',(SELECT jsonb_build_object('matched',count(*) FILTER(WHERE match_status='MATCHED'),
+            'unmatched',count(*) FILTER(WHERE match_status='UNMATCHED'),
+            'ambiguous',count(*) FILTER(WHERE match_status='AMBIGUOUS')) FROM payments.revenue_receipts),
+        'open_cases',CASE WHEN admin.holds(v_actor,'RECONCILIATION_OPERATE') OR admin.holds(v_actor,'LEDGER_VIEW')
+            THEN (SELECT count(*) FROM operations.reconciliation_cases WHERE status<>'RESOLVED') END,
+        'incidents',coalesce((SELECT jsonb_agg(to_jsonb(i)) FROM (
+            SELECT e.created_at,e.action,e.reason,e.metadata->>'operation' AS operation
+            FROM audit.audit_events e WHERE e.resource_type='REVENUE_WALLET'
+              AND e.action IN ('REVENUE_SYNC_FAILED','REVENUE_SYNC_RECOVERED')
+            ORDER BY e.created_at DESC LIMIT 10) i),'[]'),
+        'fees_under_review', coalesce((SELECT jsonb_agg(jsonb_build_object('id', f.id, 'order_id', f.order_id,
+            'operation_type', f.operation_type, 'asset', admin.asset_json(f.asset_id),
+            'authorized_minor', admin.minor_text(f.authorized_minor), 'status_reason', f.status_reason,
+            'created_at', f.created_at) ORDER BY f.created_at)
+            FROM payments.developer_fees f WHERE f.status = 'UNDER_REVIEW'), '[]'),
+        'unmatched_receipts', coalesce((SELECT jsonb_agg(jsonb_build_object('id', r.id, 'network', n.code,
+            'tx_hash', r.tx_hash, 'amount_minor', admin.minor_text(r.amount_minor), 'match_status', r.match_status,
+            'chain_status', r.chain_status, 'observed_at', r.observed_at) ORDER BY r.observed_at DESC)
+            FROM (SELECT * FROM payments.revenue_receipts r WHERE r.match_status <> 'MATCHED'
+                  ORDER BY r.observed_at DESC LIMIT 50) r JOIN wallets.networks n ON n.id = r.network_id), '[]'));
+END;
+$$;
