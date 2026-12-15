@@ -1,5 +1,9 @@
 # Roadmap task register
 
+## DEC-030 · Corporate revenue wallet verification · 15 December 2026
+
+Codex owns the two revenue verification functions in forward migration 202612150001, financial payment regressions and related tracking on feat/codex-dec-030-revenue-wallet-verification. Preserve the existing registration, evidence, audit, freshness and recipient controls. No activation or corporate withdrawals.
+
 ## IMP-P9-001 · 14 December 2026 · [PR #49](https://github.com/Kenule-Africa/Daypay/pull/49)
 
 Codex owns the wallet, provider, deposit, KYC, admin, customer, migration, grant, release and regression work on fix/onswitch-provider-wallet-execution. [Current runbook](ONSWITCH-WALLET-RECOVERY.md) Scope includes the ledger backing correction, display estimates, ordinary reviewer policy and first on-ramp acceptance.

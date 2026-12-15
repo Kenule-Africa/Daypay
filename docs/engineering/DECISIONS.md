@@ -226,7 +226,7 @@ Migration `202612090002_payments_and_conversion.sql`; code in `deypay-finops::pa
 
 **Fee lifecycle.**
 - **Quoted and authorized.** The recipient and fee are persisted with the immutable quote.
-- **Fail-closed recipient.** A fee-bearing quote is refused (`PY007`, shown as `SERVICE_UNAVAILABLE`) unless the recipient is configured and the executor has VERIFIED it. Verification means the provider's own report of the revenue wallet lists exactly that address on the route's network.
+- **Fail-closed recipient.** A fee-bearing quote is refused (`PY007`, shown as `SERVICE_UNAVAILABLE`) unless the recipient is configured and the executor has VERIFIED it. Verification compares the provider report with the registered canonical address using the route’s chain family. Valid EVM case variants match. Solana remains case-sensitive. Preserve reported address values and the evidence digest (202612150001).
 - **The provider must disclose the fee.** A quote whose answer does not show the authorized fee and recipient is unusable (`PY010`).
 - **Earned.** When the provider reports the payment completed: Dr `1180` / Cr `4120` or `4130`.
 - **Collected.** Only when a receipt in the revenue wallet, bound to the payment by reference or transaction hash, is confirmed final on chain by the verifier login: Dr `1150` / Cr `1180`.

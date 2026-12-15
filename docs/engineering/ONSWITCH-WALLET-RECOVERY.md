@@ -271,7 +271,7 @@ psql -X -v ON_ERROR_STOP=1 service=deypay_approved_admin
 \i infrastructure/postgres/payments-v1-configuration.psql
 ```
 
-4. Under the restricted acceptance window, start the approved chain, deposit and withdrawal lanes above. The payment executor shares the withdrawal worker. Drain unrelated work first. Use the gate SQL above for CUSTOMER_CREDIT on the asset and ONRAMP on the selected route only. Preserve other gates. Verify the requested route returns one eligible corporate recipient after the executor checks it.
+4. Under the restricted acceptance window, start the approved chain, deposit and withdrawal lanes above. The payment executor shares the withdrawal worker. Drain unrelated work first. Use the gate SQL above for CUSTOMER_CREDIT on the asset and ONRAMP on the selected route only. Preserve other gates. Verify the requested route returns one eligible corporate recipient after the executor checks it. For DEC-030 the existing corporate wallet and four recipients are registered. Skip registration. After approved deployment of 202612150001, allow the enabled executor to recheck MISMATCH automatically and poll again for balances. Run the query for each USDC and USDT route on Polygon and Solana. Require one match per route, the existing wallet ID and fresh balance observations. If verification fails, investigate the registration, mapping and evidence without overriding status or rewriting addresses. Verification alone does not prove fee collection.
 
 ```sql
 \prompt 'Approved route UUID: ' route
@@ -279,10 +279,11 @@ BEGIN READ ONLY;
 SELECT count(*) AS verified_recipients
 FROM payments.revenue_wallets w JOIN payments.revenue_recipients r ON r.revenue_wallet_id=w.id
 JOIN wallets.asset_networks a ON a.id=r.asset_network_id
+JOIN wallets.networks chain ON chain.id=a.network_id
 JOIN integrations.provider_networks n ON n.provider_id=w.provider_id AND n.network_id=a.network_id
 WHERE w.environment='production' AND w.retired_at IS NULL AND r.retired_at IS NULL AND n.retired_at IS NULL
  AND r.asset_network_id=:'route'::uuid AND w.verification_status='VERIFIED'
- AND w.verified_at>now()-interval '2 days' AND w.reported_addresses->>upper(n.provider_network_code)=r.address;
+ AND w.verified_at>now()-interval '2 days' AND wallets.canonical_address(chain.chain_family,w.reported_addresses->>upper(n.provider_network_code))=r.address;
 ROLLBACK;
 ```
 
