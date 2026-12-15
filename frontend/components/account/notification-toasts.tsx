@@ -2,7 +2,6 @@
 
 import { ArrowDownLeft, BadgeCheck, CircleAlert, CircleCheck, Info, LifeBuoy, ShieldAlert, X } from "lucide-react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
 import * as React from "react";
 import { currentUnread, lowerUnread, subscribeUnread } from "@/components/account/notifications";
 import { request } from "@/lib/api";
@@ -10,19 +9,12 @@ import type { AppNotification } from "@/lib/contracts";
 import { notificationHeadline, notificationHref } from "@/lib/experience";
 import { cn } from "@/lib/utils";
 
-const SHOW_MS = 6500;
-const MAX_TOASTS = 3;
-
-// Screens where a banner could sit over a confirmation step; toasts wait until the customer leaves.
-const QUIET = [
-  "/app/payments/send",
-  "/app/withdraw",
-  "/app/convert",
-  "/app/cash-out",
-  "/app/pay-anyone",
-  "/app/add-money",
-  "/app/verification",
-];
+/** Every pop-up leaves on its own after this long; the notification centre keeps it. */
+const SHOW_MS = 3000;
+/** At most this many pop-ups are on screen; later arrivals wait their turn. */
+const MAX_VISIBLE = 3;
+/** The notification list's page size, and so the most arrivals one fetch can name. */
+const FETCH_LIMIT = 10;
 
 function iconFor(item: AppNotification) {
   const type = item.type.toUpperCase();
@@ -45,38 +37,37 @@ const toneClass: Record<AppNotification["tone"], string> = {
 type Shown = AppNotification & { key: string };
 
 /**
- * In-app banners for notifications that arrive while DeyPay is open. Built only from the
- * notification API, so every banner reflects an event the backend has recorded. Whatever is
- * already unread when the account opens is history: it stays in the notification centre and is
- * never replayed as new, including after a reload. Nothing is requested until the unread count rises. Banners never cover payment confirmation
- * screens: they wait until the customer leaves them.
+ * In-app pop-ups for notifications that arrive while DeyPay is open, on every signed-in screen,
+ * including during a payment. Built only from the notification API, so every pop-up reflects an
+ * event the backend has recorded. Whatever is already unread when the account opens is history:
+ * it stays in the notification centre and is never replayed as new, including after a reload.
+ * Pop-ups never block the page: each leaves after SHOW_MS or when dismissed, arrivals beyond
+ * MAX_VISIBLE wait in a first-in, first-out queue, and dismissing one never marks it read, so the
+ * notification centre still holds it.
  */
 export function NotificationToasts() {
-  const pathname = usePathname();
-  const [toasts, setToasts] = React.useState<Shown[]>([]);
+  const [queue, setQueue] = React.useState<Shown[]>([]);
   const seen = React.useRef(new Set<string>());
   // How many notifications arrived (the unread count rose) and have not been fetched yet.
   const arrived = React.useRef(0);
-  const quiet = QUIET.some(base => pathname === base || pathname.startsWith(`${base}/`));
-  const quietRef = React.useRef(quiet);
-  quietRef.current = quiet;
 
   // Nothing is fetched until the shared unread count rises, so opening the app never replays
-  // history and money flows make no extra requests. On a rise of n, the n newest unread items are
-  // the new ones; during a money flow the fetch waits until the customer leaves it.
+  // history. On a rise of n, the n newest unread items are the new ones.
   const flush = React.useCallback(async () => {
-    if (quietRef.current || arrived.current === 0) return;
-    const count = Math.min(arrived.current, MAX_TOASTS);
+    if (arrived.current === 0) return;
+    const count = Math.min(arrived.current, FETCH_LIMIT);
     arrived.current = 0;
-    const result = await request<AppNotification[]>("/api/v1/notifications?limit=10&unread=true");
+    const result = await request<AppNotification[]>(`/api/v1/notifications?limit=${FETCH_LIMIT}&unread=true`);
     if (!result.ok || !Array.isArray(result.data)) return;
     const fresh = [...result.data]
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
       .slice(0, count)
-      .filter(item => !seen.current.has(item.id));
+      .filter(item => !seen.current.has(item.id))
+      .reverse();
     for (const item of fresh) seen.current.add(item.id);
     if (fresh.length === 0) return;
-    setToasts(current => [...fresh.map(item => ({ ...item, key: item.id })), ...current].slice(0, MAX_TOASTS));
+    // Oldest first, behind anything already waiting.
+    setQueue(current => [...current, ...fresh.map(item => ({ ...item, key: item.id }))]);
   }, []);
 
   React.useEffect(() => {
@@ -90,19 +81,15 @@ export function NotificationToasts() {
     });
   }, [flush]);
 
-  React.useEffect(() => {
-    if (!quiet) void flush();
-  }, [quiet, flush]);
+  const dismiss = React.useCallback((key: string) => setQueue(current => current.filter(item => item.key !== key)), []);
 
-  const dismiss = React.useCallback((key: string) => setToasts(current => current.filter(item => item.key !== key)), []);
-
-  if (toasts.length === 0) return null;
+  if (queue.length === 0) return null;
   return (
     <section
       aria-label="New notifications"
       className="pointer-events-none fixed inset-x-3 top-[max(0.75rem,env(safe-area-inset-top))] z-50 flex flex-col items-center gap-2 sm:inset-x-auto sm:right-5 sm:top-5 sm:w-[23rem] print:hidden"
     >
-      {toasts.map(item => (
+      {queue.slice(0, MAX_VISIBLE).map(item => (
         <Toast key={item.key} item={item} onDismiss={dismiss} />
       ))}
     </section>
@@ -110,17 +97,16 @@ export function NotificationToasts() {
 }
 
 function Toast({ item, onDismiss }: { item: Shown; onDismiss: (key: string) => void }) {
-  const [paused, setPaused] = React.useState(false);
   const Icon = iconFor(item);
   const href = notificationHref(item.link);
   const headline = notificationHeadline(item);
   const important = item.tone === "danger" || item.tone === "caution";
 
+  // The clock starts when the pop-up appears, so a queued one gets its full time on screen.
   React.useEffect(() => {
-    if (paused || important) return;
     const timer = window.setTimeout(() => onDismiss(item.key), SHOW_MS);
     return () => window.clearTimeout(timer);
-  }, [paused, important, item.key, onDismiss]);
+  }, [item.key, onDismiss]);
 
   const body = (
     <>
@@ -137,10 +123,6 @@ function Toast({ item, onDismiss }: { item: Shown; onDismiss: (key: string) => v
   return (
     <div
       role={important ? "alert" : "status"}
-      onPointerEnter={() => setPaused(true)}
-      onPointerLeave={() => setPaused(false)}
-      onFocus={() => setPaused(true)}
-      onBlur={() => setPaused(false)}
       className="pointer-events-auto relative w-full max-w-md animate-toast-in rounded-panel bg-surface/95 shadow-lift ring-1 ring-ink-900/5 backdrop-blur-xl"
     >
       {href ? (

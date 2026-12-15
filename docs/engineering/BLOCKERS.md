@@ -2,9 +2,9 @@
 
 ## Customer UI redesign · 2026-12-15 (`feat/customer-ui-ux-redesign`, DEC-053)
 
-- **Legal — clickwrap wording.** Registration now uses a clickwrap notice instead of two checkboxes. API §13 and the v1.0 sandbox release (DEP-LEG-003) still describe checkbox wording. Legal must approve the clickwrap wording, and API §13 must be revised to match, before a published release is installed with `production.sh registration`.
+- **Legal — clickwrap wording.** Registration uses the owner-approved clickwrap notice instead of two checkboxes, and API §13 now describes it. The v1.0 sandbox release (DEP-LEG-003) still binds checkbox wording. Legal must approve the clickwrap wording and supply a matching DEP-LEG-003 revision before a published release is installed with `production.sh registration`.
 - **Owner — bank logos.** 23 of 367 directory entries show a logo. GTBank, Access Bank, Zenith Bank, UBA, FCMB, Union Bank, Unity Bank, PalmPay, OPay, Lotus Bank, Taj Bank, FairMoney and Titan Bank need official files (their sites blocked automated download, or only offered icons under 96 px). See [BANK-LOGO-COVERAGE.md](BANK-LOGO-COVERAGE.md).
-- **Not built — background push.** Notifications reach customers in the open app (toasts and the bell) and by email. Web Push needs a service worker, VAPID keys and a subscription store, which is new scope.
+- **Not built — background push.** Notifications reach customers in the open app (pop-ups and the bell) and by email. Web Push needs a service worker, VAPID keys and a subscription store, which is new scope.
 
 ## IMP-P9-001 · production acceptance
 

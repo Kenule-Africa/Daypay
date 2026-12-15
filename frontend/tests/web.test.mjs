@@ -1699,3 +1699,47 @@ test("the phone introduction shows once, and never covers a sign-in with a desti
     await browser.close();
   }
 });
+
+test("notification pop-ups show during a payment, never block it, leave after three seconds and queue in order", async () => {
+  const note = n => ({
+    id: `0000000${n}-1f2d-4d6b-a830-8cf41a1e9ad4`, type: "PAYMENT_RECEIVED", category: "payment_activity", tone: "positive",
+    title: `Payment ${n}`, body: `Notice number ${n}`, link: null, reference: null, required: false, email_status: null,
+    created_at: `2026-12-15T10:00:0${n}Z`, read_at: null,
+  });
+  let unread = 1;
+  const { browser, page, calls } = await paymentBrowser((route, call) => {
+    if (call.path === "/api/v1/notifications/summary") return route.fulfill({ json: { data: { unread } } });
+    if (call.path === "/api/v1/notifications?limit=10&unread=true") return route.fulfill({ json: { data: [5, 4, 3, 2, 1].map(note) } });
+    return route.abort();
+  });
+  try {
+    await page.clock.install();
+    await page.goto(origin + "/app/pay-anyone");
+    await page.getByRole("radio", { name: /CHIDI OBI/ }).waitFor();
+    // The first reading is history: it stays in the notification centre and never pops up.
+    await page.clock.runFor(30_000);
+    for (let i = 0; i < 100 && !calls.some(c => c.path === "/api/v1/notifications/summary"); i++) await delay(50);
+    unread = 5;
+    await page.clock.runFor(30_000);
+
+    const popups = page.getByRole("region", { name: "New notifications" });
+    await popups.getByText("Notice number 4").waitFor();
+    const shown = () => popups.getByRole("status").allInnerTexts();
+    assert.deepEqual((await shown()).map(text => text.match(/Notice number \d/)[0]), ["Notice number 2", "Notice number 3", "Notice number 4"]);
+    assert.equal(await page.getByText("Notice number 1").count(), 0, "history is never replayed");
+    assert.equal(await popups.evaluate(el => getComputedStyle(el).pointerEvents), "none", "the stack never blocks the page");
+    await page.getByRole("radio", { name: /CHIDI OBI/ }).click();
+
+    // Three seconds later the first three leave together and the queued one gets its own turn.
+    await page.clock.runFor(3_000);
+    await popups.getByText("Notice number 5").waitFor();
+    assert.equal(await popups.getByRole("status").count(), 1);
+    await popups.getByRole("button", { name: "Dismiss" }).click();
+    await popups.waitFor({ state: "detached" });
+
+    // Pop-ups only read: nothing is marked read, so the notification centre keeps every one.
+    assert.deepEqual(calls.filter(c => c.method !== "GET"), []);
+  } finally {
+    await browser.close();
+  }
+});

@@ -6,7 +6,7 @@ Owner-assigned branch `feat/customer-ui-ux-redesign` (Claude). Frontend and docu
 
 - **Public site.** `/` is the DeyPay showcase reused from the Kenule Africa site (`frontend/components/site/`, fonts under the OFL, flags in `public/site/flags/`). The waitlist form, store and API route were not copied. Legal pages share its header and footer.
 - **Authentication.** Desktop is a split screen with an auto-advancing slideshow; phones get a one-time introduction (cookie `deypay_intro`), skipped whenever sign-in carries `next` or `reason`. Registration uses the clickwrap notice (Legal follow-up in BLOCKERS).
-- **Customer app.** Wallet home, four destinations, Send chooser, Trade previews (Coming soon), profile hub, in-app toasts, simpler notification centre, "Confam!" / "Money don land!" on final receipts.
+- **Customer app.** Wallet home, four destinations, Send chooser, Trade previews (Coming soon), profile hub, in-app notification pop-ups on every screen (3 seconds, queued), simpler notification centre, "Confam!" / "Money don land!" on final receipts.
 - **Brand.** The owner's app icon (`public/brand/deypay-app-icon.png`) drives the favicon, manifest icons and link previews; set `SITE_ORIGIN` per environment. 12 more official bank logos (23 of 367).
 - **Next.** Review the PR, then Legal approval of the clickwrap wording and owner-supplied logos for the banks listed in BLOCKERS. Web Push is not built.
 
