@@ -5,6 +5,7 @@ import Link from "next/link";
 import * as React from "react";
 import { PageHeader, Section } from "@/components/account/page-header";
 import { ManualVerification } from "./manual-verification";
+import { AppLoader } from "@/components/brand/app-loader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
@@ -128,10 +129,7 @@ export function IdentityVerification({ returned }: { returned: boolean }) {
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1.15fr_0.85fr] lg:gap-6">
         <Section title="Your verification" description="Your status updates here automatically.">
           {load.state === "loading" && (
-            <div className="flex items-center gap-3 text-ink-600">
-              <Spinner label="Loading your verification" />
-              <span aria-hidden>Loading…</span>
-            </div>
+            <AppLoader placement="inline" label="Loading your verification" />
           )}
           {load.state === "error" && (
             <div>

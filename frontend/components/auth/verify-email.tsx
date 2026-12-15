@@ -6,10 +6,10 @@ import * as React from "react";
 import { AuthHeading } from "@/components/auth/auth-heading";
 import { ResendVerification } from "@/components/auth/resend-verification";
 import { useFragmentToken } from "@/components/auth/use-fragment-token";
+import { AppLoader } from "@/components/brand/app-loader";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
-import { Spinner } from "@/components/ui/spinner";
 import { describeFailure, request } from "@/lib/api";
 import { validEmail } from "@/lib/validation";
 
@@ -38,7 +38,7 @@ export function VerifyEmail() {
   }
 
   if (token === undefined) {
-    return <Spinner label="Loading" className="text-ink-500" />;
+    return <AppLoader />;
   }
 
   if (outcome === "verified") {

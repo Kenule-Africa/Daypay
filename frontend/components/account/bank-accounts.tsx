@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Dialog } from "radix-ui";
 import * as React from "react";
+import { AppLoader } from "@/components/brand/app-loader";
 import { Button } from "@/components/ui/button";
 import { BankLogo } from "@/components/ui/bank-logo";
 import { Field, Input, inputClass } from "@/components/ui/field";
@@ -259,9 +260,7 @@ function AddAccount({ onSaved, onCancel, openFirst }: { onSaved: (item: Benefici
           </button>
         </Notice>
       ) : !banks ? (
-        <p className="flex items-center gap-2 text-sm text-ink-600">
-          <Spinner /> Loading banks…
-        </p>
+        <AppLoader placement="inline" label="Loading banks" />
       ) : (
         <BankPicker
           banks={banks}

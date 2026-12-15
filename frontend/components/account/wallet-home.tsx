@@ -178,7 +178,6 @@ function BalanceCard({ wallets, hidden, toggle }: { wallets: Wallet[] | null; hi
   const list = wallets ?? [];
   const usd = stablecoinTotal(list, "available");
   const ngn = list.length > 0 ? splitEstimate(nairaEstimate(list, "available")) : null;
-  const empty = usd === "0.00";
   const shares = assetShares(list);
   const headline = ngn ?? (usd ? `$${usd}` : null);
   const [symbol, whole, fraction] = headline ? amountParts(headline) : ["", "—", ""];
@@ -256,7 +255,6 @@ function BalanceCard({ wallets, hidden, toggle }: { wallets: Wallet[] | null; hi
                 </ul>
               </div>
             )}
-            {empty && !hidden && <p className="mt-4 text-sm text-brand-200">Ready when you are. Deposit to get started.</p>}
           </>
         )}
       </div>
