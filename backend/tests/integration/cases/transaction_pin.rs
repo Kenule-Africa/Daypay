@@ -268,7 +268,7 @@ async fn a_forgotten_pin_is_replaced_with_a_single_use_emailed_code(
     assert_eq!(intents, 1);
 
     // The worker stores only the code's digest; stand in for it with a known code.
-    let challenge = Uuid::new_v4();
+    let challenge = Uuid::from_u128(0x7e57_0001);
     let digest = hex::encode(Sha256::digest(
         format!("DEYPAY/transaction-pin-reset/v1\n{challenge}\n482913").as_bytes(),
     ));
