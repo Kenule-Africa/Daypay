@@ -381,6 +381,13 @@ export type ActivityItem = {
   occurred_at: string;
   /** The recipient bank's institution code for bank payments and cash-outs, exactly as stored. */
   bank_code?: string | null;
+  /** A bank payment's verified account holder (DEC-057); null when no record holds it. */
+  counterparty_name?: string | null;
+  /** `self`: the customer's own account (a cash out); `third_party`: someone else's. */
+  counterparty_relationship?: "self" | "third_party" | null;
+  /** The naira leg, exact: paid out for a bank payment, paid in for an on-ramp. */
+  fiat_amount?: string | null;
+  fiat_currency?: string | null;
 };
 
 export type ActivityCursor = { before: string; before_id: string };

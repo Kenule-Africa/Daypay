@@ -175,6 +175,20 @@ pub struct Activity {
     /// The provider's institution code of a bank payment's beneficiary,
     /// exactly as issued (for its logo only).
     pub bank_code: Option<String>,
+    /// A bank payment's verified account holder (DEC-057).
+    pub counterparty_name: Option<String>,
+    /// SELF (the customer's own account: a cash out) or THIRD_PARTY.
+    pub counterparty_relationship: Option<String>,
+    /// The naira leg: paid out for a bank payment, paid in for an on-ramp,
+    /// with its own precision.
+    pub fiat: Option<FiatLeg>,
+}
+
+/// An exact fiat amount and its currency, already in decimal form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FiatLeg {
+    pub currency: String,
+    pub amount: String,
 }
 
 /// Optional activity filters (IMP-P15-002). Kinds and statuses are the API's

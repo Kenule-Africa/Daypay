@@ -1074,7 +1074,7 @@ test("activity lists deposits, withdrawals and transfers exactly, each linked to
   const html = await (await get("/app/activity", signedIn)).text();
   for (const shown of [
     processingWithdrawal.reference, creditedDeposit.reference, sent.reference, "10.00", "250.00", "25.50",
-    "Withdrawal", "Deposit", "Sent to @bobmensah", "Processing", "Credited", "Successful",
+    "Withdrawal", "Deposit", "To @bobmensah", "Processing", "Credited", "Successful",
     `/app/withdrawals/${processingWithdrawal.id}`, `/app/deposits/${creditedDeposit.id}`, `/app/payments/${sent.id}`,
     `before=${encodeURIComponent(ACTIVITY_CURSOR.before)}`,
   ]) {
@@ -1097,6 +1097,18 @@ test("History names who or what each transaction was with, and an empty history 
       id: bankOrder.id, type: "pay_anyone", direction: "out", reference: bankOrder.reference, status: "processing", asset: "USDC",
       network: "base-fixture", amount: "10.250000", fee: "0.050000", counterparty: "Guaranty Trust Bank ******6789",
       transaction_hash: null, occurred_at: now, bank_code: "000013",
+      counterparty_name: "ADA OBI", counterparty_relationship: "third_party", fiat_amount: "15000.00", fiat_currency: "NGN",
+    },
+    {
+      id: "7d0c2f53-5b64-4d55-9b1d-1f0a8f3c2a10", type: "pay_anyone", direction: "out", reference: "DP-FIXTURE-NONAME",
+      status: "completed", asset: "USDC", network: "base-fixture", amount: "5.000000", fee: "0.050000",
+      counterparty: "Fixture Bank ******4321", transaction_hash: null, occurred_at: now, bank_code: null,
+    },
+    {
+      id: "2b9d1c7e-0f3a-4c8e-8f61-5a7e9d3b4c21", type: "offramp", direction: "out", reference: "DP-FIXTURE-CASHOUT",
+      status: "completed", asset: "USDT", network: "base-fixture", amount: "20.000000", fee: "0.100000",
+      counterparty: "Opay ******1111", transaction_hash: null, occurred_at: now, bank_code: null,
+      counterparty_name: "TEST CUSTOMER", counterparty_relationship: "self", fiat_amount: "30000.00", fiat_currency: "NGN",
     },
     {
       id: onrampOrder.id, type: "onramp", direction: "in", reference: onrampOrder.reference, status: "failed", asset: "USDC",
@@ -1113,7 +1125,10 @@ test("History names who or what each transaction was with, and an empty history 
     const list = page.locator(`section[aria-labelledby="activity-title"] ul`).first();
     await list.waitFor();
     const text = await list.innerText();
-    for (const shown of ["To @bobmensah", "From @tolu", "Paid Guaranty Trust Bank ••6789", "Added USDC from naira", "Transfer · Today", "Bank payment · Today"]) {
+    for (const shown of [
+      "To @bobmensah", "From @tolu", "Paid Ada Obi", "Guaranty Trust Bank · Today", "Paid Fixture Bank ••4321",
+      "Bank payment · Today", "Cash out to Opay ••1111", "Your account · Today", "Added USDC from naira", "Transfer · Today",
+    ]) {
       assert.ok(text.includes(shown), shown);
     }
     // Incoming and final is green; outgoing carries a minus sign; unfinished ones say where they are.
@@ -1121,7 +1136,11 @@ test("History names who or what each transaction was with, and an empty history 
     assert.match(await incoming.innerText(), /\+25\.00/);
     assert.match(await incoming.locator("[data-activity-amount].text-positive").first().innerText(), /\+25\.00/);
     assert.match(await list.locator("li", { hasText: "To @bobmensah" }).innerText(), /−25\.50/);
-    assert.ok((await list.locator("li", { hasText: "Paid Guaranty" }).innerText()).includes("In progress"));
+    // A bank payment leads with the naira paid out; a stablecoin row keeps its code.
+    const named = await list.locator("li", { hasText: "Paid Ada Obi" }).innerText();
+    assert.ok(named.includes("In progress") && named.includes("₦15,000.00") && !named.includes("10.25"), named);
+    assert.ok((await list.locator("li", { hasText: "Cash out to Opay" }).innerText()).includes("−₦30,000.00"));
+    assert.ok(!text.includes("TEST CUSTOMER"), "a cash out never shows the customer's own name as a payee");
     assert.ok((await list.locator("li", { hasText: "Added USDC" }).innerText()).includes("Failed"));
     assert.equal(await page.getByTestId("history-empty").count(), 0);
 

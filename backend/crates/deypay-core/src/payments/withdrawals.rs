@@ -390,6 +390,11 @@ fn activity_json(item: &Activity) -> Value {
         "transaction_hash": item.transaction_hash,
         "occurred_at": item.occurred_at,
         "bank_code": item.bank_code,
+        // DEC-057: who a bank payment went to and the naira that moved.
+        "counterparty_name": item.counterparty_name,
+        "counterparty_relationship": item.counterparty_relationship.as_deref().map(str::to_ascii_lowercase),
+        "fiat_amount": item.fiat.as_ref().map(|leg| &leg.amount),
+        "fiat_currency": item.fiat.as_ref().map(|leg| &leg.currency),
     })
 }
 

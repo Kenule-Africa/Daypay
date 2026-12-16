@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bankParts, dayLabel, historyRow, rowStatus } from "../lib/history.ts";
+import { bankParts, dayLabel, displayName, historyRow, rowAmount, rowStatus } from "../lib/history.ts";
 
 const now = new Date("2026-12-16T12:00:00Z"); // 13:00 in Lagos
 const base = {
@@ -26,7 +26,34 @@ test("transfers name the other person by direction", () => {
   assert.equal(historyRow({ ...base, type: "incoming_transfer", direction: "in", counterparty: "ada", status: "pending" }, now).subtitle, "Arriving · Today");
 });
 
-test("bank payments and cash-outs name only what the record holds: the bank and the masked account", () => {
+test("a bank payment names its verified recipient, with the bank beneath, and leads with the naira paid out", () => {
+  const item = {
+    ...base, type: "pay_anyone", direction: "out", counterparty: "Guaranty Trust Bank ******6789",
+    counterparty_name: "CHINEDU EZE", counterparty_relationship: "third_party", fiat_amount: "45000.00", fiat_currency: "NGN",
+  };
+  const paid = historyRow(item, now);
+  assert.equal(paid.title, "Paid Chinedu Eze");
+  assert.equal(paid.subtitle, "Guaranty Trust Bank · Today");
+  assert.deepEqual(rowAmount(item), { value: "45000.00", unit: "NGN", fiat: true });
+  // Without a naira leg the stablecoin leads; other kinds never use one.
+  assert.deepEqual(rowAmount({ ...item, fiat_amount: null }), { value: "25.000000", unit: "USDC", fiat: false });
+  assert.deepEqual(rowAmount({ ...item, type: "onramp" }), { value: "25.000000", unit: "USDC", fiat: false });
+  // A cash out is to the customer's own account: never their name as a payee.
+  const own = historyRow({ ...item, type: "offramp", counterparty_relationship: "self", counterparty_name: "ADA OBI" }, now);
+  assert.equal(own.title, "Cash out to Guaranty Trust Bank ••6789");
+  assert.equal(own.subtitle, "Your account · Today");
+  // A blank name falls back to the bank and masked account.
+  assert.equal(historyRow({ ...item, counterparty_name: "  " }, now).title, "Paid Guaranty Trust Bank ••6789");
+});
+
+test("bank-verified names in capitals read as names; mixed case is kept", () => {
+  assert.equal(displayName("ADA OBI"), "Ada Obi");
+  assert.equal(displayName("  NGOZI   O'NEIL-ADEBAYO "), "Ngozi O'Neil-Adebayo");
+  assert.equal(displayName("Ronald McDonald"), "Ronald McDonald");
+  assert.equal(displayName("ÉMILE ZOLA"), "Émile Zola");
+});
+
+test("bank payments and cash-outs without a recorded name use the bank and the masked account", () => {
   assert.deepEqual(bankParts("Guaranty Trust Bank ******6789"), { bank: "Guaranty Trust Bank", account: "••6789" });
   assert.deepEqual(bankParts("Moniepoint"), { bank: "Moniepoint", account: null });
   assert.deepEqual(bankParts(null), { bank: null, account: null });

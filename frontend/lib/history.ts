@@ -1,7 +1,8 @@
 // How one transaction reads in History (DEC-057): who or what it was with,
 // in the customer's own terms, from the activity API's fields only. Nothing
-// here invents a name the API doesn't return: a bank payment's record holds
-// the bank and the masked account, so that is what the row names.
+// here invents a name the API doesn't return: a bank payment names the
+// verified account holder when the API has one, and otherwise the bank and
+// the masked account.
 //
 // No value imports: this module is loaded directly by the node test runner.
 import type { ActivityItem } from "./contracts";
@@ -60,6 +61,22 @@ export function dayLabel(value: string, now: Date): string {
   });
 }
 
+/** "ADA OBI" → "Ada Obi"; a name already in mixed case is kept as written. */
+export function displayName(name: string): string {
+  const trimmed = name.trim().replace(/\s+/g, " ");
+  if (trimmed !== trimmed.toUpperCase()) return trimmed;
+  return trimmed.toLowerCase().replace(/(^|[\s'-])(\p{L})/gu, (_, gap: string, letter: string) => gap + letter.toUpperCase());
+}
+
+/** The amount a row leads with: the naira that moved for a bank payment or
+ * cash out, otherwise the stablecoin. Exact strings, never recomputed. */
+export function rowAmount(item: ActivityItem): { value: string; unit: string; fiat: boolean } {
+  if ((item.type === "pay_anyone" || item.type === "offramp") && item.fiat_amount && item.fiat_currency) {
+    return { value: item.fiat_amount, unit: item.fiat_currency, fiat: true };
+  }
+  return { value: item.amount, unit: item.asset, fiat: false };
+}
+
 const PERSON = new Set(["internal_transfer", "incoming_transfer", "internal_receipt", "ledger_transfer"]);
 
 export function historyRow(item: ActivityItem, now: Date): HistoryRow {
@@ -85,7 +102,13 @@ export function historyRow(item: ActivityItem, now: Date): HistoryRow {
     case "offramp": {
       const { bank, account } = bankParts(item.counterparty);
       const to = [bank, account].filter(Boolean).join(" ") || "a bank account";
-      return row(item.type === "offramp" ? `Cash out to ${to}` : `Paid ${to}`, item.type === "offramp" ? "Cash out" : "Bank payment");
+      // A cash out goes to the customer's own account: say so, not their name.
+      if (item.type === "offramp" || item.counterparty_relationship === "self") {
+        return row(`Cash out to ${to}`, "Your account");
+      }
+      const name = item.counterparty_name?.trim();
+      if (name) return row(`Paid ${displayName(name)}`, bank ?? "Bank payment");
+      return row(`Paid ${to}`, "Bank payment");
     }
     case "onramp":
       return row(`Added ${item.asset} from naira`, "Bank transfer");

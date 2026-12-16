@@ -534,3 +534,171 @@ BEGIN
     RETURNING r.id, r.lease_token, r.request_kind, r.payload;
 END;
 $$;
+
+---------------------------------------------------------------------------
+-- Customer activity: who a bank payment went to (DEC-057)
+---------------------------------------------------------------------------
+-- A Pay Anyone or Cash Out row now carries the verified account holder's
+-- name, whether the account is the customer's own (SELF) or someone else's
+-- (THIRD_PARTY), and the naira leg: the amount paid out (delivered, else
+-- quoted) or, for an on-ramp, the amount to pay in. No transaction-time
+-- snapshot of the holder exists; the beneficiary row is never deleted and
+-- its name changes only when that same account number is verified again.
+-- Only the customer's own rows are read; account numbers stay masked.
+-- Same arguments, more columns: the functions are recreated and the grant
+-- scripts (reapplied on every deploy) grant the page function again.
+DROP FUNCTION withdrawals.customer_activity_page(uuid, timestamptz, uuid, integer, text[], text[], date, date, text);
+DROP FUNCTION withdrawals.activity_rows(uuid);
+
+CREATE FUNCTION withdrawals.activity_rows(p_customer uuid)
+RETURNS TABLE(activity_id uuid, kind text, direction text, reference text, status text, asset text,
+    accounting_precision smallint, network_code text, amount_minor text, fee_minor text, counterparty text,
+    transaction_hash text, occurred_at timestamptz, occurred_at_text text, bank_code text,
+    counterparty_name text, counterparty_relationship text, fiat_currency text, fiat_precision smallint,
+    fiat_amount_minor text)
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT d.id, CASE WHEN src.id IS NULL THEN 'DEPOSIT' ELSE 'INTERNAL_RECEIPT' END, 'IN'::text,
+           t.public_reference,
+           CASE d.status WHEN 'SCREENING' THEN 'CHECKING' WHEN 'REORG_REVIEW' THEN 'UNDER_REVIEW'
+                         WHEN 'REJECTED' THEN 'FAILED' ELSE d.status::text END,
+           a.symbol, a.accounting_precision,
+           n.code, d.amount_minor::text, '0'::text,
+           CASE WHEN src.id IS NOT NULL THEN withdrawals.username(src.user_id) END,
+           d.blockchain_tx_hash, d.detected_at, withdrawals.utc(d.detected_at), NULL::text, NULL::text, NULL::text, NULL::text, NULL::smallint, NULL::text
+    FROM payments.deposits d
+    JOIN payments.transactions t ON t.id = d.transaction_id
+    JOIN wallets.assets a ON a.id = d.asset_id
+    JOIN wallets.networks n ON n.id = d.network_id
+    LEFT JOIN LATERAL (SELECT w.id, w.user_id FROM payments.withdrawals w
+                       WHERE w.recipient_user_id = p_customer AND w.network_id = d.network_id
+                         AND w.transaction_hash = d.blockchain_tx_hash AND w.recipient = d.recipient_address
+                       LIMIT 1) src ON true
+    WHERE d.user_id = p_customer
+      AND NOT EXISTS (SELECT 1 FROM payments.payment_orders o JOIN payments.payment_quotes q ON q.id = o.quote_id
+                      WHERE o.user_id = p_customer
+                        AND (o.settlement_deposit_id = d.id
+                             OR (o.provider_hash = d.blockchain_tx_hash
+                                 AND q.destination_asset_network_id = d.asset_network_id)))
+    UNION ALL
+    SELECT w.id, CASE WHEN w.recipient_user_id IS NULL THEN 'WITHDRAWAL' ELSE 'INTERNAL_TRANSFER' END, 'OUT',
+           t.public_reference,
+           CASE WHEN w.status = 'RESERVED' THEN 'PENDING'
+                WHEN w.status IN ('SUBMITTING','SUBMITTED','CONFIRMING') THEN 'PROCESSING'
+                WHEN w.status IN ('PENDING_RECONCILIATION','UNDER_REVIEW') THEN 'UNDER_REVIEW'
+                ELSE w.status END,
+           a.symbol, a.accounting_precision, n.code,
+           w.amount_minor::text,
+           (coalesce(w.charged_network_fee_minor, w.network_fee_minor) + w.service_fee_minor)::text,
+           CASE WHEN w.recipient_user_id IS NULL THEN w.recipient
+                ELSE withdrawals.username(w.recipient_user_id) END,
+           w.transaction_hash, w.created_at, withdrawals.utc(w.created_at), NULL::text, NULL::text, NULL::text, NULL::text, NULL::smallint, NULL::text
+    FROM payments.withdrawals w
+    JOIN payments.transactions t ON t.id = w.transaction_id
+    JOIN wallets.assets a ON a.id = w.asset_id
+    JOIN wallets.networks n ON n.id = w.network_id
+    WHERE w.user_id = p_customer AND w.payment_order_id IS NULL
+    UNION ALL
+    SELECT w.id, 'INCOMING_TRANSFER', 'IN', t.public_reference, 'PROCESSING', a.symbol, a.accounting_precision,
+           n.code, w.amount_minor::text, '0'::text, withdrawals.username(w.user_id), w.transaction_hash,
+           w.created_at, withdrawals.utc(w.created_at), NULL::text, NULL::text, NULL::text, NULL::text, NULL::smallint, NULL::text
+    FROM payments.withdrawals w
+    JOIN payments.transactions t ON t.id = w.transaction_id
+    JOIN wallets.assets a ON a.id = w.asset_id
+    JOIN wallets.networks n ON n.id = w.network_id
+    WHERE w.recipient_user_id = p_customer AND w.status IN ('SUBMITTED','CONFIRMING','COMPLETED')
+      AND NOT EXISTS (SELECT 1 FROM payments.deposits d
+                      WHERE d.user_id = p_customer AND d.network_id = w.network_id
+                        AND d.blockchain_tx_hash = w.transaction_hash AND d.recipient_address = w.recipient)
+    UNION ALL
+    SELECT o.id, o.operation_type,
+           CASE o.operation_type WHEN 'ONRAMP' THEN 'IN' WHEN 'CONVERSION' THEN 'SWAP' ELSE 'OUT' END,
+           t.public_reference,
+           CASE WHEN o.status IN ('ACCEPTED','INITIATING') THEN 'PENDING'
+                WHEN o.status = 'AWAITING_PAYMENT' THEN 'AWAITING_PAYMENT'
+                WHEN o.status IN ('FUNDING','PROCESSING') THEN 'PROCESSING'
+                WHEN o.status = 'SETTLING' THEN 'FINALIZING'
+                WHEN o.status IN ('INITIATION_UNKNOWN','UNDER_REVIEW') THEN 'UNDER_REVIEW'
+                WHEN r.status = 'CREDITED' THEN 'REFUNDED'
+                WHEN r.status = 'EXPECTED' THEN 'REFUND_EXPECTED'
+                WHEN r.status IN ('DETECTED','VERIFYING') THEN 'REFUND_PROCESSING'
+                WHEN r.status = 'PARTIAL' THEN 'REFUND_PARTIAL'
+                WHEN r.status IN ('OVERDUE','MISMATCHED') THEN 'REFUND_OVERDUE'
+                ELSE o.status END,
+           a.symbol, a.accounting_precision, n.code,
+           CASE WHEN o.operation_type = 'ONRAMP' THEN coalesce(o.delivered_amount_minor, q.destination_amount_minor)
+                ELSE coalesce(o.deposit_amount_minor, q.source_amount_minor) END::text,
+           (q.execution_cost_minor + q.developer_fee_minor)::text,
+           CASE o.operation_type WHEN 'ONRAMP' THEN 'NGN bank transfer'
+                WHEN 'CONVERSION' THEN q.destination_currency
+                ELSE b.bank_name || ' ' || withdrawals.masked_account(b.account_number) END,
+           o.provider_hash, o.created_at, withdrawals.utc(o.created_at), b.bank_code,
+           b.account_name, b.relationship,
+           CASE o.operation_type WHEN 'ONRAMP' THEN q.source_currency
+                WHEN 'CONVERSION' THEN NULL ELSE q.destination_currency END,
+           CASE o.operation_type WHEN 'ONRAMP' THEN q.source_precision
+                WHEN 'CONVERSION' THEN NULL ELSE q.destination_precision END,
+           CASE o.operation_type WHEN 'ONRAMP' THEN q.source_amount_minor
+                WHEN 'CONVERSION' THEN NULL
+                ELSE coalesce(o.delivered_amount_minor, q.destination_amount_minor) END::text
+    FROM payments.payment_orders o
+    JOIN payments.transactions t ON t.id = o.transaction_id
+    JOIN payments.payment_quotes q ON q.id = o.quote_id
+    JOIN wallets.asset_networks an ON an.id = coalesce(q.source_asset_network_id, q.destination_asset_network_id)
+    JOIN wallets.assets a ON a.id = an.asset_id
+    JOIN wallets.networks n ON n.id = an.network_id
+    LEFT JOIN payments.bank_beneficiaries b ON b.id = q.beneficiary_id
+    LEFT JOIN payments.payment_refunds r ON r.order_id = o.id
+    WHERE o.user_id = p_customer
+    UNION ALL
+    SELECT i.transaction_id, 'LEDGER_TRANSFER',
+           CASE WHEN i.sender_user_id = p_customer THEN 'OUT' ELSE 'IN' END, t.public_reference, t.status::text,
+           a.symbol, a.accounting_precision, NULL::text, i.amount_minor::text, i.fee_minor::text,
+           (SELECT u.username::text FROM customers.usernames u
+            WHERE u.is_active
+              AND u.user_id = CASE WHEN i.sender_user_id = p_customer THEN i.recipient_user_id
+                                   ELSE i.sender_user_id END
+            ORDER BY u.created_at DESC LIMIT 1),
+           NULL::text, i.created_at, withdrawals.utc(i.created_at), NULL::text, NULL::text, NULL::text, NULL::text, NULL::smallint, NULL::text
+    FROM payments.internal_transfers i
+    JOIN payments.transactions t ON t.id = i.transaction_id
+    JOIN wallets.assets a ON a.id = i.asset_id
+    WHERE i.sender_user_id = p_customer OR i.recipient_user_id = p_customer;
+$$;
+
+CREATE FUNCTION withdrawals.customer_activity_page(p_customer uuid, p_before timestamptz, p_before_id uuid,
+    p_limit integer, p_kinds text[], p_statuses text[], p_from date, p_to date, p_search text)
+RETURNS TABLE(activity_id uuid, kind text, direction text, reference text, status text, asset text,
+    accounting_precision smallint, network_code text, amount_minor text, fee_minor text, counterparty text,
+    transaction_hash text, occurred_at timestamptz, occurred_at_text text, bank_code text,
+    counterparty_name text, counterparty_relationship text, fiat_currency text, fiat_precision smallint,
+    fiat_amount_minor text)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
+DECLARE
+    v_search text := nullif(btrim(p_search), '');
+BEGIN
+    IF p_customer IS NULL OR p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 100
+       OR (p_before IS NULL) <> (p_before_id IS NULL)
+       OR coalesce(cardinality(p_kinds), 0) > 12 OR coalesce(cardinality(p_statuses), 0) > 20
+       OR (p_from IS NOT NULL AND p_to IS NOT NULL AND p_to < p_from)
+       OR (v_search IS NOT NULL AND (length(v_search) > 64 OR v_search ~ '[[:cntrl:]]')) THEN
+        RAISE EXCEPTION 'invalid page request' USING ERRCODE = 'WD001';
+    END IF;
+    RETURN QUERY
+    SELECT x.* FROM withdrawals.activity_rows(p_customer) x
+    WHERE (p_before IS NULL OR (x.occurred_at, x.activity_id) < (p_before, p_before_id))
+      AND (p_kinds IS NULL OR x.kind = ANY (p_kinds))
+      AND (p_statuses IS NULL OR x.status = ANY (p_statuses))
+      AND (p_from IS NULL OR x.occurred_at >= p_from::timestamp AT TIME ZONE 'UTC')
+      AND (p_to IS NULL OR x.occurred_at < (p_to + 1)::timestamp AT TIME ZONE 'UTC')
+      AND (v_search IS NULL OR left(upper(x.reference), length(v_search)) = upper(v_search)
+           OR strpos(lower(x.counterparty), lower(v_search)) > 0
+           OR strpos(lower(x.counterparty_name), lower(v_search)) > 0)
+    ORDER BY x.occurred_at DESC, x.activity_id DESC
+    LIMIT p_limit;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION withdrawals.activity_rows(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION withdrawals.customer_activity_page(uuid, timestamptz, uuid, integer, text[], text[], date, date, text)
+    FROM PUBLIC;

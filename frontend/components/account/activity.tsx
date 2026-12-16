@@ -10,14 +10,13 @@ import { CopyText } from "@/components/ui/copy-value";
 import { NetworkIcon, OverlapIcons, TokenIcon, TokenOnNetwork } from "@/components/ui/token-icon";
 import type { ActivityCursor, ActivityItem, Withdrawal } from "@/lib/contracts";
 import { shortValue } from "@/lib/deposits";
-import { bankParts, historyRow, rowStatus } from "@/lib/history";
+import { bankParts, historyRow, rowAmount, rowStatus } from "@/lib/history";
 import { cn } from "@/lib/utils";
 import { displayAmount, type Tone } from "@/lib/wallets";
 import {
   activityHref,
   activityInProgress,
   activityStatusText,
-  activityTitle,
   explorerUrl,
   isWithdrawalInProgress,
   withdrawalProgress,
@@ -114,7 +113,9 @@ export function ActivityUnavailable({ title, text }: { title: string; text: stri
 
 /** An entry's amount: incoming in green once final, outgoing with a minus sign. */
 function ActivityAmount({ item, className }: { item: ActivityItem; className?: string }) {
-  const shown = displayAmount(item.amount) ?? "—";
+  const lead = rowAmount(item);
+  const shown = displayAmount(lead.value) ?? "—";
+  const symbol = CURRENCY_SYMBOL[lead.unit];
   const final = item.status === "credited" || item.status === "completed";
   return (
     <span
@@ -126,10 +127,22 @@ function ActivityAmount({ item, className }: { item: ActivityItem; className?: s
       )}
     >
       {item.direction === "in" ? "+" : "−"}
-      {shown} <span className="text-[0.75em] font-medium text-ink-500">{item.asset}</span>
+      {symbol ? (
+        <>
+          {symbol}
+          {shown}
+        </>
+      ) : (
+        <>
+          {shown} <span className="text-[0.75em] font-medium text-ink-500">{lead.unit}</span>
+        </>
+      )}
     </span>
   );
 }
+
+/** Fiat shown with its sign before the figure; stablecoins keep their code after it. */
+const CURRENCY_SYMBOL: Record<string, string> = { NGN: "₦" };
 
 /**
  * The row's mark (DEC-057): two overlapping marks for a movement between two
@@ -301,7 +314,7 @@ export function ActivityList({
                       <span className="flex items-center gap-3">
                         <Direction item={item} />
                         <span className="min-w-0">
-                          <span className="block font-medium text-ink-900">{activityTitle(item)}</span>
+                          <span className="block font-medium text-ink-900">{historyRow(item, now).title}</span>
                           <span className="flex items-center gap-1.5 text-xs text-ink-500">
                             {item.network && <NetworkIcon network={item.network} className="size-3.5" />}
                             {item.type === "withdrawal" && item.counterparty

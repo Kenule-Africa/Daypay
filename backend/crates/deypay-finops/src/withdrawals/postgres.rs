@@ -20,6 +20,7 @@ use crate::settlement::chain_rpc::ChainRpc;
 use crate::withdrawals::service::*;
 use deypay_providers::onswitch::{OnSwitch, OnSwitchConfig};
 use deypay_shared::config::Environment;
+use deypay_shared::types::money::format_decimal;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row, postgres::PgRow};
 use uuid::Uuid;
@@ -172,6 +173,30 @@ fn units(row: &PgRow, column: &str) -> Result<MinorUnits, WithdrawalError> {
     text(row, column)?
         .parse::<MinorUnits>()
         .map_err(|_| WithdrawalError::Corrupt)
+}
+
+/// The naira leg of a payment row: all three columns or none.
+fn fiat_leg(row: &PgRow) -> Result<Option<FiatLeg>, WithdrawalError> {
+    let currency: Option<String> = optional(row, "fiat_currency")?;
+    let digits: Option<i16> = row.try_get("fiat_precision").map_err(corrupt)?;
+    let amount: Option<String> = optional(row, "fiat_amount_minor")?;
+    match (currency, digits, amount) {
+        (None, None, None) => Ok(None),
+        (Some(currency), Some(digits), Some(amount)) => {
+            let precision = u8::try_from(digits)
+                .ok()
+                .and_then(Precision::new)
+                .ok_or(WithdrawalError::Corrupt)?;
+            let units = amount
+                .parse::<MinorUnits>()
+                .map_err(|_| WithdrawalError::Corrupt)?;
+            Ok(Some(FiatLeg {
+                currency,
+                amount: format_decimal(units, precision),
+            }))
+        }
+        _ => Err(WithdrawalError::Corrupt),
+    }
 }
 
 fn precision(row: &PgRow) -> Result<Precision, WithdrawalError> {
@@ -456,7 +481,9 @@ impl WithdrawalStore for PgWithdrawals {
             .0
             .call(
                 "SELECT activity_id, kind, direction, reference, status, asset, accounting_precision, network_code,
-                        amount_minor, fee_minor, counterparty, transaction_hash, occurred_at_text, bank_code
+                        amount_minor, fee_minor, counterparty, transaction_hash, occurred_at_text, bank_code,
+                        counterparty_name, counterparty_relationship, fiat_currency, fiat_precision,
+                        fiat_amount_minor
                  FROM withdrawals.customer_activity_page($1, $2::timestamptz, $3, $4, $5::text[], $6::text[],
                                                          $7::date, $8::date, $9)",
                 vec![
@@ -489,6 +516,9 @@ impl WithdrawalStore for PgWithdrawals {
                     transaction_hash: optional(row, "transaction_hash")?,
                     occurred_at: text(row, "occurred_at_text")?,
                     bank_code: optional(row, "bank_code")?,
+                    counterparty_name: optional(row, "counterparty_name")?,
+                    counterparty_relationship: optional(row, "counterparty_relationship")?,
+                    fiat: fiat_leg(row)?,
                 })
             })
             .collect()

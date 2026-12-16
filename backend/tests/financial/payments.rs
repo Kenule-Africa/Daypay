@@ -11,9 +11,9 @@ use deypay_finops::withdrawals::postgres::{
     PgWithdrawalExecution, PgWithdrawalVerification, PgWithdrawals,
 };
 use deypay_finops::withdrawals::service::{
-    BalanceEvidence, BalanceSource, BalanceTarget, ChainEvidence, ChainReport, ChainTransfer,
-    ChainTransferSource, SourceError, VerificationTarget, WithdrawalExecutor, WithdrawalService,
-    WithdrawalVerifier,
+    ActivityFilter, BalanceEvidence, BalanceSource, BalanceTarget, ChainEvidence, ChainReport,
+    ChainTransfer, ChainTransferSource, FiatLeg, SourceError, VerificationTarget,
+    WithdrawalExecutor, WithdrawalService, WithdrawalVerifier,
 };
 use deypay_providers::contracts::operations::{Delivery, ProviderError, ProviderErrorKind};
 use deypay_providers::contracts::payments::{
@@ -1683,6 +1683,54 @@ async fn a_bank_payment_funds_the_provider_once_and_earns_then_collects_its_fee(
         .await
         .unwrap();
     assert!(replay.replayed && replay.id == order.id);
+    // DEC-057: the customer's own History row names the verified recipient,
+    // says whose account it is and carries the naira paid out; the account
+    // number stays masked. Another customer never sees it.
+    let history = WithdrawalService::new(PgWithdrawals::new(acting_as(&world.pool, "deypay_app")));
+    let rows = history
+        .activity(alice.id, None, 10, &ActivityFilter::default())
+        .await
+        .unwrap();
+    let row = rows.iter().find(|row| row.id == order.id).unwrap();
+    assert_eq!(row.counterparty_name.as_deref(), Some("ADA OBI"));
+    assert_eq!(
+        row.counterparty_relationship.as_deref(),
+        Some("THIRD_PARTY")
+    );
+    assert_eq!(
+        row.fiat,
+        Some(FiatLeg {
+            currency: "NGN".into(),
+            amount: "15000.00".into()
+        })
+    );
+    assert!(
+        row.counterparty
+            .as_deref()
+            .is_some_and(|text| text.ends_with("******6789") && !text.contains("0123456789"))
+    );
+    let named = ActivityFilter {
+        search: Some("ada".into()),
+        ..ActivityFilter::default()
+    };
+    assert!(
+        history
+            .activity(alice.id, None, 10, &named)
+            .await
+            .unwrap()
+            .iter()
+            .any(|row| row.id == order.id),
+        "the recipient's name is searchable"
+    );
+    let bob = world.customer(2, 0).await;
+    assert!(
+        history
+            .activity(bob.id, None, 10, &ActivityFilter::default())
+            .await
+            .unwrap()
+            .iter()
+            .all(|row| row.id != order.id)
+    );
 
     // The provider lane initiates once, with DEYPAY's reference and the
     // authorized fee; the order then funds the provider's deposit address.
