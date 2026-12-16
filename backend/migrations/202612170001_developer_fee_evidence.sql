@@ -318,3 +318,85 @@ BEGIN
     RETURN 'SETTLING';
 END;
 $$;
+
+-- DEC-058 · Pricing in the administration console, read-only. Pricing,
+-- funding fees and limits are still written only by the database
+-- administrator (infrastructure/postgres/pricing-change.psql, versioned and
+-- audited by approval reference); the console shows what is in force, its
+-- approval and history, and the provider's payout bands as last confirmed.
+CREATE OR REPLACE FUNCTION admin.configuration() RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_actor uuid := admin.actor('CONFIGURATION_VIEW');
+BEGIN
+    RETURN jsonb_build_object(
+        'assets', coalesce((SELECT jsonb_agg(jsonb_build_object('symbol', a.symbol, 'name', a.name, 'type', a.asset_type,
+            'precision', a.accounting_precision, 'enabled', a.enabled, 'suspended', a.suspended_at IS NOT NULL,
+            'suspension_reason', a.suspension_reason) ORDER BY a.symbol) FROM wallets.assets a), '[]'),
+        'networks', coalesce((SELECT jsonb_agg(jsonb_build_object('code', n.code, 'name', n.name,
+            'family', n.chain_family, 'enabled', n.enabled, 'deposits', n.deposits_enabled,
+            'withdrawals', n.withdrawals_enabled, 'confirmations', n.required_confirmations) ORDER BY n.code)
+            FROM wallets.networks n), '[]'),
+        'asset_networks', coalesce((SELECT jsonb_agg(jsonb_build_object('asset', a.symbol, 'network', n.code,
+            'contract', an.token_contract, 'decimals', an.token_decimals, 'status', an.status,
+            'verification', an.verification_status, 'deposits', an.deposit_enabled, 'withdrawals', an.withdrawal_enabled,
+            'withdrawal_activation', (SELECT jsonb_build_object('max_operation_minor', admin.minor_text(w.max_operation_minor),
+                'approval_reference', w.approval_reference, 'activated_at', w.activated_at)
+                FROM payments.withdrawal_activations w WHERE w.asset_network_id = an.id AND w.deactivated_at IS NULL
+                ORDER BY w.activated_at DESC LIMIT 1),
+            'internal_transfer_activation', (SELECT jsonb_build_object('max_operation_minor',
+                admin.minor_text(t.max_operation_minor), 'approval_reference', t.approval_reference,
+                'activated_at', t.activated_at)
+                FROM payments.internal_transfer_activations t WHERE t.asset_network_id = an.id
+                  AND t.deactivated_at IS NULL ORDER BY t.activated_at DESC LIMIT 1),
+            'payment_activations', coalesce((SELECT jsonb_agg(jsonb_build_object('operation', p.operation_type,
+                'max_operation_minor', admin.minor_text(p.max_operation_minor), 'approval_reference', p.approval_reference,
+                'activated_at', p.activated_at) ORDER BY p.operation_type)
+                FROM payments.payment_activations p WHERE p.asset_network_id = an.id AND p.deactivated_at IS NULL), '[]'))
+            ORDER BY a.symbol, n.code)
+            FROM wallets.asset_networks an JOIN wallets.assets a ON a.id = an.asset_id
+            JOIN wallets.networks n ON n.id = an.network_id), '[]'),
+        'ledger_capabilities', coalesce((SELECT jsonb_agg(jsonb_build_object('capability', c.capability,
+            'asset', a.symbol, 'max_operation_minor', admin.minor_text(c.max_operation_minor),
+            'approval_reference', c.approval_reference, 'activated_at', c.activated_at) ORDER BY c.capability, a.symbol)
+            FROM ledger.capability_activations c JOIN wallets.assets a ON a.id = c.asset_id
+            WHERE c.deactivated_at IS NULL), '[]'),
+        'providers', coalesce((SELECT jsonb_agg(jsonb_build_object('code', p.provider_code, 'name', p.provider_name,
+            'type', p.provider_type, 'enabled', p.enabled) ORDER BY p.provider_code) FROM integrations.providers p), '[]'),
+        'blocked_institutions', coalesce((SELECT jsonb_agg(jsonb_build_object('code', i.code, 'names', i.name,
+            'environment', i.environment, 'refreshed_at', i.refreshed_at) ORDER BY i.code)
+            FROM payments.institutions i WHERE i.ambiguous), '[]'),
+        'administrative_sessions', jsonb_build_object('idle_seconds', admin.policy('idle_seconds'),
+            'absolute_seconds', admin.policy('absolute_seconds'), 'step_up_seconds', admin.policy('step_up_seconds'),
+            'lock_threshold', admin.policy('lock_threshold'), 'lock_seconds', admin.policy('lock_seconds'),
+            'invitation_seconds', admin.policy('invitation_seconds'), 'approval_seconds', admin.policy('approval_seconds')),
+        'suspensions', (SELECT count(*) FROM admin.financial_suspensions s WHERE s.lifted_at IS NULL),
+        -- DEC-058: what customers are priced at, with its approval and history.
+        'pricing', coalesce((SELECT jsonb_agg(jsonb_build_object('operation', p.operation_type,
+            'developer_fee_bps', p.developer_fee_bps, 'approval_reference', p.approval_reference,
+            'valid_from', p.valid_from, 'valid_until', p.valid_until, 'retired_at', p.retired_at,
+            'active', p.retired_at IS NULL AND p.valid_from <= clock_timestamp()
+                      AND (p.valid_until IS NULL OR p.valid_until > clock_timestamp()))
+            ORDER BY p.operation_type, p.valid_from DESC, p.created_at DESC)
+            FROM payments.pricing_policies p), '[]'),
+        'funding_fees', coalesce((SELECT jsonb_agg(jsonb_build_object('operation', f.operation_type, 'asset', a.symbol,
+            'network', n.code, 'mode', f.network_fee_mode,
+            'fixed_minor', admin.minor_text(f.network_fee_fixed_minor), 'buffer_bps', f.network_fee_buffer_bps,
+            'precision', a.accounting_precision, 'approval_reference', f.approval_reference,
+            'valid_from', f.valid_from) ORDER BY f.operation_type, a.symbol, n.code)
+            FROM payments.fee_schedules f JOIN wallets.assets a ON a.id = f.asset_id
+            LEFT JOIN wallets.networks n ON n.id = f.network_id WHERE f.retired_at IS NULL), '[]'),
+        'limits', coalesce((SELECT jsonb_agg(jsonb_build_object('asset', a.symbol, 'scope', l.scope,
+            'amount_minor', admin.minor_text(l.amount_minor), 'precision', a.accounting_precision,
+            'approval_reference', l.approval_reference) ORDER BY a.symbol, l.scope)
+            FROM payments.withdrawal_limits l JOIN wallets.assets a ON a.id = l.asset_id
+            WHERE l.retired_at IS NULL), '[]'),
+        'provider_bands', coalesce((SELECT jsonb_agg(jsonb_build_object('provider', b.provider_code,
+            'environment', b.environment, 'direction', b.direction, 'country', b.country, 'currency', b.currency,
+            'channel', b.channel, 'min_usd', trim_scale(b.min_usd)::text, 'max_usd', trim_scale(b.max_usd)::text,
+            'settlement_time', b.settlement_time, 'observed_at', b.observed_at, 'last_seen_at', b.last_seen_at,
+            'fresh', b.last_seen_at > clock_timestamp() - interval '2 hours')
+            ORDER BY b.provider_code, b.direction, b.country, b.currency, b.channel)
+            FROM integrations.provider_corridor_limits b WHERE b.retired_at IS NULL), '[]'));
+END;
+$$;

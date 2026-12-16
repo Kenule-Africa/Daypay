@@ -264,3 +264,22 @@ DEYPAY's own bounds, which are not provider limits: 20 quotes a minute and 3 una
 Integration (rebased on DEC-056): quote reads use the Withdrawals process's single client through `OnSwitch::clone()`, so the pause above applies to quotes, payments and corporate reads in that process together. Each read passes `read_pause()` first; a paused read is not sent. The deadline crosses processes through `payments.provider_requests.retry_at`. There is no separate quote timer.
 
 Questions for OnSwitch: per-key rate limits and the 429 contract; whether quote reads share a budget with wallet and history reads; whether a quote is binding until `expiry`; how late, partial or excess on-ramp transfers are settled; error bodies for 401, 403 and 5xx; which plan features (including corporate wallet reads) the current subscription allows.
+
+## Production observations, fees and coverage (DEC-058)
+
+Observed in production on 2026-12-16 (owner report) unless marked otherwise. "Documented" means `docs/providers/Switch-Docs`.
+
+| Topic | Evidence | DEYPAY behaviour |
+|---|---|---|
+| Routes | Observed: Polygon and Solana × USDC and USDT | Unchanged registry; each mapping still needs `CATALOG_VERIFIED` |
+| Off-ramp minimum | Observed: below 1 USDC/USDT returns 422 | Recorded as the coverage band, not hard-coded; a 422 is a refusal (`QUOTE_UNAVAILABLE`) |
+| Coverage | Observed: `payout_limit.BANK {min:"$1", max:"$100,000"}`, settlement "30-120 seconds"; earlier read $0.20. Documented: `GET /coverage?direction&country&currency`, display strings, optional `note` ("USD notional per transaction") | Read every 30 minutes, kept with history, applied only while confirmed within two hours; strictly parsed. USD notional at one dollar per stablecoin is an assumption |
+| Fee in fiat quotes | Observed: with `developer_fee` the rate moves (on-ramp 1511.51 → 1519.06; off-ramp 1495.50 → 1488.00) and no fee field is returned (keys `expiry, settlement, channel, rate, source, destination`) | Accepted as `POLICY_ESTIMATE`, shown as an estimate inside the amounts, never deducted again |
+| Fee at initiation | Documented: `developer_fee` on the payment record. Unverified in production | Binding check before funding or instructions; missing, zero, excessive, other asset or other recipient cancels unfunded with its own reason |
+| Swap fee | Documented: swap quote has no fee field; swap initiate takes `developer_fee`, `developer_recipient` and returns `fee{total, platform, developer, currency}` in the source asset. Confirmed by owner (2026-12-16): same collection mechanism and recipients as fiat. Unverified in production | Quote adjusted by the fee ceiling; initiation fee confirmed from `fee.developer`; a worse output cancels unfunded. Supersedes the 2026-12-09 row above ("swaps take no fee parameters") for initiation |
+| Rate outage | Observed: on-ramp 404 "No onramp rate found" | `RATE_UNAVAILABLE`, retried once after 60 s |
+| Swap quotes | Observed: work at 0.20, 0.50 and 1.00 | No DEYPAY minimum invented for conversions |
+| Wallet transfer fee | Observed: `/wallet/fee` returns $0.05 | Funding reserve stays the configured FIXED $0.20 maximum, charged at the actual cost |
+| Quote expiry | Observed: fiat about 5 minutes, swap about 60 minutes | Not hard-coded: the earlier of the provider's expiry and DEYPAY's 5-minute cap |
+
+Questions for OnSwitch (DEC-058): whether the initiation record always states the applied `developer_fee`; how coverage USD bounds convert stablecoin amounts; whether coverage is per key or global.

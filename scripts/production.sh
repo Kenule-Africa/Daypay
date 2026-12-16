@@ -355,6 +355,19 @@ payments() {
     admin -v approval_reference="$approval" < "$root/infrastructure/postgres/payments-v1-configuration.psql"
     echo "Applied the V1 payment configuration. No revenue wallet was created. Supply wallet identifiers under change control when they exist."
 }
+# DEC-058: one service's DeyPay fee, retire-and-insert, under a change reference.
+pricing() {
+    require_config
+    local operation=${1:-} expected=${2:-} next=${3:-} approval=${4:-} mode=${5:-}
+    [[ $operation =~ ^(ONRAMP|OFFRAMP|PAY_ANYONE|CONVERSION)$ ]] || fail "Expected ONRAMP, OFFRAMP, PAY_ANYONE or CONVERSION"
+    [[ $expected =~ ^[0-9]{1,5}$ && $next =~ ^[0-9]{1,5}$ ]] || fail "Expected the current and new fee in whole basis points"
+    [[ $approval =~ ^[[:graph:]]{4,256}$ ]] || fail "Expected an approval reference"
+    [[ -z $mode || $mode == dry-run ]] || fail "The only option is dry-run"
+    compose up -d --wait --wait-timeout 90 postgres >/dev/null
+    admin -v operation_type="$operation" -v expected_bps="$expected" -v developer_fee_bps="$next" \
+        -v approval_reference="$approval" -v dry_run="$([[ $mode == dry-run ]] && echo yes || echo no)" \
+        < "$root/infrastructure/postgres/pricing-change.psql"
+}
 select_release() {
     local file=${1:?Expected a verified images.env}
     [[ -f $config/runtime.env ]] || fail "Run production.sh init first"
@@ -650,6 +663,7 @@ PY
         rm -f "$envfile";;
     provider-env) provider_env;;
     payments) payments "$@";;
+    pricing) pricing "$@";;
     up) up;;
     health) health;;
     schema) require_config; schema_versions;;
@@ -660,5 +674,5 @@ PY
     rollback) rollback "$@";;
     monitor) monitor;;
     stats) require_config; docker stats --no-stream $(compose ps -q);;
-    *) fail "Expected init, select, tls, provision, set-env, screening, auth-release, registration, admin-key, admin-bootstrap, admin-recover, provider-env, payments, up, health, backup, restore, keys-backup, deploy, rollback, monitor or stats";;
+    *) fail "Expected init, select, tls, provision, set-env, screening, auth-release, registration, admin-key, admin-bootstrap, admin-recover, provider-env, payments, pricing, up, health, backup, restore, keys-backup, deploy, rollback, monitor or stats";;
 esac

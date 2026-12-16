@@ -69,6 +69,11 @@ GRANT SELECT ON payments.transactions, payments.transaction_status_history, paym
     payments.developer_fees, payments.revenue_receipts, payments.custody_balance_observations,
     payments.bank_beneficiaries, payments.institutions, payments.withdrawal_activations,
     payments.payment_activations, payments.internal_transfer_activations TO deypay_admin_owner;
+-- DEC-058: the console shows pricing, funding fees, limits and provider bands
+-- read-only; the database administrator alone changes them.
+GRANT SELECT ON payments.pricing_policies, payments.fee_schedules, payments.withdrawal_limits
+    TO deypay_admin_owner;
+GRANT SELECT ON integrations.provider_corridor_limits TO deypay_admin_owner;
 -- The suspension trigger finds an initiation's network from its quote.
 GRANT SELECT (id, source_asset_network_id, destination_asset_network_id) ON payments.payment_quotes
     TO deypay_admin_owner;
@@ -332,8 +337,13 @@ BEGIN
     IF has_table_privilege('deypay_admin_owner', 'ledger.operator_logins', 'SELECT,INSERT,UPDATE,DELETE')
        OR has_table_privilege('deypay_admin_owner', 'ledger.capability_activations', 'INSERT,UPDATE,DELETE')
        OR has_table_privilege('deypay_admin_owner', 'payments.withdrawal_activations', 'INSERT,UPDATE,DELETE')
-       OR has_table_privilege('deypay_admin_owner', 'payments.payment_activations', 'INSERT,UPDATE,DELETE') THEN
-        RAISE EXCEPTION 'Operator bindings and activations stay with the database administrator';
+       OR has_table_privilege('deypay_admin_owner', 'payments.payment_activations', 'INSERT,UPDATE,DELETE')
+       OR has_table_privilege('deypay_admin_owner', 'payments.pricing_policies', 'INSERT,UPDATE,DELETE')
+       OR has_table_privilege('deypay_admin_owner', 'payments.fee_schedules', 'INSERT,UPDATE,DELETE')
+       OR has_table_privilege('deypay_admin_owner', 'payments.withdrawal_limits', 'INSERT,UPDATE,DELETE')
+       OR has_table_privilege('deypay_admin_owner', 'integrations.provider_corridor_limits', 'INSERT,UPDATE,DELETE')
+    THEN
+        RAISE EXCEPTION 'Operator bindings, activations, pricing and limits stay with the database administrator';
     END IF;
 
     -- Memberships: no login acts as the owner; the gateway is held only by

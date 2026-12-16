@@ -194,6 +194,11 @@ pub struct PaymentQuote {
     /// How the fee is known (DEC-058): `NONE`, `PROVIDER_QUOTED`, or
     /// `POLICY_ESTIMATE` (expected from the policy; confirmed at initiation).
     pub fee_evidence: String,
+    /// The provider's payout band and settlement time for the corridor in
+    /// force when read (DEC-058); None when none is recorded or fresh.
+    pub provider_min_usd: Option<String>,
+    pub provider_max_usd: Option<String>,
+    pub settlement_time: Option<String>,
     pub provider_fee: String,
     pub execution_cost: String,
     pub total_debit: String,

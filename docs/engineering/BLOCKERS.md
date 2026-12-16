@@ -1,5 +1,15 @@
 # Blockers and release gates
 
+## Pricing and live readiness · 2026-12-16 (`feat/claude-customer-experience-refinement`, DEC-058)
+
+- **Unverified — initiation fee disclosure.** Fiat quotes in production omit the fee fields (observed). DEYPAY now accepts them as an estimate and requires the initiation record to state the fee before funding (documented, not yet seen in production). If production initiation also omits it, every fee-bearing order is cancelled unfunded with `PROVIDER_FEE_UNDISCLOSED`: safe, but no fee-bearing payment can complete. The first live transaction answers this; if it fails this way, OnSwitch must confirm how the applied fee is disclosed (initiation, status or webhook) before the check can be changed.
+- **Owner — conversion pricing.** The approved 50 bps conversion fee is not active. After deployment, the owner runs `infrastructure/postgres/pricing-change.psql` (`operation_type=CONVERSION`, `expected_bps=0`, `developer_fee_bps=50`, change ticket as `approval_reference`), first with `dry_run=yes`. The swap initiation's fee summary in production is unverified.
+- **Owner decision — pricing changes from the console.** The console shows pricing, funding fees, limits and partner bands read-only. Writing them from the console with dual control would take them out of the database administrator's sole control, which the grant scripts enforce today. Not done without an owner decision.
+- **Not built — dynamic funding cost (assignment §9).** Funding stays the configured FIXED $0.20 reservation, charged at the actual cost. An estimate with freshness, buffer and an approved maximum is not implemented.
+- **Assumed — USD notional.** Provider bands are in USD; USDC and USDT are counted at one dollar each. The provider has not documented how it converts.
+- **Unverified — band freshness in production.** Bands apply only when confirmed in the last two hours. After deployment, check `admin.configuration()` → `provider_bands` (or the console) shows `fresh: true` for NG/NGN BANK in both directions; otherwise only DEYPAY's own limits apply and the provider's 422 below its minimum reaches the customer as "can't be quoted".
+- **Unchanged — Free-plan history.** Corporate history reads are still denied on the Free plan (DEC-056), so revenue receipts cannot be matched to transfers automatically. Fees are recognized at order completion and the corporate balance lines are read; per-receipt matching needs the plan changed by the owner.
+
 ## Customer experience refinement · 2026-12-16 (`feat/claude-customer-experience-refinement`, DEC-057)
 
 - **Resolved — sequencing with PR #55.** Rebased onto `eab981d` after PR #55 merged; quote reasons map onto DEC-056's provider categories.

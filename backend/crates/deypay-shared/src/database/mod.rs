@@ -101,6 +101,7 @@ impl WorkloadAccess {
                     "integrations.expire_provider_submissions(integer)",
                     "integrations.record_wallet_rate(text)",
                     "integrations.reconcile_provider_catalog(text,jsonb,bytea)",
+                    "integrations.record_provider_coverage(text,text,jsonb,bytea)",
                     "integrations.environment_status()",
                 ],
             ),

@@ -260,6 +260,48 @@ export function beneficiaryLabel(item: Pick<Beneficiary, "display_label" | "bank
   return item.display_label?.trim() || `${item.bank_name} ${item.account_number_masked}`;
 }
 
+/** "$1,000.50" from "1000.5": a USD bound as the partner states it, grouped. */
+function usd(value: string): string {
+  const [whole, fraction] = value.split(".");
+  return `$${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}${fraction ? `.${fraction.padEnd(2, "0")}` : ""}`;
+}
+
+/**
+ * The payment partner's per-payment band (DEC-058) in words, or null when
+ * none is known. Bounds are USD; stablecoins count at one dollar each.
+ */
+export function bandText(limits: { min_usd: string | null; max_usd: string | null } | null | undefined): string | null {
+  const valid = (value: string | null | undefined): value is string => !!value && /^\d{1,18}(\.\d{1,6})?$/.test(value);
+  const minimum = limits?.min_usd;
+  const maximum = limits?.max_usd;
+  const min = valid(minimum) ? minimum : null;
+  const max = valid(maximum) ? maximum : null;
+  if (min && max) return `${usd(min)} to ${usd(max)} per payment`;
+  if (min) return `At least ${usd(min)} per payment`;
+  if (max) return `Up to ${usd(max)} per payment`;
+  return null;
+}
+
+/**
+ * Why a payment stopped before anything moved (DEC-058), for the reasons
+ * DeyPay records when the partner's final terms don't match what the
+ * customer approved. Null for any other reason: nothing is guessed.
+ */
+export function stopReason(code: string | null): string | null {
+  switch (code) {
+    case "PROVIDER_FEE_UNDISCLOSED":
+    case "PROVIDER_FEE_NOT_APPLIED":
+    case "PROVIDER_FEE_EXCEEDS_AUTHORIZED":
+    case "PROVIDER_FEE_ASSET_MISMATCH":
+    case "PROVIDER_FEE_RECIPIENT_MISMATCH":
+      return "Our payment partner's final fee didn't match what you approved, so we stopped before any money moved.";
+    case "PROVIDER_TERMS_CHANGED":
+      return "The final amount was less than the quote you approved, so we stopped before any money moved.";
+    default:
+      return null;
+  }
+}
+
 /** Customer wording for payment refusals. Never more specific than the API's. */
 export function paymentFailure(code: string, status = 0): string {
   switch (code) {

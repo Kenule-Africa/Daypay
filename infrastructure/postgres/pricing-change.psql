@@ -1,0 +1,133 @@
+-- DEC-058 · A versioned change of one service's DeyPay fee. Run by the
+-- database administrator under change control, never by backend startup or
+-- a deploy. The change ticket named by approval_reference records the
+-- owner's approval and a second person's review (dual control).
+--
+--   psql -X -v ON_ERROR_STOP=1 \
+--        -v operation_type=CONVERSION -v expected_bps=0 -v developer_fee_bps=50 \
+--        -v approval_reference='CHG-…' [-v dry_run=yes] \
+--        -f infrastructure/postgres/pricing-change.psql
+--
+-- In one transaction it retires the policy in force and inserts the new one,
+-- only when exactly one policy is in force and it still charges
+-- expected_bps, so two changes cannot cross. It prints the service's pricing
+-- before and after. dry_run=yes prints the same and rolls back.
+--
+-- Effect: new quotes are priced with the new policy at once; no restart or
+-- deploy. A quote already accepted keeps the policy it was priced with
+-- (payment_quotes.pricing_policy_id). A quote shown but not yet accepted on
+-- the retired policy is refused as expired (PY008) and the customer asks for
+-- a new one. A fee above 0 also needs a verified revenue recipient for the
+-- route, which this procedure neither checks nor changes.
+--
+-- Bounds: 0 to 100 bps (1 %). A larger value needs allow_above_one_percent=yes
+-- in addition to its approval; this is a procedural guard, not a product rule.
+--
+-- Prints no credential, address or wallet identifier.
+\set ON_ERROR_STOP 1
+\if :{?operation_type}
+\else
+    \echo 'operation_type is required (ONRAMP, OFFRAMP, PAY_ANYONE or CONVERSION)'
+    \quit 3
+\endif
+\if :{?expected_bps}
+\else
+    \echo 'expected_bps (the fee in force now, in basis points) is required'
+    \quit 3
+\endif
+\if :{?developer_fee_bps}
+\else
+    \echo 'developer_fee_bps (the new fee, in basis points) is required'
+    \quit 3
+\endif
+\if :{?approval_reference}
+\else
+    \echo 'approval_reference is required'
+    \quit 3
+\endif
+\if :{?allow_above_one_percent}
+\else
+    \set allow_above_one_percent no
+\endif
+\if :{?dry_run}
+\else
+    \set dry_run no
+\endif
+
+BEGIN;
+SET LOCAL lock_timeout = '10s';
+LOCK TABLE payments.pricing_policies IN SHARE ROW EXCLUSIVE MODE;
+
+SELECT set_config('deypay.pricing_operation', :'operation_type', true),
+       set_config('deypay.pricing_expected', :'expected_bps', true),
+       set_config('deypay.pricing_new', :'developer_fee_bps', true),
+       set_config('deypay.pricing_reference', :'approval_reference', true),
+       set_config('deypay.pricing_allow_above', :'allow_above_one_percent', true) \gset ignored_
+
+\echo 'Before:'
+SELECT operation_type, developer_fee_bps, approval_reference, valid_from, retired_at
+FROM payments.pricing_policies WHERE operation_type = :'operation_type'
+ORDER BY valid_from DESC, created_at DESC LIMIT 5;
+
+DO $$
+DECLARE
+    v_kind text := current_setting('deypay.pricing_operation');
+    v_expected_text text := current_setting('deypay.pricing_expected');
+    v_new_text text := current_setting('deypay.pricing_new');
+    v_reference text := btrim(current_setting('deypay.pricing_reference'));
+    v_allow boolean := current_setting('deypay.pricing_allow_above') = 'yes';
+    v_expected integer;
+    v_new integer;
+    v_current payments.pricing_policies%ROWTYPE;
+    v_count integer;
+BEGIN
+    IF v_kind NOT IN ('ONRAMP','OFFRAMP','PAY_ANYONE','CONVERSION') THEN
+        RAISE EXCEPTION 'unknown service %', v_kind;
+    END IF;
+    IF v_expected_text !~ '^[0-9]{1,5}$' OR v_new_text !~ '^[0-9]{1,5}$' THEN
+        RAISE EXCEPTION 'fees are whole basis points';
+    END IF;
+    v_expected := v_expected_text::integer;
+    v_new := v_new_text::integer;
+    IF v_new > 10000 OR (v_new > 100 AND NOT v_allow) THEN
+        RAISE EXCEPTION 'a fee above 100 bps needs allow_above_one_percent=yes and its own approval';
+    END IF;
+    IF v_reference = '' OR length(v_reference) > 256 THEN
+        RAISE EXCEPTION 'approval_reference must be 1 to 256 characters';
+    END IF;
+    SELECT count(*)::integer INTO v_count FROM payments.pricing_policies p
+    WHERE p.operation_type = v_kind AND p.retired_at IS NULL;
+    IF v_count <> 1 THEN
+        RAISE EXCEPTION 'expected exactly one policy in force for %, found %; resolve that first', v_kind, v_count;
+    END IF;
+    SELECT * INTO v_current FROM payments.pricing_policies p
+    WHERE p.operation_type = v_kind AND p.retired_at IS NULL FOR UPDATE;
+    IF v_current.developer_fee_bps <> v_expected THEN
+        RAISE EXCEPTION 'the % fee in force is % bps, not the expected % bps; nothing changed',
+            v_kind, v_current.developer_fee_bps, v_expected;
+    END IF;
+    IF v_current.developer_fee_bps = v_new THEN
+        RAISE NOTICE '% is already % bps; nothing changed', v_kind, v_new;
+        RETURN;
+    END IF;
+    UPDATE payments.pricing_policies p SET retired_at = clock_timestamp() WHERE p.id = v_current.id;
+    INSERT INTO payments.pricing_policies(operation_type, developer_fee_bps, approval_reference)
+    VALUES (v_kind, v_new, v_reference);
+    INSERT INTO audit.audit_events(actor_type, actor_id, action, resource_type, resource_id, metadata)
+    VALUES ('DATABASE_ADMINISTRATOR', NULL, 'PRICING_POLICY_CHANGED', 'PRICING_POLICY', v_current.id,
+        jsonb_build_object('operation_type', v_kind, 'from_bps', v_current.developer_fee_bps, 'to_bps', v_new,
+            'approval_reference', v_reference, 'session_user', session_user));
+    RAISE NOTICE '% changed from % bps to % bps', v_kind, v_current.developer_fee_bps, v_new;
+END $$;
+
+\echo 'After:'
+SELECT operation_type, developer_fee_bps, approval_reference, valid_from, retired_at
+FROM payments.pricing_policies WHERE operation_type = :'operation_type'
+ORDER BY valid_from DESC, created_at DESC LIMIT 5;
+
+\if :dry_run
+    \echo 'dry_run: rolling back; nothing was changed'
+    ROLLBACK;
+\else
+    COMMIT;
+\endif

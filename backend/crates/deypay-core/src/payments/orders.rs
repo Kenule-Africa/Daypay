@@ -475,6 +475,11 @@ fn rfc3339(seconds: u64, millis: u32) -> String {
 }
 
 fn quote_json(quote: &PaymentQuote) -> Value {
+    let provider_limits = if quote.provider_min_usd.is_some() || quote.provider_max_usd.is_some() {
+        json!({ "min_usd": quote.provider_min_usd, "max_usd": quote.provider_max_usd })
+    } else {
+        Value::Null
+    };
     json!({
         "quote_id": quote.id.to_string(),
         "challenge_id": quote.challenge.map(|c| c.to_string()),
@@ -503,6 +508,10 @@ fn quote_json(quote: &PaymentQuote) -> Value {
             "provider_fee": quote.provider_fee,
             "execution_cost": quote.execution_cost,
             "total_debit": quote.total_debit,
+            // DEC-058: the payment partner's per-payment band in USD and its
+            // stated settlement time, as last confirmed; null when unknown.
+            "provider_limits": provider_limits,
+            "settlement_estimate": quote.settlement_time,
             "beneficiary": quote.beneficiary.map(|id| json!({
                 "id": id.to_string(),
                 "bank_code": quote.bank_code,

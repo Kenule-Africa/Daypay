@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  bandText,
   beneficiaryLabel,
   creditedText,
   eligibleBeneficiaries,
@@ -18,6 +19,7 @@ import {
   readInstructions,
   refundStage,
   refundState,
+  stopReason,
   submissionUncertain,
   validAccountNumber,
   validNaira,
@@ -178,4 +180,28 @@ test("payments appear in activity with their own receipts", () => {
   assert.equal(activityStatusText("refunded").label, "Refunded");
   assert.ok(activityInProgress({ status: "finalizing" }) && activityInProgress({ status: "refund_pending" }));
   assert.ok(!activityInProgress({ status: "refunded" }));
+});
+
+test("a payment stopped for unmatched final terms says so; other reasons stay unexplained", () => {
+  for (const code of [
+    "PROVIDER_FEE_UNDISCLOSED",
+    "PROVIDER_FEE_NOT_APPLIED",
+    "PROVIDER_FEE_EXCEEDS_AUTHORIZED",
+    "PROVIDER_FEE_ASSET_MISMATCH",
+    "PROVIDER_FEE_RECIPIENT_MISMATCH",
+  ]) {
+    assert.match(stopReason(code) ?? "", /fee didn't match what you approved/, code);
+  }
+  assert.match(stopReason("PROVIDER_TERMS_CHANGED") ?? "", /less than the quote/);
+  assert.equal(stopReason("SOMETHING_ELSE"), null);
+  assert.equal(stopReason(null), null);
+});
+
+test("the partner's per-payment band reads as plain dollars, and only when known", () => {
+  assert.equal(bandText({ min_usd: "1", max_usd: "100000" }), "$1 to $100,000 per payment");
+  assert.equal(bandText({ min_usd: "0.2", max_usd: null }), "At least $0.20 per payment");
+  assert.equal(bandText({ min_usd: null, max_usd: "5" }), "Up to $5 per payment");
+  assert.equal(bandText({ min_usd: "1e3", max_usd: "-1" }), null);
+  assert.equal(bandText(null), null);
+  assert.equal(bandText(undefined), null);
 });

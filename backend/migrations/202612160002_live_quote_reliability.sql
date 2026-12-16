@@ -462,7 +462,7 @@ BEGIN
 END;
 $$;
 
--- One more column (developer_fee_evidence), so both are recreated; the grant
+-- More columns (developer_fee_evidence, the provider band), so both are recreated; the grant
 -- scripts, reapplied on every deploy, grant the result function again.
 DROP FUNCTION withdrawals.payment_quote_result(uuid, text, uuid);
 DROP FUNCTION withdrawals.quote_view(uuid);
@@ -474,7 +474,8 @@ RETURNS TABLE(state text, quote_id uuid, challenge_id uuid, expires_at text, ope
     destination_amount_minor text, exact_output boolean, rate text, developer_fee_bps integer,
     developer_fee_minor text, developer_fee_currency text, provider_fee_minor text, execution_cost_minor text,
     total_debit_minor text, beneficiary_id uuid, bank_name text, account_number_masked text, account_name text,
-    verification_method text, bank_code text, developer_fee_evidence text)
+    verification_method text, bank_code text, developer_fee_evidence text, provider_min_usd text,
+    provider_max_usd text, settlement_time text)
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT 'READY'::text, q.id, q.challenge_id, withdrawals.utc(q.expires_at), q.operation_type,
            q.source_currency, sn.code, q.source_precision, q.source_amount_minor::text,
@@ -488,8 +489,12 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
            b.bank_name, CASE WHEN b.id IS NOT NULL THEN withdrawals.masked_account(b.account_number) END,
            b.account_name,
            CASE WHEN q.challenge_id IS NOT NULL THEN 'CONFIRMATION' ELSE 'NONE' END, b.bank_code,
-           coalesce(q.developer_fee_evidence, CASE WHEN q.developer_fee_bps > 0 THEN 'PROVIDER_QUOTED' ELSE 'NONE' END)
+           coalesce(q.developer_fee_evidence, CASE WHEN q.developer_fee_bps > 0 THEN 'PROVIDER_QUOTED' ELSE 'NONE' END),
+           -- DEC-058: the provider's band and settlement time in force, shown
+           -- with the quote (already enforced when it was made).
+           trim_scale(band.min_usd)::text, trim_scale(band.max_usd)::text, band.settlement_time
     FROM payments.payment_quotes q
+    LEFT JOIN LATERAL withdrawals.provider_corridor_band(q.operation_type, q.provider_id) band ON true
     LEFT JOIN wallets.asset_networks san ON san.id = q.source_asset_network_id
     LEFT JOIN wallets.networks sn ON sn.id = san.network_id
     LEFT JOIN wallets.asset_networks dan ON dan.id = q.destination_asset_network_id
@@ -506,7 +511,8 @@ RETURNS TABLE(state text, quote_id uuid, challenge_id uuid, expires_at text, ope
     destination_amount_minor text, exact_output boolean, rate text, developer_fee_bps integer,
     developer_fee_minor text, developer_fee_currency text, provider_fee_minor text, execution_cost_minor text,
     total_debit_minor text, beneficiary_id uuid, bank_name text, account_number_masked text, account_name text,
-    verification_method text, bank_code text, developer_fee_evidence text)
+    verification_method text, bank_code text, developer_fee_evidence text, provider_min_usd text,
+    provider_max_usd text, settlement_time text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '10s' AS $$
 #variable_conflict use_column
 DECLARE
@@ -556,7 +562,8 @@ BEGIN
         RETURN QUERY SELECT 'PENDING'::text, NULL::uuid, NULL::uuid, NULL::text, v_request.terms ->> 'kind',
             NULL::text, NULL::text, NULL::smallint, NULL::text, NULL::text, NULL::text, NULL::smallint, NULL::text,
             NULL::boolean, NULL::text, NULL::integer, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text,
-            NULL::uuid, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text;
+            NULL::uuid, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text,
+            NULL::text, NULL::text;
         RETURN;
     END IF;
     IF v_request.status = 'REJECTED' THEN

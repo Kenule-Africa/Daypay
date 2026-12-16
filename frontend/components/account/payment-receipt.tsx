@@ -19,6 +19,7 @@ import {
   providerStatusText,
   readInstructions,
   refundState,
+  stopReason,
 } from "@/lib/payments";
 import { cn } from "@/lib/utils";
 import { displayAmount, type Tone } from "@/lib/wallets";
@@ -226,6 +227,8 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
   }
   const partner = providerStatusText(order.provider_status);
   if (partner) rows.push(["Payment partner status", partner]);
+  const stopped = order.status === "cancelled" || order.status === "failed" ? stopReason(order.failure_code) : null;
+  if (stopped) rows.push(["Why it stopped", stopped]);
   rows.push(["Started", when(order.created_at)], ["Completed", when(order.completed_at)]);
   if (order.transaction_hash) {
     rows.push([

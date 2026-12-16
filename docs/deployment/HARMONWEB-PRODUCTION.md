@@ -446,3 +446,30 @@ docker compose -p deypay-production --env-file "$DEYPAY_DOCKER_CONFIG/images.env
 **Notification latency.** `monitor`'s `notifications` line gives p50/p95/max from financial event to in-app notification over 24 h, the projection queue depth and parked events. The browser adds at most 15 s while the app is visible. Record the figures; instant delivery would need push, which is not built.
 
 **If it fails.** No image rollback across a schema change and no database restore without separately authorized coordinated recovery with financial reconciliation. Keep the API stopped if health fails, keep sanitized evidence, and fix forward with a reviewed change.
+
+## Pricing, provider limits and the first live transaction (DEC-058)
+
+**Same window as DEC-056 and DEC-057.** PR #56 also carries `202612170001` and amends the undeployed `202612160002`. Deploy with the procedure above; `upgrade` proves the path from `d1f5025`. The deployment reapplies the grant scripts, which now include the read-only console grants and the provider worker's coverage function. No credential, provider, wallet or address changes. Pricing stays as it is (on-ramp, off-ramp and Pay Anyone 50 bps; conversion 0 bps).
+
+Nothing in this section asks for, prints or needs a key, password, token, wallet identifier or address. Do not paste any of them into a ticket, chat or log.
+
+**After deployment, before any live transaction.**
+1. `bash scripts/production.sh schema | tail -n 3` ends with `202612160002` and `202612170001`.
+2. Within 30 minutes of startup, the console's **Emergency controls → Payment partner limits** lists NG / NGN / BANK for `ONRAMP` and `OFFRAMP` with `fresh: true`, a minimum, a maximum and a settlement time. Record the figures privately. If nothing appears after an hour, check the logs for `Provider coverage unavailable` or `could not be recorded`; quotes still work, with only DEYPAY's own limits.
+3. **Pricing** in the same page shows exactly one active row per service: `ONRAMP`, `OFFRAMP` and `PAY_ANYONE` at 50, `CONVERSION` at 0. **Customer limits** show 100, 500 and 3,000 USD per asset (in minor units) and **Funding network fees** the FIXED 0.20 reservation.
+4. Signed in as the owner's own verified test customer, Cash Out with 0.50 USDC shows "The minimum for this payment is $1" (or the minimum recorded in step 2). With 2 USDC the review shows the DeyPay fee as "About 0.01 USDC (0.5%)", "Included in the amounts above. Confirmed by our partner before anything moves.", the partner limits and settlement time, and "Most taken from your balance". Do not confirm. Before this change the same quote was refused ("We couldn't use the rate we received").
+
+**First live transaction** (only with the owner's explicit authorization for this transaction, a small amount above the recorded minimum, from the owner's own account, to the owner's own verified bank account):
+1. Cash Out the smallest amount the band allows (for example 1.50 USDC). Confirm with the PIN.
+2. Watch the order: it should move to `processing`. If it shows **cancelled** with "Our payment partner's final fee didn't match what you approved", the provider did not disclose the fee at initiation (`PROVIDER_FEE_UNDISCLOSED` in the order's `failure_code` on the console's transaction view). Nothing was funded and the reservation was released. Stop and raise it with OnSwitch (BLOCKERS: initiation fee disclosure); do not retry.
+3. When it completes: the bank credit arrives; the console's transaction view shows the developer fee `EARNED`; the ledger's revenue account 4130 rises by that amount; the corporate balance line in `monitor` rises by the same amount after the next corporate read.
+4. Record the reference, timestamps, amounts and fee privately. Then, separately authorized, one Add Money of the smallest naira amount the band allows, and later one Convert after conversion pricing is activated.
+
+**Activating the approved conversion fee** (owner decision, separate change ticket):
+
+```bash
+bash scripts/production.sh pricing CONVERSION 0 50 '<change reference>' dry-run   # prints before and after, changes nothing
+bash scripts/production.sh pricing CONVERSION 0 50 '<change reference>'
+```
+
+It refuses to run unless exactly one conversion policy is in force at 0 bps, records an audit event, and takes effect for new quotes at once. To revert: `pricing CONVERSION 50 0 '<change reference>'`. Then check the Convert review shows the fee and a lower "You receive". The first live conversion confirms the swap initiation's fee summary, which is not yet seen in production.

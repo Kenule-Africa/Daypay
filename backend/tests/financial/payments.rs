@@ -1618,6 +1618,9 @@ fn offramp_quote_without_fee_fields() -> Quote {
     }
 }
 
+/// A recorded band: minimum, maximum, settlement time, and whether current.
+type BandRow = (Option<String>, Option<String>, Option<String>, bool);
+
 /// One NG/NGN corridor as OnSwitch's coverage lists it (DEC-058).
 fn coverage(direction: &str, min: &str, max: &str) -> Value {
     json!([{
@@ -1721,7 +1724,7 @@ async fn provider_payout_bands_follow_the_provider_and_apply_only_while_fresh(po
         .await
         .unwrap();
     assert_eq!(change(rows), ["NG/NGN/BANK:UNCHANGED"]);
-    let history: Vec<(Option<String>, Option<String>, Option<String>, bool)> = sqlx::query_as(
+    let history: Vec<BandRow> = sqlx::query_as(
         "SELECT min_usd::text, max_usd::text, settlement_time, retired_at IS NULL
          FROM integrations.provider_corridor_limits ORDER BY observed_at, id",
     )
@@ -1744,10 +1747,14 @@ async fn provider_payout_bands_follow_the_provider_and_apply_only_while_fresh(po
             band("1.000000", true)
         ]
     );
-    world
+    // The quote shows the band and settlement time in force.
+    let shown = world
         .quote(&alice, pay_anyone(beneficiary), answered())
         .await
         .unwrap();
+    assert_eq!(shown.provider_min_usd.as_deref(), Some("1"));
+    assert_eq!(shown.provider_max_usd.as_deref(), Some("100000"));
+    assert_eq!(shown.settlement_time.as_deref(), Some("30-120 seconds"));
 
     // A $5 maximum refuses 10 USDC; the stricter of the two limits wins.
     record_coverage(&world, "OFFRAMP", coverage("OFFRAMP", "$1", "$5"))

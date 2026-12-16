@@ -23,6 +23,7 @@ import type { ApiFailure } from "@/lib/api";
 import type { Beneficiary, PaymentKind, PaymentLeg, PaymentOrder, PaymentQuote, WalletDetail, WalletNetwork } from "@/lib/contracts";
 import { compareDecimal, CONFIRM_MARGIN_SECONDS, termsChanged, trimAmount, type QuoteSide } from "@/lib/live-quote";
 import {
+  bandText,
   beneficiaryLabel,
   eligibleBeneficiaries,
   feeRate,
@@ -122,6 +123,16 @@ export function QuoteTerms({ quote }: { quote: PaymentQuote }) {
       {!isZero(terms.provider_fee) && (
         <Row label="Conversion partner fee">
           <Money value={terms.provider_fee} currency={terms.source.currency} />
+        </Row>
+      )}
+      {bandText(terms.provider_limits) && (
+        <Row label="Partner limits" testId="quote-limits">
+          {bandText(terms.provider_limits)}
+        </Row>
+      )}
+      {terms.settlement_estimate && (
+        <Row label="Partner's usual settlement time" testId="quote-settlement">
+          {terms.settlement_estimate}
         </Row>
       )}
       {kind !== "onramp" && (

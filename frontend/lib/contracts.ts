@@ -549,6 +549,10 @@ export type PaymentQuote = {
     /** The most the network cost of funding the payment can be; the actual cost is charged. */
     execution_cost: string;
     total_debit: string;
+    /** DEC-058: the payment partner's per-payment band in USD, as last confirmed. */
+    provider_limits?: { min_usd: string | null; max_usd: string | null } | null;
+    /** DEC-058: the partner's own settlement estimate, e.g. "30-120 seconds". */
+    settlement_estimate?: string | null;
     beneficiary: {
       id: string;
       bank_code: string | null;
