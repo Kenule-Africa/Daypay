@@ -11,7 +11,6 @@ import {
   History,
   Info,
   Landmark,
-  QrCode,
   ScanFace,
   Send,
   Wallet as WalletIcon,
@@ -28,7 +27,7 @@ import { TokenIcon } from "@/components/ui/token-icon";
 import type { Wallet } from "@/lib/contracts";
 import { KYC_PATH } from "@/lib/kyc";
 import { cn } from "@/lib/utils";
-import { displayAmount, nairaEstimate, restrictionText, stablecoinTotal } from "@/lib/wallets";
+import { briefAmount, nairaEstimate, restrictionText, stablecoinTotal } from "@/lib/wallets";
 
 const HIDE_KEY = "deypay:hide-balance";
 const HIDDEN = "••••••";
@@ -73,12 +72,14 @@ function amountParts(text: string): [string, string, string] {
   return match ? [match[1], match[2], match[3] ?? ""] : ["", text, ""];
 }
 
-// The five quick actions under the balance card (DEC-057). Deposit and Send
-// open choosers; each option leads straight into its flow.
+// The five quick actions under the balance card, in this order (DEC-061):
+// Deposit | Send | Cash Out | Convert | Pay. Deposit and Send open choosers;
+// receiving from a DeyPay user lives under Deposit, bank payments under Pay
+// and Cash Out, so each destination has one entry point.
 const actions = [
   { label: "Deposit", icon: ArrowDownToLine, chooser: DepositChooser },
   { label: "Send", icon: Send, chooser: SendChooser },
-  { label: "Receive", icon: QrCode, href: "/app/receive" },
+  { label: "Cash Out", icon: Banknote, href: "/app/cash-out" },
   { label: "Convert", icon: ArrowLeftRight, href: "/app/convert" },
   { label: "Pay", icon: Landmark, href: "/app/pay-anyone" },
 ] as const;
@@ -199,7 +200,8 @@ export function WalletHome({
  */
 function BalanceCard({ wallets, hidden, toggle }: { wallets: Wallet[] | null; hidden: boolean; toggle: () => void }) {
   const list = wallets ?? [];
-  const usd = stablecoinTotal(list, "available");
+  const total = stablecoinTotal(list, "available");
+  const usd = total ? briefAmount(total) : null;
   const ngn = list.length > 0 ? splitEstimate(nairaEstimate(list, "available")) : null;
   const headline = ngn ?? (usd ? `$${usd}` : null);
   const [symbol, whole, fraction] = headline ? amountParts(headline) : ["", "—", ""];
@@ -282,7 +284,7 @@ function BalanceCard({ wallets, hidden, toggle }: { wallets: Wallet[] | null; hi
 
 /** An asset opens its actions in place: there is no separate screen repeating its balance. */
 function AssetRow({ wallet, hidden }: { wallet: Wallet; hidden: boolean }) {
-  const amount = wallet.balance ? displayAmount(wallet.balance.available) : null;
+  const amount = wallet.balance ? briefAmount(wallet.balance.available) : null;
   const naira = splitEstimate(nairaEstimate([wallet], "available"));
   const asset = encodeURIComponent(wallet.asset);
   const options: SheetOption[] = [

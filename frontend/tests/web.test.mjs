@@ -2317,13 +2317,27 @@ test("Deposit offers an external wallet, a DeyPay username and naira, each openi
     const sheet = page.getByRole("dialog", { name: "Deposit" });
     const options = await sheet.getByRole("link").evaluateAll(links => links.map(link => [link.textContent.trim(), link.getAttribute("href")]));
     assert.deepEqual(options.map(([, href]) => href), ["/app/deposits", "/app/receive", "/app/add-money"]);
-    assert.ok(options[0][0].startsWith("External Wallet") && options[1][0].startsWith("DeyPay Username") && options[2][0].startsWith("Naira"));
-    await sheet.getByRole("link", { name: /^Naira/ }).click();
+    assert.ok(options[0][0].startsWith("External Wallet") && options[1][0].startsWith("From a DeyPay User") && options[2][0].startsWith("From Naira"));
+    await sheet.getByRole("link", { name: /^From Naira/ }).click();
     await page.waitForURL(url => new URL(url).pathname === "/app/add-money");
-    // Five round quick actions sit below the card (DEC-057).
+    // Five round quick actions sit below the card, in this order (DEC-061).
     await page.goto(origin + "/app");
     const quick = await page.getByRole("navigation", { name: "Quick actions" }).innerText();
-    assert.deepEqual(quick.split("\n").map(line => line.trim()).filter(Boolean), ["Deposit", "Send", "Receive", "Convert", "Pay"]);
+    assert.deepEqual(quick.split("\n").map(line => line.trim()).filter(Boolean), ["Deposit", "Send", "Cash Out", "Convert", "Pay"]);
+    const actions = page.getByRole("navigation", { name: "Quick actions" });
+    assert.equal(await actions.getByRole("link", { name: "Cash Out" }).getAttribute("href"), "/app/cash-out");
+    assert.equal(await actions.getByRole("link", { name: "Pay" }).getAttribute("href"), "/app/pay-anyone");
+    // Send reaches DeyPay users and external wallets only; banks are Pay and Cash Out.
+    await actions.getByRole("button", { name: "Send" }).click();
+    const send = page.getByRole("dialog", { name: "Send money" });
+    assert.deepEqual(
+      await send.getByRole("link").evaluateAll(links => links.map(link => link.getAttribute("href"))),
+      ["/app/payments/send", "/app/withdraw"],
+    );
+    await page.keyboard.press("Escape");
+    // The username can be copied to receive from another DeyPay user.
+    await page.goto(origin + "/app/receive");
+    assert.equal(await page.getByRole("button", { name: "Copy username" }).count(), 1);
     const card = page.getByRole("region", { name: "Available balance" });
     assert.equal(await card.getByRole("navigation").count(), 0, "no quick actions inside the card");
     assert.equal(await card.getByRole("link", { name: "Transactions" }).getAttribute("href"), "/app/activity");

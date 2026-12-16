@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import Link from "next/link";
 import { PageHeader } from "@/components/account/page-header";
 import { QrCode } from "@/components/account/qr-code";
+import { CopyValue } from "@/components/ui/copy-value";
 import { Notice } from "@/components/ui/notice";
 import { usernameQrPayload } from "@/lib/experience";
 import { requireCustomer } from "@/lib/server/session";
@@ -36,7 +37,11 @@ export default async function ReceivePage() {
                 label={`DeyPay QR code for @${profile.username}`}
                 caption="For DeyPay customers only. It opens a transfer to you that they review and confirm."
               />
-              <p className="font-display text-lg font-semibold text-ink-950">@{profile.username}</p>
+              <div className="flex max-w-full items-center gap-1 rounded-full bg-paper-2 py-1 pl-4 pr-1">
+                <p className="min-w-0 truncate font-display text-lg font-semibold text-ink-950">@{profile.username}</p>
+                <CopyValue value={profile.username} label="username" className="size-10" />
+              </div>
+              <p className="text-sm text-ink-500">Anyone on DeyPay can send to this username.</p>
             </>
           ) : (
             <Notice tone="info" title="Choose a username first">
