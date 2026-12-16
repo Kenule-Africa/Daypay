@@ -253,3 +253,614 @@ $$;
 
 REVOKE ALL ON FUNCTION withdrawals.customer_activity_page(uuid, timestamptz, uuid, integer, text[], text[], date, date, text,
     text) FROM PUBLIC;
+
+---------------------------------------------------------------------------
+-- DEC-061: independent chain discovery (deypay_deposit_observer)
+---------------------------------------------------------------------------
+-- Deposits are found from the chain itself, without the provider: every
+-- transaction that moves tokens to a DEYPAY address becomes a recovery hint,
+-- and the existing inspection records each transfer with the chain's own
+-- amount. Nothing here credits.
+--
+-- One durable cursor per scanned address:
+--   * Polygon (EVM): the address itself; `checkpoint` is the last block fully
+--     scanned with eth_getLogs (ERC-20 Transfer to the address, from the
+--     network's deposit-enabled token contracts), finalized blocks only.
+--   * Solana: each token account owned by a DEYPAY address (found with
+--     getTokenAccountsByOwner for the network's deposit-enabled mints);
+--     `checkpoint` is the newest finalized signature fully scanned. A pass
+--     pages backwards with getSignaturesForAddress (`pass_before`) from the
+--     newest signature (`pass_head`) down to the checkpoint, which advances
+--     only when the pass completes.
+-- A page's hints and the cursor move in one transaction, and only from the
+-- position the cursor expects, so a crash or a duplicate worker can never
+-- skip a range.
+CREATE TABLE payments.deposit_discovery_owners (
+    network_id uuid NOT NULL REFERENCES wallets.networks,
+    owner_address text NOT NULL CHECK (owner_address ~ '^[1-9A-HJ-NP-Za-km-z]{32,44}$'),
+    refreshed_at timestamptz,
+    failures integer NOT NULL DEFAULT 0 CHECK (failures >= 0),
+    next_attempt_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (network_id, owner_address)
+);
+
+CREATE TABLE payments.deposit_discovery_cursors (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    network_id uuid NOT NULL REFERENCES wallets.networks,
+    scan_address text NOT NULL CHECK (scan_address ~ '^[!-~]{1,128}$'),
+    owner_address text NOT NULL CHECK (owner_address ~ '^[!-~]{1,128}$'),
+    checkpoint text CHECK (checkpoint ~ '^[0-9]{1,20}$|^[1-9A-HJ-NP-Za-km-z]{64,88}$'),
+    pass_head text CHECK (pass_head ~ '^[1-9A-HJ-NP-Za-km-z]{64,88}$'),
+    pass_before text CHECK (pass_before ~ '^[1-9A-HJ-NP-Za-km-z]{64,88}$'),
+    pages bigint NOT NULL DEFAULT 0 CHECK (pages >= 0),
+    hints bigint NOT NULL DEFAULT 0 CHECK (hints >= 0),
+    failures integer NOT NULL DEFAULT 0 CHECK (failures >= 0),
+    last_error text CHECK (last_error IN ('RATE_LIMITED','UNAVAILABLE','INVALID')),
+    next_attempt_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    last_completed_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE (network_id, scan_address),
+    CHECK ((pass_before IS NULL) OR (pass_head IS NOT NULL))
+);
+CREATE INDEX deposit_discovery_due ON payments.deposit_discovery_cursors(next_attempt_at, id);
+CREATE TRIGGER no_deposit_discovery_cursor_delete BEFORE DELETE OR TRUNCATE ON payments.deposit_discovery_cursors
+    FOR EACH STATEMENT EXECUTE FUNCTION audit.reject_mutation();
+
+-- The token contracts (EVM) or mints (Solana) deposits are accepted for.
+CREATE FUNCTION deposits.discovery_tokens(p_network uuid) RETURNS text[]
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT coalesce(array_agg(DISTINCT an.token_contract ORDER BY an.token_contract), '{}')
+    FROM wallets.asset_networks an
+    WHERE an.network_id = p_network AND an.token_contract IS NOT NULL AND an.deposit_enabled
+      AND an.status = 'ENABLED' AND an.verification_status = 'VERIFIED';
+$$;
+
+-- Registers every DEYPAY address on a deposit-enabled network (EVM addresses
+-- get their cursor directly) and returns the Solana owners whose token
+-- accounts are due a refresh (hourly by default), with the mints to ask for.
+CREATE FUNCTION deposits.discovery_owners(p_limit integer, p_refresh_seconds integer)
+RETURNS TABLE(network_code text, owner_address text, mints text[])
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
+BEGIN
+    INSERT INTO payments.deposit_discovery_cursors(network_id, scan_address, owner_address)
+    SELECT DISTINCT a.network_id, a.address, a.address
+    FROM wallets.wallet_addresses a JOIN wallets.networks n ON n.id = a.network_id
+    WHERE n.chain_family = 'EVM' AND n.enabled AND n.deposits_enabled AND a.status IN ('ACTIVE','SUSPENDED')
+      AND a.address ~ '^0x[0-9a-f]{40}$'
+    ON CONFLICT (network_id, scan_address) DO NOTHING;
+    INSERT INTO payments.deposit_discovery_owners(network_id, owner_address)
+    SELECT DISTINCT a.network_id, a.address
+    FROM wallets.wallet_addresses a JOIN wallets.networks n ON n.id = a.network_id
+    WHERE n.chain_family = 'SOLANA' AND n.enabled AND n.deposits_enabled AND a.status IN ('ACTIVE','SUSPENDED')
+      AND a.address ~ '^[1-9A-HJ-NP-Za-km-z]{32,44}$'
+    ON CONFLICT (network_id, owner_address) DO NOTHING;
+    RETURN QUERY
+    SELECT n.code, o.owner_address, deposits.discovery_tokens(n.id)
+    FROM payments.deposit_discovery_owners o JOIN wallets.networks n ON n.id = o.network_id
+    WHERE o.next_attempt_at <= clock_timestamp()
+      AND (o.refreshed_at IS NULL OR o.refreshed_at < clock_timestamp() - make_interval(secs => greatest(300,
+          least(coalesce(p_refresh_seconds, 3600), 86400))))
+      AND cardinality(deposits.discovery_tokens(n.id)) > 0
+    ORDER BY o.refreshed_at NULLS FIRST, o.owner_address
+    LIMIT least(greatest(coalesce(p_limit, 1), 1), 50);
+END;
+$$;
+
+-- The token accounts a Solana owner holds for the deposit mints: each gets a
+-- cursor. Accounts are only ever added.
+CREATE FUNCTION deposits.record_discovery_accounts(p_network_code text, p_owner text, p_accounts text[])
+RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_network uuid;
+    v_added integer;
+BEGIN
+    SELECT n.id INTO v_network FROM wallets.networks n WHERE n.code = p_network_code AND n.chain_family = 'SOLANA';
+    IF v_network IS NULL OR p_accounts IS NULL OR cardinality(p_accounts) > 100
+       OR EXISTS (SELECT 1 FROM unnest(p_accounts) x WHERE x IS NULL OR x !~ '^[1-9A-HJ-NP-Za-km-z]{32,44}$')
+       OR NOT EXISTS (SELECT 1 FROM payments.deposit_discovery_owners o
+                      WHERE o.network_id = v_network AND o.owner_address = p_owner) THEN
+        RAISE EXCEPTION 'invalid discovery accounts' USING ERRCODE = 'DP001';
+    END IF;
+    INSERT INTO payments.deposit_discovery_cursors(network_id, scan_address, owner_address)
+    SELECT DISTINCT v_network, x, p_owner FROM unnest(p_accounts) x
+    ON CONFLICT (network_id, scan_address) DO NOTHING;
+    GET DIAGNOSTICS v_added = ROW_COUNT;
+    UPDATE payments.deposit_discovery_owners o SET refreshed_at = clock_timestamp(), failures = 0,
+        next_attempt_at = clock_timestamp()
+    WHERE o.network_id = v_network AND o.owner_address = p_owner;
+    RETURN v_added;
+END;
+$$;
+
+-- A failed token-account lookup: back off 1, 2, 4 … 60 minutes.
+CREATE FUNCTION deposits.record_discovery_owner_failure(p_network_code text, p_owner text) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    UPDATE payments.deposit_discovery_owners o SET failures = o.failures + 1,
+        next_attempt_at = clock_timestamp() + make_interval(mins => least(60, 1 << least(o.failures, 6)))
+    FROM wallets.networks n
+    WHERE n.id = o.network_id AND n.code = p_network_code AND o.owner_address = p_owner;
+$$;
+
+-- Cursors due a page: a pass in progress first, then the longest waiting.
+CREATE FUNCTION deposits.discovery_work(p_limit integer)
+RETURNS TABLE(cursor_id uuid, network_code text, chain_family text, scan_address text, owner_address text,
+    tokens text[], checkpoint text, pass_head text, pass_before text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT c.id, n.code, n.chain_family, c.scan_address, c.owner_address, deposits.discovery_tokens(n.id),
+           c.checkpoint, c.pass_head, c.pass_before
+    FROM payments.deposit_discovery_cursors c JOIN wallets.networks n ON n.id = c.network_id
+    WHERE c.next_attempt_at <= clock_timestamp() AND n.enabled AND n.deposits_enabled
+    ORDER BY c.pass_before IS NULL, c.next_attempt_at, c.id
+    LIMIT least(greatest(coalesce(p_limit, 1), 1), 50);
+$$;
+
+-- Records one page and moves the cursor in the same transaction, only from
+-- the position it expects (STALE otherwise: nothing changes). Each
+-- transaction becomes a CHAIN_DISCOVERY recovery hint for the owner. A
+-- completed pass waits p_interval_seconds; a pass in progress continues at
+-- once.
+CREATE FUNCTION deposits.record_discovery_page(p_cursor uuid, p_expected_checkpoint text, p_expected_before text,
+    p_transactions text[], p_checkpoint text, p_pass_head text, p_pass_before text, p_complete boolean,
+    p_interval_seconds integer)
+RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v payments.deposit_discovery_cursors%ROWTYPE;
+    v_tx text;
+    v_new integer := 0;
+BEGIN
+    IF p_cursor IS NULL OR p_complete IS NULL OR p_transactions IS NULL OR cardinality(p_transactions) > 1000
+       OR (p_complete AND p_pass_before IS NOT NULL) THEN
+        RAISE EXCEPTION 'invalid discovery page' USING ERRCODE = 'DP001';
+    END IF;
+    SELECT * INTO v FROM payments.deposit_discovery_cursors c WHERE c.id = p_cursor FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'unknown discovery cursor' USING ERRCODE = 'DP002';
+    END IF;
+    IF v.checkpoint IS DISTINCT FROM p_expected_checkpoint OR v.pass_before IS DISTINCT FROM p_expected_before THEN
+        RETURN 'STALE';
+    END IF;
+    FOREACH v_tx IN ARRAY p_transactions LOOP
+        IF deposits.request_chain_recovery(v.network_id, v_tx, v.owner_address, 'CHAIN_DISCOVERY', NULL)
+           IN ('QUEUED','REQUEUED') THEN
+            v_new := v_new + 1;
+        END IF;
+    END LOOP;
+    UPDATE payments.deposit_discovery_cursors c SET
+        checkpoint = p_checkpoint,
+        pass_head = CASE WHEN p_complete THEN NULL ELSE p_pass_head END,
+        pass_before = CASE WHEN p_complete THEN NULL ELSE p_pass_before END,
+        pages = c.pages + 1, hints = c.hints + v_new, failures = 0, last_error = NULL,
+        last_completed_at = CASE WHEN p_complete THEN clock_timestamp() ELSE c.last_completed_at END,
+        next_attempt_at = CASE WHEN p_complete
+            THEN clock_timestamp() + make_interval(secs => greatest(15, least(coalesce(p_interval_seconds, 60), 3600)))
+            ELSE clock_timestamp() END
+    WHERE c.id = p_cursor;
+    RETURN CASE WHEN p_complete THEN 'COMPLETE' ELSE 'CONTINUE' END;
+END;
+$$;
+
+-- A page the node could not serve: back off (1, 2, 4 … 60 minutes) without
+-- moving the cursor. RATE_LIMITED, UNAVAILABLE or INVALID.
+CREATE FUNCTION deposits.record_discovery_failure(p_cursor uuid, p_reason text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF p_reason IS NULL OR p_reason NOT IN ('RATE_LIMITED','UNAVAILABLE','INVALID') THEN
+        RAISE EXCEPTION 'invalid discovery failure' USING ERRCODE = 'DP001';
+    END IF;
+    UPDATE payments.deposit_discovery_cursors c SET failures = c.failures + 1, last_error = p_reason,
+        next_attempt_at = clock_timestamp() + make_interval(mins => least(60, 1 << least(c.failures, 6)))
+    WHERE c.id = p_cursor;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION deposits.discovery_tokens(uuid), deposits.discovery_owners(integer,integer),
+    deposits.record_discovery_accounts(text,text,text[]), deposits.record_discovery_owner_failure(text,text),
+    deposits.discovery_work(integer),
+    deposits.record_discovery_page(uuid,text,text,text[],text,text,text,boolean,integer),
+    deposits.record_discovery_failure(uuid,text) FROM PUBLIC;
+
+-- ---------------------------------------------------------------------------
+-- Provider history entitlement (DEC-061)
+-- ---------------------------------------------------------------------------
+-- OnSwitch answers wallet-history reads on its Free plan with HTTP 400 "API
+-- access is unavailable on the Free plan". The restriction belongs to the
+-- account, not to one wallet, so one refusal pauses every wallet's history
+-- scan; a single probe every six hours checks whether the plan changed, and a
+-- page recorded for any wallet lifts the pause. Webhooks and independent chain
+-- discovery keep finding deposits meanwhile.
+CREATE TABLE payments.deposit_history_entitlement (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    restricted_since timestamptz NOT NULL,
+    last_checked_at timestamptz NOT NULL,
+    next_check_at timestamptz NOT NULL,
+    checks integer NOT NULL DEFAULT 1 CHECK (checks >= 1)
+);
+
+CREATE FUNCTION deposits.record_history_restricted(p_provider_wallet uuid, p_page integer) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_new boolean;
+BEGIN
+    IF p_provider_wallet IS NULL OR p_page IS NULL OR p_page < 1 THEN
+        RAISE EXCEPTION 'invalid history restriction' USING ERRCODE = 'DP001';
+    END IF;
+    INSERT INTO payments.deposit_history_entitlement AS e(restricted_since, last_checked_at, next_check_at)
+    VALUES (clock_timestamp(), clock_timestamp(), clock_timestamp() + interval '6 hours')
+    ON CONFLICT (singleton) DO UPDATE SET last_checked_at = clock_timestamp(),
+        next_check_at = clock_timestamp() + interval '6 hours', checks = e.checks + 1
+    RETURNING (xmax = 0) INTO v_new;
+    IF v_new THEN
+        INSERT INTO audit.audit_events(actor_type, actor_id, action, resource_type, resource_id, reason, metadata)
+        VALUES ('SYSTEM', NULL, 'DEPOSIT_HISTORY_RESTRICTED', 'custody.provider_wallet', p_provider_wallet,
+            'PROVIDER_SUBSCRIPTION', jsonb_build_object('page', p_page));
+    END IF;
+END;
+$$;
+
+-- A history page recorded for any wallet proves the reads work again.
+CREATE FUNCTION deposits.lift_history_restriction() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    DELETE FROM payments.deposit_history_entitlement;
+    IF FOUND THEN
+        INSERT INTO audit.audit_events(actor_type, actor_id, action, resource_type, resource_id, reason, metadata)
+        VALUES ('SYSTEM', NULL, 'DEPOSIT_HISTORY_RESTORED', 'custody.provider_wallet', NEW.provider_wallet_id,
+            'PROVIDER_SUBSCRIPTION', '{}'::jsonb);
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER deposit_history_restored AFTER UPDATE OF last_page_at ON payments.deposit_history_cursors
+    FOR EACH ROW WHEN (NEW.last_page_at IS DISTINCT FROM OLD.last_page_at)
+    EXECUTE FUNCTION deposits.lift_history_restriction();
+
+-- The history targets: as before, except that while the account is
+-- restricted nothing is due until the next check, which reads one page.
+CREATE OR REPLACE FUNCTION deposits.history_targets(p_limit integer, p_interval_seconds integer)
+RETURNS TABLE(provider_wallet_id uuid, external_wallet_id text, page integer)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT pw.id, pw.external_wallet_id, coalesce(c.next_page, 1)
+    FROM custody.provider_wallets pw
+    LEFT JOIN payments.deposit_history_cursors c ON c.provider_wallet_id = pw.id
+    WHERE pw.status = 'CREATED' AND pw.environment = integrations.environment_status()
+      AND pw.external_wallet_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM payments.deposit_history_entitlement e WHERE e.next_check_at > clock_timestamp())
+      AND (c.provider_wallet_id IS NULL
+           OR (c.next_attempt_at <= clock_timestamp()
+               AND (c.next_page IS NOT NULL OR c.last_head_at IS NULL
+                    OR c.last_head_at < clock_timestamp() - make_interval(secs => greatest(60,
+                        least(coalesce(p_interval_seconds, 900), 86400))))))
+    ORDER BY c.next_page IS NULL, c.last_head_at NULLS FIRST, pw.id
+    LIMIT CASE WHEN EXISTS (SELECT 1 FROM payments.deposit_history_entitlement) THEN 1
+               ELSE least(greatest(coalesce(p_limit, 1), 1), 50) END;
+$$;
+
+REVOKE ALL ON FUNCTION deposits.record_history_restricted(uuid,integer), deposits.lift_history_restriction()
+    FROM PUBLIC;
+
+-- ---------------------------------------------------------------------------
+-- Operational alerts (DEC-061): the DEC-060 sources plus deposit recovery.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION admin.alert_sources()
+RETURNS TABLE(dedup_key text, kind text, category text, priority text, permission text, condition boolean,
+    exclude_user uuid, title text, body text, action text, button text, reference text, link text)
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    -- Identity verification needing a person.
+    SELECT 'KYC_REVIEW:' || i.id, 'KYC_REVIEW_REQUIRED', 'KYC', 'ACTION', 'KYC_REVIEW_DECIDE', false, NULL::uuid,
+        'New KYC review required',
+        'A customer''s identity verification needs a manual review ('
+            || lower(replace(coalesce(i.review_reason, 'review'), '_', ' ')) || ').',
+        'Review the verification request.', 'Review KYC', upper(left(i.id::text, 8)), '/admin/kyc'
+    FROM compliance.identity_verifications i WHERE i.status = 'MANUAL_REVIEW'
+    UNION ALL
+    SELECT 'KYC_MANUAL:' || k.id, 'KYC_REVIEW_REQUIRED', 'KYC', 'ACTION', 'KYC_REVIEW_DECIDE', false, NULL,
+        'New KYC review required',
+        'A customer has submitted identity documents for manual review.',
+        'Review the verification request.', 'Review KYC', upper(left(k.id::text, 8)), '/admin/kyc'
+    FROM compliance.kyc_cases k WHERE k.manual_policy_id IS NOT NULL AND k.status IN ('SUBMITTED','MANUAL_REVIEW')
+    UNION ALL
+    SELECT 'KYC_FAILURE:' || i.id, 'KYC_VERIFICATION_FAILED', 'KYC', 'ACTION', 'COMPLIANCE_VIEW', false, NULL,
+        'Identity verification failed',
+        'A customer''s identity verification ended in an error and may need investigation.',
+        'Check the verification and the customer''s status.', 'Open identity review', upper(left(i.id::text, 8)),
+        '/admin/kyc'
+    FROM compliance.identity_verifications i
+    WHERE i.status = 'FAILED' AND i.updated_at > clock_timestamp() - interval '24 hours'
+    UNION ALL
+    -- Customer support.
+    SELECT 'SUPPORT_CASE:' || c.id, 'SUPPORT_TICKET_NEW', 'SUPPORT', 'ACTION', 'SUPPORT_CASE_RESPOND', false, NULL,
+        CASE WHEN c.priority = 'HIGH' THEN 'New high-priority support ticket' ELSE 'New support ticket' END,
+        'Ticket ' || c.reference || ' (' || lower(replace(c.category, '_', ' '))
+            || ') is waiting for a first response.',
+        'Respond to the customer.', 'Open ticket', c.reference, '/admin/support/' || c.id
+    FROM support.cases c
+    WHERE c.status = 'OPEN'
+      AND NOT EXISTS (SELECT 1 FROM support.messages m WHERE m.case_id = c.id AND m.author_type = 'AGENT')
+    UNION ALL
+    SELECT 'SUPPORT_REPLY:' || m.id, 'SUPPORT_TICKET_REPLY', 'SUPPORT', 'ACTION', 'SUPPORT_CASE_RESPOND', false, NULL,
+        'Customer replied to a support ticket',
+        'The customer replied on ticket ' || c.reference || '.',
+        'Read the reply and respond.', 'Open ticket', c.reference, '/admin/support/' || c.id
+    FROM support.cases c
+    JOIN LATERAL (SELECT m.id, m.author_type FROM support.messages m WHERE m.case_id = c.id AND NOT m.internal_only
+                  ORDER BY m.created_at DESC, m.id DESC LIMIT 1) m ON m.author_type = 'CUSTOMER'
+    WHERE c.status NOT IN ('RESOLVED','CLOSED')
+      AND EXISTS (SELECT 1 FROM support.messages a WHERE a.case_id = c.id AND a.author_type = 'AGENT')
+    UNION ALL
+    -- Payment disputes, refunds and delayed or held transactions.
+    SELECT 'PAYMENT_ISSUE:' || r.id, 'PAYMENT_DISPUTE', 'PAYMENTS', 'ACTION', 'DEPOSIT_REVIEW_RESOLVE', false, NULL,
+        'Payment issue reported',
+        'A customer reported a bank transfer that has not been recognised (ticket ' || c.reference || ').',
+        'Investigate the payment with its provider evidence.', 'Investigate payment', c.reference,
+        '/admin/support/' || c.id
+    FROM payments.payment_issue_reports r JOIN support.cases c ON c.id = r.support_case_id
+    WHERE c.status NOT IN ('RESOLVED','CLOSED')
+    UNION ALL
+    SELECT 'REFUND:' || f.id, 'REFUND_ATTENTION', 'PAYMENTS', 'ACTION', 'DEPOSIT_REVIEW_RESOLVE', false, NULL,
+        CASE WHEN f.status IN ('PARTIAL','MISMATCHED') THEN 'Refund needs resolution' ELSE 'Refund overdue' END,
+        'Refund for payment ' || t.public_reference || ' is ' || lower(f.status) || '.',
+        'Review the refund evidence.', 'Review refund', t.public_reference, '/admin/operations/reviews'
+    FROM payments.payment_refunds f
+    JOIN payments.payment_orders o ON o.id = f.order_id JOIN payments.transactions t ON t.id = o.transaction_id
+    WHERE f.status IN ('OVERDUE','PARTIAL','MISMATCHED')
+       OR (f.status NOT IN ('CREDITED','RESOLVED') AND f.due_at < clock_timestamp())
+    UNION ALL
+    SELECT 'PAYMENT_REVIEW:' || o.id, 'TRANSACTION_UNDER_REVIEW', 'PAYMENTS', 'ACTION', 'DEPOSIT_REVIEW_RESOLVE', false,
+        NULL, 'Payment held for review',
+        lower(replace(o.operation_type, '_', ' ')) || ' ' || t.public_reference || ' is '
+            || lower(replace(o.status, '_', ' ')) || coalesce(' (' || lower(replace(o.status_reason, '_', ' ')) || ')', '')
+            || '.',
+        'Investigate the payment before it can be resolved.', 'Investigate payment', t.public_reference,
+        '/admin/transactions/' || o.transaction_id
+    FROM payments.payment_orders o JOIN payments.transactions t ON t.id = o.transaction_id
+    WHERE o.status IN ('UNDER_REVIEW','INITIATION_UNKNOWN')
+    UNION ALL
+    SELECT 'PAYMENT_DELAYED:' || o.id, 'TRANSACTION_DELAYED', 'PAYMENTS', 'ACTION', 'DEPOSIT_REVIEW_RESOLVE', false,
+        NULL, 'Payment delayed',
+        lower(replace(o.operation_type, '_', ' ')) || ' ' || t.public_reference || ' has been '
+            || lower(o.status) || ' for over two hours.',
+        'Check the provider status and settlement evidence.', 'Investigate payment', t.public_reference,
+        '/admin/transactions/' || o.transaction_id
+    FROM payments.payment_orders o JOIN payments.transactions t ON t.id = o.transaction_id
+    WHERE o.status IN ('INITIATING','FUNDING','PROCESSING','SETTLING')
+      AND o.updated_at < clock_timestamp() - interval '2 hours'
+    UNION ALL
+    SELECT 'WITHDRAWAL_REVIEW:' || w.id, 'TRANSACTION_UNDER_REVIEW', 'PAYMENTS', 'ACTION', 'WITHDRAWAL_REVIEW_REQUEST',
+        false, NULL, 'Withdrawal held for review',
+        'Withdrawal ' || t.public_reference || ' is ' || lower(replace(w.status, '_', ' ')) || '.',
+        'Resolve the withdrawal with its chain and provider evidence.', 'Review withdrawal', t.public_reference,
+        '/admin/operations/reviews'
+    FROM payments.withdrawals w JOIN payments.transactions t ON t.id = w.transaction_id
+    WHERE w.status IN ('UNDER_REVIEW','PENDING_RECONCILIATION')
+    UNION ALL
+    SELECT 'WITHDRAWAL_DELAYED:' || w.id, 'TRANSACTION_DELAYED', 'PAYMENTS', 'ACTION', 'WITHDRAWAL_REVIEW_REQUEST',
+        false, NULL, 'Withdrawal delayed',
+        'Withdrawal ' || t.public_reference || ' has been ' || lower(w.status) || ' for over two hours.',
+        'Check the provider and the chain.', 'Open transaction', t.public_reference,
+        '/admin/transactions/' || w.transaction_id
+    FROM payments.withdrawals w JOIN payments.transactions t ON t.id = w.transaction_id
+    WHERE w.status IN ('SUBMITTING','SUBMITTED','CONFIRMING') AND w.updated_at < clock_timestamp() - interval '2 hours'
+    UNION ALL
+    SELECT 'DEPOSIT_REVIEW:' || d.id, 'TRANSACTION_UNDER_REVIEW', 'PAYMENTS', 'ACTION', 'DEPOSIT_REVIEW_RESOLVE', false,
+        NULL, 'Deposit held for review',
+        'Deposit ' || t.public_reference || ' is ' || lower(replace(d.status::text, '_', ' ')) || '.',
+        'Resolve the deposit review.', 'Review deposit', t.public_reference, '/admin/operations/reviews'
+    FROM payments.deposits d JOIN payments.transactions t ON t.id = d.transaction_id
+    WHERE d.status IN ('UNDER_REVIEW','REORG_REVIEW')
+    UNION ALL
+    -- Compliance.
+    SELECT 'DEPOSIT_SCREENING:' || d.id, 'SCREENING_DECISION_REQUIRED', 'COMPLIANCE', 'ACTION',
+        'DEPOSIT_SCREENING_DECIDE', false, NULL, 'Deposit awaiting screening decision',
+        'Deposit ' || t.public_reference || ' is held for a screening decision.',
+        'Decide the screening outcome.', 'Review deposit', t.public_reference, '/admin/operations/reviews'
+    FROM payments.deposits d JOIN payments.transactions t ON t.id = d.transaction_id
+    WHERE d.status = 'SCREENING'
+    UNION ALL
+    SELECT 'RISK_CASE:' || r.id, 'COMPLIANCE_ALERT', 'COMPLIANCE',
+        CASE WHEN r.severity = 'CRITICAL' THEN 'CRITICAL' ELSE 'ACTION' END, 'RISK_CASE_VIEW', false, NULL,
+        'Compliance case ' || lower(r.status),
+        initcap(lower(r.severity)) || ' ' || lower(replace(r.category, '_', ' ')) || ' case is '
+            || lower(r.status) || '.',
+        'Investigate the case.', 'Open case', upper(left(r.id::text, 8)), '/admin/risk-cases/' || r.id
+    FROM admin.risk_cases r WHERE r.status IN ('OPEN','ESCALATED')
+    UNION ALL
+    -- Approvals and administrator access. The requester is never told to approve their own request.
+    SELECT 'APPROVAL:' || q.id,
+        CASE WHEN q.action = 'EMERGENCY_RESTORE' THEN 'RESTORATION_REQUESTED'
+             WHEN q.action IN ('ADMIN_PROVISION','ROLE_GRANT','ADMIN_REACTIVATE','ADMIN_RESET') THEN 'ACCESS_APPROVAL_PENDING'
+             ELSE 'APPROVAL_PENDING' END,
+        CASE WHEN q.action = 'EMERGENCY_RESTORE' THEN 'SECURITY'
+             WHEN q.action IN ('ADMIN_PROVISION','ROLE_GRANT','ADMIN_REACTIVATE','ADMIN_RESET') THEN 'ACCESS'
+             ELSE 'APPROVALS' END,
+        CASE WHEN q.action = 'EMERGENCY_RESTORE' THEN 'CRITICAL' ELSE 'ACTION' END,
+        coalesce(admin.approval_permission(q.action), 'ADMIN_ROLE_MANAGE'), false, q.requested_by,
+        CASE WHEN q.action = 'EMERGENCY_RESTORE' THEN 'Restoration request awaiting approval'
+             ELSE 'Approval required' END,
+        'A ' || lower(replace(q.action, '_', ' ')) || ' request is waiting for a second administrator. It expires '
+            || admin.alert_time(q.expires_at) || '.',
+        'Review the request in the console. Nothing can be approved from email.', 'Review request',
+        upper(left(q.id::text, 8)), '/admin/approvals'
+    FROM admin.approval_requests q WHERE q.status = 'PENDING' AND q.expires_at > clock_timestamp()
+    UNION ALL
+    SELECT 'CORRECTION:' || r.id, 'APPROVAL_PENDING', 'APPROVALS', 'ACTION', 'LEDGER_CORRECTION_APPROVE', false, NULL,
+        'Ledger correction awaiting approval',
+        'A ledger ' || lower(r.correction_type) || ' request is waiting for approval.',
+        'Review the correction and its evidence.', 'Review correction', upper(left(r.id::text, 8)),
+        '/admin/ledger/corrections'
+    FROM ledger.correction_requests r WHERE r.status = 'PENDING'
+    UNION ALL
+    SELECT 'ACCESS_REVIEW:' || r.id, 'ACCESS_REVIEW_DUE', 'ACCESS', 'ACTION', 'ADMIN_DIRECTORY_VIEW', false, r.subject_id,
+        'Administrator access review due',
+        'An administrator''s access review was due ' || admin.alert_time(r.due_at) || '.',
+        'Retain, modify or revoke the access.', 'Open access reviews', upper(left(r.id::text, 8)), '/admin/access-reviews'
+    FROM admin.access_reviews r WHERE r.decided_at IS NULL AND r.due_at < clock_timestamp()
+    UNION ALL
+    -- Reconciliation and custody.
+    SELECT 'RECON_CASE:' || c.id, 'RECONCILIATION_CASE_OPEN', 'RECONCILIATION',
+        CASE WHEN c.severity IN ('HIGH','CRITICAL') THEN 'CRITICAL' ELSE 'ACTION' END, 'RECONCILIATION_OPERATE', false,
+        NULL, initcap(lower(c.severity)) || ' reconciliation case open',
+        'A reconciliation case is ' || lower(c.status) || '.',
+        'Investigate and resolve it with evidence.', 'Open reconciliation', upper(left(c.id::text, 8)),
+        '/admin/reconciliation'
+    FROM operations.reconciliation_cases c WHERE c.status <> 'RESOLVED'
+    UNION ALL
+    SELECT 'CUSTODY_SHORTFALL:' || a.symbol, 'CUSTODY_DISCREPANCY', 'CUSTODY', 'CRITICAL', 'TREASURY_VIEW', true, NULL,
+        'Custody balance discrepancy: ' || a.symbol,
+        count(*) || ' customer ' || a.symbol || ' position(s) show less held at the provider than the ledger owes.',
+        'Investigate the custody positions before releasing funds.', 'Open treasury', a.symbol, '/admin/treasury'
+    FROM payments.custody_shortfalls s JOIN wallets.assets a ON a.id = s.asset_id
+    WHERE s.resolved_at IS NULL GROUP BY a.symbol
+    UNION ALL
+    -- Emergency controls and service disruption.
+    SELECT 'SUSPENSION:' || s.id, 'EMERGENCY_SUSPENSION', 'SECURITY', 'CRITICAL', 'EMERGENCY_SUSPEND', true, NULL,
+        'Emergency suspension in force: ' || lower(replace(s.scope, '_', ' ')),
+        'New ' || lower(replace(s.scope, '_', ' ')) || ' operations have been suspended since '
+            || admin.alert_time(s.suspended_at) || '. Restoration needs two administrators.',
+        'Follow the incident and request restoration only when safe.', 'Open emergency controls',
+        upper(left(s.id::text, 8)), '/admin/emergency'
+    FROM admin.financial_suspensions s WHERE s.lifted_at IS NULL
+    UNION ALL
+    SELECT 'SERVICE_NOTICE:' || n.id, 'SERVICE_DISRUPTION', 'OPERATIONS',
+        CASE WHEN n.severity = 'OUTAGE' THEN 'CRITICAL' ELSE 'INFO' END, 'PROVIDER_OPERATIONS_VIEW', true, NULL,
+        'Service ' || lower(n.severity) || ': ' || lower(replace(n.scope, '_', ' ')),
+        'Customers are seeing the notice "' || left(n.title, 80) || '".',
+        'Follow the provider and keep the notice accurate.', 'Open emergency controls', upper(left(n.id::text, 8)),
+        '/admin/emergency'
+    FROM payments.service_notices n WHERE n.ended_at IS NULL
+    UNION ALL
+    SELECT 'PROVIDER_FAILURES:' || p.provider_code, 'PROVIDER_OUTAGE', 'OPERATIONS', 'CRITICAL',
+        'PROVIDER_OPERATIONS_VIEW', true, NULL, 'Provider failures: ' || p.provider_code,
+        count(*) || ' ' || p.provider_code || ' operations failed in the last 15 minutes.',
+        'Check the provider and consider a service notice or suspension.', 'Open providers', p.provider_code,
+        '/admin/providers'
+    FROM integrations.provider_operations o JOIN integrations.providers p ON p.id = o.provider_id
+    WHERE o.updated_at > clock_timestamp() - interval '15 minutes' AND o.last_error_code IS NOT NULL
+    GROUP BY p.provider_code HAVING count(*) >= 5
+    UNION ALL
+    SELECT 'WEBHOOK_FAILURES:ALL', 'WEBHOOK_PROCESSING_FAILING', 'OPERATIONS', 'ACTION', 'PROVIDER_OPERATIONS_VIEW',
+        true, NULL, 'Provider webhooks failing',
+        count(*) || ' provider webhooks failed or were rejected in the last hour.',
+        'Check webhook processing.', 'Open providers', NULL, '/admin/providers'
+    FROM integrations.webhook_events w
+    WHERE w.received_at > clock_timestamp() - interval '1 hour' AND w.processing_status IN ('FAILED','REJECTED')
+    HAVING count(*) >= 5
+    UNION ALL
+    -- Critical system failures: work that stopped moving.
+    SELECT 'DEAD_LETTER:ALL', 'BACKGROUND_JOBS_FAILED', 'SYSTEM', 'CRITICAL', 'PROVIDER_OPERATIONS_VIEW', true, NULL,
+        'Background jobs failed permanently',
+        count(*) || ' background job(s) are dead-lettered and will not run again on their own.',
+        'Investigate and requeue them from the console.', 'Open providers & jobs', NULL, '/admin/providers'
+    FROM integrations.jobs j WHERE j.status = 'DEAD_LETTER' HAVING count(*) > 0
+    UNION ALL
+    SELECT 'STATUS_CHECKS_BEHIND:ALL', 'WORKER_STALLED', 'SYSTEM', 'CRITICAL', 'PROVIDER_OPERATIONS_VIEW', true, NULL,
+        'Payment status checks are behind',
+        count(*) || ' payment(s) are more than 15 minutes past their scheduled status check. The payments worker may be down.',
+        'Check the finops worker and its logs.', 'Open providers & jobs', NULL, '/admin/providers'
+    FROM payments.payment_orders o
+    WHERE o.status IN ('INITIATION_UNKNOWN','AWAITING_PAYMENT','FUNDING','PROCESSING','SETTLING')
+      AND o.next_check_at < clock_timestamp() - interval '15 minutes'
+    HAVING count(*) > 0
+    UNION ALL
+    SELECT 'EMAIL_QUEUE_BEHIND:ALL', 'WORKER_STALLED', 'SYSTEM', 'CRITICAL', 'NOTIFICATION_VIEW', true, NULL,
+        'Customer emails are not being sent',
+        count(*) || ' customer email(s) have waited over 15 minutes. The email worker may be down.',
+        'Check the email worker and the email provider.', 'Open email delivery', NULL, '/admin/notifications'
+    FROM notifications.email_deliveries e
+    WHERE e.status = 'PENDING' AND e.available_at < clock_timestamp() - interval '15 minutes'
+      AND e.expires_at > clock_timestamp()
+    HAVING count(*) > 0
+    UNION ALL
+    SELECT 'EMAIL_FAILURES:ALL', 'EMAIL_DELIVERY_FAILING', 'SYSTEM', 'ACTION', 'NOTIFICATION_VIEW', true, NULL,
+        'Customer emails failing',
+        count(*) || ' customer email(s) failed or bounced in the last hour.',
+        'Check the email provider and sender configuration.', 'Open email delivery', NULL, '/admin/notifications'
+    FROM notifications.email_deliveries e
+    WHERE e.updated_at > clock_timestamp() - interval '1 hour' AND e.status IN ('FAILED','BOUNCED')
+    HAVING count(*) >= 10
+    UNION ALL
+    SELECT 'NOTIFICATIONS_PARKED:ALL', 'NOTIFICATION_PROJECTION_FAILED', 'SYSTEM', 'CRITICAL', 'NOTIFICATION_VIEW', true,
+        NULL, 'Customer notifications stopped for some events',
+        count(*) || ' event(s) could not be turned into customer notifications after five attempts.',
+        'Investigate the parked events.', 'Open email delivery', NULL, '/admin/notifications'
+    FROM notifications.pending_events p WHERE p.parked_at IS NOT NULL HAVING count(*) > 0
+    UNION ALL
+    -- Security.
+    -- A refused MFA replay or an administrator created outside the console is
+    -- critical; recovery-code use, lockouts, factor changes and suspensions
+    -- need a look; routine account events are informational.
+    SELECT 'SECURITY_EVENT:' || e.event, 'SECURITY_INCIDENT', 'SECURITY',
+        CASE WHEN e.event IN ('MFA_REPLAY_REFUSED','ACCOUNT_BOOTSTRAPPED') THEN 'CRITICAL'
+             WHEN e.event IN ('ACCOUNT_LOCKED','RECOVERY_CODE_USED','MFA_REPLACED','ACCOUNT_SUSPENDED') THEN 'ACTION'
+             ELSE 'INFO' END,
+        'ADMIN_SESSION_CONTROL', true,
+        NULL, 'Administrator security alert: ' || lower(replace(e.event, '_', ' ')),
+        count(*) || ' ' || lower(replace(e.event, '_', ' ')) || ' alert(s) in the last 24 hours.',
+        'Review the audit log and administrator sessions.', 'Open audit log', NULL, '/admin/audit'
+    FROM admin.auth_events e WHERE e.alert AND e.created_at > clock_timestamp() - interval '24 hours'
+    GROUP BY e.event
+    UNION ALL
+    SELECT 'ADMIN_LOCKED:' || c.user_id, 'ADMINISTRATOR_LOCKED', 'SECURITY', 'ACTION', 'ADMIN_SESSION_CONTROL', true,
+        NULL, 'Administrator account locked',
+        'An administrator account is locked after repeated failed sign-ins until ' || admin.alert_time(c.locked_until)
+            || '.',
+        'Confirm with the administrator that these attempts were theirs.', 'Open administrators', NULL,
+        '/admin/administrators/' || c.user_id
+    FROM admin.credentials c WHERE c.locked_until > clock_timestamp()
+    UNION ALL
+    -- Deposit recovery (DEC-061).
+    SELECT 'DEPOSIT_HISTORY_RESTRICTED:ALL', 'PROVIDER_HISTORY_RESTRICTED', 'OPERATIONS', 'ACTION',
+        'PROVIDER_OPERATIONS_VIEW', true, NULL, 'Provider wallet history unavailable on the current plan',
+        'The provider has refused wallet-history reads since ' || admin.alert_time(e.restricted_since)
+            || '. History recovery is paused and re-checked every six hours; webhooks and chain discovery still find deposits.',
+        'Review the provider plan, or confirm that chain discovery is running.', 'Open providers', NULL,
+        '/admin/providers'
+    FROM payments.deposit_history_entitlement e
+    UNION ALL
+    SELECT 'DEPOSIT_DISCOVERY_FAILING:' || n.code, 'DEPOSIT_DISCOVERY_FAILING', 'OPERATIONS', 'ACTION',
+        'PROVIDER_OPERATIONS_VIEW', true, NULL, 'Deposit discovery failing on ' || n.name,
+        count(*) || ' deposit address scan(s) on ' || n.name || ' failed at least three times in a row ('
+            || coalesce(string_agg(DISTINCT lower(replace(c.last_error, '_', ' ')), ', '), 'no error recorded') || ').',
+        'Check the chain node, its plan limits and the chain worker.', 'Open providers', n.code, '/admin/providers'
+    FROM payments.deposit_discovery_cursors c JOIN wallets.networks n ON n.id = c.network_id
+    WHERE c.failures >= 3
+    GROUP BY n.code, n.name
+    UNION ALL
+    SELECT 'DEPOSIT_RECOVERY_STUCK:ALL', 'DEPOSIT_RECOVERY_STUCK', 'OPERATIONS', 'ACTION', 'DEPOSIT_REVIEW_RESOLVE',
+        true, NULL, 'Deposit inspections are waiting',
+        count(*) || ' transaction(s) queued for chain inspection have waited more than 30 minutes.',
+        'Check the chain worker and its node.', 'Open providers & jobs', NULL, '/admin/providers'
+    FROM payments.deposit_recovery_hints h
+    WHERE h.resolved_at IS NULL AND h.created_at < clock_timestamp() - interval '30 minutes'
+    HAVING count(*) > 0
+    UNION ALL
+    SELECT 'DEPOSIT_RECOVERY_FAILED:ALL', 'DEPOSIT_RECOVERY_FAILED', 'OPERATIONS', 'ACTION', 'DEPOSIT_REVIEW_RESOLVE',
+        true, NULL, 'Deposit inspections gave up',
+        count(*) || ' transaction(s) could not be inspected on chain in the last 24 hours.',
+        'Inspect them and request a recovery from the console when the transaction exists.', 'Open providers', NULL,
+        '/admin/providers'
+    FROM payments.deposit_recovery_hints h
+    WHERE h.outcome IN ('FAILED','NOT_FOUND') AND h.resolved_at > clock_timestamp() - interval '24 hours'
+    HAVING count(*) > 0
+    UNION ALL
+    SELECT 'WEBHOOK_REVIEW:ALL', 'WEBHOOK_UNRECOGNIZED', 'OPERATIONS', 'ACTION', 'PROVIDER_OPERATIONS_VIEW', true, NULL,
+        'Provider webhooks need review',
+        count(*) || ' verified provider webhook(s) in the last 24 hours could not be processed automatically.',
+        'Review their recorded shape; chain discovery still finds the deposits they describe.', 'Open providers', NULL,
+        '/admin/providers'
+    FROM integrations.webhook_events w
+    WHERE w.received_at > clock_timestamp() - interval '24 hours' AND w.processing_status = 'UNDER_REVIEW'
+    HAVING count(*) > 0
+    UNION ALL
+    -- Overdue action items reach the escalation recipients as one summary.
+    SELECT 'OVERDUE_ACTIONS:ALL', 'OVERDUE_ACTIONS', 'APPROVALS', 'ACTION', 'ESCALATION', true, NULL,
+        'Overdue administrative actions',
+        count(*) || ' action item(s) have been open for more than ' || round(s.escalation_minutes / 60.0, 1) || ' hours.',
+        'Check that each one has an owner.', 'Open notifications', NULL, '/admin/inbox'
+    FROM admin.alerts a CROSS JOIN admin.alert_settings s
+    WHERE a.resolved_at IS NULL AND a.priority IN ('ACTION','CRITICAL') AND a.permission <> 'ESCALATION'
+      AND a.opened_at < clock_timestamp() - make_interval(mins => s.escalation_minutes)
+    GROUP BY s.escalation_minutes;
+$$;

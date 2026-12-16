@@ -8,7 +8,10 @@
 //! CUSTOMER_CREDIT activation and the chain evidence are test fixtures: no
 //! provider, network or chain source is contacted, and none of this is
 //! sandbox or production evidence.
-use deypay_finops::deposits::postgres::{PgDepositCredits, PgDepositEvidence, PgDeposits};
+use deypay_finops::deposits::discovery::*;
+use deypay_finops::deposits::postgres::{
+    PgDepositCredits, PgDepositDiscovery, PgDepositEvidence, PgDeposits,
+};
 use deypay_finops::deposits::service::*;
 use deypay_finops::execution::provider_jobs::{PgProviderJobs, PgWebhookInbox};
 use deypay_providers::contracts::operations::{
@@ -2796,4 +2799,202 @@ async fn credits_stay_exactly_once_and_leave_nothing_when_rolled_back(pool: PgPo
     assert_eq!(world.credit_journals().await, 1);
     assert_eq!(world.available(alice, world.usdc).await, 2_500_000);
     assert!(world.violations().await.is_empty());
+}
+
+/// A node with fixed answers for discovery.
+struct ScriptedDiscovery {
+    evm: Vec<String>,
+    solana: Vec<String>,
+    accounts: Vec<String>,
+}
+
+impl DiscoverySource for ScriptedDiscovery {
+    fn discovers(&self, network: &str) -> bool {
+        matches!(network, "polygon" | "solana")
+    }
+    async fn token_accounts(&self, _: &str, _: &[String]) -> Result<Vec<String>, DiscoveryError> {
+        Ok(self.accounts.clone())
+    }
+    async fn evm_range(
+        &self,
+        _: &str,
+        contracts: &[String],
+        checkpoint: Option<u64>,
+        _: u64,
+        _: u64,
+    ) -> Result<EvmRange, DiscoveryError> {
+        assert_eq!(contracts, [POLYGON_USDC, POLYGON_USDT]);
+        Ok(EvmRange {
+            transactions: if checkpoint.is_none() {
+                self.evm.clone()
+            } else {
+                Vec::new()
+            },
+            scanned_to: 1000,
+            more: false,
+        })
+    }
+    async fn signatures(
+        &self,
+        _: &str,
+        until: Option<&str>,
+        _: Option<&str>,
+        _: u32,
+    ) -> Result<Vec<Signature>, DiscoveryError> {
+        Ok(if until.is_none() {
+            self.solana
+                .iter()
+                .map(|s| Signature {
+                    signature: s.clone(),
+                    succeeded: true,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        })
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn chain_discovery_finds_deposits_without_the_provider(pool: PgPool) {
+    let world = setup(pool).await;
+    let alice = world.customer("alice@customer.test").await;
+    world
+        .address(alice, "USDC", "polygon", ALICE_EVM, "ACTIVE")
+        .await;
+    world
+        .address(alice, "USDC", "solana", ALICE_SOLANA, "ACTIVE")
+        .await;
+    let observer = acting_as(&world.pool, "deypay_deposit_observer");
+    let store = PgDepositDiscovery::new(observer.clone());
+    let evm = evm_tx(300);
+    let signature = solana_tx('3');
+    let token_account = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU".to_owned();
+    let discovery = DepositDiscovery::new(
+        store.clone(),
+        vec![ScriptedDiscovery {
+            evm: vec![evm.clone(), "not a hash".to_owned()],
+            solana: vec![signature.clone()],
+            accounts: vec![token_account.clone()],
+        }],
+        DiscoverySettings::default(),
+    );
+    let report = discovery.run_once(10).await.unwrap();
+    assert_eq!((report.accounts, report.pages, report.failures), (1, 2, 0));
+
+    // Each discovered transaction is one inspection for the owner; an
+    // unusable one is skipped. Nothing is a deposit until the chain is read.
+    let hints: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT tx_hash, recipient_address, source FROM payments.deposit_recovery_hints ORDER BY tx_hash",
+    )
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        hints,
+        vec![
+            (
+                evm.clone(),
+                ALICE_EVM.to_owned(),
+                "CHAIN_DISCOVERY".to_owned()
+            ),
+            (
+                signature.clone(),
+                ALICE_SOLANA.to_owned(),
+                "CHAIN_DISCOVERY".to_owned()
+            ),
+        ]
+    );
+    assert_eq!(
+        scalar::<i64>(&world.pool, "SELECT count(*) FROM payments.deposits").await,
+        0
+    );
+    let checkpoints: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT scan_address, checkpoint FROM payments.deposit_discovery_cursors ORDER BY scan_address",
+    )
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        checkpoints,
+        vec![
+            (ALICE_EVM.to_owned(), Some("1000".to_owned())),
+            (token_account.clone(), Some(signature.clone())),
+        ]
+    );
+
+    // A completed scan waits for its interval; a cursor read before another
+    // worker moved it records nothing.
+    assert_eq!(discovery.run_once(10).await.unwrap().pages, 0);
+    let mut stale = DiscoveryCursor {
+        id: scalar::<Uuid>(
+            &world.pool,
+            "SELECT id FROM payments.deposit_discovery_cursors WHERE checkpoint = '1000'",
+        )
+        .await,
+        network: "polygon".into(),
+        chain_family: ChainFamily::Evm,
+        scan_address: ALICE_EVM.into(),
+        owner: ALICE_EVM.into(),
+        tokens: vec![],
+        checkpoint: None,
+        pass_head: None,
+        pass_before: None,
+    };
+    let page = DiscoveryPage {
+        transactions: vec![evm_tx(301)],
+        checkpoint: Some("2000".into()),
+        pass_head: None,
+        pass_before: None,
+        complete: true,
+    };
+    assert_eq!(store.record_page(&stale, &page, 60).await.unwrap(), "STALE");
+    // Rediscovering a transaction under inspection asks for nothing new.
+    stale.checkpoint = Some("1000".into());
+    let again = DiscoveryPage {
+        transactions: vec![evm.clone()],
+        ..page
+    };
+    assert_eq!(
+        store.record_page(&stale, &again, 60).await.unwrap(),
+        "COMPLETE"
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM payments.deposit_recovery_hints"
+        )
+        .await,
+        2
+    );
+
+    // A node that rate-limits backs the cursor off without moving it.
+    store
+        .record_failure(stale.id, DiscoveryError::RateLimited)
+        .await
+        .unwrap();
+    let (error, failures, checkpoint, waits): (Option<String>, i32, Option<String>, bool) =
+        sqlx::query_as(
+            "SELECT last_error, failures, checkpoint, next_attempt_at > clock_timestamp() + interval '50 seconds'
+             FROM payments.deposit_discovery_cursors WHERE id = $1",
+        )
+        .bind(stale.id)
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        (error.as_deref(), failures, checkpoint.as_deref(), waits),
+        (Some("RATE_LIMITED"), 1, Some("2000"), true)
+    );
+    // Discovery's interface is the observer's alone.
+    assert_eq!(
+        sqlstate_as(
+            &world.pool,
+            "deypay_deposit_processor",
+            "SELECT * FROM deposits.discovery_work(10)"
+        )
+        .await
+        .as_deref(),
+        Some("42501")
+    );
 }

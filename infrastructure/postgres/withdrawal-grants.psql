@@ -297,7 +297,8 @@ GRANT USAGE ON SCHEMA deposits, integrations TO deypay_withdrawal_executor, deyp
 GRANT EXECUTE ON FUNCTION
     deposits.history_targets(integer,integer),
     deposits.record_history_page(uuid,integer,jsonb,boolean,bytea,integer),
-    deposits.record_history_failure(uuid,integer)
+    deposits.record_history_failure(uuid,integer),
+    deposits.record_history_restricted(uuid,integer)
 TO deypay_withdrawal_executor;
 -- Readiness probes (provider-grants.psql owns them).
 GRANT EXECUTE ON FUNCTION integrations.environment_status()

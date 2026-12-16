@@ -131,6 +131,10 @@ GRANT SELECT (id, case_id, author_type, internal_only, created_at) ON support.me
 GRANT SELECT (id, asset_id, detected_at, resolved_at) ON payments.custody_shortfalls TO deypay_admin_owner;
 GRANT SELECT (id, status, created_at, completed_at) ON payments.internal_transfers TO deypay_admin_owner;
 GRANT SELECT (event_id, parked_at) ON notifications.pending_events TO deypay_admin_owner;
+-- DEC-061: deposit recovery alerts read states, counts and times only.
+GRANT SELECT (restricted_since) ON payments.deposit_history_entitlement TO deypay_admin_owner;
+GRANT SELECT (network_id, failures, last_error) ON payments.deposit_discovery_cursors TO deypay_admin_owner;
+GRANT SELECT (outcome, resolved_at, created_at) ON payments.deposit_recovery_hints TO deypay_admin_owner;
 GRANT SELECT (id, manual_policy_id, status, updated_at) ON compliance.kyc_cases TO deypay_admin_owner;
 
 -- The existing operator routines the administrative wrappers call.

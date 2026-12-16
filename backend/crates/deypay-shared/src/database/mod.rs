@@ -130,6 +130,8 @@ impl WorkloadAccess {
                     "deposits.history_targets(integer,integer)",
                     "deposits.record_history_page(uuid,integer,jsonb,boolean,bytea,integer)",
                     "deposits.record_history_failure(uuid,integer)",
+                    // DEC-061: the account-level history pause on a plan refusal.
+                    "deposits.record_history_restricted(uuid,integer)",
                     "withdrawals.provider_request_work(integer,integer)",
                     "withdrawals.record_provider_answer(uuid,uuid,text,jsonb,bytea)",
                     "withdrawals.payment_order_work(integer,integer)",
@@ -163,6 +165,13 @@ impl WorkloadAccess {
                     "withdrawals.record_revenue_chain_result(uuid,text,text,text,text,bytea)",
                     "deposits.recovery_work(integer)",
                     "deposits.finish_recovery(uuid,text)",
+                    // DEC-061: independent deposit discovery.
+                    "deposits.discovery_owners(integer,integer)",
+                    "deposits.record_discovery_accounts(text,text,text[])",
+                    "deposits.record_discovery_owner_failure(text,text)",
+                    "deposits.discovery_work(integer)",
+                    "deposits.record_discovery_page(uuid,text,text,text[],text,text,text,boolean,integer)",
+                    "deposits.record_discovery_failure(uuid,text)",
                     "integrations.environment_status()",
                 ],
             ),

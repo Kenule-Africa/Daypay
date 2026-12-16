@@ -163,6 +163,11 @@ pub const LANES: &[Lane] = &[
             "CHAIN_OBSERVER_ENABLED",
             "CHAIN_OBSERVER_BATCH",
             "CHAIN_RPC_TIMEOUT_SECONDS",
+            // DEC-061: independent deposit discovery (on unless disabled).
+            "DEPOSIT_DISCOVERY_ENABLED",
+            "DEPOSIT_DISCOVERY_INTERVAL_SECONDS",
+            "DEPOSIT_DISCOVERY_LOOKBACK_BLOCKS",
+            "DEPOSIT_DISCOVERY_RANGE_BLOCKS",
             "POLYGON_RPC_URL",
             "SOLANA_RPC_URL",
             "WORKER_POLL_MS",
