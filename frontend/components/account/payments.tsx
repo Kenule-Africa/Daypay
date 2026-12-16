@@ -3,6 +3,7 @@ import { ReceiptFrame } from "@/components/account/receipt-frame";
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, ServerCrash } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { CopyText } from "@/components/ui/copy-value";
 import type { Transaction } from "@/lib/contracts";
 import { counterpartyName, transactionStatus } from "@/lib/transfers";
 import { cn } from "@/lib/utils";
@@ -128,7 +129,7 @@ export function TransactionList({ transactions, next }: { transactions: Transact
 export function TransactionDetailView({ transaction }: { transaction: Transaction }) {
   const rows: [string, ReactNode][] = [
     [transaction.direction === "debit" ? "To" : "From", counterpartyName(transaction.counterparty)],
-    ["Reference", <span key="reference" className="font-mono">{transaction.reference}</span>],
+    ["Reference", <CopyText key="reference" value={transaction.reference} label="reference" />],
     ["Asset", transaction.source_asset],
     ["Fee", `${displayAmount(transaction.fee) ?? "—"} ${transaction.source_asset}`],
     ["Note", transaction.description ?? "—"],

@@ -923,6 +923,7 @@ test("deposit details render for the owner; unknown and malformed ids are not fo
   for (const shown of [confirmingDeposit.reference, confirmingDeposit.transaction_hash, "3 of 12 confirmations", "Only credited deposits are part of your balance"]) {
     assert.ok(html.includes(shown), shown);
   }
+  assert.ok(!html.includes("View on explorer"), "no explorer link for a network without a verified explorer");
   const held = await (await get(`/app/deposits/${heldDeposit.id}`, signedIn)).text();
   assert.ok(held.includes("DeyPay is reviewing this deposit"));
   assert.equal((await get("/app/deposits/42e0fca0-5942-4ef0-974e-ef84594a35ef", signedIn)).status, 404);
