@@ -551,7 +551,8 @@ const DISCLOSURE_OPENING = "DeyPay is a financial technology platform operated b
 const DISCLOSURE_CLOSING = "DeyPay does not independently provide any regulated banking or financial service for which it does not hold the required licence or authorisation.";
 
 test("the regulatory disclosure appears in the website footer and under Profile → Legal, and nowhere else", async () => {
-  const home = await (await get("/")).text();
+  // Count rendered markup only: the inline React payload scripts repeat the text.
+  const home = (await (await get("/")).text()).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
   for (const text of [DISCLOSURE_OPENING, DISCLOSURE_CLOSING, "other authorised partners, where applicable,"]) {
     assert.equal(home.split(text).length - 1, 1, `footer shows once: ${text}`);
   }
