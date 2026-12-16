@@ -148,7 +148,8 @@ impl ProviderHttp {
 
     pub fn read_pause(&self) -> Option<Duration> {
         let until = *self.paused_until.lock().unwrap_or_else(|e| e.into_inner());
-        until.and_then(|deadline| deadline.checked_duration_since(std::time::Instant::now()))
+        until
+            .and_then(|deadline| deadline.checked_duration_since(std::time::Instant::now()))
             .filter(|left| !left.is_zero())
     }
 
@@ -197,9 +198,12 @@ impl ProviderHttp {
         kind: RequestKind,
     ) -> Result<ProviderResponse, ProviderError> {
         let url = self.url(path, query)?;
-        if kind == RequestKind::Read && let Some(left) = self.read_pause() {
+        if kind == RequestKind::Read
+            && let Some(left) = self.read_pause()
+        {
             let mut error = ProviderError::new(ProviderErrorKind::RateLimited, Delivery::NotSent);
-            error.retry_after_seconds = Some(u32::try_from(left.as_millis().div_ceil(1000)).unwrap_or(u32::MAX));
+            error.retry_after_seconds =
+                Some(u32::try_from(left.as_millis().div_ceil(1000)).unwrap_or(u32::MAX));
             return Err(error);
         }
         let mut request = self

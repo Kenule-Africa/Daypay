@@ -3259,7 +3259,8 @@ async fn revenue_verification_recovers_on_canonical_match_and_preserves_evidence
     let recovered = "SELECT failure IS NULL AND succeeded_at IS NOT NULL AND partial_at IS NULL
         FROM payments.revenue_sync WHERE operation='BALANCE'";
     assert!(scalar::<bool>(&world.pool, recovered).await);
-    let observed = "SELECT count(*) FROM payments.revenue_balance_observations WHERE balance_minor=0";
+    let observed =
+        "SELECT count(*) FROM payments.revenue_balance_observations WHERE balance_minor=0";
     assert_eq!(scalar::<i64>(&world.pool, observed).await, 4);
 
     // A retired binding closes its two recipients immediately and the wallet
@@ -3312,8 +3313,21 @@ async fn corporate_reads_are_independent_leased_and_recover_after_restart(pool: 
             .unwrap()
             .is_none()
     );
-    assert!(scalar::<bool>(&world.pool, "SELECT history_checked_at IS NULL FROM payments.revenue_wallets").await);
-    assert_eq!(scalar::<i64>(&world.pool, "SELECT count(*) FROM payments.revenue_receipts").await, 0);
+    assert!(
+        scalar::<bool>(
+            &world.pool,
+            "SELECT history_checked_at IS NULL FROM payments.revenue_wallets"
+        )
+        .await
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM payments.revenue_receipts"
+        )
+        .await,
+        0
+    );
     let mut limited = ProviderError::new(ProviderErrorKind::RateLimited, Delivery::Answered);
     limited.retry_after_seconds = Some(900);
     second
@@ -3402,7 +3416,11 @@ async fn replay_receipt(world: &World, item: ProviderTransfer) -> u32 {
         revenue_history: Mutex::new(vec![item]),
         ..Onswitch::default()
     };
-    executor(world, provider).run_once(10).await.unwrap().receipts
+    executor(world, provider)
+        .run_once(10)
+        .await
+        .unwrap()
+        .receipts
 }
 
 fn incoming(i: usize) -> ProviderTransfer {
@@ -3438,7 +3456,10 @@ async fn history_checkpoints_survive_interruptions_and_refresh_the_head(pool: Pg
         "SELECT withdrawals.record_revenue_receipts(NULL,NULL,NULL)",
     ] {
         let error = sqlx::query(query).execute(&db).await.unwrap_err();
-        assert_eq!(error.as_database_error().unwrap().code().as_deref(), Some("42501"));
+        assert_eq!(
+            error.as_database_error().unwrap().code().as_deref(),
+            Some("42501")
+        );
     }
     let provider = |start, failure| Onswitch {
         revenue_history: Mutex::new((start..451).map(incoming).collect()),
@@ -3451,20 +3472,43 @@ async fn history_checkpoints_survive_interruptions_and_refresh_the_head(pool: Pg
     let first = executor(&world, provider(1, None));
     assert_eq!(first.run_once(10).await.unwrap().receipts, 300);
     assert_eq!(first.run_once(10).await.unwrap().revenue_reads, 0);
-    assert!(scalar::<bool>(pool, &format!("SELECT resume_page=3 AND succeeded_at IS NULL {state}")).await);
+    assert!(
+        scalar::<bool>(
+            pool,
+            &format!("SELECT resume_page=3 AND succeeded_at IS NULL {state}")
+        )
+        .await
+    );
     sqlx::query(due).execute(pool).await.unwrap();
     let error = ProviderError::new(ProviderErrorKind::Transport, Delivery::Answered);
     let interrupted = executor(&world, provider(0, Some((4, error))));
     interrupted.run_once(10).await.unwrap();
     // One new record at the head, page three overlaps the previous pass.
     assert_eq!(scalar::<i64>(pool, count).await, 301);
-    assert!(scalar::<bool>(pool, &format!("SELECT resume_page=3 AND failure='PROVIDER_TRANSPORT' {state}")).await);
+    assert!(
+        scalar::<bool>(
+            pool,
+            &format!("SELECT resume_page=3 AND failure='PROVIDER_TRANSPORT' {state}")
+        )
+        .await
+    );
     for expected in [400, 451] {
         sqlx::query(due).execute(pool).await.unwrap();
-        executor(&world, provider(0, None)).run_once(10).await.unwrap();
+        executor(&world, provider(0, None))
+            .run_once(10)
+            .await
+            .unwrap();
         assert_eq!(scalar::<i64>(pool, count).await, expected);
     }
-    assert!(scalar::<bool>(pool, &format!("SELECT resume_page=2 AND succeeded_at IS NOT NULL AND failure IS NULL {state}")).await);
+    assert!(
+        scalar::<bool>(
+            pool,
+            &format!(
+                "SELECT resume_page=2 AND succeeded_at IS NOT NULL AND failure IS NULL {state}"
+            )
+        )
+        .await
+    );
     assert_eq!(world.platform("1150").await, "0");
     assert_eq!(world.violations().await, 0);
 }

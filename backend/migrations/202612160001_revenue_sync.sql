@@ -134,6 +134,7 @@ DECLARE
     v_now timestamptz := clock_timestamp();
     delay_seconds integer;
     v_page integer;
+    v_scanning boolean := false;
     v_expected integer;
     v_observed integer;
     v_balances jsonb;
@@ -177,21 +178,20 @@ BEGIN
                 RAISE EXCEPTION 'unexpected history page' USING ERRCODE='PY001';
             END IF;
             added := withdrawals.record_revenue_receipts(p_wallet,p_data->'receipts',p_digest);
-            IF p_more THEN
-                -- Checkpoint and receipt inserts commit together. The third full
-                -- page yields until the next cycle without declaring success.
-                UPDATE payments.revenue_sync t SET
-                    resume_page=greatest(t.resume_page,v_page),
-                    lease_step=(t.lease_step+1)%3,
-                    lease=CASE WHEN s.lease_step<2 THEN p_token END,
-                    lease_until=CASE WHEN s.lease_step<2 THEN v_now+interval '2 minutes' END,
-                    retry_at=CASE WHEN s.lease_step=2 THEN v_now+interval '5 minutes' ELSE t.retry_at END
-                WHERE t.wallet_id=p_wallet AND t.operation=p_operation;
+            IF p_more AND s.lease_step<2 THEN
+                UPDATE payments.revenue_sync SET lease_step=s.lease_step+1,lease_until=v_now+interval '2 minutes'
+                WHERE wallet_id=p_wallet AND operation=p_operation;
                 failures := s.failures;
                 RETURN NEXT;
                 RETURN;
+            ELSIF p_more THEN
+                -- New checkpoint and receipts commit together. Access recovered,
+                -- but we have yet to observe the end of this traversal.
+                v_scanning := true;
+                v_retry := v_now+interval '5 minutes';
+            ELSE
+                UPDATE payments.revenue_wallets SET history_checked_at=v_now WHERE id=p_wallet;
             END IF;
-            UPDATE payments.revenue_wallets SET history_checked_at=v_now WHERE id=p_wallet;
         END IF;
     END IF;
     failures := 0;
@@ -208,10 +208,10 @@ BEGIN
         v_retry := greatest(v_floor,v_now+make_interval(secs=>delay_seconds+floor(random()*delay_seconds/5)));
     END IF;
     UPDATE payments.revenue_sync t SET lease=NULL,lease_until=NULL,
-        resume_page=CASE WHEN finish_revenue_sync.failure IS NULL THEN 2 ELSE s.resume_page END,
+        resume_page=CASE WHEN v_scanning THEN v_page WHEN finish_revenue_sync.failure IS NULL THEN 2 ELSE s.resume_page END,
         partial_at=CASE WHEN finish_revenue_sync.failure='BALANCE_INCOMPLETE' THEN s.attempted_at
                         WHEN finish_revenue_sync.failure IS NOT NULL THEN s.partial_at END,
-        succeeded_at=CASE WHEN finish_revenue_sync.failure IS NULL THEN v_now ELSE s.succeeded_at END,
+        succeeded_at=CASE WHEN NOT v_scanning AND finish_revenue_sync.failure IS NULL THEN v_now ELSE s.succeeded_at END,
         failures=finish_revenue_sync.failures,failure=finish_revenue_sync.failure,
         http_status=p_http,retry_at=v_retry,retry_floor=v_floor
     WHERE t.wallet_id=p_wallet AND t.operation=p_operation;
@@ -294,7 +294,11 @@ BEGIN
                 WHEN r.reported_at IS NULL THEN 'UNAVAILABLE'
                 WHEN r.reported_at<now()-interval '10 minutes' OR EXISTS (
                     SELECT FROM payments.revenue_sync t JOIN payments.revenue_wallets w ON w.id=t.wallet_id
-                    WHERE t.operation='BALANCE' AND w.retired_at IS NULL AND r.reported_at<t.partial_at
+                    JOIN payments.revenue_recipients rr ON rr.revenue_wallet_id=w.id
+                    JOIN wallets.asset_networks an ON an.id=rr.asset_network_id
+                    JOIN wallets.networks n ON n.id=an.network_id
+                    WHERE rr.retired_at IS NULL AND an.asset_id=a.id AND n.code=r.network_code
+                      AND t.operation='BALANCE' AND w.retired_at IS NULL AND r.reported_at<t.partial_at
                 ) THEN 'STALE'
                 ELSE 'CURRENT' END) ORDER BY r.asset,r.network_code)
             FROM operations.revenue_wallet_position(v_actor) r JOIN wallets.assets a ON a.symbol=r.asset), '[]'),
