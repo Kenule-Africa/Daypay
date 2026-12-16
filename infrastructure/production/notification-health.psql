@@ -1,0 +1,18 @@
+-- DEC-057 notification delivery for the last 24 hours, as one line. Server
+-- side only: event written (outbox created_at) -> queued for projection at
+-- commit (pending queue) -> notification row created (projection). The
+-- browser adds at most one poll interval (15 s while visible) after that.
+-- Read-only; no customer data.
+SELECT concat('last 24 h: ', count(*), ' notifications',
+    '; p50 event to notification ', coalesce(round(percentile_cont(0.5) WITHIN GROUP (
+        ORDER BY (extract(epoch FROM n.created_at - e.created_at) * 1000)::float8))::text || ' ms', 'none'),
+    '; p95 ', coalesce(round(percentile_cont(0.95) WITHIN GROUP (
+        ORDER BY (extract(epoch FROM n.created_at - e.created_at) * 1000)::float8))::text || ' ms', 'none'),
+    '; max ', coalesce(round(max(extract(epoch FROM n.created_at - e.created_at) * 1000))::text || ' ms', 'none'),
+    '; queued now ', (SELECT count(*) FROM notifications.pending_events p WHERE p.parked_at IS NULL),
+    '; oldest queued ', coalesce((SELECT round(extract(epoch FROM clock_timestamp() - min(p.queued_at)))::text || ' s'
+        FROM notifications.pending_events p WHERE p.parked_at IS NULL), 'none'),
+    '; parked ', (SELECT count(*) FROM notifications.pending_events p WHERE p.parked_at IS NOT NULL))
+FROM notifications.notifications n
+JOIN integrations.outbox_events e ON e.id = n.source_event_id
+WHERE n.created_at > clock_timestamp() - interval '24 hours';

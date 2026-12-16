@@ -252,9 +252,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
         });
         let stop = stopping.clone();
         let (gate_requests, failures) = (gate.clone(), health.lane());
+        let requests = worker.clone();
         tasks.spawn(async move {
             scheduler::run("provider_requests", stop, idle, failures, || {
-                gate_requests.run(worker.requests_tick())
+                gate_requests.run(requests.requests_tick())
+            })
+            .await
+        });
+        // Customer notifications: database work only, never behind a provider.
+        let stop = stopping.clone();
+        let (gate_notifications, failures) = (gate.clone(), health.lane());
+        tasks.spawn(async move {
+            scheduler::run("notification_projection", stop, idle, failures, || {
+                gate_notifications.run(worker.notifications_tick())
             })
             .await
         });

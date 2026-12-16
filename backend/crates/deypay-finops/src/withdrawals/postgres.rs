@@ -1117,8 +1117,15 @@ impl WithdrawalWorker {
                 "Payment provider calls failed"
             );
         }
-        // Notifications never hold up financial work: a failure is logged and
-        // the events are projected on a later pass.
+        // Notifications are projected on their own lane (`notifications_tick`).
+        Ok(report.worked() || payments.worked())
+    }
+
+    /// One projection pass over the notification outbox. Its own lane, so a
+    /// customer's notification never waits behind provider reads in the
+    /// financial tick (DEC-057): delivery is bounded by the worker poll, not
+    /// by provider timeouts. A failure is logged; events stay queued.
+    pub async fn notifications_tick(&self) -> Result<bool, WithdrawalError> {
         let projected =
             match sqlx::query_scalar::<_, i32>("SELECT withdrawals.project_notifications($1)")
                 .bind(i32::try_from(self.batch.clamp(1, 500)).unwrap_or(100))
@@ -1139,7 +1146,7 @@ impl WithdrawalWorker {
         if projected > 0 {
             tracing::info!(events = projected, "Customer notifications projected");
         }
-        Ok(report.worked() || payments.worked() || projected > 0)
+        Ok(projected > 0)
     }
 
     /// One pass over customer-facing provider reads only: quotes, the bank

@@ -156,6 +156,7 @@ test "$(sql -c "SELECT count(*) FROM pg_indexes WHERE schemaname='payments' AND 
 test "$(sql -c "SELECT NOT has_table_privilege('deypay_app','payments.provider_requests','INSERT') AND NOT has_table_privilege('deypay_app','payments.provider_requests','UPDATE')")" = t
 # The operator's quote health line (production.sh monitor) runs on the upgraded schema.
 sql -f - < "$root/infrastructure/production/quote-health.psql" | grep -q '^last 15 min: [0-9]* quotes, '
+sql -f - < "$root/infrastructure/production/notification-health.psql" | grep -q '^last 24 h: [0-9]* notifications'
 
 # 5. Auth and every worker started on the new release and stay up.
 sleep 20

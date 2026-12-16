@@ -581,6 +581,7 @@ SQL
     for observation in "${counts[@]:2}"; do echo "corporate read $observation"; done
     # DEC-057: quote queue wait, provider time, causes and any provider pause.
     echo "quotes $(admin -At < "$root/infrastructure/production/quote-health.psql" || echo unknown)"
+    echo "notifications $(admin -At < "$root/infrastructure/production/notification-health.psql" || echo unknown)"
     # Read the logs first: grep -q closing the pipe early would fail the pipeline
     # under pipefail and hide the very line it found.
     local recent; recent=$(compose logs --since 15m api 2>/dev/null || true)
