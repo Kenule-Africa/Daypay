@@ -20,7 +20,7 @@ import { newPasswordReady } from "@/lib/validation";
  * session cookie, matching the backend's own reset page.
  */
 export function ResetPasswordForm() {
-  const send = useBlockingRequest();
+  const sendBlocking = useBlockingRequest();
   const token = useFragmentToken();
   const [password, setPassword] = React.useState("");
   const [confirmation, setConfirmation] = React.useState("");
@@ -36,7 +36,7 @@ export function ResetPasswordForm() {
     setRejected(null);
     setFailure(null);
     setPending(true);
-    const result = await send("/api/v1/auth/reset-password", {
+    const result = await sendBlocking("/api/v1/auth/reset-password", {
       method: "POST",
       session: "omit",
       json: { token, password },

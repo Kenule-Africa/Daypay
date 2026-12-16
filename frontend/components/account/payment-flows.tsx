@@ -167,7 +167,7 @@ function ReviewCard({
   setReview: (review: Review) => void;
   onEdit: () => void;
 }) {
-  const send = useBlockingRequest();
+  const sendBlocking = useBlockingRequest();
   const router = useRouter();
   const [pending, setPending] = React.useState(false);
   const [refreshing, setRefreshing] = React.useState(false);
@@ -214,7 +214,7 @@ function ReviewCard({
       setReview({ ...review, token, changed: false });
     }
     const body = token ? { quote_id: review.quote.quote_id, authorization_token: token } : { quote_id: review.quote.quote_id };
-    const result = await send<PaymentOrder>(paymentEndpoints[kind].submit, {
+    const result = await sendBlocking<PaymentOrder>(paymentEndpoints[kind].submit, {
       method: "POST",
       headers: { "Idempotency-Key": review.key },
       json: body,

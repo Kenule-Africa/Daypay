@@ -30,7 +30,7 @@ export function LoginForm({ next, reason, canResume }: { next: string; reason: R
   const [failure, setFailure] = React.useState<React.ReactNode>(null);
   const [pending, setPending] = React.useState(false);
   const [resuming, setResuming] = React.useState(canResume);
-  const send = useBlockingRequest();
+  const sendBlocking = useBlockingRequest();
 
   // A session that the account area rejected may only need rotation, for
   // example after an account status change. Try one refresh before asking for a password.
@@ -66,7 +66,7 @@ export function LoginForm({ next, reason, canResume }: { next: string; reason: R
     setPending(true);
     // The overlay stays up after success until the wallet replaces this page,
     // so there is no flash of the form or of an empty screen in between.
-    const result = await send(
+    const result = await sendBlocking(
       "/api/v1/auth/login",
       { method: "POST", session: "optional", json: { identifier: email.trim(), password, remember } },
       { keep: outcome => outcome.ok },

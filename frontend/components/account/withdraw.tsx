@@ -61,7 +61,7 @@ function useCountdown(expiresAt: string | null): number | null {
  * twice; the server reserves the funds before anything is sent.
  */
 export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[]; initialAsset?: string }) {
-  const send = useBlockingRequest();
+  const sendBlocking = useBlockingRequest();
   const first =
     wallets.find(w => w.asset === initialAsset) ?? wallets.find(w => w.networks.some(usable)) ?? wallets[0];
   const [walletId, setWalletId] = React.useState(first?.id);
@@ -140,7 +140,7 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
       token = confirmed.data.authorization_token;
       setStep({ ...step, token });
     }
-    const result = await send<Withdrawal>("/api/v1/withdrawals", {
+    const result = await sendBlocking<Withdrawal>("/api/v1/withdrawals", {
       method: "POST",
       headers: { "Idempotency-Key": step.key },
       json: { quote_id: step.quote.quote_id, authorization_token: token },
@@ -465,7 +465,7 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
 
 /** Cancels a withdrawal that hasn't been sent yet; the page then shows the released funds. */
 export function CancelWithdrawal({ id }: { id: string }) {
-  const send = useBlockingRequest();
+  const sendBlocking = useBlockingRequest();
   const router = useRouter();
   const [pending, setPending] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -474,7 +474,7 @@ export function CancelWithdrawal({ id }: { id: string }) {
   async function cancel() {
     setPending(true);
     setError(null);
-    const result = await send<Withdrawal>(`/api/v1/withdrawals/${id}/cancel`, { method: "POST", json: {} });
+    const result = await sendBlocking<Withdrawal>(`/api/v1/withdrawals/${id}/cancel`, { method: "POST", json: {} });
     setPending(false);
     if (!result.ok) {
       setError(failure(result));

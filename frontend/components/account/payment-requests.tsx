@@ -22,7 +22,7 @@ const EXPIRY = [
 
 /** POST /api/v1/payment-links: asset, optional amount and note, expiry. */
 export function NewPaymentRequest({ assets }: { assets: ("USDC" | "USDT")[] }) {
-  const send = useBlockingRequest();
+  const sendBlocking = useBlockingRequest();
   const router = useRouter();
   const [asset, setAsset] = React.useState(assets[0] ?? "USDC");
   const [amount, setAmount] = React.useState("");
@@ -42,7 +42,7 @@ export function NewPaymentRequest({ assets }: { assets: ("USDC" | "USDT")[] }) {
     }
     setAmountError(undefined);
     setPending(true);
-    const result = await send<PaymentRequest>("/api/v1/payment-links", {
+    const result = await sendBlocking<PaymentRequest>("/api/v1/payment-links", {
       method: "POST",
       json: {
         asset,
@@ -149,7 +149,7 @@ export function NewPaymentRequest({ assets }: { assets: ("USDC" | "USDT")[] }) {
 
 /** Copy and share the link; cancel an open request. */
 export function PaymentRequestActions({ paymentRequest }: { paymentRequest: PaymentRequest }) {
-  const send = useBlockingRequest();
+  const sendBlocking = useBlockingRequest();
   const router = useRouter();
   const [url, setUrl] = React.useState<string | null>(null);
   const [copied, setCopied] = React.useState(false);
@@ -189,7 +189,7 @@ export function PaymentRequestActions({ paymentRequest }: { paymentRequest: Paym
   async function cancel() {
     setPending(true);
     setError(null);
-    const result = await send<PaymentRequest>(`/api/v1/payment-links/${paymentRequest.id}/cancel`, { method: "POST" });
+    const result = await sendBlocking<PaymentRequest>(`/api/v1/payment-links/${paymentRequest.id}/cancel`, { method: "POST" });
     setPending(false);
     setConfirming(false);
     if (!result.ok) {

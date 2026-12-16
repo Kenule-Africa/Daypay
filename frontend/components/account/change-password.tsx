@@ -34,7 +34,7 @@ const REASONS: Record<string, { step: "current" | "new"; text: string }> = {
  * Success keeps this session and signs out every other one.
  */
 export function ChangePasswordFlow() {
-  const send = useBlockingRequest();
+  const sendBlocking = useBlockingRequest();
   const [step, setStep] = React.useState<Step>("current");
   const [current, setCurrent] = React.useState("");
   const [password, setPassword] = React.useState("");
@@ -49,7 +49,7 @@ export function ChangePasswordFlow() {
     setPending(true);
     setErrors({});
     setFailure(null);
-    const result = await send("/api/v1/auth/password", {
+    const result = await sendBlocking("/api/v1/auth/password", {
       method: "POST",
       json: { current_password: current, new_password: password },
     });

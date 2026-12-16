@@ -174,7 +174,7 @@ type Lookup =
  * verified in this form is never looked up twice.
  */
 function AddAccount({ onSaved, onCancel, openFirst }: { onSaved: (item: Beneficiary) => void; onCancel?: () => void; openFirst: boolean }) {
-  const send = useBlockingRequest();
+  const sendBlocking = useBlockingRequest();
   const [banks, setBanks] = React.useState<Bank[] | null>(null);
   const [banksError, setBanksError] = React.useState<string | null>(null);
   const [bankCode, setBankCode] = React.useState("");
@@ -243,7 +243,7 @@ function AddAccount({ onSaved, onCancel, openFirst }: { onSaved: (item: Benefici
     setError(null);
     setPending(true);
     const trimmed = label.trim();
-    const result = await send<Beneficiary>("/api/v1/beneficiaries", {
+    const result = await sendBlocking<Beneficiary>("/api/v1/beneficiaries", {
       method: "POST",
       json: { type: "bank", lookup_id: account.lookup_id, holder_type: holder, ...(trimmed ? { display_label: trimmed } : {}) },
     });
@@ -372,7 +372,7 @@ function AddAccount({ onSaved, onCancel, openFirst }: { onSaved: (item: Benefici
 }
 
 function AccountRow({ item, onChanged, onRemoved, added }: { item: Beneficiary; onChanged: (item: Beneficiary) => void; onRemoved: () => void; added: boolean }) {
-  const send = useBlockingRequest();
+  const sendBlocking = useBlockingRequest();
   const [editing, setEditing] = React.useState(false);
   const [removing, setRemoving] = React.useState(false);
   const [label, setLabel] = React.useState(item.display_label ?? "");
@@ -384,7 +384,7 @@ function AccountRow({ item, onChanged, onRemoved, added }: { item: Beneficiary; 
     setPending(true);
     setError(null);
     const trimmed = label.trim();
-    const result = await send<Beneficiary>(`/api/v1/beneficiaries/${item.id}`, {
+    const result = await sendBlocking<Beneficiary>(`/api/v1/beneficiaries/${item.id}`, {
       method: "PATCH",
       json: { display_label: trimmed || null },
     });
@@ -397,7 +397,7 @@ function AccountRow({ item, onChanged, onRemoved, added }: { item: Beneficiary; 
   async function remove() {
     setPending(true);
     setError(null);
-    const result = await send(`/api/v1/beneficiaries/${item.id}`, { method: "DELETE" });
+    const result = await sendBlocking(`/api/v1/beneficiaries/${item.id}`, { method: "DELETE" });
     setPending(false);
     if (!result.ok) return setError(failure(result));
     onRemoved();

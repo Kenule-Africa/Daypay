@@ -92,7 +92,7 @@ function Detail({
 
 /** PATCH /api/v1/me with first_name and last_name while the names remain editable. */
 function NameForm() {
-  const send = useBlockingRequest();
+  const sendBlocking = useBlockingRequest();
   const { profile, setProfile } = useAccount();
   const [first, setFirst] = React.useState(profile.first_name);
   const [last, setLast] = React.useState(profile.last_name);
@@ -133,7 +133,7 @@ function NameForm() {
     if (last.trim() !== profile.last_name) body.last_name = last.trim();
     if (Object.keys(body).length === 0) return;
     setPending(true);
-    const result = await send<Profile>("/api/v1/me", { method: "PATCH", json: body });
+    const result = await sendBlocking<Profile>("/api/v1/me", { method: "PATCH", json: body });
     setPending(false);
     if (result.ok && result.data) {
       setProfile(result.data);

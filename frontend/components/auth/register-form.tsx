@@ -103,7 +103,7 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
   const [sentTo, setSentTo] = React.useState<string | null>(null);
   const headingRef = React.useRef<HTMLHeadingElement>(null);
   const availability = useUsernameAvailability(form.username);
-  const send = useBlockingRequest();
+  const sendBlocking = useBlockingRequest();
 
   const set = <K extends keyof Form>(key: K, value: Form[K]) => {
     setForm(current => ({ ...current, [key]: value }));
@@ -151,7 +151,7 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
     setPending(true);
     setFailure(null);
     const email = form.email.trim();
-    const result = await send("/api/v1/auth/register", {
+    const result = await sendBlocking("/api/v1/auth/register", {
       method: "POST",
       session: "omit",
       json: {

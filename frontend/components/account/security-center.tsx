@@ -69,7 +69,7 @@ function SecurityLinks() {
 
 /** GET /api/v1/auth/sessions and DELETE /api/v1/auth/sessions/{id}, served by the isolated verifier. */
 function Sessions() {
-  const send = useBlockingRequest();
+  const sendBlocking = useBlockingRequest();
   const [load, setLoad] = React.useState<Load>({ state: "loading" });
   const [revoking, setRevoking] = React.useState<string | null>(null);
   const [message, setMessage] = React.useState<{ tone: "success" | "error"; text: string } | null>(null);
@@ -94,7 +94,7 @@ function Sessions() {
   }, [refresh]);
 
   async function revoke(session: Session): Promise<boolean> {
-    const result = await send(`/api/v1/auth/sessions/${encodeURIComponent(session.session_id)}`, { method: "DELETE" });
+    const result = await sendBlocking(`/api/v1/auth/sessions/${encodeURIComponent(session.session_id)}`, { method: "DELETE" });
     if (result.ok && session.is_current) {
       endSession("signed_out");
       return true;

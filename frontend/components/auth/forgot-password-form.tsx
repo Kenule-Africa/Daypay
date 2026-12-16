@@ -13,7 +13,7 @@ import { validEmail } from "@/lib/validation";
 
 /** POST /api/v1/auth/forgot-password, answered by the isolated verifier with 202 for every valid address. */
 export function ForgotPasswordForm() {
-  const send = useBlockingRequest();
+  const sendBlocking = useBlockingRequest();
   const [email, setEmail] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
   const [failure, setFailure] = React.useState<string | null>(null);
@@ -30,7 +30,7 @@ export function ForgotPasswordForm() {
     setError(null);
     setPending(true);
     const address = email.trim();
-    const result = await send("/api/v1/auth/forgot-password", {
+    const result = await sendBlocking("/api/v1/auth/forgot-password", {
       method: "POST",
       session: "omit",
       json: { email: address },

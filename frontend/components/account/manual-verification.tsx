@@ -114,7 +114,7 @@ function today(): string {
 }
 
 export function ManualVerification({ types, onDone }: { types: string[]; onDone: () => Promise<void> }) {
-  const send = useBlockingRequest();
+  const sendBlocking = useBlockingRequest();
   const [name, setName] = React.useState("");
   const [dob, setDob] = React.useState("");
   const [address, setAddress] = React.useState("");
@@ -139,7 +139,7 @@ export function ManualVerification({ types, onDone }: { types: string[]; onDone:
     setFailure(null);
     if (Object.keys(problems).length > 0 || documentPhoto.state !== "ready" || selfie.state !== "ready") return;
     setBusy(true);
-    const result = await send("/api/v1/kyc/manual", {
+    const result = await sendBlocking("/api/v1/kyc/manual", {
       method: "POST",
       json: {
         legal_name: name.trim(),

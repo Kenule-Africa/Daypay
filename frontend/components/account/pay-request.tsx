@@ -40,7 +40,7 @@ function failure(result: ApiFailure): string {
  * Idempotency-Key. Nothing happens until the payer presses each button.
  */
 export function PayRequest({ token, paymentRequest }: { token: string; paymentRequest: PublicPaymentRequest }) {
-  const send = useBlockingRequest();
+  const sendBlocking = useBlockingRequest();
   const [step, setStep] = React.useState<Step>({ name: "start" });
   const [amount, setAmount] = React.useState("");
   const [amountError, setAmountError] = React.useState<string | undefined>();
@@ -95,7 +95,7 @@ export function PayRequest({ token, paymentRequest }: { token: string; paymentRe
       authorization = confirmed.data.authorization_token;
       setStep({ ...step, token: authorization });
     }
-    const result = await send<Withdrawal>("/api/v1/withdrawals", {
+    const result = await sendBlocking<Withdrawal>("/api/v1/withdrawals", {
       method: "POST",
       headers: { "Idempotency-Key": step.key },
       json: { quote_id: step.quote.quote_id, authorization_token: authorization },

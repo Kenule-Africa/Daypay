@@ -42,7 +42,7 @@ export function SendTransfer({
   /** From a scanned DeyPay QR code: prefilled only; the customer still looks up, reviews and confirms. */
   initialUsername?: string;
 }) {
-  const send = useBlockingRequest();
+  const sendBlocking = useBlockingRequest();
   const router = useRouter();
   const [step, setStep] = React.useState<Step>({ name: "compose" });
   const [username, setUsername] = React.useState(initialUsername ?? "");
@@ -123,7 +123,7 @@ export function SendTransfer({
       token = confirmed.data.authorization_token;
       setStep({ ...step, token });
     }
-    const result = await send<Withdrawal>("/api/v1/withdrawals", {
+    const result = await sendBlocking<Withdrawal>("/api/v1/withdrawals", {
       method: "POST",
       headers: { "Idempotency-Key": step.key },
       json: { quote_id: step.quote.quote_id, authorization_token: token },

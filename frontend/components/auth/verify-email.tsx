@@ -17,7 +17,7 @@ import { validEmail } from "@/lib/validation";
 type Outcome = "ready" | "verifying" | "verified" | "invalid";
 
 export function VerifyEmail() {
-  const send = useBlockingRequest();
+  const sendBlocking = useBlockingRequest();
   const token = useFragmentToken();
   const [outcome, setOutcome] = React.useState<Outcome>("ready");
   const [failure, setFailure] = React.useState<string | null>(null);
@@ -26,7 +26,7 @@ export function VerifyEmail() {
     if (!token) return;
     setOutcome("verifying");
     setFailure(null);
-    const result = await send("/api/v1/auth/verify-email", {
+    const result = await sendBlocking("/api/v1/auth/verify-email", {
       method: "POST",
       session: "omit",
       json: { token },
