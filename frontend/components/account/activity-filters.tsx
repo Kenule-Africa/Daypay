@@ -41,6 +41,7 @@ export function ActivityFilterForm({ filters }: { filters: ActivityFilters }) {
   return (
     <form method="get" action="/app/activity" role="search" aria-label="Search activity" className="mb-5 grid gap-3">
       {filters.type && <input type="hidden" name="type" value={filters.type} />}
+      {filters.asset && <input type="hidden" name="asset" value={filters.asset} />}
       <div className="flex items-center gap-2">
         <label className="relative min-w-0 flex-1">
           <span className="sr-only">Search by reference or name</span>

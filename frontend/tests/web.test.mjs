@@ -329,6 +329,9 @@ before(async () => {
         if (state.activityRows) return json(res, 200, { data: state.activityRows, meta: { next: null } });
         return json(res, 200, { data: activityItems.map(item => item.id === sent.id && state.transferStatus ? { ...item, status: state.transferStatus } : item), meta: { next: ACTIVITY_CURSOR } });
       }
+      if (req.url === "/api/v1/activity?limit=10&asset=USDC") {
+        return json(res, 200, { data: activityItems.filter(item => item.asset === "USDC"), meta: { next: null } });
+      }
       const older = new URLSearchParams({ limit: "20", ...ACTIVITY_CURSOR }).toString();
       if (req.url === `/api/v1/activity?${older}`) return json(res, 200, { data: [], meta: { next: null } });
       for (const withdrawal of [processingWithdrawal, pendingWithdrawal]) {
@@ -634,15 +637,24 @@ test("an unavailable wallet service never shows a substitute balance", async () 
   assert.ok(!html.includes("1,234,569.50"));
 });
 
-test("an old wallet link opens that asset's verified deposit address instead of repeating the balance", async () => {
+test("an asset has its own page: exact balance, reserved amount, networks, asset-preselected actions and its own history", async () => {
   const response = await get(`/app/wallets/${usdcWallet.id}`, signedIn);
-  assert.equal(response.status, 307);
-  const location = new URL(response.headers.get("location"), origin);
-  assert.equal(location.pathname + location.search, "/app/deposits?asset=USDC");
-  const html = await (await get(location.pathname + location.search, signedIn)).text();
-  assert.ok(html.includes(VERIFIED_ADDRESS));
-  assert.ok(html.includes("Copy address"));
-  assert.doesNotMatch(html, />Reserved(?: balance)?<|Total balance|1,234,569\.50/i);
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  // The exact balance, never cut to the home's three decimals.
+  assert.ok(html.includes("1,234,567.50"));
+  assert.ok(html.includes("reserved for transactions in progress"));
+  for (const name of ["base-fixture fixture", "polygon-fixture fixture", "solana-fixture fixture"]) assert.ok(html.includes(name), name);
+  assert.ok(html.includes("One balance, whichever network"));
+  for (const href of ["/app/cash-out?asset=USDC", "/app/convert?asset=USDC", "/app/pay-anyone?asset=USDC"]) {
+    assert.ok(html.includes(`href="${href}"`), href);
+  }
+  // No market data source is approved, so no chart or price is invented.
+  assert.ok(html.includes("Price charts aren&#x27;t available yet"));
+  // Only USDC activity is asked for and shown.
+  assert.ok(state.seen.some(entry => entry.url === "/api/v1/activity?limit=10&asset=USDC"));
+  assert.ok(html.includes("USDC transactions"));
+  assert.ok(!html.includes("bobmensah"), "no USDT transfer in the USDC history");
 });
 
 test("unknown and malformed wallets are not found without leaking anything", async () => {
@@ -931,27 +943,31 @@ test("withdrawing stays closed until a network is open, then shows the form with
   assert.ok(!down.includes("Review withdrawal") && !down.includes("1,234,567.50"));
 });
 
-test("an asset opens its actions in place; deposit and sending stay unavailable until the wallet allows them", async () => {
+test("an asset opens its page; deposit and sending stay unavailable until the wallet allows them", async () => {
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
     await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
     const page = await context.newPage();
     await page.goto(origin + "/app");
-    assert.equal(await page.locator('a[href^="/app/wallets/"]').count(), 0, "no intermediate balance screen");
-    await page.locator('button[data-asset="USDC"]').click();
-    const sheet = page.getByRole("dialog");
-    await sheet.locator('a[href="/app/convert?asset=USDC"]').waitFor();
-    for (const href of ["/app/deposits?asset=USDC", "/app/payments/send?asset=USDC"]) {
-      assert.equal(await sheet.locator(`a[href="${href}"]`).count(), 0, `${href} is not offered while unavailable`);
-    }
-    assert.equal(await sheet.getByText("Not available yet").count(), 1);
-    assert.equal(await sheet.getByText("Not available right now").count(), 1);
-    assert.ok((await sheet.innerText()).includes("$1,234,567.50 available"));
+    await page.locator('a[data-asset="USDC"]').click();
+    await page.waitForURL(`**/app/wallets/${usdcWallet.id}`);
+    const actions = page.getByRole("navigation", { name: "USDC actions" });
+    assert.equal(await actions.getByRole("link", { name: "Convert" }).getAttribute("href"), "/app/convert?asset=USDC");
+    await actions.getByRole("button", { name: "Deposit" }).click();
+    const deposit = page.getByRole("dialog", { name: "Deposit USDC" });
+    assert.equal(await deposit.locator('a[href="/app/deposits?asset=USDC"]').count(), 0, "deposit is not offered while unavailable");
+    assert.equal(await deposit.getByText("Not available yet").count(), 1);
+    await page.keyboard.press("Escape");
+    await actions.getByRole("button", { name: "Send" }).click();
+    const send = page.getByRole("dialog", { name: "Send USDC" });
+    assert.equal(await send.locator('a[href="/app/payments/send?asset=USDC"]').count(), 0, "sending is not offered while unavailable");
+    assert.equal(await send.locator('a[href="/app/withdraw?asset=USDC"]').count(), 1);
+    await page.keyboard.press("Escape");
     state.send = true;
     await page.reload();
-    await page.locator('button[data-asset="USDC"]').click();
-    await sheet.locator('a[href="/app/payments/send?asset=USDC"]').click();
+    await actions.getByRole("button", { name: "Send" }).click();
+    await page.getByRole("dialog", { name: "Send USDC" }).locator('a[href="/app/payments/send?asset=USDC"]').click();
     await page.waitForURL("**/app/payments/send?asset=USDC");
   } finally {
     await browser.close();
@@ -970,7 +986,7 @@ test("wallet cards and withdrawal choices display the corresponding local logos,
       assert.ok(!(await page.content()).includes("CoinGecko"), `no third-party attribution on ${path}`);
       for (const { asset } of [usdcWallet, usdtWallet]) {
         const choice = path === "/app"
-          ? page.locator(`button[data-asset="${asset}"]`)
+          ? page.locator(`a[data-asset="${asset}"]`)
           : page.getByRole("radio", { name: asset, exact: true });
         assert.ok((await choice.innerText()).includes(asset));
         const logo = choice.locator("img");

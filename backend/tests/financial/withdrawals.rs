@@ -2709,6 +2709,32 @@ async fn notifications_follow_settled_records_and_are_delivered_once(pool: PgPoo
         .await,
         Err(WithdrawalError::InvalidRequest)
     ));
+    // One asset's history (DEC-061): only that asset, and a symbol is checked.
+    let asset = completed[0].asset.clone();
+    let mine = page(ActivityFilter {
+        asset: Some(asset.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    assert!(!mine.is_empty() && mine.iter().all(|row| row.asset == asset));
+    assert!(
+        page(ActivityFilter {
+            asset: Some("NOPE".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    assert!(matches!(
+        page(ActivityFilter {
+            asset: Some("usdc'--".into()),
+            ..Default::default()
+        })
+        .await,
+        Err(WithdrawalError::InvalidRequest)
+    ));
 }
 
 /// Writes one support-reply event for a case, as Batch 5 operators will.

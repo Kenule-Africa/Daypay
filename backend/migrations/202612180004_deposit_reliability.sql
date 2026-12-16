@@ -187,3 +187,47 @@ BEGIN
     RETURN v_outcome;
 END;
 $$;
+
+---------------------------------------------------------------------------
+-- DEC-061: one asset's history for the asset details page. The deployed
+-- nine-argument page stays unchanged for running releases; this overload adds
+-- an exact asset-symbol filter applied before the page limit.
+---------------------------------------------------------------------------
+CREATE FUNCTION withdrawals.customer_activity_page(p_customer uuid, p_before timestamptz, p_before_id uuid,
+    p_limit integer, p_kinds text[], p_statuses text[], p_from date, p_to date, p_search text, p_asset text)
+RETURNS TABLE(activity_id uuid, kind text, direction text, reference text, status text, asset text,
+    accounting_precision smallint, network_code text, amount_minor text, fee_minor text, counterparty text,
+    transaction_hash text, occurred_at timestamptz, occurred_at_text text, bank_code text,
+    counterparty_name text, counterparty_relationship text, fiat_currency text, fiat_precision smallint,
+    fiat_amount_minor text)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
+DECLARE
+    v_search text := nullif(btrim(p_search), '');
+BEGIN
+    IF p_customer IS NULL OR p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 100
+       OR (p_before IS NULL) <> (p_before_id IS NULL)
+       OR coalesce(cardinality(p_kinds), 0) > 12 OR coalesce(cardinality(p_statuses), 0) > 20
+       OR (p_from IS NOT NULL AND p_to IS NOT NULL AND p_to < p_from)
+       OR (v_search IS NOT NULL AND (length(v_search) > 64 OR v_search ~ '[[:cntrl:]]'))
+       OR (p_asset IS NOT NULL AND p_asset !~ '^[A-Z0-9]{2,12}$') THEN
+        RAISE EXCEPTION 'invalid page request' USING ERRCODE = 'WD001';
+    END IF;
+    RETURN QUERY
+    SELECT x.* FROM withdrawals.activity_rows(p_customer) x
+    WHERE (p_before IS NULL OR (x.occurred_at, x.activity_id) < (p_before, p_before_id))
+      AND (p_kinds IS NULL OR x.kind = ANY (p_kinds))
+      AND (p_statuses IS NULL OR x.status = ANY (p_statuses))
+      AND (p_asset IS NULL OR x.asset = p_asset)
+      AND (p_from IS NULL OR x.occurred_at >= p_from::timestamp AT TIME ZONE 'UTC')
+      AND (p_to IS NULL OR x.occurred_at < (p_to + 1)::timestamp AT TIME ZONE 'UTC')
+      AND (v_search IS NULL OR left(upper(x.reference), length(v_search)) = upper(v_search)
+           OR strpos(lower(x.counterparty), lower(v_search)) > 0
+           OR strpos(lower(x.counterparty_name), lower(v_search)) > 0)
+    ORDER BY x.occurred_at DESC, x.activity_id DESC
+    LIMIT p_limit;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION withdrawals.customer_activity_page(uuid, timestamptz, uuid, integer, text[], text[], date, date, text,
+    text) FROM PUBLIC;

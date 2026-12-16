@@ -693,6 +693,9 @@ fn activity_query(query: Option<&str>) -> Option<ActivityQuery> {
                 statuses = true;
                 filter.statuses = codes(value)?;
             }
+            ("asset", value) if filter.asset.is_none() => {
+                filter.asset = Some(value.to_ascii_uppercase());
+            }
             ("from", value) if filter.from.is_none() => filter.from = Some(value.to_owned()),
             ("to", value) if filter.to.is_none() => filter.to = Some(value.to_owned()),
             ("q", value) if filter.search.is_none() => {
@@ -794,6 +797,9 @@ mod tests {
         );
         assert_eq!(activity_query(Some("type=deposit&type=withdrawal")), None);
         assert_eq!(activity_query(Some("status=")), None);
+        let (_, _, filter) = activity_query(Some("asset=usdc&type=deposit")).unwrap();
+        assert_eq!(filter.asset.as_deref(), Some("USDC"));
+        assert_eq!(activity_query(Some("asset=USDC&asset=USDT")), None);
     }
 
     #[test]

@@ -485,7 +485,7 @@ impl WithdrawalStore for PgWithdrawals {
                         counterparty_name, counterparty_relationship, fiat_currency, fiat_precision,
                         fiat_amount_minor
                  FROM withdrawals.customer_activity_page($1, $2::timestamptz, $3, $4, $5::text[], $6::text[],
-                                                         $7::date, $8::date, $9)",
+                                                         $7::date, $8::date, $9, $10)",
                 vec![
                     Arg::Id(Some(customer)),
                     Arg::Text(before.map(|(time, _)| time.to_owned())),
@@ -496,6 +496,7 @@ impl WithdrawalStore for PgWithdrawals {
                     Arg::Text(filter.from.clone()),
                     Arg::Text(filter.to.clone()),
                     Arg::Text(filter.search.clone()),
+                    Arg::Text(filter.asset.clone()),
                 ],
             )
             .await?;
