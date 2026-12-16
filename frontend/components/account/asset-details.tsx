@@ -1,8 +1,9 @@
 "use client";
 
-import { ArrowDownToLine, ArrowLeftRight, AtSign, Banknote, ChartLine, Eye, EyeOff, Info, Landmark, Send, Wallet as WalletIcon } from "lucide-react";
+import { ArrowDownToLine, ArrowLeftRight, AtSign, Banknote, Eye, EyeOff, Info, Landmark, Send, Wallet as WalletIcon } from "lucide-react";
 import Link from "next/link";
-import type * as React from "react";
+import { useRouter } from "next/navigation";
+import * as React from "react";
 import { ActionSheet, OptionList, type SheetOption } from "@/components/account/action-sheet";
 import { useHiddenBalance } from "@/components/account/use-hidden-balance";
 import { TokenIcon } from "@/components/ui/token-icon";
@@ -10,6 +11,59 @@ import type { WalletDetail } from "@/lib/contracts";
 import { displayAmount, nairaEstimate, restrictionText } from "@/lib/wallets";
 
 const HIDDEN = "••••••";
+/** How often an open asset page re-reads the rate (the API refreshes it from OnSwitch every five minutes). */
+const RATE_REFRESH_MS = 60_000;
+
+/** A decimal rate as naira with grouping and two decimals, cut not rounded, from its text. */
+export function nairaRate(rate: string): string | null {
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(rate.trim());
+  if (!match) return null;
+  const whole = match[1].replace(/^0+(?=\d)/, "").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `₦${whole}.${(match[2] ?? "").padEnd(2, "0").slice(0, 2)}`;
+}
+
+/**
+ * The asset's live naira rate from OnSwitch (DEC-061): the stablecoin cash-out
+ * rate the API last read, shown only while it is fresh. No chart and no
+ * estimate in its place; the rate a transaction uses is locked in its quote.
+ */
+function LiveRate({ asset, rate }: { asset: string; rate: string | null }) {
+  const router = useRouter();
+  React.useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") router.refresh();
+    }, RATE_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [router]);
+  const shown = rate ? nairaRate(rate) : null;
+  return (
+    <section aria-labelledby="rate-title" className="rounded-feature bg-surface p-5 shadow-soft sm:p-6">
+      <div className="flex items-center justify-between gap-3">
+        <h2 id="rate-title" className="font-display text-base font-semibold text-ink-900">Live rate</h2>
+        {shown && (
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-positive">
+            <span aria-hidden className="size-1.5 rounded-full bg-positive motion-safe:animate-pulse" /> Live
+          </span>
+        )}
+      </div>
+      {shown ? (
+        <>
+          <p className="mt-3 font-display text-2xl font-semibold tabular-nums text-ink-950" data-live-rate>
+            1 {asset} = {shown}
+          </p>
+          <p className="mt-2 text-sm leading-relaxed text-ink-500">
+            OnSwitch&apos;s current rate for cashing out {asset} to naira, updated every few minutes. The exact rate is locked in
+            your quote before you confirm.
+          </p>
+        </>
+      ) : (
+        <p className="mt-2 text-sm leading-relaxed text-ink-500">
+          The live rate isn&apos;t available right now. Rates are always shown in your quote before you confirm.
+        </p>
+      )}
+    </section>
+  );
+}
 
 /** Why an action can't start, from the wallet's capabilities (DEC-059). */
 function blocked(allowed: boolean, needsBalance: boolean, wallet: WalletDetail): string | undefined {
@@ -156,16 +210,7 @@ export function AssetDetails({ wallet, history }: { wallet: WalletDetail; histor
           </ul>
         </nav>
 
-        <section aria-labelledby="market-title" className="rounded-feature bg-surface p-5 shadow-soft sm:p-6">
-          <div className="flex items-center gap-2">
-            <ChartLine aria-hidden className="size-4 text-ink-400" />
-            <h2 id="market-title" className="font-display text-base font-semibold text-ink-900">Market</h2>
-          </div>
-          <p className="mt-2 text-sm leading-relaxed text-ink-500">
-            Price charts aren&apos;t available yet. DeyPay only shows market data from an approved source, and never an estimate
-            in its place. Rates for converting and cashing out are always shown before you confirm.
-          </p>
-        </section>
+        <LiveRate asset={wallet.asset} rate={wallet.ngn_rate ?? null} />
       </div>
 
       <div className="min-w-0">{history}</div>

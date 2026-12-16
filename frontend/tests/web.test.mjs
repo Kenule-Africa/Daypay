@@ -684,8 +684,9 @@ test("an asset has its own page: exact balance, reserved amount, networks, asset
   for (const href of ["/app/cash-out?asset=USDC", "/app/convert?asset=USDC", "/app/pay-anyone?asset=USDC"]) {
     assert.ok(html.includes(`href="${href}"`), href);
   }
-  // No market data source is approved, so no chart or price is invented.
-  assert.ok(html.includes("Price charts aren&#x27;t available yet"));
+  // The live OnSwitch naira rate replaces any chart; no chart is drawn.
+  assert.match(html, /1 <!-- -->USDC<!-- --> = <!-- -->₦1,500\.00|1 USDC = ₦1,500\.00/);
+  assert.ok(!html.includes("Price charts") && !html.includes("market-title"));
   // Only USDC activity is asked for and shown.
   assert.ok(state.seen.some(entry => entry.url === "/api/v1/activity?limit=10&asset=USDC"));
   assert.ok(html.includes("USDC transactions"));
