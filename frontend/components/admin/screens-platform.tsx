@@ -419,11 +419,34 @@ export function Emergency() {
       )}
       {canConfig && (
         <ResourceState resource={configuration.resource} reload={configuration.reload}>
-          {data => (
-            <Panel title="Configuration" description="Read-only. Assets, networks, limits and capabilities change only through reviewed migrations and deployment.">
-              <RecordView value={data as never} depth={1} />
-            </Panel>
-          )}
+          {data => {
+            const { pricing, provider_bands: bands, funding_fees: funding, limits, ...rest } = data;
+            return (
+              <>
+                <Panel
+                  title="Pricing"
+                  description="Read-only. The DeyPay fee per service and its history. Only the database administrator changes it, through the versioned pricing procedure with an approval reference; a quote already accepted keeps the policy it was priced with."
+                >
+                  <RecordTable rows={(pricing as never[]) ?? []} empty="No pricing recorded." />
+                </Panel>
+                <Panel
+                  title="Payment partner limits"
+                  description="The partner's per-payment band for each corridor, as it last stated it. A band not confirmed in the last two hours is not applied; DeyPay's own limits always apply as well."
+                >
+                  <RecordTable rows={(bands as never[]) ?? []} empty="No partner limits recorded yet." />
+                </Panel>
+                <Panel title="Funding network fees" description="Read-only. What a payment reserves for the network cost of funding it.">
+                  <RecordTable rows={(funding as never[]) ?? []} empty="No funding fees configured." />
+                </Panel>
+                <Panel title="Customer limits" description="Read-only. Per payment, rolling 24 hours and rolling 30 days, per asset.">
+                  <RecordTable rows={(limits as never[]) ?? []} empty="No limits configured." />
+                </Panel>
+                <Panel title="Configuration" description="Read-only. Assets, networks, limits and capabilities change only through reviewed migrations and deployment.">
+                  <RecordView value={rest as never} depth={1} />
+                </Panel>
+              </>
+            );
+          }}
         </ResourceState>
       )}
     </AdminPage>

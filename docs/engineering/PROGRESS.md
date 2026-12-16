@@ -1,5 +1,33 @@
 # Engineering progress
 
+## DEC-058 · Pricing, live readiness and branded loading · 16 December 2026
+
+Found why fee-bearing fiat quotes failed in production: OnSwitch prices the developer fee into the rate but omits the fee fields, and the quote check required them (PY016). Such quotes are now accepted as a policy estimate, shown as one, and the fee is verified at initiation before anything moves. Also delivered:
+
+- the conversion developer fee through OnSwitch's native swap fee (owner-confirmed), with the receivable amount adjusted and a worse initiation refused;
+- a named missing-rate failure (`RATE_UNAVAILABLE`);
+- provider payout bands synced every 30 minutes with history and freshness, enforced at quote time and shown on the quote;
+- a read-only pricing view in the console and a versioned, audited pricing procedure;
+- an approved maximum for an estimated funding cost, refused above it (production funding stays FIXED $0.20);
+- the branded loading system (pulsing official mark, frosted overlay, no flash, 8-second note, safe timeouts for financial requests) across every blocking action;
+- the sign-in and registration redesign.
+
+Evidence: GitHub Actions on the final SHA, recorded in PR #56. Production behaviour of initiation fee disclosure remains unverified until the first live transaction.
+
+## DEC-057 · Customer experience refinement · 16 December 2026
+
+Diagnosed the generic "taking longer than usual" quote failure. Provider failures are now recorded with a reason and named to the customer, and quote admission is bounded and shared. Added live two-way quotes with a server-timed countdown and expiry handling through review and PIN entry. Also delivered:
+
+- the on-ramp funding screen with copy actions and its own deadline;
+- the Cash Out overflow fix;
+- the floating phone navigation, Global Payments, the wallet home and contextual History;
+- compact cross-tab notification pop-ups, PIN and password screens, KYC photo normalization with field-specific refusals, and the QR camera policy fix;
+- the icon and borderless audit.
+
+Node and browser tests were added for each.
+
+Integration after PR #55 (DEC-056) merged: rebased onto `eab981d` with all conflicts resolved in favour of both decisions. Quotes now reuse the shared OnSwitch client and pause (persisted in `retry_at` for Core), keep the provider's Retry-After, record `SUBSCRIPTION` separately, measure queue wait (`claimed_at`) apart from provider time, serialize admission per customer, and run in their own `provider_requests` lane. Notification projection has its own lane. The activity API names the bank payee and carries the fiat leg, so History reads "Paid Chinedu Eze" with the naira amount first. CI captures before/after screenshots (`visual-acceptance`). Rebased revision `818bab8` passed all seven Actions jobs, including the production-baseline upgrade; later revisions and the final SHA are recorded in PR #56.
+
 ## DEC-056 · PR #55 independent review
 
 Codex retains `202612160001` and shared provider controls. Claude has DEC-057 and `202612160002` reserved for live quotes after rebase. Removed direct runtime access to three record helpers. Added overlapping durable history recovery, shared read cooldowns, per-route partial balance handling and upgrade ACL checks. [Review revision bbfc6c0](https://github.com/Kenule-Africa/Daypay/actions/runs/49683682710) passed 556 backend tests, with three separate sandbox tests ignored, plus frontend and PostgreSQL 16/18. Its logs confirm the 451-record interrupted traversal, stale lease rejection, four-route recovery, admin freshness and cloned-reader cooldown tests. The subsequent adapter regression covers a malformed sibling alongside explicit zero and decimal observations. See [PR #55](https://github.com/Kenule-Africa/Daypay/pull/55) for final SHA and upgrade evidence. Entitlement, independent gap reconciliation and live collection remain open.

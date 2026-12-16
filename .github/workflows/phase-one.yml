@@ -260,7 +260,7 @@ jobs:
 
   frontend:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: frontend
@@ -290,3 +290,33 @@ jobs:
       - name: Publish failing frontend tests as annotations
         if: failure()
         run: node ../scripts/annotate-node-test-failures.mjs "$RUNNER_TEMP/frontend-tests.tap"
+      # Visual acceptance (DEC-057): the same fixture screens at 320, 390, 768
+      # and 1440 px for this revision and for the deployed production
+      # baseline, uploaded for human review. Fixtures only, no real data.
+      - name: Capture visual acceptance screenshots of this revision
+        env:
+          DEYPAY_SCREENSHOTS: ${{ runner.temp }}/visual-acceptance/after
+        run: node --test --test-name-pattern="visual acceptance" tests/web.test.mjs
+      - name: Check out the deployed production baseline
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: d1f5025334803eb1d561c574443f41c23cc935ba
+          path: baseline
+      - name: Build the deployed production baseline
+        working-directory: baseline/frontend
+        run: npm ci && npm run build
+      - name: Capture the same screens on the deployed production baseline
+        env:
+          DEYPAY_SCREENSHOTS: ${{ runner.temp }}/visual-acceptance/before
+          DEYPAY_SCREENSHOTS_BASELINE: "1"
+          DEYPAY_WEB_DIR: ${{ github.workspace }}/baseline/frontend
+        run: node --test --test-name-pattern="visual acceptance" tests/web.test.mjs
+      - name: Publish visual acceptance screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: visual-acceptance
+          path: ${{ runner.temp }}/visual-acceptance
+          retention-days: 30
+          if-no-files-found: warn

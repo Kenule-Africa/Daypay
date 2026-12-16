@@ -8,14 +8,15 @@ import { Section } from "@/components/account/page-header";
 import { CodeInput, PinInput } from "@/components/account/pin-input";
 import { AppLoader } from "@/components/brand/app-loader";
 import { Button } from "@/components/ui/button";
+import { useBlockingRequest } from "@/components/ui/loading-overlay";
 import { Notice } from "@/components/ui/notice";
-import { Spinner } from "@/components/ui/spinner";
 import { describeFailure, request, type ApiFailure, type ApiResult } from "@/lib/api";
 import type { TransactionPinStatus, WithdrawalProof } from "@/lib/contracts";
 import { acceptablePin, PIN_LENGTH, pinFailure } from "@/lib/pin";
 
 const PIN_PATH = "/api/v1/auth/transaction-pin";
-export const PIN_SETTINGS = "/app/security#transaction-pin";
+/** Where the transaction PIN is managed: its own screen under Profile (DEC-057). */
+export const PIN_SETTINGS = "/app/profile/transaction-pin";
 
 type Asked = { challenge: string; resolve: (result: ApiResult<WithdrawalProof>) => void };
 type Stage = "enter" | "create" | "repeat" | "locked";
@@ -46,6 +47,7 @@ export function usePinConfirmation() {
 }
 
 function PinPrompt({ challenge, onDone }: { challenge: string; onDone: (result: ApiResult<WithdrawalProof>) => void }) {
+  const sendBlocking = useBlockingRequest();
   const [stage, setStage] = React.useState<Stage>("enter");
   const [pin, setPin] = React.useState("");
   const [first, setFirst] = React.useState("");
@@ -59,7 +61,7 @@ function PinPrompt({ challenge, onDone }: { challenge: string; onDone: (result: 
   async function submit(value: string) {
     setPending(true);
     setError(null);
-    const result = await request<WithdrawalProof>(`/api/v1/withdrawals/authorizations/${challenge}/confirm`, {
+    const result = await sendBlocking<WithdrawalProof>(`/api/v1/withdrawals/authorizations/${challenge}/confirm`, {
       method: "POST",
       json: { confirm: true, pin: value },
     });
@@ -95,7 +97,7 @@ function PinPrompt({ challenge, onDone }: { challenge: string; onDone: (result: 
     }
     setPending(true);
     setError(null);
-    const created = await request(PIN_PATH, { method: "POST", json: { pin: value } });
+    const created = await sendBlocking(PIN_PATH, { method: "POST", json: { pin: value } });
     setPending(false);
     if (!created.ok && created.code !== "TRANSACTION_PIN_EXISTS") {
       setError(pinFailure(created) ?? describeFailure(created, "Creating your PIN"));
@@ -189,13 +191,7 @@ function PinPrompt({ challenge, onDone }: { challenge: string; onDone: (result: 
                 disabled={pending}
               />
               <p aria-live="polite" className="mt-3 min-h-5 text-sm font-medium text-danger">
-                {pending ? (
-                  <span className="inline-flex items-center gap-2 text-ink-500">
-                    <Spinner /> Checking…
-                  </span>
-                ) : (
-                  error
-                )}
+                {pending ? null : error}
               </p>
               {stage === "enter" && (
                 <Link href={PIN_SETTINGS} className="mt-1 inline-block text-sm font-semibold text-brand-600 hover:text-brand-700">
@@ -313,12 +309,13 @@ function NewPin({ onPin, pending, label = "New PIN" }: { onPin: (pin: string) =>
 }
 
 function CreatePin({ onDone }: { onDone: () => void }) {
+  const sendBlocking = useBlockingRequest();
   const [pending, setPending] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   async function save(pin: string) {
     setPending(true);
     setError(null);
-    const result = await request(PIN_PATH, { method: "POST", json: { pin } });
+    const result = await sendBlocking(PIN_PATH, { method: "POST", json: { pin } });
     setPending(false);
     if (result.ok) return onDone();
     setError(pinFailure(result) ?? describeFailure(result, "Creating your PIN"));
@@ -332,13 +329,14 @@ function CreatePin({ onDone }: { onDone: () => void }) {
 }
 
 function ChangePin({ onDone, onCancel, onForgot }: { onDone: () => void; onCancel: () => void; onForgot: () => void }) {
+  const sendBlocking = useBlockingRequest();
   const [current, setCurrent] = React.useState("");
   const [pending, setPending] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   async function save(pin: string) {
     setPending(true);
     setError(null);
-    const result = await request(PIN_PATH, { method: "POST", json: { current_pin: current, pin } });
+    const result = await sendBlocking(PIN_PATH, { method: "POST", json: { current_pin: current, pin } });
     setPending(false);
     if (result.ok) return onDone();
     if (result.code === "TRANSACTION_PIN_INCORRECT") setCurrent("");
@@ -366,6 +364,7 @@ function ChangePin({ onDone, onCancel, onForgot }: { onDone: () => void; onCance
 
 /** POST …/reset emails a 6-digit code; POST …/reset/confirm sets the new PIN with it. */
 function ResetPin({ onDone, onCancel }: { onDone: () => void; onCancel: () => void }) {
+  const sendBlocking = useBlockingRequest();
   const [sent, setSent] = React.useState(false);
   const [code, setCode] = React.useState("");
   const [pending, setPending] = React.useState(false);
@@ -374,7 +373,7 @@ function ResetPin({ onDone, onCancel }: { onDone: () => void; onCancel: () => vo
   async function send() {
     setPending(true);
     setError(null);
-    const result = await request(`${PIN_PATH}/reset`, { method: "POST", json: {} });
+    const result = await sendBlocking(`${PIN_PATH}/reset`, { method: "POST", json: {} });
     setPending(false);
     if (result.ok || result.status === 429) {
       // A code sent moments ago is still valid; keep going with it.
@@ -388,7 +387,7 @@ function ResetPin({ onDone, onCancel }: { onDone: () => void; onCancel: () => vo
   async function save(pin: string) {
     setPending(true);
     setError(null);
-    const result = await request(`${PIN_PATH}/reset/confirm`, { method: "POST", json: { code, pin } });
+    const result = await sendBlocking(`${PIN_PATH}/reset/confirm`, { method: "POST", json: { code, pin } });
     setPending(false);
     if (result.ok) return onDone();
     if (result.code === "TRANSACTION_PIN_CODE_INCORRECT" || result.code === "TRANSACTION_PIN_CODE_EXPIRED") setCode("");

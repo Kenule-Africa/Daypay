@@ -243,3 +243,43 @@ Only the OnSwitch adapter recognizes the Free plan denial on reads. A generic 40
 Use `OnSwitch::clone()` from the configured FinOps client for concurrent quote, payment and withdrawal readers. Clones share the authenticated transport and a monotonic cooldown. `OnSwitch::read_pause()` reports the remaining duration for queue admission. A 429 extends the deadline using Retry-After or a 10-second fallback. During the pause a read fails locally with `ProviderErrorKind::RateLimited`, `Delivery::NotSent` and remaining `retry_after_seconds` rounded up. No request is automatically replayed. Already dispatched requests and state-changing delivery rules remain unchanged.
 
 This control is scoped to client clones in one process. Corporate operation deadlines also persist in PostgreSQL. Claude's DEC-057 must reuse this interface on rebase, preserve the longer provider deadline even if a quote expires earlier, and map `SubscriptionRestricted` separately from transient throttling. Do not instantiate a new client per quote or retain a separate ProviderPace timer.
+
+## OnSwitch quotes and funding (DEC-057)
+
+Reviewed 2026-12-16 against `docs/providers/Switch-Docs` and the published OnSwitch documentation. Only what is documented is relied on.
+
+| Topic | Documented | DEYPAY behaviour |
+|---|---|---|
+| Quote expiry | `data.expiry` in examples (about 5 min for on-ramp, about 15 min for swap); no stated time-to-live, binding or rate lock | Expiry is the earlier of the provider's and DEYPAY's 5-minute cap; a quote needs more than 30 s left to be confirmed; the client counts down with `server_time` |
+| Initiate and quote | Initiate takes no quote id | DEYPAY sends the quoted terms and refuses a mismatched answer (`QUOTE_REJECTED`) |
+| On-ramp funding | `deposit{amount, expires_at, account_number, account_name, bank_code, bank_name}`, "30 minutes expiry window, can only be used once" | Shown exactly as given, with its own deadline; never replaced when a quote expires |
+| Late, partial or excess transfers | Not documented | Never shown as impossible; the customer contacts support with the reference; reconciliation follows the provider's status |
+| Rate limits, 429, Retry-After | Not documented | A provider 429 starts the shared DEC-056 pause (its Retry-After, or 10 s). The quote is recorded as `RATE_LIMITED` with `retry_at`; while it holds, Core refuses new quotes for every customer with `429` and the remaining seconds. No DEYPAY limit is presented as an OnSwitch limit |
+| 401/403/5xx bodies | Not documented (only 400 BadRequest) | 401/403 are recorded as `NOT_PERMITTED` and answered `503 PROVIDER_NOT_PERMITTED`; 5xx and network failures as `UNAVAILABLE` |
+| Plan restriction | Not documented for quotes; the Free-plan denial is recognised on reads (DEC-056) | Recorded as `SUBSCRIPTION`, answered `503 PROVIDER_NOT_PERMITTED`, never retried automatically and never treated as throttling |
+| NGN bank coverage | Example minimum $1, maximum $100,000 | The provider's coverage is not overridden; DEYPAY's own limits apply first |
+
+DEYPAY's own bounds, which are not provider limits: 20 quotes a minute and 3 unanswered per customer, 200 unanswered overall, one quote request at a time per worker loop, and the shared pause.
+
+Integration (rebased on DEC-056): quote reads use the Withdrawals process's single client through `OnSwitch::clone()`, so the pause above applies to quotes, payments and corporate reads in that process together. Each read passes `read_pause()` first; a paused read is not sent. The deadline crosses processes through `payments.provider_requests.retry_at`. There is no separate quote timer.
+
+Questions for OnSwitch: per-key rate limits and the 429 contract; whether quote reads share a budget with wallet and history reads; whether a quote is binding until `expiry`; how late, partial or excess on-ramp transfers are settled; error bodies for 401, 403 and 5xx; which plan features (including corporate wallet reads) the current subscription allows.
+
+## Production observations, fees and coverage (DEC-058)
+
+Observed in production on 2026-12-16 (owner report) unless marked otherwise. "Documented" means `docs/providers/Switch-Docs`.
+
+| Topic | Evidence | DEYPAY behaviour |
+|---|---|---|
+| Routes | Observed: Polygon and Solana × USDC and USDT | Unchanged registry; each mapping still needs `CATALOG_VERIFIED` |
+| Off-ramp minimum | Observed: below 1 USDC/USDT returns 422 | Recorded as the coverage band, not hard-coded; a 422 is a refusal (`QUOTE_UNAVAILABLE`) |
+| Coverage | Observed: `payout_limit.BANK {min:"$1", max:"$100,000"}`, settlement "30-120 seconds"; earlier read $0.20. Documented: `GET /coverage?direction&country&currency`, display strings, optional `note` ("USD notional per transaction") | Read every 30 minutes, kept with history, applied only while confirmed within two hours; strictly parsed. USD notional at one dollar per stablecoin is an assumption |
+| Fee in fiat quotes | Observed: with `developer_fee` the rate moves (on-ramp 1511.51 → 1519.06; off-ramp 1495.50 → 1488.00) and no fee field is returned (keys `expiry, settlement, channel, rate, source, destination`) | Accepted as `POLICY_ESTIMATE`, shown as an estimate inside the amounts, never deducted again |
+| Fee at initiation | Documented: `developer_fee` on the payment record. Unverified in production | Binding check before funding or instructions; missing, zero, excessive, other asset or other recipient cancels unfunded with its own reason |
+| Swap fee | Documented: swap quote has no fee field; swap initiate takes `developer_fee`, `developer_recipient` and returns `fee{total, platform, developer, currency}` in the source asset. Confirmed by owner (2026-12-16): same collection mechanism and recipients as fiat. Unverified in production | Quote adjusted by the fee ceiling; initiation fee confirmed from `fee.developer`; a worse output cancels unfunded. Supersedes the 2026-12-09 row above ("swaps take no fee parameters") for initiation |
+| Rate outage | Observed: on-ramp 404 "No onramp rate found" | `RATE_UNAVAILABLE`, retried once after 60 s |
+| Swap quotes | Observed: work at 0.20, 0.50 and 1.00 | No DEYPAY minimum invented for conversions |
+| Wallet transfer fee | Observed: `/wallet/fee` returns $0.05 | Funding reserve stays the configured FIXED $0.20 maximum, charged at the actual cost |
+| Quote expiry | Observed: fiat about 5 minutes, swap about 60 minutes | Not hard-coded: the earlier of the provider's expiry and DEYPAY's 5-minute cap |
+
+Questions for OnSwitch (DEC-058): whether the initiation record always states the applied `developer_fee`; how coverage USD bounds convert stablecoin amounts; whether coverage is per key or global.

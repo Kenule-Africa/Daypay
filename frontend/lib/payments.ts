@@ -260,6 +260,48 @@ export function beneficiaryLabel(item: Pick<Beneficiary, "display_label" | "bank
   return item.display_label?.trim() || `${item.bank_name} ${item.account_number_masked}`;
 }
 
+/** "$1,000.50" from "1000.5": a USD bound as the partner states it, grouped. */
+function usd(value: string): string {
+  const [whole, fraction] = value.split(".");
+  return `$${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}${fraction ? `.${fraction.padEnd(2, "0")}` : ""}`;
+}
+
+/**
+ * The payment partner's per-payment band (DEC-058) in words, or null when
+ * none is known. Bounds are USD; stablecoins count at one dollar each.
+ */
+export function bandText(limits: { min_usd: string | null; max_usd: string | null } | null | undefined): string | null {
+  const valid = (value: string | null | undefined): value is string => !!value && /^\d{1,18}(\.\d{1,6})?$/.test(value);
+  const minimum = limits?.min_usd;
+  const maximum = limits?.max_usd;
+  const min = valid(minimum) ? minimum : null;
+  const max = valid(maximum) ? maximum : null;
+  if (min && max) return `${usd(min)} to ${usd(max)} per payment`;
+  if (min) return `At least ${usd(min)} per payment`;
+  if (max) return `Up to ${usd(max)} per payment`;
+  return null;
+}
+
+/**
+ * Why a payment stopped before anything moved (DEC-058), for the reasons
+ * DeyPay records when the partner's final terms don't match what the
+ * customer approved. Null for any other reason: nothing is guessed.
+ */
+export function stopReason(code: string | null): string | null {
+  switch (code) {
+    case "PROVIDER_FEE_UNDISCLOSED":
+    case "PROVIDER_FEE_NOT_APPLIED":
+    case "PROVIDER_FEE_EXCEEDS_AUTHORIZED":
+    case "PROVIDER_FEE_ASSET_MISMATCH":
+    case "PROVIDER_FEE_RECIPIENT_MISMATCH":
+      return "Our payment partner's final fee didn't match what you approved, so we stopped before any money moved.";
+    case "PROVIDER_TERMS_CHANGED":
+      return "The final amount was less than the quote you approved, so we stopped before any money moved.";
+    default:
+      return null;
+  }
+}
+
 /** Customer wording for payment refusals. Never more specific than the API's. */
 export function paymentFailure(code: string, status = 0): string {
   switch (code) {
@@ -280,24 +322,38 @@ export function paymentFailure(code: string, status = 0): string {
       return "This service is temporarily unavailable. Your balance is safe; please try again later.";
     case "QUOTE_UNAVAILABLE":
       return "This amount can't be quoted right now. Try a different amount.";
-    case "PROVIDER_UNAVAILABLE":
     case "PROVIDER_TIMEOUT":
+      return "Our payment partner didn't answer in time. Please try again in a moment.";
+    case "PROVIDER_UNAVAILABLE":
+      return "Our payment partner is unavailable right now. Your balance is safe; please try again shortly.";
+    case "PROVIDER_NOT_PERMITTED":
+      return "This service is paused while we resolve an issue with our payment partner. Your balance is safe.";
+    case "QUOTE_REJECTED":
+      return "We couldn't use the rate we received. Please try again.";
     case "TRY_AGAIN":
-      return "This is taking longer than usual. Please try again in a moment.";
+      return "Lots of people are requesting rates right now. Please try again in a few seconds.";
     case "RATE_LIMITED":
-      return "Too many attempts. Wait a little, then try again.";
+      return "Too many rate requests right now. Wait a moment, then try again.";
+    case "RATE_UNAVAILABLE":
+      return "Rates for this payment aren't available right now. Nothing was charged; please try again in a minute.";
+    case "QUOTE_QUEUE_DELAYED":
+      return "Rates are taking a moment to come through. Please try again in a few seconds.";
     case "KYC_REQUIRED":
       return "Identity verification is needed before you can use this service. Verify your identity from Verification in your account.";
     case "ACCOUNT_RESTRICTED":
       return "Your account can't make payments right now. Contact support for help.";
     case "LIMIT_EXCEEDED":
       return "This amount is above your limit.";
+    case "BELOW_PROVIDER_MINIMUM":
+      return "This amount is below the minimum for this payment. Try a larger amount.";
+    case "ABOVE_PROVIDER_MAXIMUM":
+      return "This amount is above the maximum for this payment. Try a smaller amount.";
     case "INSUFFICIENT_FUNDS":
       return "Your available balance doesn't cover the amount and costs.";
     case "QUOTE_EXPIRED":
-      return "This quote has expired. Get a new quote to continue.";
+      return "This rate has expired. Refresh the rate to continue.";
     case "AUTHORIZATION_INVALID":
-      return "This confirmation is no longer valid. Get a new quote and confirm again.";
+      return "This confirmation is no longer valid. Refresh the rate and confirm again.";
     case "IDEMPOTENCY_CONFLICT":
       return "This payment clashes with an earlier request. Start again.";
     case "WALLET_NOT_READY":

@@ -5,6 +5,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { DepositRefresh } from "@/components/account/deposit-refresh";
 import { CopyAddress } from "@/components/account/wallet-actions";
+import { CopyText } from "@/components/ui/copy-value";
 import type { Deposit, Wallet, WalletDetail, WalletNetwork } from "@/lib/contracts";
 import {
   confirmationText,
@@ -444,17 +445,15 @@ export function DepositDetailView({ deposit }: { deposit: Deposit }) {
   const stage = depositStage[deposit.stage];
   const confirmations = confirmationText(deposit);
   const rows: [string, ReactNode][] = [
-    ["Reference", <span key="reference" className="font-mono">{deposit.reference}</span>],
+    ["Reference", <CopyText key="reference" value={deposit.reference} label="reference" />],
     ["Network", deposit.network_name],
     ["Confirmations", confirmations ?? "—"],
     ["Detected", when(deposit.detected_at)],
     ["Credited", deposit.credited_at ? when(deposit.credited_at) : "—"],
-    ["To your address", <span key="address" className="break-all font-mono text-[0.8125rem]">{deposit.address}</span>],
+    ["To your address", <CopyText key="address" value={deposit.address} label="address" className="text-[0.8125rem]" />],
     [
       "Transaction",
-      <span key="hash" className="break-all font-mono text-[0.8125rem]" title={deposit.transaction_hash}>
-        {deposit.transaction_hash}
-      </span>,
+      <CopyText key="hash" value={deposit.transaction_hash} label="transaction hash" className="text-[0.8125rem]" />,
     ],
   ];
   if (deposit.memo) rows.splice(6, 0, ["Memo", <span key="memo" className="break-all font-mono">{deposit.memo}</span>]);

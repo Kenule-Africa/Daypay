@@ -1,23 +1,21 @@
 "use client";
 
-import { History, KeyRound, LogOut, MonitorSmartphone, RotateCw, ShieldCheck } from "lucide-react";
+import { ChevronRight, History, KeyRound, LockKeyhole, LogOut, MonitorSmartphone, RotateCw, ShieldCheck } from "lucide-react";
+import Link from "next/link";
 import * as React from "react";
-import { useAccount } from "@/components/account/account-context";
 import { PageHeader, Section } from "@/components/account/page-header";
-import { TransactionPinSettings } from "@/components/account/transaction-pin";
+import { PIN_SETTINGS } from "@/components/account/transaction-pin";
 import { useSignOut } from "@/components/account/use-sign-out";
-import { NewPasswordFields } from "@/components/auth/new-password-fields";
 import { AppLoader } from "@/components/brand/app-loader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useBlockingRequest } from "@/components/ui/loading-overlay";
 import { ConfirmAction, ConfirmCancel, ConfirmContent, ConfirmDialog, ConfirmTrigger } from "@/components/ui/dialog";
-import { Field, PasswordInput } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { formatMoment } from "@/lib/account";
 import { describeFailure, endSession, request } from "@/lib/api";
 import type { SecurityEvent, Session } from "@/lib/contracts";
 import { cn } from "@/lib/utils";
-import { newPasswordReady } from "@/lib/validation";
 
 /** Fired after a password change, which signs out every other session. */
 const SESSIONS_CHANGED = "deypay:sessions-changed";
@@ -29,9 +27,8 @@ export function SecurityCenter() {
     <>
       <PageHeader title="Security" back={{ href: "/app/profile", label: "Profile" }} />
       <div className="grid grid-cols-1 gap-5 lg:gap-6">
-        <TransactionPinSettings />
+        <SecurityLinks />
         <Sessions />
-        <ChangePassword />
         <LoginActivity />
         <SignOutSection />
       </div>
@@ -39,8 +36,40 @@ export function SecurityCenter() {
   );
 }
 
+/**
+ * The password and the transaction PIN, each managed on its own screen
+ * (DEC-057). `#transaction-pin` keeps older links landing on the PIN row.
+ */
+function SecurityLinks() {
+  const rows = [
+    { id: "password", href: "/app/security/password", label: "Password", text: "Change it in two steps", icon: LockKeyhole },
+    { id: "transaction-pin", href: PIN_SETTINGS, label: "Transaction PIN", text: "Create, change or reset", icon: KeyRound },
+  ];
+  return (
+    <section aria-label="Password and PIN" className="overflow-hidden rounded-feature bg-surface shadow-soft">
+      <ul>
+        {rows.map(({ id, href, label, text, icon: Icon }) => (
+          <li key={id} id={id} className="scroll-mt-24">
+            <Link href={href} className="group flex min-h-16 items-center gap-3.5 px-4 py-3 transition-colors hover:bg-paper sm:px-5">
+              <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-paper-2 text-ink-700">
+                <Icon aria-hidden className="size-[1.1rem]" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium text-ink-900">{label}</span>
+                <span className="block truncate text-sm text-ink-500">{text}</span>
+              </span>
+              <ChevronRight aria-hidden className="size-4 shrink-0 text-ink-300 transition-transform group-hover:translate-x-0.5" />
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 /** GET /api/v1/auth/sessions and DELETE /api/v1/auth/sessions/{id}, served by the isolated verifier. */
 function Sessions() {
+  const sendBlocking = useBlockingRequest();
   const [load, setLoad] = React.useState<Load>({ state: "loading" });
   const [revoking, setRevoking] = React.useState<string | null>(null);
   const [message, setMessage] = React.useState<{ tone: "success" | "error"; text: string } | null>(null);
@@ -65,7 +94,7 @@ function Sessions() {
   }, [refresh]);
 
   async function revoke(session: Session): Promise<boolean> {
-    const result = await request(`/api/v1/auth/sessions/${encodeURIComponent(session.session_id)}`, { method: "DELETE" });
+    const result = await sendBlocking(`/api/v1/auth/sessions/${encodeURIComponent(session.session_id)}`, { method: "DELETE" });
     if (result.ok && session.is_current) {
       endSession("signed_out");
       return true;
@@ -145,59 +174,75 @@ function Sessions() {
         </div>
       )}
       {load.state === "ready" && (
-        <ul className="grid grid-cols-1 gap-1">
+        <ul className="grid grid-cols-1">
           {load.sessions.map(session => (
-            <li key={session.session_id} className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-panel py-3 sm:flex-nowrap">
+            <li
+              key={session.session_id}
+              className="grid grid-cols-[2.5rem_minmax(0,1fr)] items-start gap-x-3.5 gap-y-2 py-3 sm:grid-cols-[2.5rem_minmax(0,1fr)_auto] sm:items-center"
+              data-session
+            >
               <span
                 className={cn(
-                  "inline-flex size-10 shrink-0 items-center justify-center rounded-full",
+                  "inline-flex size-10 items-center justify-center rounded-full",
                   session.is_current ? "bg-brand-50 text-brand-600" : "bg-paper text-ink-500",
                 )}
               >
                 <MonitorSmartphone aria-hidden className="size-[1.1rem]" />
               </span>
-              <div className="min-w-0 flex-1">
-                <p className="flex flex-wrap items-center gap-2 font-medium text-ink-900">
+              <div className="min-w-0">
+                <p className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium text-ink-900">
                   <span className="min-w-0 [overflow-wrap:anywhere]">{session.device ?? (session.is_current ? "This device" : "Another session")}</span>
                   {session.is_current && <Badge tone="live">Current</Badge>}
                   {session.remembered && <Badge tone="soon">Kept signed in</Badge>}
                 </p>
-                <p className="text-sm text-ink-500 [overflow-wrap:anywhere]">
-                  Signed in {formatMoment(session.created_at)}
-                  {session.last_active_at && <> · Last active {formatMoment(session.last_active_at)}</>}
-                  {" "}· Expires {formatMoment(session.expires_at)}
-                </p>
+                <dl className="mt-1 grid grid-cols-1 gap-0.5 text-sm text-ink-500">
+                  <div className="flex min-w-0 flex-wrap gap-x-1">
+                    <dt>Signed in</dt>
+                    <dd>{formatMoment(session.created_at)}</dd>
+                  </div>
+                  {session.last_active_at && (
+                    <div className="flex min-w-0 flex-wrap gap-x-1">
+                      <dt>Last active</dt>
+                      <dd>{formatMoment(session.last_active_at)}</dd>
+                    </div>
+                  )}
+                  <div className="flex min-w-0 flex-wrap gap-x-1">
+                    <dt>Expires</dt>
+                    <dd>{formatMoment(session.expires_at)}</dd>
+                  </div>
+                </dl>
               </div>
-              {session.is_current ? (
-                <ConfirmDialog>
-                  <ConfirmTrigger asChild>
-                    <Button variant="ghost" size="sm" disabled={revoking !== null} className="ml-14 sm:ml-0">
-                      Sign out
-                    </Button>
-                  </ConfirmTrigger>
-                  <ConfirmContent title="Sign out of this device?" description="You'll need to sign in again to use DeyPay here.">
-                    <ConfirmCancel asChild>
-                      <Button variant="quiet">Cancel</Button>
-                    </ConfirmCancel>
-                    <ConfirmAction asChild>
-                      <Button variant="ink" onClick={() => revokeOne(session)}>
+              <div className="col-start-2 sm:col-start-auto">
+                {session.is_current ? (
+                  <ConfirmDialog>
+                    <ConfirmTrigger asChild>
+                      <Button variant="quiet" size="sm" disabled={revoking !== null}>
                         Sign out
                       </Button>
-                    </ConfirmAction>
-                  </ConfirmContent>
-                </ConfirmDialog>
-              ) : (
-                <Button
-                  variant="danger"
-                  size="sm"
-                  loading={revoking === session.session_id}
-                  disabled={revoking !== null}
-                  onClick={() => revokeOne(session)}
-                  className="ml-14 sm:ml-0"
-                >
-                  Sign out
-                </Button>
-              )}
+                    </ConfirmTrigger>
+                    <ConfirmContent title="Sign out of this device?" description="You'll need to sign in again to use DeyPay here.">
+                      <ConfirmCancel asChild>
+                        <Button variant="quiet">Cancel</Button>
+                      </ConfirmCancel>
+                      <ConfirmAction asChild>
+                        <Button variant="ink" onClick={() => revokeOne(session)}>
+                          Sign out
+                        </Button>
+                      </ConfirmAction>
+                    </ConfirmContent>
+                  </ConfirmDialog>
+                ) : (
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    loading={revoking === session.session_id}
+                    disabled={revoking !== null}
+                    onClick={() => revokeOne(session)}
+                  >
+                    Sign out
+                  </Button>
+                )}
+              </div>
             </li>
           ))}
         </ul>
@@ -208,142 +253,6 @@ function Sessions() {
         </Notice>
       )}
     </Section>
-  );
-}
-
-const PASSWORD_REASONS: Record<string, { field: "current" | "new"; text: string }> = {
-  current_password_incorrect: { field: "current", text: "That isn't your current password." },
-  password_rejected: {
-    field: "new",
-    text: "Choose a different password. This one is too common or has appeared in a data breach.",
-  },
-  password_unchanged: { field: "new", text: "Choose a password different from your current one." },
-};
-
-/**
- * POST /api/v1/auth/password (isolated verifier). Changing the password keeps
- * this session (with a fresh token) and signs out every other session.
- */
-function ChangePassword() {
-  const [current, setCurrent] = React.useState("");
-  const [password, setPassword] = React.useState("");
-  const [confirmation, setConfirmation] = React.useState("");
-  const [pending, setPending] = React.useState(false);
-  const [errors, setErrors] = React.useState<{ current?: string; new?: string }>({});
-  const [message, setMessage] = React.useState<{ tone: "success" | "error"; text: string } | null>(null);
-  const ready = current.length > 0 && newPasswordReady(password, confirmation) && !pending;
-
-  async function submit(event: React.FormEvent) {
-    event.preventDefault();
-    if (!ready) return;
-    setPending(true);
-    setErrors({});
-    setMessage(null);
-    const result = await request("/api/v1/auth/password", {
-      method: "POST",
-      json: { current_password: current, new_password: password },
-    });
-    setPending(false);
-    if (result.ok) {
-      setCurrent("");
-      setPassword("");
-      setConfirmation("");
-      setMessage({ tone: "success", text: "Your password has been changed. Your other sessions have been signed out." });
-      window.dispatchEvent(new Event(SESSIONS_CHANGED));
-      return;
-    }
-    const reason = result.reason ? PASSWORD_REASONS[result.reason] : undefined;
-    if (result.status === 422 && reason) {
-      setErrors({ [reason.field]: reason.text });
-    } else if (result.status === 409) {
-      endSession("expired");
-    } else {
-      setMessage({ tone: "error", text: describeFailure(result, "Password change") });
-    }
-  }
-
-  return (
-    <Section
-      title="Password"
-      description="Other devices will be signed out."
-    >
-      <form onSubmit={submit} className="grid max-w-md gap-4" noValidate>
-        <Field label="Current password" error={errors.current}>
-          {({ id, describedBy, invalid }) => (
-            <PasswordInput
-              id={id}
-              aria-describedby={describedBy}
-              invalid={invalid}
-              autoComplete="current-password"
-              value={current}
-              disabled={pending}
-              onChange={e => setCurrent(e.target.value)}
-            />
-          )}
-        </Field>
-        <NewPasswordFields
-          label="New password"
-          confirmLabel="Confirm new password"
-          password={password}
-          confirmation={confirmation}
-          onPasswordChange={setPassword}
-          onConfirmationChange={setConfirmation}
-          error={errors.new}
-          disabled={pending}
-        />
-        <div>
-          <Button type="submit" variant="ink" loading={pending} disabled={!ready}>
-            <KeyRound aria-hidden /> Change password
-          </Button>
-        </div>
-      </form>
-      {message && (
-        <Notice tone={message.tone} className="mt-4">
-          {message.text}
-        </Notice>
-      )}
-      <PasswordReset />
-    </Section>
-  );
-}
-
-/** Forgotten current password: the reset email (POST /api/v1/auth/forgot-password). */
-function PasswordReset() {
-  const { profile } = useAccount();
-  const [pending, setPending] = React.useState(false);
-  const [message, setMessage] = React.useState<{ tone: "success" | "error"; text: string } | null>(null);
-
-  async function send() {
-    setPending(true);
-    setMessage(null);
-    const result = await request("/api/v1/auth/forgot-password", {
-      method: "POST",
-      session: "omit",
-      json: { email: profile.email },
-    });
-    setPending(false);
-    setMessage(
-      result.ok
-        ? { tone: "success", text: `We've sent a password reset link to ${profile.email}. It works once and expires after a short time.` }
-        : { tone: "error", text: describeFailure(result, "Password recovery") },
-    );
-  }
-
-  return (
-    <div className="mt-6 border-t border-ink-900/[0.06] pt-5">
-      <p className="text-sm text-ink-600">
-        Forgotten your current password? We can email a reset link to{" "}
-        <span className="font-medium text-ink-900">{profile.email}</span>. Resetting signs you out on every device.
-      </p>
-      <Button variant="soft" size="sm" className="mt-3" onClick={send} loading={pending}>
-        Email me a reset link
-      </Button>
-      {message && (
-        <Notice tone={message.tone} className="mt-4">
-          {message.text}
-        </Notice>
-      )}
-    </div>
   );
 }
 
@@ -405,7 +314,7 @@ function LoginActivity() {
         <p className="text-sm text-ink-500">No sign-in activity in the last 90 days.</p>
       )}
       {load.state === "ready" && load.events.length > 0 && (
-        <ol className="grid divide-y divide-ink-900/[0.06]">
+        <ol className="grid grid-cols-1">
           {load.events.map((event, index) => {
             const warning = event.activity === "sign_in_failed" || event.activity === "password_change_failed";
             return (

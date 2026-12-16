@@ -1,0 +1,19 @@
+-- DEC-057 quote health for the last 15 minutes, as one line: volume, p95
+-- wait in DEYPAY's queue (created -> first claim), p95 provider time (first
+-- claim -> answer), requests no worker claimed, failure causes and any
+-- provider Retry-After still in force. Read-only; no customer data.
+SELECT concat('last 15 min: ', count(*), ' quotes, ', count(*) FILTER (WHERE status = 'ANSWERED'), ' answered',
+    '; p95 queue wait ', coalesce(round(percentile_cont(0.95) WITHIN GROUP (
+        ORDER BY (extract(epoch FROM claimed_at - created_at) * 1000)::float8))::text || ' ms', 'none'),
+    '; p95 provider time ', coalesce(round(percentile_cont(0.95) WITHIN GROUP (
+        ORDER BY (extract(epoch FROM answered_at - claimed_at) * 1000)::float8))::text || ' ms', 'none'),
+    '; never claimed ', count(*) FILTER (WHERE claimed_at IS NULL AND status = 'EXPIRED'),
+    '; failures ', coalesce((SELECT string_agg(f.reason || ' ' || f.n, ', ' ORDER BY f.reason)
+        FROM (SELECT failure_reason AS reason, count(*) AS n FROM payments.provider_requests
+              WHERE request_kind = 'QUOTE' AND failure_reason IS NOT NULL
+                AND created_at > clock_timestamp() - interval '15 minutes'
+              GROUP BY failure_reason) f), 'none'),
+    '; provider pause until ', coalesce((SELECT max(retry_at)::text FROM payments.provider_requests
+        WHERE retry_at > clock_timestamp()), 'none'))
+FROM payments.provider_requests
+WHERE request_kind = 'QUOTE' AND created_at > clock_timestamp() - interval '15 minutes';

@@ -375,6 +375,27 @@ async fn only_the_gateway_reaches_the_interface_and_the_operator_comes_from_the_
         .await
         .unwrap();
     assert!(dashboard.is_object());
+    // DEC-058: pricing, funding fees, limits and provider bands are visible,
+    // read-only, to anyone who may view configuration.
+    let configuration = acting(&gateway, &admin.session, "SELECT admin.configuration()")
+        .await
+        .unwrap();
+    for key in ["pricing", "funding_fees", "limits", "provider_bands"] {
+        assert!(configuration[key].is_array(), "{key}");
+    }
+    for sql in [
+        "INSERT INTO payments.pricing_policies(operation_type, developer_fee_bps, approval_reference) VALUES ('ONRAMP', 0, 'x')",
+        "UPDATE payments.fee_schedules SET retired_at = now()",
+        "DELETE FROM payments.withdrawal_limits",
+    ] {
+        assert_eq!(
+            sqlstate_as(&pool, "deypay_admin_owner", sql)
+                .await
+                .as_deref(),
+            Some("42501"),
+            "{sql}"
+        );
+    }
     let revenue = acting(&gateway, &admin.session, "SELECT admin.revenue(NULL,NULL)")
         .await
         .unwrap();

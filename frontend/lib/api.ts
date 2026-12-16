@@ -12,10 +12,16 @@ export type ApiFailure = {
   code: string;
   reason?: string;
   fields?: string[];
+  /** The single field a refusal names (`details.field`). */
+  field?: string;
   /** Transaction PIN (DEC-055): wrong guesses left before the PIN pauses. */
   attemptsRemaining?: number;
   /** Transaction PIN (DEC-055): when a paused PIN can be used again. */
   lockedUntil?: string;
+  /** Seconds from the response's Retry-After header, when it has one. */
+  retryAfter?: number;
+  /** DEC-058: the provider's payout bound in USD for a refused amount. */
+  limitUsd?: string;
 };
 export type ApiSuccess<T> = { ok: true; status: number; data: T };
 export type ApiResult<T> = ApiSuccess<T> | ApiFailure;
@@ -114,14 +120,21 @@ export async function request<T = Record<string, never>>(
     return { ok: true, status: response.status, data: data as T };
   }
   const error = (body as ApiErrorBody | null)?.error;
+  const retryAfter = Number.parseInt(response.headers.get("retry-after") ?? "", 10);
   return {
     ok: false,
     status: response.status,
     code: error?.code ?? "UNKNOWN",
     reason: error?.details?.reason,
     fields: error?.details?.fields,
+    field: typeof error?.details?.field === "string" ? error.details.field : undefined,
     attemptsRemaining: error?.details?.attempts_remaining,
     lockedUntil: error?.details?.locked_until,
+    limitUsd:
+      typeof error?.details?.limit_usd === "string" && /^\d{1,18}(\.\d{1,6})?$/.test(error.details.limit_usd)
+        ? error.details.limit_usd
+        : undefined,
+    retryAfter: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined,
   };
 }
 
@@ -138,6 +151,7 @@ async function readJson(response: Response): Promise<unknown> {
 
 /** Customer-facing wording for failures that every flow handles the same way. */
 export function describeFailure(failure: ApiFailure, subject = "This service"): string {
+  if (failure.code === "TIMEOUT") return "DeyPay is taking too long to respond. Check your connection and try again.";
   switch (failure.status) {
     case 0:
       return "We couldn't reach DeyPay. Check your connection and try again.";

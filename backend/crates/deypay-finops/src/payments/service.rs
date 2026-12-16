@@ -48,7 +48,24 @@ pub enum PaymentError {
     QuoteExpired,
     ProviderDeclined,
     ProviderUnavailable,
-    RateLimited,
+    /// The provider refused DEYPAY's own access (authentication or plan):
+    /// nothing a customer can change (DEC-057).
+    ProviderNotPermitted,
+    /// The provider answered, but its figures cannot be used (DEC-057).
+    ProviderAnswerUnusable,
+    /// No provider answer arrived in time (DEC-057).
+    ProviderTimeout,
+    /// The provider has no rate for this route right now (its quote 404).
+    RateUnavailable,
+    /// Outside the provider's payout band for the corridor (DEC-058), with
+    /// the bound as DEYPAY recorded it, in millionths of a US dollar.
+    BelowProviderMinimum(Option<u64>),
+    AboveProviderMaximum(Option<u64>),
+    /// No worker picked the quote up in time: DEYPAY's own queue (DEC-057).
+    QueueDelayed,
+    /// DEYPAY's quote limits, or the provider limiting DEYPAY's key; with the
+    /// provider's Retry-After in seconds when it gave one.
+    RateLimited(Option<u32>),
     AccountNotVerified,
     NotFound,
     IdempotencyConflict,
@@ -80,10 +97,18 @@ impl PaymentError {
             Some("PY008" | "WD017") => Self::QuoteExpired,
             Some("PY009") => Self::ProviderDeclined,
             Some("PY010") => Self::ProviderUnavailable,
-            Some("PY011") => Self::RateLimited,
+            Some("PY011") => Self::RateLimited(None),
             Some("PY012") => Self::AccountNotVerified,
             Some("PY013" | "WD020") => Self::NotFound,
             Some("PY014" | "WD010") => Self::IdempotencyConflict,
+            Some("PY015") => Self::ProviderNotPermitted,
+            Some("PY016") => Self::ProviderAnswerUnusable,
+            Some("PY017") => Self::ProviderTimeout,
+            Some("PY018") => Self::Busy,
+            Some("PY019") => Self::QueueDelayed,
+            Some("PY020") => Self::RateUnavailable,
+            Some("PY021") => Self::BelowProviderMinimum(None),
+            Some("PY022") => Self::AboveProviderMaximum(None),
             Some("WD007") => Self::KycRequired,
             Some("WD008" | "LE009" | "LE003") => Self::Restricted,
             Some("WD009") => Self::AuthorizationInvalid,
@@ -166,6 +191,14 @@ pub struct PaymentQuote {
     pub fee_bps: i32,
     pub fee: Option<String>,
     pub fee_currency: Option<String>,
+    /// How the fee is known (DEC-058): `NONE`, `PROVIDER_QUOTED`, or
+    /// `POLICY_ESTIMATE` (expected from the policy; confirmed at initiation).
+    pub fee_evidence: String,
+    /// The provider's payout band and settlement time for the corridor in
+    /// force when read (DEC-058); None when none is recorded or fresh.
+    pub provider_min_usd: Option<String>,
+    pub provider_max_usd: Option<String>,
+    pub settlement_time: Option<String>,
     pub provider_fee: String,
     pub execution_cost: String,
     pub total_debit: String,
@@ -746,8 +779,9 @@ fn developer_fee(payload: &Value) -> Option<Option<DeveloperFee>> {
     }
 }
 
-/// The quote the database queued. A conversion never carries a developer
-/// fee: a payload that does is refused, not stripped.
+/// The quote the database queued. A conversion quote never carries a
+/// developer fee (the swap quote contract has none): a payload that does is
+/// refused, not stripped. The swap initiation carries it (DEC-058).
 pub fn quote_request(payload: &Value) -> Option<QuoteRequest> {
     let amount = field(payload, "amount")
         .filter(|a| is_decimal(a))?
@@ -828,22 +862,16 @@ pub fn initiate_request(instruction: &Value) -> Option<InitiateRequest> {
             refund_address: field(instruction, "refund_address")?.to_owned(),
             developer_fee: developer_fee(instruction)?,
         }),
-        "swap/initiate" => {
-            if instruction.get("developer_fee").is_some()
-                || instruction.get("developer_recipient").is_some()
-            {
-                return None;
-            }
-            Some(InitiateRequest::Swap {
-                reference,
-                from_asset: field(instruction, "from_asset")?.to_owned(),
-                to_asset: field(instruction, "to_asset")?.to_owned(),
-                amount,
-                exact_output,
-                wallet_address: field(beneficiary, "wallet_address")?.to_owned(),
-                refund_address: field(instruction, "refund_address")?.to_owned(),
-            })
-        }
+        "swap/initiate" => Some(InitiateRequest::Swap {
+            reference,
+            from_asset: field(instruction, "from_asset")?.to_owned(),
+            to_asset: field(instruction, "to_asset")?.to_owned(),
+            amount,
+            exact_output,
+            wallet_address: field(beneficiary, "wallet_address")?.to_owned(),
+            refund_address: field(instruction, "refund_address")?.to_owned(),
+            developer_fee: developer_fee(instruction)?,
+        }),
         _ => None,
     }
 }
@@ -909,6 +937,45 @@ impl PaymentReport {
     }
 }
 
+/// Why a provider read produced no usable answer, kept on the request so
+/// the customer is told the actual cause (DEC-057). Classification only:
+/// scheduling, retries and pacing belong to the provider resilience layer.
+pub fn failure_reason(error: &ProviderError) -> &'static str {
+    match error.kind {
+        // A quote endpoint answering 404 has no rate for the route (observed
+        // "No onramp rate found", 2026-12-16): a temporary outage, not a refusal.
+        ProviderErrorKind::NotFound if error.delivery == Delivery::Answered => "RATE_UNAVAILABLE",
+        ProviderErrorKind::RateLimited => "RATE_LIMITED",
+        // A plan restriction is DEC-056's own classification: kept apart from
+        // credentials so the operator knows which one to fix.
+        ProviderErrorKind::SubscriptionRestricted => "SUBSCRIPTION",
+        ProviderErrorKind::Authentication | ProviderErrorKind::Authorization => "NOT_PERMITTED",
+        ProviderErrorKind::Timeout => "TIMEOUT",
+        ProviderErrorKind::InvalidResponse => "INVALID_ANSWER",
+        ProviderErrorKind::InvalidRequest
+        | ProviderErrorKind::NotFound
+        | ProviderErrorKind::Rejected
+            if error.delivery == Delivery::Answered =>
+        {
+            "REFUSED"
+        }
+        _ => "UNAVAILABLE",
+    }
+}
+
+fn is_quote_endpoint(endpoint: &str) -> bool {
+    matches!(endpoint, "onramp/quote" | "offramp/quote" | "swap/quote")
+}
+
+fn failure_note(reason: &str, retry_after_seconds: Option<u32>) -> Option<Value> {
+    Some(match retry_after_seconds {
+        Some(seconds) if reason == "RATE_LIMITED" => {
+            serde_json::json!({ "reason": reason, "retry_after_seconds": seconds })
+        }
+        _ => serde_json::json!({ "reason": reason }),
+    })
+}
+
 pub struct PaymentExecutor<S, P> {
     store: S,
     provider: P,
@@ -924,7 +991,26 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
         }
     }
 
+    /// Everything in one pass: customer requests first, then the background
+    /// work. The worker runs the two halves on separate lanes (DEC-057).
     pub async fn run_once(&self, limit: u32) -> Result<PaymentReport, PaymentError> {
+        let mut report = self.answer_requests(limit).await?;
+        let background = self.run_background(limit).await?;
+        report.initiated += background.initiated;
+        report.uncertain += background.uncertain;
+        report.lookups += background.lookups;
+        report.history_pages += background.history_pages;
+        report.revenue_reads += background.revenue_reads;
+        report.receipts += background.receipts;
+        report.provider_errors += background.provider_errors;
+        Ok(report)
+    }
+
+    /// Customer-facing provider reads only: quotes, bank directory and
+    /// account checks. A customer is waiting on each, so they get their own
+    /// lane and never queue behind order recovery, history or corporate reads
+    /// (DEC-057). Reads share the DEC-056 client and its provider cooldown.
+    pub async fn answer_requests(&self, limit: u32) -> Result<PaymentReport, PaymentError> {
         let mut report = PaymentReport::default();
         for task in self
             .store
@@ -933,6 +1019,12 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
         {
             self.answer(&task, &mut report).await?;
         }
+        Ok(report)
+    }
+
+    /// Order initiation and status, history recovery and corporate reads.
+    pub async fn run_background(&self, limit: u32) -> Result<PaymentReport, PaymentError> {
+        let mut report = PaymentReport::default();
         for task in self.store.order_work(limit, self.lease_seconds).await? {
             match task.action {
                 OrderAction::Initiate => self.initiate(&task, &mut report).await?,
@@ -950,6 +1042,8 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
         report: &mut PaymentReport,
     ) -> Result<(), PaymentError> {
         let endpoint = field(&task.payload, "endpoint").unwrap_or_default();
+        // Provider time only; queue wait is claimed_at - created_at in SQL.
+        let started = std::time::Instant::now();
         let outcome: Result<(Value, [u8; 32]), ProviderError> = match endpoint {
             "institution" => {
                 let country = field(&task.payload, "country").unwrap_or_default();
@@ -1011,19 +1105,43 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
                 report.answered += 1;
             }
             Ok(_) => {
-                self.store.record_answer(task, "FAILED", None, None).await?;
+                self.store
+                    .record_answer(task, "FAILED", failure_note("INVALID_ANSWER", None), None)
+                    .await?;
             }
             Err(error) => {
                 report.provider_errors += 1;
+                // Only quotes are answered here (lookups and directory reads
+                // above return early or never 404): a 404 is a missing rate,
+                // kept as a failure so the customer can retry, not a refusal.
                 let refused = error.delivery == Delivery::Answered
-                    && matches!(
-                        error.kind,
-                        ProviderErrorKind::InvalidRequest
-                            | ProviderErrorKind::NotFound
-                            | ProviderErrorKind::Rejected
-                    );
+                    && match error.kind {
+                        ProviderErrorKind::InvalidRequest | ProviderErrorKind::Rejected => true,
+                        ProviderErrorKind::NotFound => !is_quote_endpoint(endpoint),
+                        _ => false,
+                    };
                 let outcome = if refused { "REJECTED" } else { "FAILED" };
-                self.store.record_answer(task, outcome, None, None).await?;
+                // DEC-057: the cause is kept so the customer is told it; the
+                // endpoint and cause only are logged, never amounts.
+                let cause = failure_reason(&error);
+                tracing::warn!(
+                    event = "payment_provider_read_failed",
+                    endpoint,
+                    reason = cause,
+                    http_status = error.http_status,
+                    provider_code = error.code(),
+                    retry_after_seconds = error.retry_after_seconds,
+                    provider_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    "Provider read failed"
+                );
+                self.store
+                    .record_answer(
+                        task,
+                        outcome,
+                        failure_note(cause, error.retry_after_seconds),
+                        None,
+                    )
+                    .await?;
             }
         }
         Ok(())
@@ -1393,10 +1511,57 @@ mod tests {
                           "exact_output": false, "from_asset": "usdc_polygon", "to_asset": "usdt_polygon",
                           "beneficiary": {"wallet_address": "0x01"}, "refund_address": "0x02",
                           "developer_fee": "0.5", "developer_recipient": "0x03"});
-        assert_eq!(initiate_request(&swap), None);
+        // DEC-058: the swap initiation carries the approved fee, both fields or none.
+        let Some(InitiateRequest::Swap {
+            developer_fee: Some(fee),
+            ..
+        }) = initiate_request(&swap)
+        else {
+            panic!("swap fee");
+        };
+        assert_eq!(
+            (fee.percent.as_str(), fee.recipient.as_str()),
+            ("0.5", "0x03")
+        );
+        let mut partial = swap.clone();
+        partial
+            .as_object_mut()
+            .unwrap()
+            .remove("developer_recipient");
+        assert_eq!(initiate_request(&partial), None);
+        partial.as_object_mut().unwrap().remove("developer_fee");
+        assert!(matches!(
+            initiate_request(&partial),
+            Some(InitiateRequest::Swap {
+                developer_fee: None,
+                ..
+            })
+        ));
         let mut missing = instruction.clone();
         missing.as_object_mut().unwrap().remove("reference");
         assert_eq!(initiate_request(&missing), None);
+    }
+
+    #[test]
+    fn a_missing_rate_is_its_own_retryable_reason() {
+        let answered = ProviderError::new(ProviderErrorKind::NotFound, Delivery::Answered);
+        assert_eq!(failure_reason(&answered), "RATE_UNAVAILABLE");
+        assert!(is_quote_endpoint("onramp/quote") && is_quote_endpoint("swap/quote"));
+        assert!(!is_quote_endpoint("institution/lookup"));
+        assert!(matches!(
+            PaymentError::from_sqlstate(Some("PY020")),
+            PaymentError::RateUnavailable
+        ));
+        let refused = ProviderError::new(ProviderErrorKind::InvalidRequest, Delivery::Answered);
+        assert_eq!(failure_reason(&refused), "REFUSED");
+        assert!(matches!(
+            PaymentError::from_sqlstate(Some("PY021")),
+            PaymentError::BelowProviderMinimum(None)
+        ));
+        assert!(matches!(
+            PaymentError::from_sqlstate(Some("PY022")),
+            PaymentError::AboveProviderMaximum(None)
+        ));
     }
 
     #[test]

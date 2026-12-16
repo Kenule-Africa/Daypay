@@ -20,6 +20,7 @@ use crate::settlement::chain_rpc::ChainRpc;
 use crate::withdrawals::service::*;
 use deypay_providers::onswitch::{OnSwitch, OnSwitchConfig};
 use deypay_shared::config::Environment;
+use deypay_shared::types::money::format_decimal;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row, postgres::PgRow};
 use uuid::Uuid;
@@ -172,6 +173,30 @@ fn units(row: &PgRow, column: &str) -> Result<MinorUnits, WithdrawalError> {
     text(row, column)?
         .parse::<MinorUnits>()
         .map_err(|_| WithdrawalError::Corrupt)
+}
+
+/// The naira leg of a payment row: all three columns or none.
+fn fiat_leg(row: &PgRow) -> Result<Option<FiatLeg>, WithdrawalError> {
+    let currency: Option<String> = optional(row, "fiat_currency")?;
+    let digits: Option<i16> = row.try_get("fiat_precision").map_err(corrupt)?;
+    let amount: Option<String> = optional(row, "fiat_amount_minor")?;
+    match (currency, digits, amount) {
+        (None, None, None) => Ok(None),
+        (Some(currency), Some(digits), Some(amount)) => {
+            let precision = u8::try_from(digits)
+                .ok()
+                .and_then(Precision::new)
+                .ok_or(WithdrawalError::Corrupt)?;
+            let units = amount
+                .parse::<MinorUnits>()
+                .map_err(|_| WithdrawalError::Corrupt)?;
+            Ok(Some(FiatLeg {
+                currency,
+                amount: format_decimal(units, precision),
+            }))
+        }
+        _ => Err(WithdrawalError::Corrupt),
+    }
 }
 
 fn precision(row: &PgRow) -> Result<Precision, WithdrawalError> {
@@ -456,7 +481,9 @@ impl WithdrawalStore for PgWithdrawals {
             .0
             .call(
                 "SELECT activity_id, kind, direction, reference, status, asset, accounting_precision, network_code,
-                        amount_minor, fee_minor, counterparty, transaction_hash, occurred_at_text, bank_code
+                        amount_minor, fee_minor, counterparty, transaction_hash, occurred_at_text, bank_code,
+                        counterparty_name, counterparty_relationship, fiat_currency, fiat_precision,
+                        fiat_amount_minor
                  FROM withdrawals.customer_activity_page($1, $2::timestamptz, $3, $4, $5::text[], $6::text[],
                                                          $7::date, $8::date, $9)",
                 vec![
@@ -489,6 +516,9 @@ impl WithdrawalStore for PgWithdrawals {
                     transaction_hash: optional(row, "transaction_hash")?,
                     occurred_at: text(row, "occurred_at_text")?,
                     bank_code: optional(row, "bank_code")?,
+                    counterparty_name: optional(row, "counterparty_name")?,
+                    counterparty_relationship: optional(row, "counterparty_relationship")?,
+                    fiat: fiat_leg(row)?,
                 })
             })
             .collect()
@@ -1067,9 +1097,11 @@ impl WithdrawalWorker {
                 "Withdrawal provider calls failed"
             );
         }
+        // Customer requests (quotes, bank checks) run on their own lane:
+        // see `requests_tick` (DEC-057).
         let payments = self
             .payments
-            .run_once(self.batch)
+            .run_background(self.batch)
             .await
             .map_err(|_| WithdrawalError::Unavailable)?;
         if payments.initiated + payments.uncertain > 0 {
@@ -1085,8 +1117,15 @@ impl WithdrawalWorker {
                 "Payment provider calls failed"
             );
         }
-        // Notifications never hold up financial work: a failure is logged and
-        // the events are projected on a later pass.
+        // Notifications are projected on their own lane (`notifications_tick`).
+        Ok(report.worked() || payments.worked())
+    }
+
+    /// One projection pass over the notification outbox. Its own lane, so a
+    /// customer's notification never waits behind provider reads in the
+    /// financial tick (DEC-057): delivery is bounded by the worker poll, not
+    /// by provider timeouts. A failure is logged; events stay queued.
+    pub async fn notifications_tick(&self) -> Result<bool, WithdrawalError> {
         let projected =
             match sqlx::query_scalar::<_, i32>("SELECT withdrawals.project_notifications($1)")
                 .bind(i32::try_from(self.batch.clamp(1, 500)).unwrap_or(100))
@@ -1107,7 +1146,27 @@ impl WithdrawalWorker {
         if projected > 0 {
             tracing::info!(events = projected, "Customer notifications projected");
         }
-        Ok(report.worked() || payments.worked() || projected > 0)
+        Ok(projected > 0)
+    }
+
+    /// One pass over customer-facing provider reads only: quotes, the bank
+    /// directory and account checks. Run on its own lane so a customer never
+    /// waits behind withdrawal, order, history or corporate reads, which keep
+    /// their own lane and cannot be starved by it (DEC-057). Both lanes use
+    /// clones of one OnSwitch client, so DEC-056's read cooldown is shared.
+    pub async fn requests_tick(&self) -> Result<bool, WithdrawalError> {
+        let report = self
+            .payments
+            .answer_requests(self.batch)
+            .await
+            .map_err(|_| WithdrawalError::Unavailable)?;
+        if report.provider_errors > 0 {
+            tracing::warn!(
+                errors = report.provider_errors,
+                "Customer provider reads failed"
+            );
+        }
+        Ok(report.worked())
     }
 }
 

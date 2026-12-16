@@ -147,12 +147,82 @@ fn not_found() -> Response {
     )
 }
 
+/// The provider did not answer within the API's bounded wait. The request
+/// stays queued, so an identical retry shares it (DEC-057).
 fn waiting() -> Response {
     error(
-        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::GATEWAY_TIMEOUT,
         "PROVIDER_TIMEOUT",
         "This is taking longer than usual; try again shortly",
         json!({}),
+    )
+}
+
+/// DEYPAY's per-customer quote limits, or the provider limiting DEYPAY's
+/// key. The provider's own Retry-After is passed on when it gave one (DEC-056
+/// keeps it, DEC-057 carries it to Core); otherwise DEYPAY asks for 10 s.
+fn rate_limited(retry_after_seconds: Option<u32>) -> Response {
+    let mut response = error(
+        StatusCode::TOO_MANY_REQUESTS,
+        "RATE_LIMITED",
+        "Too many requests; try again shortly",
+        json!({}),
+    );
+    let seconds = retry_after_seconds.unwrap_or(10).clamp(1, 3600);
+    response.headers_mut().insert(
+        HeaderName::from_static("retry-after"),
+        HeaderValue::from(seconds),
+    );
+    response
+}
+
+/// Millionths of a dollar as plain decimal text: 200000 is "0.2".
+fn usd_text(micros: u64) -> String {
+    let whole = micros / 1_000_000;
+    let fraction = micros % 1_000_000;
+    if fraction == 0 {
+        whole.to_string()
+    } else {
+        let fraction = format!("{fraction:06}");
+        format!("{whole}.{}", fraction.trim_end_matches('0'))
+    }
+}
+
+#[test]
+fn provider_bounds_read_as_plain_dollars() {
+    assert_eq!(usd_text(1_000_000), "1");
+    assert_eq!(usd_text(200_000), "0.2");
+    assert_eq!(usd_text(100_000_000_000), "100000");
+    assert_eq!(usd_text(1_050_000), "1.05");
+}
+
+/// DEC-058: outside the provider's payout band for the corridor. The bound,
+/// when DEYPAY recorded one, is returned in USD so the amount can be fixed.
+fn outside_band(below: bool, limit_micros: Option<u64>) -> Response {
+    let limit_usd = limit_micros.map(usd_text);
+    let (code, message) = match (below, &limit_usd) {
+        (true, Some(limit)) => (
+            "BELOW_PROVIDER_MINIMUM",
+            format!("The minimum for this payment is ${limit}"),
+        ),
+        (true, None) => (
+            "BELOW_PROVIDER_MINIMUM",
+            "This amount is below the minimum for this payment".to_owned(),
+        ),
+        (false, Some(limit)) => (
+            "ABOVE_PROVIDER_MAXIMUM",
+            format!("The maximum for this payment is ${limit}"),
+        ),
+        (false, None) => (
+            "ABOVE_PROVIDER_MAXIMUM",
+            "This amount is above the maximum for this payment".to_owned(),
+        ),
+    };
+    error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        code,
+        &message,
+        json!({ "limit_usd": limit_usd }),
     )
 }
 
@@ -207,11 +277,66 @@ fn failure(problem: PaymentError) -> Response {
             "PROVIDER_UNAVAILABLE",
             "The service is temporarily unavailable; try again shortly",
         ),
-        PaymentError::RateLimited => (
-            StatusCode::TOO_MANY_REQUESTS,
-            "RATE_LIMITED",
-            "Too many requests; try again shortly",
+        PaymentError::ProviderNotPermitted => {
+            tracing::error!(
+                event = "payment_provider_not_permitted",
+                "The payment provider refused DEYPAY's access"
+            );
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PROVIDER_NOT_PERMITTED",
+                "This service is not available right now",
+            )
+        }
+        PaymentError::ProviderAnswerUnusable => {
+            tracing::warn!(
+                event = "payment_quote_unusable",
+                "A provider quote failed DEYPAY's checks"
+            );
+            (
+                StatusCode::BAD_GATEWAY,
+                "QUOTE_REJECTED",
+                "This amount cannot be quoted right now; try a different amount",
+            )
+        }
+        PaymentError::ProviderTimeout => (
+            StatusCode::GATEWAY_TIMEOUT,
+            "PROVIDER_TIMEOUT",
+            "This is taking longer than usual; try again shortly",
         ),
+        PaymentError::RateLimited(retry_after_seconds) => {
+            return rate_limited(retry_after_seconds);
+        }
+        PaymentError::BelowProviderMinimum(limit) => return outside_band(true, limit),
+        PaymentError::AboveProviderMaximum(limit) => return outside_band(false, limit),
+        PaymentError::RateUnavailable => {
+            // The provider's own rate outage: one retry a minute is enough.
+            let mut response = error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "RATE_UNAVAILABLE",
+                "Rates are unavailable for this payment right now; try again in a minute",
+                json!({}),
+            );
+            response.headers_mut().insert(
+                HeaderName::from_static("retry-after"),
+                HeaderValue::from_static("60"),
+            );
+            return response;
+        }
+        PaymentError::QueueDelayed => {
+            // DEYPAY's own queue, not the provider: worth one prompt retry.
+            let mut response = error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "QUOTE_QUEUE_DELAYED",
+                "Quotes are busy; try again shortly",
+                json!({}),
+            );
+            response.headers_mut().insert(
+                HeaderName::from_static("retry-after"),
+                HeaderValue::from_static("3"),
+            );
+            return response;
+        }
         PaymentError::AccountNotVerified => (
             unprocessable,
             "ACCOUNT_NOT_VERIFIED",
@@ -263,11 +388,19 @@ fn failure(problem: PaymentError) -> Response {
             "SESSION_INVALID",
             "Sign in again to continue",
         ),
-        PaymentError::Busy => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "TRY_AGAIN",
-            "Please try again",
-        ),
+        PaymentError::Busy => {
+            let mut response = error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "TRY_AGAIN",
+                "Please try again",
+                json!({}),
+            );
+            response.headers_mut().insert(
+                HeaderName::from_static("retry-after"),
+                HeaderValue::from_static("3"),
+            );
+            return response;
+        }
         PaymentError::Unavailable => {
             tracing::warn!(event = "payment_store_unavailable", "Payments unavailable");
             return unavailable_response();
@@ -312,12 +445,49 @@ fn kind_name(kind: &str) -> &'static str {
     }
 }
 
+/// The current UTC time as RFC 3339 with milliseconds.
+fn utc_now() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    rfc3339(now.as_secs(), now.subsec_millis())
+}
+
+/// Civil date from days since 1970-01-01 (H. Hinnant's algorithm).
+fn rfc3339(seconds: u64, millis: u32) -> String {
+    let days = i64::try_from(seconds / 86_400).unwrap_or(0);
+    let rest = seconds % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
 fn quote_json(quote: &PaymentQuote) -> Value {
+    let provider_limits = if quote.provider_min_usd.is_some() || quote.provider_max_usd.is_some() {
+        json!({ "min_usd": quote.provider_min_usd, "max_usd": quote.provider_max_usd })
+    } else {
+        Value::Null
+    };
     json!({
         "quote_id": quote.id.to_string(),
         "challenge_id": quote.challenge.map(|c| c.to_string()),
         "operation_type": kind_name(&quote.kind),
         "expires_at": quote.expires_at,
+        // The API's clock when the quote was returned, so a countdown is
+        // exact on a device whose clock is wrong (DEC-057).
+        "server_time": utc_now(),
         "verification_method": quote.verification_method.to_ascii_lowercase(),
         "terms": {
             "source": leg_json(&quote.source),
@@ -328,10 +498,20 @@ fn quote_json(quote: &PaymentQuote) -> Value {
                 "rate_bps": quote.fee_bps,
                 "amount": quote.fee,
                 "currency": quote.fee_currency,
+                // DEC-058: the DEYPAY fee is always inside the quoted amounts,
+                // never added to the total. `estimated` says the amount is
+                // the policy's expectation; the provider confirms it at
+                // initiation, before anything moves.
+                "included": true,
+                "estimated": quote.fee_evidence == "POLICY_ESTIMATE",
             },
             "provider_fee": quote.provider_fee,
             "execution_cost": quote.execution_cost,
             "total_debit": quote.total_debit,
+            // DEC-058: the payment partner's per-payment band in USD and its
+            // stated settlement time, as last confirmed; null when unknown.
+            "provider_limits": provider_limits,
+            "settlement_estimate": quote.settlement_time,
             "beneficiary": quote.beneficiary.map(|id| json!({
                 "id": id.to_string(),
                 "bank_code": quote.bank_code,
@@ -961,5 +1141,17 @@ mod tests {
         assert_eq!(PATHS.len(), 16);
         let unique: std::collections::BTreeSet<_> = PATHS.iter().collect();
         assert_eq!(unique.len(), PATHS.len());
+    }
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::rfc3339;
+
+    #[test]
+    fn formats_utc_instants() {
+        assert_eq!(rfc3339(0, 0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(rfc3339(951_782_400, 5), "2000-02-29T00:00:00.005Z");
+        assert_eq!(rfc3339(1_797_379_199, 999), "2026-12-15T23:59:59.999Z");
     }
 }

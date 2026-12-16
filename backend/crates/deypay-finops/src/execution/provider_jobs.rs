@@ -230,6 +230,7 @@ pub struct ProviderWorker {
     pool: PgPool,
     rate_checked: std::sync::Mutex<Option<std::time::Instant>>,
     catalog_checked: std::sync::Mutex<Option<std::time::Instant>>,
+    coverage_checked: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 /// How often the provider asset mappings are checked against `GET /asset`.
@@ -254,6 +255,7 @@ impl ProviderWorker {
             pool,
             rate_checked: std::sync::Mutex::new(None),
             catalog_checked: std::sync::Mutex::new(None),
+            coverage_checked: std::sync::Mutex::new(None),
         }))
     }
 
@@ -311,6 +313,57 @@ impl ProviderWorker {
         }
     }
 
+    /// DEC-058: at most every 30 minutes (and first at startup), records the
+    /// provider's payout band for each NG/NGN corridor and direction. A band
+    /// is applied to quotes only while it is fresh (two hours), so a failed
+    /// read never leaves an old band in force for long.
+    async fn check_coverage(&self) {
+        {
+            let Ok(mut checked) = self.coverage_checked.lock() else {
+                return;
+            };
+            if checked.is_some_and(|at| at.elapsed() < CATALOG_INTERVAL) {
+                return;
+            }
+            *checked = Some(std::time::Instant::now());
+        }
+        for direction in ["ONRAMP", "OFFRAMP"] {
+            let (coverage, digest) = match self.catalog.coverage(direction).await {
+                Ok(answer) => answer,
+                Err(error) => {
+                    tracing::warn!(direction, provider_error = ?error.code(), "Provider coverage unavailable");
+                    continue;
+                }
+            };
+            let changes: Result<Vec<(String, String, String, String)>, sqlx::Error> =
+                sqlx::query_as(
+                    "SELECT country, currency, channel, change
+                     FROM integrations.record_provider_coverage('ONSWITCH', $1, $2, $3)",
+                )
+                .bind(direction)
+                .bind(coverage)
+                .bind(digest.to_vec())
+                .fetch_all(&self.pool)
+                .await;
+            match changes {
+                Ok(changes) => {
+                    for (country, currency, channel, change) in changes {
+                        if change != "UNCHANGED" {
+                            tracing::info!(direction, %country, %currency, %channel, %change, "Provider payout band recorded");
+                        }
+                    }
+                }
+                Err(error) => {
+                    let code = error
+                        .as_database_error()
+                        .and_then(|db| db.code())
+                        .map(|c| c.into_owned());
+                    tracing::warn!(direction, sqlstate = ?code, "Provider coverage could not be recorded");
+                }
+            }
+        }
+    }
+
     async fn refresh_rate(&self) {
         {
             let Ok(mut last) = self.rate_checked.lock() else {
@@ -336,6 +389,7 @@ impl ProviderWorker {
     /// Processes at most one job; returns whether there was work.
     pub async fn tick(&self) -> Result<bool, ProviderStoreError> {
         self.check_catalog().await;
+        self.check_coverage().await;
         self.refresh_rate().await;
         let report = self.runner.tick().await?;
         if report.expired_submissions > 0 {

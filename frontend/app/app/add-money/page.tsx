@@ -10,6 +10,7 @@ export default async function AddMoneyPage({ searchParams }: { searchParams: Pro
   const [wallets, { asset }] = await Promise.all([loadWalletDetails(), searchParams]);
   return (
     <PaymentPage
+      history="/app/activity?type=onramp"
       title="Add Money"
       description="Pay naira by bank transfer, receive USDC or USDT."
       back="/app"

@@ -37,7 +37,7 @@ function StepMark({ state }: { state: StepState }) {
     case "retrying":
       return (
         <span className={cn(base, "bg-caution-soft text-caution")}>
-          <RefreshCw aria-hidden className="size-4 motion-safe:animate-spin [animation-duration:2.5s]" />
+          <RefreshCw aria-hidden className="size-4" />
         </span>
       );
     case "error":

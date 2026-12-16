@@ -834,6 +834,37 @@ impl OnSwitch {
     }
 }
 
+impl OnSwitch {
+    /// `GET /coverage?direction=&country=NG&currency=NGN`
+    /// (`api-reference/miscellaneous/get-coverage.md`): the corridors exactly
+    /// as listed, with the digest of what is passed on. The payout bands are
+    /// display strings ("$1", "$100,000") and are read strictly by
+    /// `integrations.record_provider_coverage`, never here. A missing or
+    /// null `data` changes nothing: recorded bands then age out.
+    pub async fn coverage(&self, direction: &str) -> Result<(Value, [u8; 32]), ProviderError> {
+        if !matches!(direction, "ONRAMP" | "OFFRAMP") {
+            return Err(not_sent_invalid());
+        }
+        let response = self
+            .http
+            .get(
+                "/coverage",
+                &[
+                    ("direction", direction),
+                    ("country", "NG"),
+                    ("currency", "NGN"),
+                ],
+            )
+            .await?;
+        let Payload::Present(rows) = parse::<Vec<Value>>(&response)? else {
+            return Err(invalid(&response));
+        };
+        let coverage = Value::Array(rows);
+        let digest: [u8; 32] = Sha256::digest(coverage.to_string().as_bytes()).into();
+        Ok((coverage, digest))
+    }
+}
+
 #[test]
 fn display_rates_require_one_positive_exact_ngn_value() {
     let rate = |body: &str| ngn_rate(&serde_json::from_str::<Vec<DisplayRate>>(body).unwrap());

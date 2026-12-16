@@ -9,6 +9,55 @@ import { Notice } from "@/components/ui/notice";
 import { classifyScan, type ScannedCode } from "@/lib/experience";
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const RELOADED_KEY = "deypay:scan-reloaded";
+
+type PolicyDocument = Document & {
+  permissionsPolicy?: { allowsFeature(feature: string): boolean };
+  featurePolicy?: { allowsFeature(feature: string): boolean };
+};
+
+/**
+ * Whether this document's Permissions-Policy lets it use the camera; null when
+ * the browser can't say. The policy belongs to the document that was loaded:
+ * after an in-app navigation from another screen it is that screen's policy.
+ */
+function cameraAllowedHere(): boolean | null {
+  const policy = (document as PolicyDocument).permissionsPolicy ?? (document as PolicyDocument).featurePolicy;
+  try {
+    return policy ? policy.allowsFeature("camera") : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The camera permission the browser reports for this site, when it reports one. */
+async function cameraPermission(): Promise<PermissionState | null> {
+  try {
+    const status = await navigator.permissions?.query({ name: "camera" as PermissionName });
+    return status?.state ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** A failed getUserMedia in the customer's terms: what happened and what to do. */
+function cameraProblem(error: unknown): string {
+  const name = error instanceof DOMException ? error.name : "";
+  switch (name) {
+    case "NotAllowedError":
+      return "Camera access is off for DeyPay. Allow the camera for this site in your browser's settings, then try again, or choose a picture of the code.";
+    case "NotFoundError":
+    case "OverconstrainedError":
+      return "We couldn't find a camera on this device. Choose a picture of the code instead.";
+    case "NotReadableError":
+    case "AbortError":
+      return "Your camera is being used by another app. Close it, then try again, or choose a picture of the code.";
+    case "SecurityError":
+      return "The camera can only be used on DeyPay's secure page. Reload the page and try again.";
+    default:
+      return "We couldn't start the camera. Choose a picture of the code instead.";
+  }
+}
 
 /** Reads a QR code from one frame of pixels; null when there is none. */
 function decodeFrame(source: CanvasImageSource, width: number, height: number, canvas: HTMLCanvasElement): string | null {
@@ -47,6 +96,30 @@ export function QrScanner() {
 
   React.useEffect(() => stop, [stop]);
 
+  // A hidden page releases the camera; the customer starts it again on return.
+  React.useEffect(() => {
+    const hidden = () => {
+      if (document.visibilityState === "hidden") stop();
+    };
+    document.addEventListener("visibilitychange", hidden);
+    window.addEventListener("pagehide", stop);
+    return () => {
+      document.removeEventListener("visibilitychange", hidden);
+      window.removeEventListener("pagehide", stop);
+    };
+  }, [stop]);
+
+  // This page's own document allows the camera; reaching it in-app keeps the previous page's policy.
+  React.useEffect(() => {
+    if (cameraAllowedHere() !== false) {
+      try {
+        window.sessionStorage.removeItem(RELOADED_KEY);
+      } catch {
+        // Nothing to clear.
+      }
+    }
+  }, []);
+
   const found = React.useCallback(
     (raw: string) => {
       stop();
@@ -58,8 +131,28 @@ export function QrScanner() {
   async function start() {
     setProblem(null);
     setResult(null);
-    if (!navigator.mediaDevices?.getUserMedia) {
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       setProblem("This browser can't use the camera here. Choose a picture of the code instead.");
+      return;
+    }
+    if (cameraAllowedHere() === false) {
+      // Load this page as its own document, once, so its camera permission applies.
+      let reloaded = false;
+      try {
+        reloaded = window.sessionStorage.getItem(RELOADED_KEY) === "1";
+        if (!reloaded) window.sessionStorage.setItem(RELOADED_KEY, "1");
+      } catch {
+        reloaded = true;
+      }
+      if (!reloaded) {
+        window.location.reload();
+        return;
+      }
+      setProblem("The camera isn't available on this page. Reload the page and try again, or choose a picture of the code.");
+      return;
+    }
+    if ((await cameraPermission()) === "denied") {
+      setProblem(cameraProblem(new DOMException("denied", "NotAllowedError")));
       return;
     }
     try {
@@ -86,11 +179,7 @@ export function QrScanner() {
       frame.current = requestAnimationFrame(tick);
     } catch (error) {
       stop();
-      setProblem(
-        error instanceof DOMException && error.name === "NotAllowedError"
-          ? "Camera access was refused. Allow it in your browser settings, or choose a picture of the code."
-          : "We couldn't start the camera. Choose a picture of the code instead.",
-      );
+      setProblem(cameraProblem(error));
     }
   }
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { ArrowDownLeft, BadgeCheck, CircleAlert, CircleCheck, Info, LifeBuoy, ShieldAlert, X } from "lucide-react";
+import { BRAND } from "@/components/brand/logo-assets";
 import Link from "next/link";
 import * as React from "react";
 import { currentUnread, lowerUnread, subscribeUnread } from "@/components/account/notifications";
@@ -36,6 +37,40 @@ const toneClass: Record<AppNotification["tone"], string> = {
 
 type Shown = AppNotification & { key: string };
 
+const CLAIMED_KEY = "deypay:toasted";
+const CLAIMED_LIMIT = 100;
+
+/**
+ * Of `ids`, the ones this tab may show: another open DeyPay tab may have
+ * shown them already. Tabs take turns through a Web Lock and remember shown
+ * ids in local storage, so one arrival makes one pop-up, not one per tab.
+ * Without storage or locks each tab simply shows its own.
+ */
+async function claim(ids: string[]): Promise<string[]> {
+  const take = () => {
+    try {
+      const raw = window.localStorage.getItem(CLAIMED_KEY);
+      const shown: string[] = raw ? (JSON.parse(raw) as string[]) : [];
+      const known = new Set(Array.isArray(shown) ? shown : []);
+      const mine = ids.filter(id => !known.has(id));
+      if (mine.length > 0) {
+        window.localStorage.setItem(CLAIMED_KEY, JSON.stringify([...known, ...mine].slice(-CLAIMED_LIMIT)));
+      }
+      return mine;
+    } catch {
+      return ids;
+    }
+  };
+  try {
+    if (typeof navigator !== "undefined" && navigator.locks) {
+      return await navigator.locks.request("deypay-toasts", take);
+    }
+  } catch {
+    // Fall through: show them here.
+  }
+  return take();
+}
+
 /**
  * In-app pop-ups for notifications that arrive while DeyPay is open, on every signed-in screen,
  * including during a payment. Built only from the notification API, so every pop-up reflects an
@@ -66,8 +101,11 @@ export function NotificationToasts() {
       .reverse();
     for (const item of fresh) seen.current.add(item.id);
     if (fresh.length === 0) return;
+    const mine = new Set(await claim(fresh.map(item => item.id)));
+    const shown = fresh.filter(item => mine.has(item.id));
+    if (shown.length === 0) return;
     // Oldest first, behind anything already waiting.
-    setQueue(current => [...current, ...fresh.map(item => ({ ...item, key: item.id }))]);
+    setQueue(current => [...current, ...shown.map(item => ({ ...item, key: item.id }))]);
   }, []);
 
   React.useEffect(() => {
@@ -96,6 +134,11 @@ export function NotificationToasts() {
   );
 }
 
+/**
+ * One compact pop-up: the DeyPay tile, a one-line title and at most two lines
+ * of message. Tapping it opens the related screen; its tone icon tells good
+ * news from a warning at a glance.
+ */
 function Toast({ item, onDismiss }: { item: Shown; onDismiss: (key: string) => void }) {
   const Icon = iconFor(item);
   const href = notificationHref(item.link);
@@ -110,12 +153,19 @@ function Toast({ item, onDismiss }: { item: Shown; onDismiss: (key: string) => v
 
   const body = (
     <>
-      <span className={cn("inline-flex size-10 shrink-0 items-center justify-center rounded-full", toneClass[item.tone])}>
-        <Icon aria-hidden className="size-5" />
+      <span className="relative inline-flex size-10 shrink-0 items-center justify-center rounded-[0.8rem] bg-brand-50">
+        {/* eslint-disable-next-line @next/next/no-img-element -- a fixed, pre-sized local asset */}
+        <img src={BRAND.mark.src} width={BRAND.mark.width} height={BRAND.mark.height} alt="" aria-hidden className="h-5 w-auto" />
+        <span
+          aria-hidden
+          className={cn("absolute -bottom-1 -right-1 inline-flex size-[1.125rem] items-center justify-center rounded-full ring-2 ring-surface", toneClass[item.tone])}
+        >
+          <Icon className="size-2.5" strokeWidth={2.4} />
+        </span>
       </span>
-      <span className="min-w-0 flex-1 pr-6">
-        <span className="block font-display text-sm font-semibold text-ink-950">{headline}</span>
-        <span className="mt-0.5 block text-sm leading-snug text-ink-600">{item.body}</span>
+      <span className="min-w-0 flex-1 pr-5">
+        <span className="block truncate text-[0.9375rem] font-semibold leading-snug text-ink-950">{headline}</span>
+        <span className="mt-0.5 line-clamp-2 text-[0.8125rem] leading-snug text-ink-600">{item.body}</span>
       </span>
     </>
   );
@@ -123,7 +173,7 @@ function Toast({ item, onDismiss }: { item: Shown; onDismiss: (key: string) => v
   return (
     <div
       role={important ? "alert" : "status"}
-      className="pointer-events-auto relative w-full max-w-md animate-toast-in rounded-panel bg-surface/95 shadow-lift ring-1 ring-ink-900/5 backdrop-blur-xl"
+      className="pointer-events-auto relative w-full max-w-md animate-toast-in rounded-[1.25rem] bg-surface/96 shadow-lift backdrop-blur-xl"
     >
       {href ? (
         <Link
@@ -135,20 +185,20 @@ function Toast({ item, onDismiss }: { item: Shown; onDismiss: (key: string) => v
             }
             onDismiss(item.key);
           }}
-          className="flex items-start gap-3 rounded-panel p-3.5"
+          className="flex items-center gap-3 rounded-[1.25rem] px-3.5 py-3"
         >
           {body}
         </Link>
       ) : (
-        <div className="flex items-start gap-3 p-3.5">{body}</div>
+        <div className="flex items-center gap-3 px-3.5 py-3">{body}</div>
       )}
       <button
         type="button"
         aria-label="Dismiss"
         onClick={() => onDismiss(item.key)}
-        className="absolute right-2 top-2 inline-flex size-8 items-center justify-center rounded-full text-ink-400 transition-colors hover:bg-paper hover:text-ink-800"
+        className="absolute right-1.5 top-1.5 inline-flex size-7 items-center justify-center rounded-full text-ink-400 transition-colors hover:bg-paper hover:text-ink-800"
       >
-        <X aria-hidden className="size-4" />
+        <X aria-hidden className="size-3.5" />
       </button>
     </div>
   );

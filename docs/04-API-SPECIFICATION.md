@@ -2,7 +2,7 @@
 
 ## IMP-P9-001 · DEC-052 amendment
 
-Authenticated GET /api/v1/kyc/status includes manual eligibility, document_types and reason. POST /api/v1/kyc/manual takes legal_name, date_of_birth (YYYY-MM-DD), residential_address, country (two uppercase letters), document_type, document and selfie (base64 JPEG, 768 KiB each). Admin GET /api/v1/admin/kyc/manual accepts after. POST /api/v1/admin/kyc/manual/{id}/evidence returns private review data. POST /api/v1/admin/kyc/manual/{id}/decision accepts decision, reason and checks. Wallet list and detail include nullable ngn_rate as exact decimal text. The manual queue exposes single_reviewer. REVOKE always needs two reviewers. APPROVE, REJECT and CORRECTIONS need one when the enabled policy explicitly authorizes this, otherwise two. [Current operating procedure](engineering/ONSWITCH-WALLET-RECOVERY.md)
+Authenticated GET /api/v1/kyc/status includes manual eligibility, document_types and reason. POST /api/v1/kyc/manual takes legal_name, date_of_birth (YYYY-MM-DD), residential_address, country (two uppercase letters), document_type, document and selfie (base64 JPEG, 768 KiB each). A refusal is `422 INVALID_MANUAL_KYC` with `details.field` naming the one field to correct (`legal_name`, `date_of_birth`, `residential_address`, `country`, `document_type`, `document`, `selfie`, or `request` for a malformed body); an unusable policy or sealing key is `503`, not a refusal (DEC-057). Admin GET /api/v1/admin/kyc/manual accepts after. POST /api/v1/admin/kyc/manual/{id}/evidence returns private review data. POST /api/v1/admin/kyc/manual/{id}/decision accepts decision, reason and checks. Wallet list and detail include nullable ngn_rate as exact decimal text. The manual queue exposes single_reviewer. REVOKE always needs two reviewers. APPROVE, REJECT and CORRECTIONS need one when the enabled policy explicitly authorizes this, otherwise two. [Current operating procedure](engineering/ONSWITCH-WALLET-RECOVERY.md)
 
 # API SPECIFICATION AND CONTRACT DESIGN
 ## REST API Architecture, Authentication, Wallet Operations, Payment Orchestration, Provider Integration and Administrative Interfaces
@@ -1878,17 +1878,35 @@ This subsection records the routes §§22–27 describe, as built. Where it diff
       "source": {"currency", "network", "amount"},
       "destination": {"currency", "network", "amount"},
       "exact_output", "rate",
-      "fee": {"rate_bps", "amount", "currency"},
+      "fee": {"rate_bps", "amount", "currency", "included", "estimated"},
       "provider_fee", "execution_cost", "total_debit",
+      "provider_limits": {"min_usd", "max_usd"} | null,
+      "settlement_estimate": string | null,
       "beneficiary": {"id", "bank_code", "bank_name", "account_number_masked", "account_name"} | null
     }
   }}
   ```
 
+  - `fee` (DEC-058): the DEYPAY fee is always inside the quoted amounts (`included: true`); it is never added to `total_debit` again. `estimated: true` means the provider's quote did not state the fee (OnSwitch fiat quotes requested with a fee price it into the rate and amounts but return no fee field; swap quotes cannot carry one), so `amount` is the policy's expectation. The provider's initiation record must then state the actual fee, in the expected asset, to DEYPAY's verified recipient and within the authorized ceiling (2 % over the estimate plus one minor unit) before anything is funded or any payment instructions are shown; otherwise the order is cancelled unfunded with `failure_code` `PROVIDER_FEE_UNDISCLOSED`, `PROVIDER_FEE_NOT_APPLIED`, `PROVIDER_FEE_EXCEEDS_AUTHORIZED`, `PROVIDER_FEE_ASSET_MISMATCH` or `PROVIDER_FEE_RECIPIENT_MISMATCH`.
+  - Conversion (DEC-058): when the conversion policy charges a fee, the swap is quoted without it and DEYPAY lowers the receivable amount (or, for an exact output, raises the amount to pay) by the fee at its ceiling. The fee travels on the swap initiation as OnSwitch's native developer fee; an initiation that would deliver less than the quoted receivable amount is cancelled unfunded (`PROVIDER_TERMS_CHANGED`). No separate on-chain transfer collects the fee.
+  - `provider_limits` (DEC-058): the payment partner's per-payment band in USD for the corridor, as it last stated it (USDC and USDT count at one dollar), and `settlement_estimate` its stated settlement time (for example `"30-120 seconds"`). Both are `null` when no band was confirmed in the last two hours, and for conversions.
+
   - `operation_type` is one of `conversion`, `onramp`, `offramp` or `bank_payment`.
   - `verification_method` is `confirmation`, or `none` for an on-ramp.
   - `execution_cost` is the most the funding transfer's network cost can be; the actual cost is charged (DEC-031).
-  - If the provider has not answered within about 12 s, the route returns `503 PROVIDER_TIMEOUT`; repeat the request.
+  - The quote also carries `server_time` (RFC 3339, UTC) so a client counts down to `expires_at` on the server's clock, not the device's (DEC-057).
+  - If the provider has not answered within about 12 s, the route returns `504 PROVIDER_TIMEOUT`. The waiting request is kept: repeating the same request within its life shares it instead of asking the provider again (DEC-057).
+  - Admission (DEC-057), checked atomically per customer: while the provider has asked DEYPAY to wait, new quotes are refused for every customer (`429 RATE_LIMITED` with the remaining seconds); then the existing 20 quotes a minute per customer, at most 3 unanswered quotes per customer (a 4th returns `429 RATE_LIMITED`), and at most 200 unanswered across all customers (`503 TRY_AGAIN`). An identical unanswered request with more than 15 s left is reused before any limit is applied. These are DEYPAY's limits; the provider's own are not published.
+  - Each refusal names its cause; none is reported as another:
+    - `429 RATE_LIMITED`, `Retry-After`: the customer's limit (10 s), or the provider limited DEYPAY's requests (the provider's own delay, 1–3,600 s; 10 s when it gave none).
+    - `503 TRY_AGAIN`, `Retry-After: 3`: DEYPAY's shared queue is full.
+    - `503 QUOTE_QUEUE_DELAYED`, `Retry-After: 3`: the request expired before DEYPAY's worker reached it; the provider was never asked.
+    - `503 PROVIDER_NOT_PERMITTED`: the provider refused DEYPAY's credentials, or its plan does not include the capability. Not retried automatically; an operator must act.
+    - `503 PROVIDER_UNAVAILABLE`: the provider failed or could not be reached.
+    - `502 QUOTE_REJECTED`: the provider answered, but the answer did not match the request or DEYPAY's fee and was not used.
+    - `504 PROVIDER_TIMEOUT`: no answer in time, or the provider was asked and the request expired before it answered.
+    - `503 RATE_UNAVAILABLE`, `Retry-After: 60` (DEC-058): the provider has no rate for this route right now (its 404 "No onramp rate found", observed in production on 2026-12-16). Retried at most once automatically.
+    - `422 BELOW_PROVIDER_MINIMUM` / `422 ABOVE_PROVIDER_MAXIMUM` (DEC-058): the amount is outside the provider's current band; `details.limit_usd` is the bound as plain decimal text, or `null`. Checked before the provider is asked when the stablecoin side was entered, and on the provider's answer otherwise. DEYPAY's own limits (`LIMIT_EXCEEDED`) apply as well, so the stricter limit wins.
 - **Confirmation.** A quote with a `challenge_id` is confirmed through `POST /api/v1/withdrawals/authorizations/{challenge_id}/confirm` (Auth), which returns `authorization_token`.
 - **Submission routes.**
   - Required: header `Idempotency-Key` (8–128 of `A–Z a–z 0–9 _ . : -`).
@@ -1928,15 +1946,17 @@ This subsection records the routes §§22–27 describe, as built. Where it diff
 
   | Status | Codes |
   |---|---|
-  | 422 | `VALIDATION_ERROR`, `INVALID_AMOUNT`, `UNSUPPORTED_ASSET`, `BENEFICIARY_INVALID`, `QUOTE_UNAVAILABLE`, `ACCOUNT_NOT_VERIFIED`, `LIMIT_EXCEEDED`, `INSUFFICIENT_FUNDS` |
+  | 422 | `VALIDATION_ERROR`, `INVALID_AMOUNT`, `UNSUPPORTED_ASSET`, `BENEFICIARY_INVALID`, `QUOTE_UNAVAILABLE`, `ACCOUNT_NOT_VERIFIED`, `LIMIT_EXCEEDED`, `INSUFFICIENT_FUNDS`, `BELOW_PROVIDER_MINIMUM`, `ABOVE_PROVIDER_MAXIMUM` (with `details.limit_usd`) |
   | 403 | `SERVICE_NOT_ENABLED`, `KYC_REQUIRED`, `ACCOUNT_RESTRICTED`, `AUTHORIZATION_INVALID` |
   | 409 | `QUOTE_EXPIRED`, `IDEMPOTENCY_CONFLICT`, `WALLET_NOT_READY`, `BALANCE_UNDER_REVIEW` |
-  | 429 | `RATE_LIMITED` |
-  | 503 | `SERVICE_NOT_CONFIGURED`, `SERVICE_UNAVAILABLE` (also returned when the company revenue recipient is not verified), `PROVIDER_UNAVAILABLE`, `PROVIDER_TIMEOUT`, `TRY_AGAIN` |
+  | 429 | `RATE_LIMITED` (with `Retry-After`) |
+  | 502 | `QUOTE_REJECTED` |
+  | 503 | `SERVICE_NOT_CONFIGURED`, `SERVICE_UNAVAILABLE` (also returned when the company revenue recipient is not verified), `PROVIDER_UNAVAILABLE`, `PROVIDER_NOT_PERMITTED`, `TRY_AGAIN`, `QUOTE_QUEUE_DELAYED`, `RATE_UNAVAILABLE` (with `Retry-After`) |
+  | 504 | `PROVIDER_TIMEOUT` |
 
 | Route | Body / query | Notes |
 |---|---|---|
-| `POST /api/v1/fx/quotes` | `source_asset`, `destination_asset`, `network`, one of `source_amount` / `destination_amount` | USDC↔USDT on one network; no DEYPAY fee, no fee fields sent to the provider |
+| `POST /api/v1/fx/quotes` | `source_asset`, `destination_asset`, `network`, one of `source_amount` / `destination_amount` | USDC↔USDT on one network. The DEYPAY fee is the conversion policy's (0 bps until the owner activates the approved 50 bps through `pricing-change.psql`); the swap quote carries no fee field, the swap initiation carries the developer fee (DEC-058) |
 | `POST /api/v1/fx/conversions` | `quote_id`, `authorization_token` | 202 |
 | `GET /api/v1/fx/conversions/{id}` | — | |
 | `POST /api/v1/onramp/quotes` | `destination_asset`, `network`, optional `source_currency` (`NGN`), one of `source_amount` (NGN) / `destination_amount` | Fee in the destination asset |
@@ -1966,6 +1986,11 @@ This subsection records the routes §§22–27 describe, as built. Where it diff
 - `type`: `onramp`, `offramp`, `pay_anyone` or `conversion`.
 - `direction`: `in` for an on-ramp, `swap` for a conversion, `out` otherwise.
 - `counterparty`: `NGN bank transfer`, the target stablecoin, or the masked bank account.
+- DEC-057, on every entry (null where it does not apply):
+  - `counterparty_name`: the account name recorded on the verified beneficiary of an `offramp` or `pay_anyone` order;
+  - `counterparty_relationship`: `self` or `third_party` for those orders;
+  - `fiat_amount` (exact decimal text) and `fiat_currency`: the naira leg. For `offramp` and `pay_anyone` the delivered amount when known, otherwise the quoted amount; for `onramp` the amount paid in. Null for conversions and on-chain records.
+  - `q` also matches `counterparty_name`.
 - `status` for an order may also be `finalizing` (provider complete, credit pending), `refund_pending` (a refund is expected and not yet credited) or `refunded` (the refund was credited by the deposit pipeline). `finalizing` and `refund_pending` count as in progress.
 
 # 28. UNIFIED TRANSACTION APIS

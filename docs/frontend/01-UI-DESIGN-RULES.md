@@ -63,6 +63,16 @@
 - Desktop may include a sophisticated supporting brand panel; mobile prioritizes the actual form.
 - Show field-level validation, password reveal controls, loading, failure, retry, and success/next-step states.
 - Email verification is required before eligible login. Do not make registration alone appear to create an active session.
+- **Layout (DEC-058).** Phones: a white, app-like screen with the logo top-left, the form starting near the top (it never re-centres when the keyboard opens) and no horizontal overflow from 320px. Desktop (≥1024px): the form column on the left at a fixed reading width (at most 25rem) and an understated deep-purple DeyPay panel on the right with the product story; no stock photography or decorative clutter. Fields carry a quiet leading icon, sign-in keeps "Forgot password?" in the password label row, and autofill hints (`username`, `current-password`, `email`, `tel`, `new-password`) stay intact for password managers.
+
+### Loading (DEC-058)
+- **The DeyPay mark is the only loading indicator.** `BrandPulse` (official `public/brand/deypay-mark.png`, proportions kept) grows and shrinks smoothly between 90% and 110% (`mark-pulse`, 1.8 s, alternate). No spinner, progress bar, card, rotation or bounce anywhere; `Spinner` itself renders the small pulsing mark (on a light tile inside buttons, never recoloured).
+- **Blocking actions** (sign-in, registration, verification, password recovery and reset, PIN create/confirm/change/reset, payment and transfer submission, withdrawal and its cancellation, bank account save/remove, name change, session revoke, payment links, manual verification) use the one shared frosted overlay: translucent white, a light 5px blur, the mark centred, a 200ms fade. It appears only after 150ms (fast requests show nothing) and is never held open to show the animation.
+- **No words during normal loading.** After 8 s (`SLOW_AFTER_MS`) one neutral line appears beneath the logo: "Taking longer than expected…". It is positioned so the logo never moves.
+- **It always ends.** Every hold ends on success, failure, cancellation or its timeout (45 s; 120 s for photo uploads). Auth requests are then aborted and explained. Money-moving submissions are never aborted: the overlay leaves and the customer is told to check the transaction's status, because retrying could duplicate the request. After a successful sign-in or payment the overlay stays until the destination page has rendered, then hands over to the status screen; nobody waits behind it for a bank payout or chain confirmation.
+- **Concurrency.** One tracker counts holds, so concurrent requests share one overlay and none can dismiss another's. While shown, the page beneath is `inert` and focus returns afterwards.
+- **Non-blocking states.** Live quotes, polling, notifications and background refreshes never use the overlay: they use the small mark in place (quote area "Updating") or skeletons, and loaded content stays visible.
+- **Accessibility.** A polite live region says "Please wait" (and the slow line) for assistive technology. With reduced motion the mark is shown still.
 
 ### Authenticated account application
 - Show the **real signed-in customer's details** from backend APIs: name, username, image, email/verification state, account status, preferences, and active sessions.
@@ -81,6 +91,20 @@
 - **Profile** is a hub of grouped rows.
 - **Page headers** are a title, with at most one short line beneath it. Prefer a clear label to an explanatory paragraph; keep legal, risk and fee text.
 - **Long content** (names, device strings, addresses, references) truncates when a full value is available elsewhere, and otherwise wraps with `overflow-wrap: anywhere`. Never hide overflow globally.
+
+### Customer app refinements (DEC-057)
+These rules take precedence over the matching DEC-053/DEC-054 rules above.
+
+- **Phone navigation.** A floating rounded bar holds Wallet, Payments, Global and Profile. The active destination shows its whole label (it takes a larger share of the bar; never truncated, checked from 320 to 430 px). Beside it is a separate round purple Trade button with the DeyPay unicorn mark; its active state is a deeper purple, not a ring. The bar sits above the safe area, and content is padded so the bar never covers the last row. Desktop keeps the sidebar with the same five destinations.
+- **Header utilities.** The bell and Support sit at the top right of the wallet home and of each destination header.
+- **Wallet home.** The balance card carries a faint DeyPay watermark, a Transactions link and a Deposit button. Five round quick actions follow the card: Deposit, Send, Receive, Convert, Pay. The home screen shows no transaction list; History does.
+- **Live quotes.** Amounts are quoted as the customer types, in either direction, with no "Get a quote" button. The button says Continue or "Review …". Field labels are "You pay", "You send", "You convert", "You receive" and "They receive". The countdown uses the server's clock. An expired or changed quote must be accepted again before the PIN. The quote countdown is never shown as a funding deadline.
+- **History.** Rows read as sentences ("Paid Chinedu Eze", "Cash out to GTBank ••6789", "From @ada"), grouped by Lagos day, with overlapping asset and direction icons. A payee's name is title-cased when the bank returned it in capitals. Each row stays on one line: a long title is truncated with an ellipsis, and the full name is on the details screen. When a row has a naira leg the naira amount (₦) is the primary figure. On the wide table the line under a bank payment gives the bank and masked account. A cash out never shows the customer's own name as a payee. Empty, loading and unavailable states each have their own wording. References, addresses and hashes have copy actions.
+- **Notifications.** Pop-ups are compact (DeyPay tile, title and at most two lines). Each notification pops up in one tab only.
+- **Icons.** Token and bank artwork fills its circle with no white disc or ring. A screen uses one icon size per row type.
+- **No borders.** Separate items with tint (`bg-paper`, `bg-brand-50`) and spacing, not borders, dividers or hairline shadows that stand in for one. Focus is shown with an outline on keyboard focus only.
+- **Deadlines.** A funding deadline more than an hour away reads in hours or days ("2h 05m", "3d 4h") and shows the date when it is not today in Lagos.
+- **No route-level `loading.tsx`.** Pages stream behind `Suspense` with skeletons, so redirects and 404s keep their status codes.
 
 ### Product language
 - Use the customer terms: To DeyPay, To Bank Account, To Crypto Wallet, Add Money, Cash Out, Convert, Transactions, Verify Your Identity, Wallet. Avoid on-ramp, off-ramp, custody and similar internal words in the UI.

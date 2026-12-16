@@ -51,7 +51,7 @@ export function ReceiptFrame({
         data-receipt-watermark
         className="pointer-events-none absolute -bottom-6 -right-8 -z-10 h-auto w-56 select-none opacity-[0.05] sm:w-80 print:opacity-[0.06]"
       />
-      <header className="mb-6 flex items-center justify-between gap-3 border-b border-ink-900/[0.06] pb-4">
+      <header className="mb-6 flex items-center justify-between gap-3">
         <BrandLogo className="h-6" label="DeyPay" />
         <span className="flex items-center gap-2">
           <span className="text-xs font-semibold uppercase tracking-[0.12em] text-ink-500" data-receipt-line>
@@ -77,7 +77,7 @@ export function ReceiptFrame({
         <div
           role="note"
           data-receipt-notice
-          className="mb-6 flex gap-3 rounded-panel border border-caution/25 bg-caution-soft p-4 text-caution"
+          className="mb-6 flex gap-3 rounded-panel bg-caution-soft p-4 text-caution"
         >
           <ShieldAlert aria-hidden className="mt-0.5 size-5 shrink-0" />
           <div className="min-w-0">
@@ -87,7 +87,7 @@ export function ReceiptFrame({
         </div>
       )}
       {children}
-      <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-ink-900/[0.06] pt-4 print:hidden">
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-panel bg-paper px-4 py-3 print:hidden">
         <p className="text-xs text-ink-500">Receipts reflect DeyPay&apos;s records at the time you open them.</p>
         <Link href={help} className="inline-flex items-center gap-1.5 text-sm font-medium text-brand-600 hover:underline">
           <LifeBuoy aria-hidden className="size-4" /> Report a problem

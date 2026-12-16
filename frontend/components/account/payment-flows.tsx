@@ -1,27 +1,29 @@
 "use client";
 
-import { ArrowLeft, Check, Clock, Plus, RefreshCw, Send, TriangleAlert } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, Plus, RefreshCw, Send, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
-import { Button } from "@/components/ui/button";
+import {
+  LiveQuotePanel,
+  QuoteCountdown,
+  useLiveQuote,
+  type LiveQuote,
+  type LiveQuoteOptions,
+  type LiveQuoteSides,
+} from "@/components/account/live-quote";
 import { usePinConfirmation } from "@/components/account/transaction-pin";
 import { BankLogo } from "@/components/ui/bank-logo";
-import { Field, Input } from "@/components/ui/field";
+import { Button } from "@/components/ui/button";
+import { STILL_CONFIRMING, useBlockingRequest } from "@/components/ui/loading-overlay";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { NetworkIcon, TokenIcon } from "@/components/ui/token-icon";
-import { request, type ApiFailure } from "@/lib/api";
-import type {
-  Beneficiary,
-  PaymentKind,
-  PaymentLeg,
-  PaymentOrder,
-  PaymentQuote,
-  WalletDetail,
-  WalletNetwork,
-} from "@/lib/contracts";
+import type { ApiFailure } from "@/lib/api";
+import type { Beneficiary, PaymentKind, PaymentLeg, PaymentOrder, PaymentQuote, WalletDetail, WalletNetwork } from "@/lib/contracts";
+import { compareDecimal, CONFIRM_MARGIN_SECONDS, termsChanged, trimAmount, type QuoteSide } from "@/lib/live-quote";
 import {
+  bandText,
   beneficiaryLabel,
   eligibleBeneficiaries,
   feeRate,
@@ -31,12 +33,10 @@ import {
   paymentFailure,
   RESTART_CODES,
   submissionUncertain,
-  validNaira,
 } from "@/lib/payments";
-import { newIdempotencyKey, validAmount } from "@/lib/transfers";
+import { newIdempotencyKey } from "@/lib/transfers";
 import { cn } from "@/lib/utils";
 import { displayAmount } from "@/lib/wallets";
-import { countdown, secondsLeft } from "@/lib/withdrawals";
 
 const failure = (result: ApiFailure) => paymentFailure(result.code, result.status);
 
@@ -49,16 +49,6 @@ export function Money({ value, currency, className }: { value: string | null; cu
   );
 }
 
-function useCountdown(expiresAt: string | null): number | null {
-  const [now, setNow] = React.useState(() => Date.now());
-  React.useEffect(() => {
-    if (!expiresAt) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [expiresAt]);
-  return expiresAt ? secondsLeft(expiresAt, now) : null;
-}
-
 /** Networks of a wallet that can take part in a payment: a verified custodial address exists. */
 function readyNetworks(wallet: WalletDetail | undefined): WalletNetwork[] {
   return wallet?.networks.filter(n => n.deposit.address_status === "active") ?? [];
@@ -67,10 +57,8 @@ function readyNetworks(wallet: WalletDetail | undefined): WalletNetwork[] {
 const isZero = (value: string | null | undefined) => !value || !/[1-9]/.test(value);
 
 // ---------------------------------------------------------------------------
-// Review, confirmation and submission (shared by every flow)
+// Quoted terms
 // ---------------------------------------------------------------------------
-
-type Review = { quote: PaymentQuote; key: string; token: string | null; uncertain: boolean };
 
 function Row({ label, children, wide, testId }: { label: string; children: React.ReactNode; wide?: boolean; testId?: string }) {
   return (
@@ -91,16 +79,24 @@ function legText(leg: PaymentLeg) {
 export function QuoteTerms({ quote }: { quote: PaymentQuote }) {
   const { terms } = quote;
   const kind = quote.operation_type;
+  // DEC-058: the fee is already inside the amounts above; an estimate says so.
   const fee =
     terms.fee.rate_bps > 0 && terms.fee.amount ? (
-      <>
-        <Money value={terms.fee.amount} currency={terms.fee.currency} /> ({feeRate(terms.fee.rate_bps)})
-      </>
+      <span className="block">
+        <span>
+          {terms.fee.estimated ? "About " : ""}
+          <Money value={terms.fee.amount} currency={terms.fee.currency} /> ({feeRate(terms.fee.rate_bps)})
+        </span>
+        <span className="mt-0.5 block text-xs font-normal text-ink-500" data-testid="quote-fee-note">
+          {terms.fee.included === false ? "Added to the total" : "Included in the amounts above"}
+          {terms.fee.estimated ? ". Confirmed by our partner before anything moves." : ""}
+        </span>
+      </span>
     ) : (
       "None"
     );
   return (
-    <dl className="mt-5 grid gap-3 rounded-panel bg-paper p-4 text-sm sm:grid-cols-2">
+    <dl className="mt-5 grid grid-cols-1 gap-3 rounded-panel bg-paper p-4 text-sm sm:grid-cols-2">
       <Row label={kind === "onramp" ? "You pay by bank transfer" : "You send"}>{legText(terms.source)}</Row>
       <Row label={kind === "conversion" || kind === "onramp" ? "You receive" : "Recipient gets"} testId="quote-receive">
         {legText(terms.destination)}
@@ -129,6 +125,16 @@ export function QuoteTerms({ quote }: { quote: PaymentQuote }) {
           <Money value={terms.provider_fee} currency={terms.source.currency} />
         </Row>
       )}
+      {bandText(terms.provider_limits) && (
+        <Row label="Partner limits" testId="quote-limits">
+          {bandText(terms.provider_limits)}
+        </Row>
+      )}
+      {terms.settlement_estimate && (
+        <Row label="Partner's usual settlement time" testId="quote-settlement">
+          {terms.settlement_estimate}
+        </Row>
+      )}
       {kind !== "onramp" && (
         <>
           <Row label="Network cost (at most)">
@@ -145,65 +151,115 @@ export function QuoteTerms({ quote }: { quote: PaymentQuote }) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Review, confirmation and submission (shared by every flow)
+// ---------------------------------------------------------------------------
+
+type Review = { quote: PaymentQuote; key: string; token: string | null; uncertain: boolean; changed: boolean };
+
+function newReview(quote: PaymentQuote, previous?: PaymentQuote): Review {
+  return {
+    quote,
+    key: newIdempotencyKey(),
+    token: null,
+    uncertain: false,
+    changed: previous ? termsChanged(previous, quote) : false,
+  };
+}
+
+/**
+ * The review step. It shows exactly the quote being confirmed; when that
+ * quote expires the customer refreshes it, and new terms must be accepted
+ * again before anything is submitted. A quote that expires while the PIN is
+ * being entered is refused by the server and refreshed here (DEC-057).
+ */
 function ReviewCard({
   kind,
+  live,
   review,
   setReview,
   onEdit,
-  requote,
 }: {
   kind: PaymentKind;
+  live: LiveQuote;
   review: Review;
-  setReview: (review: Review | null) => void;
+  setReview: (review: Review) => void;
   onEdit: () => void;
-  requote: () => void;
 }) {
+  const sendBlocking = useBlockingRequest();
   const router = useRouter();
   const [pending, setPending] = React.useState(false);
+  const [refreshing, setRefreshing] = React.useState(false);
   const pin = usePinConfirmation();
   const [error, setError] = React.useState<string | null>(null);
-  const left = useCountdown(review.token ? null : review.quote.expires_at);
-  const expired = left === 0 && !review.token;
+  const current = live.quote?.quote_id === review.quote.quote_id;
+  const left = review.token ? null : current ? live.left : 0;
+  const expired = !review.token && (left === 0 || !current);
+
+  async function refresh(reason?: string) {
+    setRefreshing(true);
+    setError(null);
+    const next = await live.refresh();
+    setRefreshing(false);
+    if (next) {
+      setReview(newReview(next, review.quote));
+      if (reason) setError(reason);
+    } else {
+      setError(live.problem ?? "We couldn't refresh the rate. Try again.");
+    }
+  }
 
   async function submit() {
     setError(null);
-    setPending(true);
     let token = review.token;
+    if (!token && (left ?? 0) <= CONFIRM_MARGIN_SECONDS) {
+      await refresh("The rate expired. Check the new amounts, then confirm.");
+      return;
+    }
+    setPending(true);
     if (!token && review.quote.challenge_id) {
       const confirmed = await pin.confirm(review.quote.challenge_id);
       if (!confirmed.ok) {
         setPending(false);
         if (confirmed.code === "CANCELLED") return;
-        if (RESTART_CODES.has(confirmed.code)) setReview(null);
+        if (confirmed.code === "QUOTE_EXPIRED" || confirmed.code === "AUTHORIZATION_INVALID") {
+          await refresh("The rate expired while you were confirming. Check the new amounts and confirm again.");
+          return;
+        }
         setError(failure(confirmed));
         return;
       }
       token = confirmed.data.authorization_token;
-      setReview({ ...review, token });
+      setReview({ ...review, token, changed: false });
     }
     const body = token ? { quote_id: review.quote.quote_id, authorization_token: token } : { quote_id: review.quote.quote_id };
-    const result = await request<PaymentOrder>(paymentEndpoints[kind].submit, {
+    const result = await sendBlocking<PaymentOrder>(paymentEndpoints[kind].submit, {
       method: "POST",
       headers: { "Idempotency-Key": review.key },
       json: body,
-    });
+    }, { abortOnTimeout: false, keep: outcome => outcome.ok, onTimeout: () => setError(STILL_CONFIRMING) });
     if (result.ok) {
       router.push(orderHref(kind, result.data.id));
       return;
     }
     setPending(false);
     if (submissionUncertain(result.status, result.code)) {
+      // Never resubmitted on its own: only the customer retries, with the same key.
       setReview({ ...review, token, uncertain: true });
       setError(
         "We couldn't confirm whether this payment was accepted. Retry: the same request can't create a second payment. You can also check your activity.",
       );
       return;
     }
-    if (RESTART_CODES.has(result.code)) setReview(null);
+    if (RESTART_CODES.has(result.code)) {
+      await refresh("The rate expired. Check the new amounts, then confirm.");
+      return;
+    }
     setError(failure(result));
   }
 
   const debit = kind !== "onramp";
+  const busy = pending || refreshing;
   return (
     <section className="rounded-feature bg-surface p-5 shadow-soft sm:p-6" aria-labelledby="review-title">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -211,37 +267,27 @@ function ReviewCard({
           Check and confirm
         </h2>
         {pin.dialog}
-        {!review.token && left !== null && (
-          <span
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold tabular-nums",
-              left > 30 ? "bg-paper-2 text-ink-600" : "bg-caution-soft text-caution",
-            )}
-            aria-live={left <= 30 ? "polite" : "off"}
-          >
-            <Clock aria-hidden className="size-3.5" />
-            {left > 0 ? `Quote valid for ${countdown(left)}` : "Quote expired"}
-          </span>
-        )}
+        {!review.token && <QuoteCountdown left={left} expired={expired} />}
       </div>
+      {review.changed && (
+        <Notice tone="warning" className="mt-4" title="The rate has changed">
+          Check the new amounts below before you confirm.
+        </Notice>
+      )}
       <QuoteTerms quote={review.quote} />
       {debit && (
         <p className="mt-4 text-sm leading-relaxed text-ink-600">
-          You&apos;re charged the actual network cost, never more than the amount shown. Anything unused stays in your
-          balance.
+          You&apos;re charged the actual network cost, never more than the amount shown.
         </p>
       )}
       {(kind === "offramp" || kind === "bank_payment") && (
-        <div
-          role="note"
-          className="mt-4 flex gap-2.5 rounded-[0.9rem] bg-caution-soft px-3.5 py-3 text-sm leading-relaxed text-caution"
-        >
+        <div role="note" className="mt-4 flex gap-2.5 rounded-[0.9rem] bg-caution-soft px-3.5 py-3 text-sm leading-relaxed text-caution">
           <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
           <span>Check the account name. Bank payments can&apos;t be reversed once they&apos;re sent.</span>
         </div>
       )}
       {error && (
-        <Notice tone="error" className="mt-4">
+        <Notice tone={error.startsWith("The rate") ? "warning" : "error"} className="mt-4">
           {error}
           {review.uncertain && (
             <>
@@ -254,60 +300,28 @@ function ReviewCard({
         </Notice>
       )}
       <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-        {expired ? (
-          <Button type="button" onClick={requote} disabled={pending} className="w-full sm:w-auto">
-            <RefreshCw aria-hidden /> Get a new quote
+        {expired && !review.uncertain ? (
+          <Button type="button" onClick={() => void refresh()} disabled={busy} className="w-full sm:w-auto">
+            {refreshing ? <Spinner /> : <RefreshCw aria-hidden />} Refresh rate
           </Button>
         ) : (
-          <Button type="button" onClick={submit} disabled={pending} className="w-full sm:w-auto">
-            {pending ? <Spinner /> : <Send aria-hidden />}
-            {review.uncertain ? "Retry payment" : kind === "onramp" ? "Get payment details" : "Confirm payment"}
+          <Button type="button" onClick={submit} disabled={busy} className="w-full sm:w-auto">
+            <Send aria-hidden />
+            {review.uncertain
+              ? "Retry payment"
+              : review.changed
+                ? "Accept and confirm"
+                : kind === "onramp"
+                  ? "Get payment details"
+                  : "Confirm payment"}
           </Button>
         )}
-        <Button
-          type="button"
-          variant="quiet"
-          className="w-full sm:w-auto"
-          disabled={pending || review.uncertain}
-          onClick={onEdit}
-        >
+        <Button type="button" variant="quiet" className="w-full sm:w-auto" disabled={busy || review.uncertain} onClick={onEdit}>
           <ArrowLeft aria-hidden /> Edit
         </Button>
       </div>
     </section>
   );
-}
-
-/** Quote → review → confirm → submit. `body` builds the quote request or returns field problems. */
-function useQuote(kind: PaymentKind) {
-  const [review, setReview] = React.useState<Review | null>(null);
-  const [pending, setPending] = React.useState(false);
-  const [error, setError] = React.useState<string | null>(null);
-  const last = React.useRef<Record<string, string> | null>(null);
-
-  async function quote(body: Record<string, string>) {
-    last.current = body;
-    setError(null);
-    setPending(true);
-    const result = await request<PaymentQuote>(paymentEndpoints[kind].quote, { method: "POST", json: body });
-    setPending(false);
-    if (!result.ok) {
-      setReview(null);
-      setError(failure(result));
-      return;
-    }
-    setReview({ quote: result.data, key: newIdempotencyKey(), token: null, uncertain: false });
-  }
-
-  return {
-    review,
-    setReview,
-    pending,
-    error,
-    setError,
-    quote,
-    requote: () => (last.current ? quote(last.current) : undefined),
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -329,11 +343,11 @@ function AssetPicker({
 }) {
   const id = React.useId();
   return (
-    <div>
+    <div className="min-w-0">
       <h2 id={id} className="text-sm font-semibold text-ink-700">
         {label}
       </h2>
-      <div role="radiogroup" aria-labelledby={id} className="mt-3 grid grid-cols-2 gap-1 rounded-panel bg-paper-2 p-1">
+      <div role="radiogroup" aria-labelledby={id} className="mt-2.5 grid grid-cols-2 gap-1 rounded-panel bg-paper-2 p-1">
         {assets.map(asset => (
           <button
             key={asset}
@@ -343,7 +357,7 @@ function AssetPicker({
             disabled={disabled}
             onClick={() => onChange(asset)}
             className={cn(
-              "flex h-11 items-center justify-center gap-2 rounded-control text-sm font-semibold transition-colors",
+              "flex h-11 min-w-0 items-center justify-center gap-2 rounded-control text-sm font-semibold transition-colors",
               asset === value ? "bg-surface text-ink-950 shadow-soft" : "text-ink-600 hover:text-ink-900",
             )}
           >
@@ -369,16 +383,14 @@ function NetworkPicker({
 }) {
   const id = React.useId();
   return (
-    <div>
+    <div className="min-w-0">
       <h2 id={id} className="text-sm font-semibold text-ink-700">
         Network
       </h2>
       {networks.length === 0 ? (
-        <p className="mt-3 text-sm leading-relaxed text-ink-600">
-          Request a deposit address for this stablecoin first; payments use the same wallet.
-        </p>
+        <p className="mt-2.5 text-sm leading-relaxed text-ink-600">Set up this stablecoin&apos;s wallet first.</p>
       ) : (
-        <div role="radiogroup" aria-labelledby={id} className="mt-3 grid gap-1.5">
+        <div role="radiogroup" aria-labelledby={id} className="mt-2.5 grid grid-cols-2 gap-1 rounded-panel bg-paper-2 p-1">
           {networks.map(n => {
             const current = n.network === value;
             return (
@@ -390,96 +402,18 @@ function NetworkPicker({
                 disabled={disabled}
                 onClick={() => onChange(n.network)}
                 className={cn(
-                  "flex min-h-12 items-center justify-between gap-3 rounded-panel px-3.5 py-2.5 text-left transition-colors",
-                  current ? "bg-brand-50" : "hover:bg-paper",
+                  "flex h-11 min-w-0 items-center justify-center gap-2 rounded-control px-2 text-sm font-semibold transition-colors",
+                  current ? "bg-surface text-ink-950 shadow-soft" : "text-ink-600 hover:text-ink-900",
                 )}
               >
-                <span className="flex min-w-0 items-center gap-2.5">
-                  <NetworkIcon network={n.network} />
-                  <span className="truncate font-medium text-ink-900">{n.name}</span>
-                </span>
-                {current && <Check aria-hidden className="size-4 shrink-0 text-brand-600" />}
+                <NetworkIcon network={n.network} className="size-4" />
+                <span className="truncate">{n.name}</span>
               </button>
             );
           })}
         </div>
       )}
     </div>
-  );
-}
-
-function AmountSide({
-  options,
-  value,
-  onChange,
-  disabled,
-}: {
-  options: { value: string; label: string }[];
-  value: string;
-  onChange: (value: string) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <div role="radiogroup" aria-label="Amount entered as" className="grid grid-cols-2 gap-1 rounded-panel bg-paper-2 p-1">
-      {options.map(option => (
-        <button
-          key={option.value}
-          type="button"
-          role="radio"
-          aria-checked={option.value === value}
-          disabled={disabled}
-          onClick={() => onChange(option.value)}
-          className={cn(
-            "flex min-h-10 items-center justify-center rounded-control px-2 text-sm font-semibold transition-colors",
-            option.value === value ? "bg-surface text-ink-950 shadow-soft" : "text-ink-600 hover:text-ink-900",
-          )}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function AmountField({
-  label,
-  unit,
-  value,
-  onChange,
-  error,
-  hint,
-  disabled,
-}: {
-  label: string;
-  unit: string;
-  value: string;
-  onChange: (value: string) => void;
-  error?: string;
-  hint?: string;
-  disabled?: boolean;
-}) {
-  return (
-    <Field label={label} error={error} hint={hint}>
-      {({ id, describedBy, invalid }) => (
-        <div className="relative">
-          <Input
-            id={id}
-            aria-describedby={describedBy}
-            invalid={invalid}
-            inputMode="decimal"
-            autoComplete="off"
-            placeholder="0.00"
-            className="pr-16"
-            value={value}
-            disabled={disabled}
-            onChange={event => onChange(event.target.value)}
-          />
-          <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-sm font-medium text-ink-500">
-            {unit}
-          </span>
-        </div>
-      )}
-    </Field>
   );
 }
 
@@ -507,17 +441,49 @@ function useRoute(wallets: WalletDetail[], initialAsset?: string) {
   };
 }
 
-function FlowLayout({ picker, children, onSubmit }: { picker: React.ReactNode; children: React.ReactNode; onSubmit: (e: React.FormEvent) => void }) {
+/**
+ * Entry and review for one flow. `grid-cols-1` (minmax(0, 1fr)) on every
+ * grid keeps long bank names and amounts inside the screen: an implicit
+ * `auto` column grows to its widest content and pushes the page sideways.
+ */
+function FlowCard({ children, label }: { children: React.ReactNode; label: string }) {
   return (
-    <form onSubmit={onSubmit} noValidate className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,19rem)_minmax(0,1fr)] lg:gap-6">
-      <section aria-label="Stablecoin and network" className="grid min-w-0 content-start gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-6">
-        {picker}
-      </section>
-      <section aria-label="Payment details" className="grid min-w-0 content-start gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-6">
-        {children}
-      </section>
-    </form>
+    <section aria-label={label} className="grid min-w-0 grid-cols-1 content-start gap-5 rounded-feature bg-surface p-5 shadow-soft sm:p-6">
+      {children}
+    </section>
   );
+}
+
+function FlowLayout({ picker, children }: { picker: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,19rem)_minmax(0,1fr)] lg:gap-6">
+      <FlowCard label="Stablecoin and network">{picker}</FlowCard>
+      <FlowCard label="Amount">{children}</FlowCard>
+    </div>
+  );
+}
+
+function ContinueButton({ live, label, blocked }: { live: LiveQuote; label: string; blocked?: boolean }) {
+  return (
+    <Button type="submit" disabled={!live.usable || blocked} className="w-full">
+      {label} <ChevronRight aria-hidden />
+    </Button>
+  );
+}
+
+/** The quote flow shared by every conversion: live entry, then review. */
+function useQuoteFlow(options: Omit<LiveQuoteOptions, "autoRefresh">) {
+  const [review, setReview] = React.useState<Review | null>(null);
+  const live = useLiveQuote({ ...options, autoRefresh: review === null });
+  return {
+    live,
+    review,
+    setReview,
+    start(event: React.FormEvent) {
+      event.preventDefault();
+      if (live.usable && live.quote) setReview(newReview(live.quote));
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -526,76 +492,60 @@ function FlowLayout({ picker, children, onSubmit }: { picker: React.ReactNode; c
 
 export function ConvertFlow({ wallets, initialAsset }: { wallets: WalletDetail[]; initialAsset?: string }) {
   const route = useRoute(wallets, initialAsset);
-  const flow = useQuote("conversion");
-  const [side, setSide] = React.useState("source");
-  const [amount, setAmount] = React.useState("");
-  const [problem, setProblem] = React.useState<string>();
   const to = otherStablecoin(route.asset);
+  const decimals = precision(route.network);
+  const sides: LiveQuoteSides = {
+    source: { currency: route.asset, decimals, label: "You convert" },
+    destination: { currency: to, decimals, label: "You receive" },
+  };
+  const available = route.wallet?.balance?.available ?? null;
+  const flow = useQuoteFlow({
+    kind: "conversion",
+    sides,
+    routeKey: `${route.asset}:${route.network?.network}`,
+    body: (side, amount) =>
+      route.network
+        ? {
+            source_asset: route.asset,
+            destination_asset: to,
+            network: route.network.network,
+            [side === "source" ? "source_amount" : "destination_amount"]: amount,
+          }
+        : null,
+    check: (side, amount) => balanceCheck(side, amount, available),
+  });
 
   if (flow.review) {
-    return (
-      <ReviewCard kind="conversion" review={flow.review} setReview={flow.setReview} onEdit={() => flow.setReview(null)} requote={flow.requote} />
-    );
+    return <ReviewCard kind="conversion" live={flow.live} review={flow.review} setReview={flow.setReview} onEdit={() => flow.setReview(null)} />;
   }
-  function submit(event: React.FormEvent) {
-    event.preventDefault();
-    if (!route.network) return;
-    if (!validAmount(amount)) return setProblem(paymentFailure("INVALID_AMOUNT"));
-    setProblem(undefined);
-    void flow.quote({
-      source_asset: route.asset,
-      destination_asset: to,
-      network: route.network.network,
-      [side === "source" ? "source_amount" : "destination_amount"]: amount.trim(),
-    });
-  }
-  const available = route.wallet?.balance?.available;
+  const short = overBalance(flow.live.quote, available);
   return (
-    <FlowLayout
-      onSubmit={submit}
-      picker={
-        <>
-          <AssetPicker label="Convert from" assets={route.assets} value={route.asset} onChange={route.chooseAsset} disabled={flow.pending} />
-          <NetworkPicker networks={route.networks} value={route.network?.network} onChange={route.chooseNetwork} disabled={flow.pending} />
-        </>
-      }
-    >
-      {!route.network ? (
-        <Notice tone="info" title={`${route.asset} isn't ready for conversion yet`} live={false}>
-          Request a deposit address for {route.asset} first. Conversions use your existing wallet on the same network.
-        </Notice>
-      ) : (
-        <>
-          <p className="text-sm leading-relaxed text-ink-600">
-            {`Convert ${route.asset} to ${to} on ${route.network.name}. DeyPay charges no conversion fee; you see the exact rate and network cost before you confirm.`}
-          </p>
-          <AmountSide
-            value={side}
-            onChange={setSide}
-            disabled={flow.pending}
-            options={[
-              { value: "source", label: `Send ${route.asset}` },
-              { value: "destination", label: `Receive ${to}` },
-            ]}
-          />
-          <AmountField
-            label={side === "source" ? `Amount of ${route.asset} to convert` : `Amount of ${to} to receive`}
-            unit={side === "source" ? route.asset : to}
-            value={amount}
-            onChange={setAmount}
-            error={problem}
-            hint={available ? `Available: ${displayAmount(available) ?? "—"} ${route.asset}` : undefined}
-            disabled={flow.pending}
-          />
-          {flow.error && <Notice tone="error">{flow.error}</Notice>}
-          <div>
-            <Button type="submit" disabled={flow.pending} className="w-full sm:w-auto">
-              {flow.pending ? <Spinner /> : null} Review conversion
-            </Button>
-          </div>
-        </>
-      )}
-    </FlowLayout>
+    <form onSubmit={flow.start} noValidate>
+      <FlowLayout
+        picker={
+          <>
+            <AssetPicker label="Convert from" assets={route.assets} value={route.asset} onChange={route.chooseAsset} />
+            <NetworkPicker networks={route.networks} value={route.network?.network} onChange={route.chooseNetwork} />
+          </>
+        }
+      >
+        {!route.network ? (
+          <Notice tone="info" title={`${route.asset} isn't ready yet`} live={false}>
+            Set up your {route.asset} wallet first. Conversions use it on the same network.
+          </Notice>
+        ) : (
+          <>
+            <LiveQuotePanel
+              live={flow.live}
+              sides={sides}
+              hint={available ? `Available ${displayAmount(available) ?? "—"} ${route.asset}` : undefined}
+            />
+            {short && <Notice tone="error">This is more than your available balance, including costs.</Notice>}
+            <ContinueButton live={flow.live} label="Review conversion" blocked={short} />
+          </>
+        )}
+      </FlowLayout>
+    </form>
   );
 }
 
@@ -605,72 +555,53 @@ export function ConvertFlow({ wallets, initialAsset }: { wallets: WalletDetail[]
 
 export function AddMoneyFlow({ wallets, initialAsset }: { wallets: WalletDetail[]; initialAsset?: string }) {
   const route = useRoute(wallets, initialAsset);
-  const flow = useQuote("onramp");
-  const [side, setSide] = React.useState("source");
-  const [amount, setAmount] = React.useState("");
-  const [problem, setProblem] = React.useState<string>();
+  const sides: LiveQuoteSides = {
+    source: { currency: "NGN", decimals: 2, label: "You pay" },
+    destination: { currency: route.asset, decimals: precision(route.network), label: "You receive" },
+  };
+  const flow = useQuoteFlow({
+    kind: "onramp",
+    sides,
+    routeKey: `${route.asset}:${route.network?.network}`,
+    body: (side, amount) =>
+      route.network
+        ? {
+            source_currency: "NGN",
+            destination_asset: route.asset,
+            network: route.network.network,
+            [side === "source" ? "source_amount" : "destination_amount"]: amount,
+          }
+        : null,
+  });
 
   if (flow.review) {
-    return <ReviewCard kind="onramp" review={flow.review} setReview={flow.setReview} onEdit={() => flow.setReview(null)} requote={flow.requote} />;
-  }
-  function submit(event: React.FormEvent) {
-    event.preventDefault();
-    if (!route.network) return;
-    const valid = side === "source" ? validNaira(amount) : validAmount(amount);
-    if (!valid) return setProblem(paymentFailure("INVALID_AMOUNT"));
-    setProblem(undefined);
-    void flow.quote({
-      source_currency: "NGN",
-      destination_asset: route.asset,
-      network: route.network.network,
-      [side === "source" ? "source_amount" : "destination_amount"]: amount.trim(),
-    });
+    return <ReviewCard kind="onramp" live={flow.live} review={flow.review} setReview={flow.setReview} onEdit={() => flow.setReview(null)} />;
   }
   return (
-    <FlowLayout
-      onSubmit={submit}
-      picker={
-        <>
-          <AssetPicker label="Receive" assets={route.assets} value={route.asset} onChange={route.chooseAsset} disabled={flow.pending} />
-          <NetworkPicker networks={route.networks} value={route.network?.network} onChange={route.chooseNetwork} disabled={flow.pending} />
-        </>
-      }
-    >
-      {!route.network ? (
-        <Notice tone="info" title={`${route.asset} isn't ready to receive yet`} live={false}>
-          Request a deposit address for {route.asset} first. Added money arrives at that address.
-        </Notice>
-      ) : (
-        <>
-          <p className="text-sm leading-relaxed text-ink-600">
-            {`Pay in naira by bank transfer and receive ${route.asset} on ${route.network.name} in your DeyPay wallet. Nothing leaves your balance.`}
-          </p>
-          <AmountSide
-            value={side}
-            onChange={setSide}
-            disabled={flow.pending}
-            options={[
-              { value: "source", label: "Pay NGN" },
-              { value: "destination", label: `Receive ${route.asset}` },
-            ]}
-          />
-          <AmountField
-            label={side === "source" ? "Amount to pay" : `Amount of ${route.asset} to receive`}
-            unit={side === "source" ? "NGN" : route.asset}
-            value={amount}
-            onChange={setAmount}
-            error={problem}
-            disabled={flow.pending}
-          />
-          {flow.error && <Notice tone="error">{flow.error}</Notice>}
-          <div>
-            <Button type="submit" disabled={flow.pending} className="w-full sm:w-auto">
-              {flow.pending ? <Spinner /> : null} Get a quote
-            </Button>
-          </div>
-        </>
-      )}
-    </FlowLayout>
+    <form onSubmit={flow.start} noValidate>
+      <FlowLayout
+        picker={
+          <>
+            <AssetPicker label="Receive" assets={route.assets} value={route.asset} onChange={route.chooseAsset} />
+            <NetworkPicker networks={route.networks} value={route.network?.network} onChange={route.chooseNetwork} />
+          </>
+        }
+      >
+        {!route.network ? (
+          <Notice tone="info" title={`${route.asset} isn't ready to receive yet`} live={false}>
+            Set up your {route.asset} wallet first. Added money arrives there.
+          </Notice>
+        ) : (
+          <>
+            <LiveQuotePanel live={flow.live} sides={sides} hint={`Arrives in your ${route.asset} wallet on ${route.network.name}`} />
+            <ContinueButton live={flow.live} label="Continue" />
+            <p className="text-xs leading-relaxed text-ink-500">
+              Nothing leaves your balance. You&apos;ll get bank details to pay after you continue.
+            </p>
+          </>
+        )}
+      </FlowLayout>
+    </form>
   );
 }
 
@@ -690,118 +621,130 @@ export function BankPayoutFlow({
   initialAsset?: string;
 }) {
   const route = useRoute(wallets, initialAsset);
-  const flow = useQuote(kind);
   const accounts = eligibleBeneficiaries(beneficiaries, kind);
   const [beneficiary, setBeneficiary] = React.useState(accounts[0]?.id ?? "");
-  const [side, setSide] = React.useState("source");
-  const [amount, setAmount] = React.useState("");
-  const [problem, setProblem] = React.useState<string>();
   const addHref = `/app/beneficiaries?next=${kind === "offramp" ? "/app/cash-out" : "/app/pay-anyone"}`;
+  const available = route.wallet?.balance?.available ?? null;
+  const sides: LiveQuoteSides = {
+    source: { currency: route.asset, decimals: precision(route.network), label: "You send" },
+    destination: { currency: "NGN", decimals: 2, label: kind === "offramp" ? "You receive" : "They receive" },
+  };
+  const flow = useQuoteFlow({
+    kind,
+    sides,
+    routeKey: `${route.asset}:${route.network?.network}:${beneficiary}`,
+    body: (side, amount) =>
+      route.network && beneficiary
+        ? {
+            [kind === "offramp" ? "source_asset" : "funding_asset"]: route.asset,
+            network: route.network.network,
+            beneficiary_id: beneficiary,
+            destination_currency: "NGN",
+            [side === "source" ? "source_amount" : "receive_amount"]: amount,
+          }
+        : null,
+    check: (side, amount) => balanceCheck(side, amount, available),
+  });
 
   if (flow.review) {
-    return <ReviewCard kind={kind} review={flow.review} setReview={flow.setReview} onEdit={() => flow.setReview(null)} requote={flow.requote} />;
+    return <ReviewCard kind={kind} live={flow.live} review={flow.review} setReview={flow.setReview} onEdit={() => flow.setReview(null)} />;
   }
-  function submit(event: React.FormEvent) {
-    event.preventDefault();
-    if (!route.network || !beneficiary) return;
-    const valid = side === "source" ? validAmount(amount) : validNaira(amount);
-    if (!valid) return setProblem(paymentFailure("INVALID_AMOUNT"));
-    setProblem(undefined);
-    void flow.quote({
-      [kind === "offramp" ? "source_asset" : "funding_asset"]: route.asset,
-      network: route.network.network,
-      beneficiary_id: beneficiary,
-      destination_currency: "NGN",
-      [side === "source" ? "source_amount" : "receive_amount"]: amount.trim(),
-    });
-  }
-  const available = route.wallet?.balance?.available;
+  const short = overBalance(flow.live.quote, available);
   return (
-    <FlowLayout
-      onSubmit={submit}
-      picker={
-        <>
-          <AssetPicker label="Pay from" assets={route.assets} value={route.asset} onChange={route.chooseAsset} disabled={flow.pending} />
-          <NetworkPicker networks={route.networks} value={route.network?.network} onChange={route.chooseNetwork} disabled={flow.pending} />
-        </>
-      }
-    >
-      {accounts.length === 0 ? (
-        <Notice tone="info" title={kind === "offramp" ? "Add your bank account first" : "Add a bank account first"} live={false}>
-          {kind === "offramp"
-            ? "Cash out goes to a verified Nigerian bank account in your own name. "
-            : "Pay Anyone sends naira to a verified Nigerian bank account. "}
-          <Link href={addHref} className="font-medium underline">
-            Add a bank account
-          </Link>
-        </Notice>
-      ) : !route.network ? (
-        <Notice tone="info" title={`${route.asset} isn't ready yet`} live={false}>
-          Request a deposit address for {route.asset} first. Payments are made from that wallet.
-        </Notice>
-      ) : (
-        <>
-          <div>
-            <h2 id="payee-title" className="text-sm font-semibold text-ink-700">
-              {kind === "offramp" ? "Your bank account" : "Pay to"}
-            </h2>
-            <div role="radiogroup" aria-labelledby="payee-title" className="mt-3 grid gap-1.5">
-              {accounts.map(item => {
-                const current = item.id === beneficiary;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={current}
-                    aria-label={`${beneficiaryLabel(item)}, ${item.account_name}`}
-                    disabled={flow.pending}
-                    onClick={() => setBeneficiary(item.id)}
-                    className={cn(
-                      "flex min-h-14 items-center gap-3 rounded-panel px-3 py-2 text-left transition-colors",
-                      current ? "bg-brand-50" : "bg-paper hover:bg-paper-2",
-                    )}
-                  >
-                    <BankLogo code={item.bank_code} name={item.bank_name} className="size-9" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium text-ink-900">{item.account_name}</span>
-                      <span className="block truncate text-sm text-ink-500">{beneficiaryLabel(item)}</span>
-                    </span>
-                    {current && <Check aria-hidden className="size-4 shrink-0 text-brand-600" />}
-                  </button>
-                );
-              })}
+    <form onSubmit={flow.start} noValidate>
+      <FlowLayout
+        picker={
+          <>
+            <AssetPicker label="Pay from" assets={route.assets} value={route.asset} onChange={route.chooseAsset} />
+            <NetworkPicker networks={route.networks} value={route.network?.network} onChange={route.chooseNetwork} />
+          </>
+        }
+      >
+        {accounts.length === 0 ? (
+          <Notice tone="info" title={kind === "offramp" ? "Add your bank account first" : "Add a bank account first"} live={false}>
+            {kind === "offramp" ? "Cash out goes to a verified account in your own name. " : "Pay naira to a verified Nigerian bank account. "}
+            <Link href={addHref} className="font-medium underline">
+              Add a bank account
+            </Link>
+          </Notice>
+        ) : !route.network ? (
+          <Notice tone="info" title={`${route.asset} isn't ready yet`} live={false}>
+            Set up your {route.asset} wallet first. Payments are made from it.
+          </Notice>
+        ) : (
+          <>
+            <div className="min-w-0">
+              <h2 id="payee-title" className="text-sm font-semibold text-ink-700">
+                {kind === "offramp" ? "Your bank account" : "Pay to"}
+              </h2>
+              <div role="radiogroup" aria-labelledby="payee-title" className="mt-2.5 grid grid-cols-1 gap-1.5">
+                {accounts.map(item => {
+                  const current = item.id === beneficiary;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={current}
+                      aria-label={`${beneficiaryLabel(item)}, ${item.account_name}`}
+                      onClick={() => setBeneficiary(item.id)}
+                      className={cn(
+                        "flex w-full min-w-0 items-center gap-3 rounded-panel px-3 py-2.5 text-left transition-colors",
+                        current ? "bg-brand-50" : "bg-paper hover:bg-paper-2",
+                      )}
+                      data-testid="payee"
+                    >
+                      <BankLogo code={item.bank_code} name={item.bank_name} className="size-9 shrink-0" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium text-ink-900">{item.account_name}</span>
+                        <span className="flex min-w-0 gap-1.5 text-sm text-ink-500">
+                          <span className="truncate">{item.display_label?.trim() || item.bank_name}</span>
+                          <span className="shrink-0 tabular-nums">{item.account_number_masked.replace(/^\*+/, "••")}</span>
+                        </span>
+                      </span>
+                      <span className={cn("flex size-5 shrink-0 items-center justify-center", !current && "invisible")}>
+                        <Check aria-hidden className="size-4 text-brand-600" />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <Link href={addHref} className="mt-2 inline-flex w-fit items-center gap-1.5 text-sm font-medium text-brand-600 hover:underline">
+                <Plus aria-hidden className="size-4" /> Add another bank account
+              </Link>
             </div>
-          </div>
-          <Link href={addHref} className="inline-flex w-fit items-center gap-1.5 text-sm font-medium text-brand-600 hover:underline">
-            <Plus aria-hidden className="size-4" /> Add another bank account
-          </Link>
-          <AmountSide
-            value={side}
-            onChange={setSide}
-            disabled={flow.pending}
-            options={[
-              { value: "source", label: `Send ${route.asset}` },
-              { value: "destination", label: "Receive NGN" },
-            ]}
-          />
-          <AmountField
-            label={side === "source" ? `Amount of ${route.asset} to send` : "Amount the account receives"}
-            unit={side === "source" ? route.asset : "NGN"}
-            value={amount}
-            onChange={setAmount}
-            error={problem}
-            hint={available ? `Available: ${displayAmount(available) ?? "—"} ${route.asset}` : undefined}
-            disabled={flow.pending}
-          />
-          {flow.error && <Notice tone="error">{flow.error}</Notice>}
-          <div>
-            <Button type="submit" disabled={flow.pending} className="w-full sm:w-auto">
-              {flow.pending ? <Spinner /> : null} Review payment
-            </Button>
-          </div>
-        </>
-      )}
-    </FlowLayout>
+            <LiveQuotePanel
+              live={flow.live}
+              sides={sides}
+              hint={available ? `Available ${displayAmount(available) ?? "—"} ${route.asset}` : undefined}
+            />
+            {short && <Notice tone="error">This is more than your available balance, including costs.</Notice>}
+            <ContinueButton live={flow.live} label="Review payment" blocked={short} />
+          </>
+        )}
+      </FlowLayout>
+    </form>
   );
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/** Decimal places a stablecoin amount may have; the server checks again. */
+function precision(network: WalletNetwork | undefined): number {
+  const value = network?.token_decimals;
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 6 ? value : 6;
+}
+
+/** Stops a request that certainly exceeds the balance; the server checks again. */
+function balanceCheck(side: QuoteSide, amount: string, available: string | null): string | null {
+  if (side !== "source" || !available) return null;
+  return compareDecimal(amount, trimAmount(available)) > 0 ? "This is more than your available balance." : null;
+}
+
+/** A quote whose total debit exceeds the balance can't be continued. */
+function overBalance(quote: PaymentQuote | null, available: string | null): boolean {
+  if (!quote || !available || quote.operation_type === "onramp") return false;
+  return compareDecimal(trimAmount(quote.terms.total_debit), trimAmount(available)) > 0;
 }

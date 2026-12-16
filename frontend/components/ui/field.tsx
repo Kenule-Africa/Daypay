@@ -12,12 +12,14 @@ type FieldProps = {
   error?: string | null;
   hint?: React.ReactNode;
   status?: React.ReactNode;
+  /** A small link or control at the end of the label row (e.g. "Forgot password?"). */
+  action?: React.ReactNode;
   className?: string;
   children: (control: { id: string; describedBy: string | undefined; invalid: boolean }) => React.ReactNode;
 };
 
 /** Label, control, hint and error with the ARIA wiring done once. */
-export function Field({ label, error, hint, status, className, children }: FieldProps) {
+export function Field({ label, error, hint, status, action, className, children }: FieldProps) {
   const id = React.useId();
   const hintId = hint ? `${id}-hint` : undefined;
   const errorId = error ? `${id}-error` : undefined;
@@ -25,9 +27,18 @@ export function Field({ label, error, hint, status, className, children }: Field
   const describedBy = [errorId, statusId, hintId].filter(Boolean).join(" ") || undefined;
   return (
     <div className={cn("flex flex-col gap-2", className)}>
-      <label htmlFor={id} className="text-sm font-medium text-ink-800">
-        {label}
-      </label>
+      {action ? (
+        <div className="flex items-baseline justify-between gap-3">
+          <label htmlFor={id} className="text-sm font-medium text-ink-800">
+            {label}
+          </label>
+          {action}
+        </div>
+      ) : (
+        <label htmlFor={id} className="text-sm font-medium text-ink-800">
+          {label}
+        </label>
+      )}
       {children({ id, describedBy, invalid: Boolean(error) })}
       {status && (
         <div id={statusId} aria-live="polite" className="text-sm">
@@ -48,20 +59,40 @@ export function Field({ label, error, hint, status, className, children }: Field
   );
 }
 
-type InputProps = React.ComponentProps<"input"> & { invalid?: boolean };
+type InputProps = React.ComponentProps<"input"> & {
+  invalid?: boolean;
+  /** A decorative icon inside the start of the field. */
+  leading?: React.ReactNode;
+};
 
-export function Input({ className, invalid, ...props }: InputProps) {
-  return <input aria-invalid={invalid || undefined} className={cn(inputClass, className)} {...props} />;
+function Leading({ children }: { children: React.ReactNode }) {
+  return (
+    <span aria-hidden className="pointer-events-none absolute left-4 top-1/2 flex -translate-y-1/2 text-ink-400 [&_svg]:size-[1.05rem]">
+      {children}
+    </span>
+  );
 }
 
-export function PasswordInput({ className, invalid, ...props }: InputProps) {
+export function Input({ className, invalid, leading, ...props }: InputProps) {
+  const input = <input aria-invalid={invalid || undefined} className={cn(inputClass, leading && "pl-11", className)} {...props} />;
+  if (!leading) return input;
+  return (
+    <div className="relative">
+      <Leading>{leading}</Leading>
+      {input}
+    </div>
+  );
+}
+
+export function PasswordInput({ className, invalid, leading, ...props }: InputProps) {
   const [visible, setVisible] = React.useState(false);
   return (
     <div className="relative">
+      {leading && <Leading>{leading}</Leading>}
       <input
         type={visible ? "text" : "password"}
         aria-invalid={invalid || undefined}
-        className={cn(inputClass, "pr-13", className)}
+        className={cn(inputClass, "pr-13", leading && "pl-11", className)}
         autoCapitalize="none"
         autoCorrect="off"
         spellCheck={false}

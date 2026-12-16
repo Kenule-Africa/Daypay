@@ -9,13 +9,15 @@ import { useFragmentToken } from "@/components/auth/use-fragment-token";
 import { AppLoader } from "@/components/brand/app-loader";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/field";
+import { useBlockingRequest } from "@/components/ui/loading-overlay";
 import { Notice } from "@/components/ui/notice";
-import { describeFailure, request } from "@/lib/api";
+import { describeFailure } from "@/lib/api";
 import { validEmail } from "@/lib/validation";
 
 type Outcome = "ready" | "verifying" | "verified" | "invalid";
 
 export function VerifyEmail() {
+  const sendBlocking = useBlockingRequest();
   const token = useFragmentToken();
   const [outcome, setOutcome] = React.useState<Outcome>("ready");
   const [failure, setFailure] = React.useState<string | null>(null);
@@ -24,7 +26,7 @@ export function VerifyEmail() {
     if (!token) return;
     setOutcome("verifying");
     setFailure(null);
-    const result = await request("/api/v1/auth/verify-email", {
+    const result = await sendBlocking("/api/v1/auth/verify-email", {
       method: "POST",
       session: "omit",
       json: { token },
@@ -88,7 +90,7 @@ export function VerifyEmail() {
           {failure}
         </Notice>
       )}
-      <Button size="lg" className="mt-8 w-full" onClick={verify} loading={outcome === "verifying"}>
+      <Button size="lg" className="mt-8 w-full" onClick={verify} disabled={outcome === "verifying"}>
         Confirm my email
       </Button>
     </div>

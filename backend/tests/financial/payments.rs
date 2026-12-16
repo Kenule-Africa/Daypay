@@ -11,9 +11,9 @@ use deypay_finops::withdrawals::postgres::{
     PgWithdrawalExecution, PgWithdrawalVerification, PgWithdrawals,
 };
 use deypay_finops::withdrawals::service::{
-    BalanceEvidence, BalanceSource, BalanceTarget, ChainEvidence, ChainReport, ChainTransfer,
-    ChainTransferSource, SourceError, VerificationTarget, WithdrawalExecutor, WithdrawalService,
-    WithdrawalVerifier,
+    ActivityFilter, BalanceEvidence, BalanceSource, BalanceTarget, ChainEvidence, ChainReport,
+    ChainTransfer, ChainTransferSource, FiatLeg, SourceError, VerificationTarget,
+    WithdrawalExecutor, WithdrawalService, WithdrawalVerifier,
 };
 use deypay_providers::contracts::operations::{Delivery, ProviderError, ProviderErrorKind};
 use deypay_providers::contracts::payments::{
@@ -1076,6 +1076,8 @@ fn onramp_record(status: &str, hash: Option<String>) -> PaymentRecord {
 #[derive(Default)]
 struct Onswitch {
     quote: Mutex<Option<Quote>>,
+    /// The error a quote meets instead, when set.
+    quote_error: Mutex<Option<ProviderError>>,
     /// Every quote request received, to check exactly what was sent.
     quoted: std::sync::Arc<Mutex<Vec<QuoteRequest>>>,
     initiation: Mutex<Option<Result<PaymentRecord, ProviderError>>>,
@@ -1100,6 +1102,9 @@ fn unavailable() -> ProviderError {
 impl PaymentProvider for Onswitch {
     async fn quote(&self, request: &QuoteRequest) -> Result<Evidenced<Quote>, ProviderError> {
         self.quoted.lock().unwrap().push(request.clone());
+        if let Some(error) = *self.quote_error.lock().unwrap() {
+            return Err(error);
+        }
         self.quote
             .lock()
             .unwrap()
@@ -1578,17 +1583,671 @@ async fn fee_bearing_payments_need_a_verified_recipient_and_conversions_carry_no
             assert_eq!(sqlstate_as(&world.pool, role, sql).await.as_deref(), Some("42501"), "{role}: {sql}");
         }
     }
-    // Conversion pricing can never carry a fee.
+    // DEC-058: conversion may carry a fee, but only one policy is ever in
+    // force: a second active row closes the product rather than guessing.
+    // (Each call is rolled back, so the second runs in one batch.)
     assert_eq!(
         sqlstate(
             &world.pool,
             "INSERT INTO payments.pricing_policies(operation_type, developer_fee_bps, approval_reference)
              VALUES ('CONVERSION', 50, 'x')"
         )
+        .await,
+        None
+    );
+    assert_eq!(
+        sqlstate(
+            &world.pool,
+            "INSERT INTO payments.pricing_policies(operation_type, developer_fee_bps, approval_reference)
+             VALUES ('CONVERSION', 50, 'x'), ('CONVERSION', 0, 'y');
+             SELECT withdrawals.pricing_policy('CONVERSION');"
+        )
+        .await
+        .as_deref(),
+        Some("PY006")
+    );
+    assert_eq!(world.violations().await, 0);
+}
+
+/// The fee-bearing off-ramp quote OnSwitch actually returns (production,
+/// 2026-12-16): the fee is priced into the rate, and no fee field is sent.
+fn offramp_quote_without_fee_fields() -> Quote {
+    Quote {
+        developer_fee: None,
+        ..offramp_quote()
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn an_estimated_network_cost_never_exceeds_its_approved_maximum(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    // A fresh estimate of $0.05 and of $0.10, each with a 20 % buffer, against
+    // an approved maximum of 0.10 USDC: 0.06 is reserved, 0.12 is refused.
+    let cost = |usd: &'static str| {
+        let pool = world.pool.clone();
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            let schedule: Uuid = sqlx::query_scalar(
+                "INSERT INTO payments.fee_schedules(operation_type, asset_id, network_fee_mode, network_fee_buffer_bps,
+                     network_fee_max_minor, approval_reference)
+                 SELECT 'WITHDRAWAL', id, 'PROVIDER_ESTIMATE', 2000, 100000, 'TEST-FIXTURE' FROM wallets.assets
+                 WHERE symbol = 'USDC' RETURNING id",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO payments.network_fee_estimates(provider_id, environment, asset_network_id,
+                     estimated_fee_usd, evidence_sha256)
+                 SELECT p.id, integrations.declared_environment(), an.id, $1::numeric, decode(repeat('ab', 32), 'hex')
+                 FROM integrations.providers p, wallets.asset_networks an
+                 JOIN wallets.assets a ON a.id = an.asset_id JOIN wallets.networks n ON n.id = an.network_id
+                 WHERE p.provider_code = 'ONSWITCH' AND a.symbol = 'USDC' AND n.code = 'polygon'",
+            )
+            .bind(usd)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            let result: Result<String, sqlx::Error> = sqlx::query_scalar(
+                "SELECT (withdrawals.network_fee(f, an.id, 6)).fee_minor::text
+                 FROM payments.fee_schedules f, wallets.asset_networks an
+                 JOIN wallets.assets a ON a.id = an.asset_id JOIN wallets.networks n ON n.id = an.network_id
+                 WHERE f.id = $1 AND a.symbol = 'USDC' AND n.code = 'polygon'",
+            )
+            .bind(schedule)
+            .fetch_one(&mut *tx)
+            .await;
+            tx.rollback().await.unwrap();
+            result.map_err(|error| {
+                error
+                    .as_database_error()
+                    .and_then(|db| db.code())
+                    .map(|code| code.into_owned())
+            })
+        }
+    };
+    assert_eq!(cost("0.05").await, Ok("60000".to_owned()));
+    assert_eq!(cost("0.10").await, Err(Some("WD012".to_owned())));
+
+    // Only an estimate takes a maximum, and a recorded maximum never changes.
+    assert_eq!(
+        sqlstate(
+            &world.pool,
+            "INSERT INTO payments.fee_schedules(operation_type, asset_id, network_fee_mode, network_fee_fixed_minor,
+                 network_fee_max_minor, approval_reference)
+             SELECT 'WITHDRAWAL', id, 'FIXED', 1, 2, 'x' FROM wallets.assets WHERE symbol = 'USDC'"
+        )
         .await
         .as_deref(),
         Some("23514")
     );
+    assert!(
+        sqlstate(
+            &world.pool,
+            "UPDATE payments.fee_schedules SET network_fee_max_minor = 1 WHERE operation_type = 'PAYMENT_FUNDING'"
+        )
+        .await
+        .is_some()
+    );
+}
+
+/// A recorded band: minimum, maximum, settlement time, and whether current.
+type BandRow = (Option<String>, Option<String>, Option<String>, bool);
+
+/// One NG/NGN corridor as OnSwitch's coverage lists it (DEC-058).
+fn coverage(direction: &str, min: &str, max: &str) -> Value {
+    json!([{
+        "country": "NG",
+        "currency": ["NGN"],
+        "continent": "AFRICA",
+        "default_channel": "BANK",
+        "channel": ["BANK"],
+        "direction": [direction],
+        "settlement_time": { "BANK": "30-120 seconds" },
+        "payout_limit": { "note": "USD notional per transaction", "BANK": { "min": min, "max": max } }
+    }])
+}
+
+async fn record_coverage(
+    world: &World,
+    direction: &str,
+    answer: Value,
+) -> Result<Vec<(String, String, String, String)>, sqlx::Error> {
+    // As the provider worker's own role: the grants are part of what is tested.
+    sqlx::query_as(
+        "SELECT country, currency, channel, change
+         FROM integrations.record_provider_coverage('ONSWITCH', $1, $2, $3)",
+    )
+    .bind(direction)
+    .bind(answer)
+    .bind(vec![0x5a_u8; 32])
+    .fetch_all(&acting_as(&world.pool, "deypay_provider_worker"))
+    .await
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn provider_payout_bands_follow_the_provider_and_apply_only_while_fresh(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let alice = world.customer(1, 100_000_000).await;
+    let beneficiary = world.beneficiary(&alice).await;
+    let answered = || Onswitch {
+        quote: Mutex::new(Some(offramp_quote_without_fee_fields())),
+        ..Onswitch::default()
+    };
+    let change = |rows: Vec<(String, String, String, String)>| {
+        rows.into_iter()
+            .map(|(country, currency, channel, change)| {
+                format!("{country}/{currency}/{channel}:{change}")
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // No band recorded: only DEYPAY's own limits apply.
+    world
+        .quote(&alice, pay_anyone(beneficiary), answered())
+        .await
+        .unwrap();
+
+    // A $20 minimum refuses 10 USDC before the provider is asked, and names
+    // the minimum so the customer can fix the amount.
+    let rows = record_coverage(&world, "OFFRAMP", coverage("OFFRAMP", "$20", "$100,000"))
+        .await
+        .unwrap();
+    assert_eq!(change(rows), ["NG/NGN/BANK:NEW"]);
+    let untouched = Onswitch::default();
+    let refused = world
+        .quote(&alice, pay_anyone(beneficiary), untouched)
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(PaymentError::BelowProviderMinimum(Some(20_000_000)))
+        ),
+        "{refused:?}"
+    );
+    // The NGN side was entered: the band is checked on the provider's answer.
+    let exact = QuoteInput {
+        amount: "15000",
+        exact_output: true,
+        ..pay_anyone(beneficiary)
+    };
+    let refused = world.quote(&alice, exact, answered()).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(PaymentError::BelowProviderMinimum(Some(20_000_000)))
+        ),
+        "{refused:?}"
+    );
+
+    // The provider lowers its minimum to $0.20 and later restores $1: each
+    // statement replaces the last and the history is kept.
+    let rows = record_coverage(&world, "OFFRAMP", coverage("OFFRAMP", "$0.20", "$100,000"))
+        .await
+        .unwrap();
+    assert_eq!(change(rows), ["NG/NGN/BANK:CHANGED"]);
+    let rows = record_coverage(&world, "OFFRAMP", coverage("OFFRAMP", "$1", "$100,000"))
+        .await
+        .unwrap();
+    assert_eq!(change(rows), ["NG/NGN/BANK:CHANGED"]);
+    let rows = record_coverage(&world, "OFFRAMP", coverage("OFFRAMP", "$1", "$100,000"))
+        .await
+        .unwrap();
+    assert_eq!(change(rows), ["NG/NGN/BANK:UNCHANGED"]);
+    let history: Vec<BandRow> = sqlx::query_as(
+        "SELECT min_usd::text, max_usd::text, settlement_time, retired_at IS NULL
+         FROM integrations.provider_corridor_limits ORDER BY observed_at, id",
+    )
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    let band = |min: &str, current| {
+        (
+            Some(min.to_owned()),
+            Some("100000.000000".to_owned()),
+            Some("30-120 seconds".to_owned()),
+            current,
+        )
+    };
+    assert_eq!(
+        history,
+        [
+            band("20.000000", false),
+            band("0.200000", false),
+            band("1.000000", true)
+        ]
+    );
+    // The quote shows the band and settlement time in force.
+    let shown = world
+        .quote(&alice, pay_anyone(beneficiary), answered())
+        .await
+        .unwrap();
+    assert_eq!(shown.provider_min_usd.as_deref(), Some("1"));
+    assert_eq!(shown.provider_max_usd.as_deref(), Some("100000"));
+    assert_eq!(shown.settlement_time.as_deref(), Some("30-120 seconds"));
+
+    // A $5 maximum refuses 10 USDC; the stricter of the two limits wins.
+    record_coverage(&world, "OFFRAMP", coverage("OFFRAMP", "$1", "$5"))
+        .await
+        .unwrap();
+    let refused = world
+        .quote(&alice, pay_anyone(beneficiary), Onswitch::default())
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(PaymentError::AboveProviderMaximum(Some(5_000_000)))
+        ),
+        "{refused:?}"
+    );
+    // An on-ramp band says nothing about cashing out.
+    record_coverage(&world, "ONRAMP", coverage("ONRAMP", "$50", "$60"))
+        .await
+        .unwrap();
+
+    // A band nobody has confirmed for over two hours is not applied.
+    sqlx::query("ALTER TABLE integrations.provider_corridor_limits DISABLE TRIGGER provider_corridor_limit_guard")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE integrations.provider_corridor_limits
+         SET observed_at = observed_at - interval '3 hours', last_seen_at = last_seen_at - interval '3 hours',
+             retired_at = retired_at - interval '3 hours'",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE integrations.provider_corridor_limits ENABLE TRIGGER provider_corridor_limit_guard")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    world
+        .quote(&alice, pay_anyone(beneficiary), answered())
+        .await
+        .unwrap();
+
+    // A band that cannot be read exactly refuses the whole answer: nothing
+    // is guessed and nothing changes.
+    for (min, max) in [
+        ("1 USD", "$5"),
+        ("$1", "$1.0.0"),
+        ("$1,00", "$5"),
+        ("$6", "$5"),
+        ("$1", "$0"),
+    ] {
+        let refused = record_coverage(&world, "OFFRAMP", coverage("OFFRAMP", min, max)).await;
+        let code = refused
+            .unwrap_err()
+            .as_database_error()
+            .and_then(|db| db.code())
+            .map(|code| code.into_owned());
+        assert_eq!(code.as_deref(), Some("PV006"), "{min} {max}");
+    }
+    let current: i64 = scalar(
+        &world.pool,
+        "SELECT count(*) FROM integrations.provider_corridor_limits WHERE retired_at IS NULL",
+    )
+    .await;
+    assert_eq!(current, 2);
+
+    // A recorded band never changes, and a corridor the provider stops
+    // listing keeps no band.
+    let edit = sqlx::query("UPDATE integrations.provider_corridor_limits SET min_usd = 0")
+        .execute(&world.pool)
+        .await;
+    assert!(edit.is_err());
+    let rows = record_coverage(&world, "OFFRAMP", json!([])).await.unwrap();
+    assert_eq!(change(rows), ["NG/NGN/BANK:WITHDRAWN"]);
+
+    // No runtime role but the provider worker records coverage.
+    let denied = sqlx::query(
+        "SELECT integrations.record_provider_coverage('ONSWITCH', 'OFFRAMP', '[]'::jsonb, decode(repeat('00', 32), 'hex'))",
+    )
+    .execute(&acting_as(&world.pool, "deypay_app"))
+    .await;
+    assert!(denied.is_err());
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_quote_without_fee_fields_is_an_estimate_the_initiation_must_confirm(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let alice = world.customer(1, 100_000_000).await;
+    let beneficiary = world.beneficiary(&alice).await;
+    let quote = |provider| world.quote(&alice, pay_anyone(beneficiary), provider);
+    let submit = |key: &'static str, quote: PaymentQuote, token: String| {
+        let service = &world.service;
+        let alice = &alice;
+        async move {
+            service
+                .submit(alice.id, &alice.session, key, Some(&token), quote.id)
+                .await
+                .unwrap()
+        }
+    };
+
+    // Accepted, not refused (PY016 before DEC-058): the policy's 0.5 % of the
+    // 10 USDC paid is shown as an estimate, inside the amounts, never added.
+    let provider = Onswitch {
+        quote: Mutex::new(Some(offramp_quote_without_fee_fields())),
+        ..Onswitch::default()
+    };
+    let estimated = quote(provider).await.unwrap();
+    assert_eq!(estimated.fee.as_deref(), Some("0.050000"));
+    assert_eq!(estimated.fee_evidence, "POLICY_ESTIMATE");
+    assert_eq!(
+        estimated.total_debit, "10.200000",
+        "the fee is not charged twice"
+    );
+    assert_eq!(estimated.destination.amount, "15000.00");
+
+    // The initiation states no fee either: nothing is funded and the whole
+    // reservation returns.
+    let token = world.confirm(&alice, estimated.challenge.unwrap()).await;
+    let order = submit("fee-unknown-0001", estimated, token).await;
+    let provider = Onswitch {
+        initiation: Mutex::new(Some(Ok(PaymentRecord {
+            developer_fee: None,
+            ..offramp_record("AWAITING_DEPOSIT")
+        }))),
+        ..Onswitch::default()
+    };
+    executor(&world, provider).run_once(10).await.unwrap();
+    assert_eq!(
+        world.order_status(order.id).await,
+        ("CANCELLED".into(), Some("PROVIDER_FEE_UNDISCLOSED".into()))
+    );
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("100000000".into(), "0".into())
+    );
+    let funded: i64 = scalar(
+        &world.pool,
+        &format!(
+            "SELECT count(*) FROM payments.withdrawals WHERE payment_order_id = '{}'",
+            order.id
+        ),
+    )
+    .await;
+    assert_eq!(funded, 0);
+    let fee: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, confirmed_minor::text FROM payments.developer_fees WHERE order_id = $1",
+    )
+    .bind(order.id)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(fee, ("NOT_EARNED".into(), None));
+
+    // A fee above the estimate's ceiling, a zero fee, or one to another
+    // recipient ends the order the same way, each with its own reason.
+    for (n, (line, reason)) in [
+        (fee_line("0.06"), "PROVIDER_FEE_EXCEEDS_AUTHORIZED"),
+        (fee_line("0"), "PROVIDER_FEE_NOT_APPLIED"),
+        (
+            FeeLine {
+                recipient: Some("0x00000000000000000000000000000000000000ee".into()),
+                ..fee_line("0.05")
+            },
+            "PROVIDER_FEE_RECIPIENT_MISMATCH",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let provider = Onswitch {
+            quote: Mutex::new(Some(offramp_quote_without_fee_fields())),
+            ..Onswitch::default()
+        };
+        let quoted = quote(provider).await.unwrap();
+        let token = world.confirm(&alice, quoted.challenge.unwrap()).await;
+        let key = ["fee-check-0001", "fee-check-0002", "fee-check-0003"][n];
+        let order = submit(key, quoted, token).await;
+        let provider = Onswitch {
+            initiation: Mutex::new(Some(Ok(PaymentRecord {
+                developer_fee: Some(line),
+                ..offramp_record("AWAITING_DEPOSIT")
+            }))),
+            ..Onswitch::default()
+        };
+        executor(&world, provider).run_once(10).await.unwrap();
+        assert_eq!(
+            world.order_status(order.id).await,
+            ("CANCELLED".into(), Some(reason.into())),
+            "{reason}"
+        );
+    }
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("100000000".into(), "0".into())
+    );
+
+    // The fee the initiation states is confirmed and funding proceeds; the
+    // completion report need not repeat it: revenue is the confirmed amount.
+    let provider = Onswitch {
+        quote: Mutex::new(Some(offramp_quote_without_fee_fields())),
+        ..Onswitch::default()
+    };
+    let quoted = quote(provider).await.unwrap();
+    let token = world.confirm(&alice, quoted.challenge.unwrap()).await;
+    let order = submit("fee-confirmed-0001", quoted, token).await;
+    let provider = Onswitch {
+        initiation: Mutex::new(Some(Ok(PaymentRecord {
+            developer_fee: Some(fee_line("0.0499")),
+            ..offramp_record("AWAITING_DEPOSIT")
+        }))),
+        ..Onswitch::default()
+    };
+    executor(&world, provider).run_once(10).await.unwrap();
+    assert_eq!(world.order_status(order.id).await.0, "FUNDING");
+    let confirmed: (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT confirmed_minor::text, evidence FROM payments.developer_fees WHERE order_id = $1",
+    )
+    .bind(order.id)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        confirmed,
+        (Some("49900".into()), Some("PROVIDER_INITIATION".into()))
+    );
+    let funding = WithdrawalExecutor::new(world.execution.clone(), Funding, 60);
+    assert_eq!(funding.run_once(10).await.unwrap().submitted, 1);
+    sqlx::query(
+        "UPDATE payments.withdrawals SET next_check_at = now() WHERE payment_order_id = $1",
+    )
+    .bind(order.id)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    funding.run_once(10).await.unwrap();
+    let verifier = WithdrawalVerifier::new(
+        world.verification.clone(),
+        vec![Chain(
+            final_transfer(PROVIDER_DEPOSIT, "10000000"),
+            "89818933",
+        )],
+    );
+    assert_eq!(verifier.run_once(10).await.unwrap().settled, 1);
+    let provider = Onswitch {
+        status: Mutex::new(Some(PaymentRecord {
+            hash: Some(hash(0xa2)),
+            developer_fee: None,
+            ..offramp_record("COMPLETED")
+        })),
+        ..Onswitch::default()
+    };
+    world.due_now(order.id).await;
+    executor(&world, provider).run_once(10).await.unwrap();
+    assert_eq!(world.order_status(order.id).await.0, "COMPLETED");
+    let fee: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, earned_minor::text FROM payments.developer_fees WHERE order_id = $1",
+    )
+    .bind(order.id)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(fee, ("EARNED".into(), Some("49900".into())));
+    assert_eq!(world.platform("4130").await, "49900");
+    assert_eq!(world.violations().await, 0);
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_conversion_carries_the_approved_fee_and_never_funds_a_worse_output(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    // The approved 0.5 % conversion policy replaces the 0 % one.
+    for sql in [
+        "UPDATE payments.pricing_policies SET retired_at = now() WHERE operation_type = 'CONVERSION'",
+        "INSERT INTO payments.pricing_policies(operation_type, developer_fee_bps, approval_reference)
+         VALUES ('CONVERSION', 50, 'TEST-FIXTURE')",
+    ] {
+        sqlx::query(sql).execute(&world.pool).await.unwrap();
+    }
+    let alice = world.customer(1, 100_000_000).await;
+    let convert = || QuoteInput {
+        kind: PaymentKind::Conversion,
+        asset: "USDC",
+        network: "polygon",
+        to_asset: Some("USDT"),
+        amount: "10",
+        exact_output: false,
+        beneficiary: None,
+    };
+    let swap_quote = || Quote {
+        rate: "0.999".into(),
+        expires_at: None,
+        source: amount("10", "USDC"),
+        destination: amount("9.99", "USDT"),
+        fee: None,
+        developer_fee: None,
+    };
+    let provider = Onswitch {
+        quote: Mutex::new(Some(swap_quote())),
+        ..Onswitch::default()
+    };
+    let quoted = world.quote(&alice, convert(), provider).await.unwrap();
+    // The swap quote cannot carry the fee, so the receivable amount is the
+    // provider's less the fee at its ceiling (0.051001 at the swap's rate).
+    assert_eq!(
+        (quoted.fee_bps, quoted.fee.as_deref()),
+        (50, Some("0.050000"))
+    );
+    assert_eq!(quoted.fee_evidence, "POLICY_ESTIMATE");
+    assert_eq!(quoted.destination.amount, "9.939050");
+    assert_eq!(quoted.total_debit, "10.200000");
+    let payload: Value = scalar(
+        &world.pool,
+        "SELECT payload FROM payments.provider_requests WHERE payload ->> 'endpoint' = 'swap/quote'",
+    )
+    .await;
+    assert!(
+        payload.get("developer_fee").is_none(),
+        "the swap quote contract has no fee field"
+    );
+
+    let token = world.confirm(&alice, quoted.challenge.unwrap()).await;
+    let order = world
+        .service
+        .submit(
+            alice.id,
+            &alice.session,
+            "convert-fee-0001",
+            Some(&token),
+            quoted.id,
+        )
+        .await
+        .unwrap();
+    let kind: String = scalar(
+        &world.pool,
+        &format!(
+            "SELECT operation_type FROM payments.developer_fees WHERE order_id = '{}'",
+            order.id
+        ),
+    )
+    .await;
+    assert_eq!(kind, "CONVERSION");
+    // The provider would deliver less than quoted once its fee applies:
+    // nothing is funded.
+    let record = |delivered: &str| PaymentRecord {
+        kind: "SWAP".into(),
+        rate: Some("0.999".into()),
+        destination: Some(amount(delivered, "USDT")),
+        ..offramp_record("AWAITING_DEPOSIT")
+    };
+    let provider = Onswitch {
+        initiation: Mutex::new(Some(Ok(record("9.93")))),
+        ..Onswitch::default()
+    };
+    let initiated = provider.initiated.clone();
+    executor(&world, provider).run_once(10).await.unwrap();
+    {
+        let initiated = initiated.lock().unwrap();
+        let [
+            InitiateRequest::Swap {
+                developer_fee: Some(fee),
+                ..
+            },
+        ] = initiated.as_slice()
+        else {
+            panic!("one swap initiation with the fee");
+        };
+        assert_eq!(
+            (fee.percent.as_str(), fee.recipient.as_str()),
+            ("0.5", REVENUE_ADDRESS)
+        );
+    }
+    assert_eq!(
+        world.order_status(order.id).await,
+        ("CANCELLED".into(), Some("PROVIDER_TERMS_CHANGED".into()))
+    );
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("100000000".into(), "0".into())
+    );
+
+    // At least the quoted output, with the fee stated: funded, fee confirmed.
+    let provider = Onswitch {
+        quote: Mutex::new(Some(swap_quote())),
+        ..Onswitch::default()
+    };
+    let quoted = world.quote(&alice, convert(), provider).await.unwrap();
+    let token = world.confirm(&alice, quoted.challenge.unwrap()).await;
+    let order = world
+        .service
+        .submit(
+            alice.id,
+            &alice.session,
+            "convert-fee-0002",
+            Some(&token),
+            quoted.id,
+        )
+        .await
+        .unwrap();
+    let provider = Onswitch {
+        initiation: Mutex::new(Some(Ok(record("9.94005")))),
+        ..Onswitch::default()
+    };
+    executor(&world, provider).run_once(10).await.unwrap();
+    assert_eq!(world.order_status(order.id).await.0, "FUNDING");
+    let confirmed: Option<String> = scalar(
+        &world.pool,
+        &format!(
+            "SELECT confirmed_minor::text FROM payments.developer_fees WHERE order_id = '{}'",
+            order.id
+        ),
+    )
+    .await;
+    assert_eq!(confirmed.as_deref(), Some("50000"));
     assert_eq!(world.violations().await, 0);
 }
 
@@ -1678,6 +2337,54 @@ async fn a_bank_payment_funds_the_provider_once_and_earns_then_collects_its_fee(
         .await
         .unwrap();
     assert!(replay.replayed && replay.id == order.id);
+    // DEC-057: the customer's own History row names the verified recipient,
+    // says whose account it is and carries the naira paid out; the account
+    // number stays masked. Another customer never sees it.
+    let history = WithdrawalService::new(PgWithdrawals::new(acting_as(&world.pool, "deypay_app")));
+    let rows = history
+        .activity(alice.id, None, 10, &ActivityFilter::default())
+        .await
+        .unwrap();
+    let row = rows.iter().find(|row| row.id == order.id).unwrap();
+    assert_eq!(row.counterparty_name.as_deref(), Some("ADA OBI"));
+    assert_eq!(
+        row.counterparty_relationship.as_deref(),
+        Some("THIRD_PARTY")
+    );
+    assert_eq!(
+        row.fiat,
+        Some(FiatLeg {
+            currency: "NGN".into(),
+            amount: "15000.00".into()
+        })
+    );
+    assert!(
+        row.counterparty
+            .as_deref()
+            .is_some_and(|text| text.ends_with("******6789") && !text.contains("0123456789"))
+    );
+    let named = ActivityFilter {
+        search: Some("ada".into()),
+        ..ActivityFilter::default()
+    };
+    assert!(
+        history
+            .activity(alice.id, None, 10, &named)
+            .await
+            .unwrap()
+            .iter()
+            .any(|row| row.id == order.id),
+        "the recipient's name is searchable"
+    );
+    let bob = world.customer(2, 0).await;
+    assert!(
+        history
+            .activity(bob.id, None, 10, &ActivityFilter::default())
+            .await
+            .unwrap()
+            .iter()
+            .all(|row| row.id != order.id)
+    );
 
     // The provider lane initiates once, with DEYPAY's reference and the
     // authorized fee; the order then funds the provider's deposit address.
@@ -3511,4 +4218,282 @@ async fn history_checkpoints_survive_interruptions_and_refresh_the_head(pool: Pg
     );
     assert_eq!(world.platform("1150").await, "0");
     assert_eq!(world.violations().await, 0);
+}
+
+fn onramp_input(amount: &str) -> QuoteInput<'_> {
+    QuoteInput {
+        kind: PaymentKind::Onramp,
+        asset: "USDC",
+        network: "polygon",
+        to_asset: None,
+        amount,
+        exact_output: false,
+        beneficiary: None,
+    }
+}
+
+fn failing(kind: ProviderErrorKind, retry_after_seconds: Option<u32>) -> Onswitch {
+    let mut error = ProviderError::new(kind, Delivery::Answered).with_status(match kind {
+        ProviderErrorKind::RateLimited => 429,
+        ProviderErrorKind::Authorization => 403,
+        ProviderErrorKind::Timeout => 408,
+        _ => 503,
+    });
+    error.retry_after_seconds = retry_after_seconds;
+    Onswitch {
+        quote_error: Mutex::new(Some(error)),
+        ..Onswitch::default()
+    }
+}
+
+/// DEC-057: every quote failure names its cause, an identical waiting quote
+/// is shared and unanswered quotes are bounded.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn quote_failures_name_their_cause_and_waiting_quotes_are_shared(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let alice = world.customer(1, 0).await;
+    let request = |amount: &'static str| {
+        let (store, alice) = (&world.store, &alice);
+        async move {
+            store
+                .request_quote(alice.id, &alice.session, &onramp_input(amount))
+                .await
+        }
+    };
+    let result = |id: Uuid| {
+        let (store, alice) = (&world.store, &alice);
+        async move {
+            store
+                .quote_result(alice.id, &alice.session, id)
+                .await
+                .map(|_| ())
+        }
+    };
+
+    // A repeated tap shares the waiting request; another amount does not.
+    let first = request("15000").await.unwrap();
+    assert_eq!(request("15000").await.unwrap(), first);
+    let second = request("16000").await.unwrap();
+    let third = request("17000").await.unwrap();
+    assert_ne!(first, second);
+    // At most three unanswered quotes per customer; repeating a waiting one
+    // is still shared at the limit, because sharing asks the provider nothing.
+    assert_eq!(request("18000").await, Err(PaymentError::RateLimited(None)));
+    assert_eq!(request("15000").await.unwrap(), first);
+
+    // The provider limits DEYPAY: each read is told so, with the provider's
+    // own deadline, never "try again".
+    let limited = failing(ProviderErrorKind::RateLimited, Some(30));
+    let sent = limited.quoted.clone();
+    executor(&world, limited).run_once(10).await.unwrap();
+    assert_eq!(sent.lock().unwrap().len(), 3);
+    let within = |error: Result<(), PaymentError>| matches!(error, Err(PaymentError::RateLimited(Some(seconds))) if (1..=30).contains(&seconds));
+    for id in [first, second, third] {
+        assert!(within(result(id).await), "provider deadline passed on");
+    }
+    // Core honours the deadline the worker learned: no new quote is queued,
+    // for this customer or any other, until it passes (DEC-056 keeps the
+    // cooldown in the worker's process; DEC-057 keeps the deadline here).
+    assert!(within(request("19000").await.map(|_| ())));
+    let bob = world.customer(2, 0).await;
+    assert!(within(
+        world
+            .store
+            .request_quote(bob.id, &bob.session, &onramp_input("19000"))
+            .await
+            .map(|_| ())
+    ));
+    // A deadline longer than DEYPAY's own quote lifetime is still honoured.
+    let retry_left: f64 = scalar(
+        &world.pool,
+        "SELECT extract(epoch FROM max(retry_at) - clock_timestamp())::float8 FROM payments.provider_requests",
+    )
+    .await;
+    assert!(retry_left > 20.0 && retry_left <= 30.0, "{retry_left}");
+    // Time passes.
+    sqlx::query("UPDATE payments.provider_requests SET retry_at = clock_timestamp() - interval '1 second' WHERE retry_at IS NOT NULL")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let reasons: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT failure_reason FROM payments.provider_requests WHERE user_id = $1 ORDER BY created_at",
+    )
+    .bind(alice.id)
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(reasons, vec![Some("RATE_LIMITED".to_owned()); 3]);
+
+    // Each other cause is reported as itself. A plan restriction (DEC-056's
+    // classification) and refused credentials both tell the customer it is
+    // not theirs to fix, and stay apart for the operator.
+    for (kind, expected) in [
+        (
+            ProviderErrorKind::SubscriptionRestricted,
+            PaymentError::ProviderNotPermitted,
+        ),
+        (
+            ProviderErrorKind::Authorization,
+            PaymentError::ProviderNotPermitted,
+        ),
+        (ProviderErrorKind::Timeout, PaymentError::ProviderTimeout),
+        (
+            ProviderErrorKind::Unavailable,
+            PaymentError::ProviderUnavailable,
+        ),
+        // DEC-058: a quote 404 ("No onramp rate found") is a rate outage the
+        // customer can retry, not a refusal of the amount.
+        (ProviderErrorKind::NotFound, PaymentError::RateUnavailable),
+    ] {
+        let id = request("19000").await.unwrap();
+        executor(&world, failing(kind, None))
+            .run_once(10)
+            .await
+            .unwrap();
+        assert_eq!(result(id).await, Err(expected), "{kind:?}");
+    }
+    let reasons: Vec<String> = sqlx::query_scalar(
+        "SELECT failure_reason FROM payments.provider_requests
+         WHERE failure_reason IN ('SUBSCRIPTION','NOT_PERMITTED') ORDER BY created_at",
+    )
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(reasons, ["SUBSCRIPTION", "NOT_PERMITTED"]);
+    // A refusal is a declined quote, never "try again".
+    let id = request("19000").await.unwrap();
+    executor(&world, failing(ProviderErrorKind::InvalidRequest, None))
+        .run_once(10)
+        .await
+        .unwrap();
+    assert_eq!(result(id).await, Err(PaymentError::ProviderDeclined));
+    // Figures that fail DEYPAY's checks are refused as unusable.
+    let id = request("19000").await.unwrap();
+    let wrong = Onswitch {
+        quote: Mutex::new(Some(Quote {
+            rate: "1500".into(),
+            expires_at: None,
+            source: amount("14000", "NGN"),
+            destination: amount("9.95", "USDC"),
+            fee: None,
+            developer_fee: Some(fee_line("0.05")),
+        })),
+        ..Onswitch::default()
+    };
+    executor(&world, wrong).run_once(10).await.unwrap();
+    assert_eq!(result(id).await, Err(PaymentError::ProviderAnswerUnusable));
+    // A request no worker picked up in time waited in DEYPAY's queue; one a
+    // worker claimed waited for the provider. Neither is "unavailable".
+    let id = request("19000").await.unwrap();
+    sqlx::query("UPDATE payments.provider_requests SET expires_at = clock_timestamp() - interval '1 second' WHERE id = $1")
+        .bind(id)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(result(id).await, Err(PaymentError::QueueDelayed));
+    let id = request("19000").await.unwrap();
+    sqlx::query(
+        "UPDATE payments.provider_requests SET claimed_at = clock_timestamp(),
+         expires_at = clock_timestamp() - interval '1 second' WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(result(id).await, Err(PaymentError::ProviderTimeout));
+    // Every answered or failed request records when it was first claimed,
+    // so queue wait and provider time can be measured apart.
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM payments.provider_requests
+             WHERE status IN ('ANSWERED','FAILED','REJECTED') AND (claimed_at IS NULL
+                OR claimed_at < created_at OR answered_at < claimed_at)",
+        )
+        .await,
+        0
+    );
+}
+
+/// DEC-057: customer requests have their own lane. Background work never
+/// answers them, and they never wait for it.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn customer_requests_have_their_own_lane(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let alice = world.customer(1, 0).await;
+    let id = world
+        .store
+        .request_quote(alice.id, &alice.session, &onramp_input("15000"))
+        .await
+        .unwrap();
+    let provider = failing(ProviderErrorKind::Unavailable, None);
+    let sent = provider.quoted.clone();
+    let lanes = executor(&world, provider);
+    lanes.run_background(10).await.unwrap();
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "background lane left it alone"
+    );
+    let claimed: Option<String> =
+        sqlx::query_scalar("SELECT claimed_at::text FROM payments.provider_requests WHERE id = $1")
+            .bind(id)
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(claimed, None);
+    lanes.answer_requests(10).await.unwrap();
+    assert_eq!(sent.lock().unwrap().len(), 1);
+    assert_eq!(
+        world
+            .store
+            .quote_result(alice.id, &alice.session, id)
+            .await
+            .map(|_| ()),
+        Err(PaymentError::ProviderUnavailable)
+    );
+}
+
+/// DEC-057: the per-customer limit holds under concurrent requests from
+/// several tabs (one advisory lock per customer, whatever the asset).
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn concurrent_quote_requests_cannot_exceed_the_customer_limit(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let alice = world.customer(1, 0).await;
+    let amounts = ["15000", "15100", "15200", "15300", "15400", "15500"];
+    let attempts = amounts.map(|amount| {
+        let (store, alice) = (&world.store, &alice);
+        async move {
+            store
+                .request_quote(alice.id, &alice.session, &onramp_input(amount))
+                .await
+        }
+    });
+    let [a, b, c, d, e, f] = attempts;
+    let results = tokio::join!(a, b, c, d, e, f);
+    let results = [
+        results.0, results.1, results.2, results.3, results.4, results.5,
+    ];
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 3);
+    assert!(
+        results
+            .iter()
+            .all(|r| r.is_ok() || *r == Err(PaymentError::RateLimited(None)))
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM payments.provider_requests WHERE status = 'PENDING'"
+        )
+        .await,
+        3
+    );
 }

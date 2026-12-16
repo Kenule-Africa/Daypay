@@ -1,4 +1,7 @@
+import { History } from "lucide-react";
+import Link from "next/link";
 import type * as React from "react";
+import { HeaderUtilities } from "@/components/account/account-shell";
 import { BackButton } from "@/components/account/back-button";
 import { KycReminder } from "@/components/account/kyc-prompts";
 
@@ -13,8 +16,14 @@ export function PageHeader({
   description,
   back,
   action,
+  history,
+  utilities = true,
 }: {
   title: string;
+  /** The transaction history this screen's activity appears in, e.g. "/app/activity?kind=cash_out". */
+  history?: string;
+  /** Notifications and support at the right; off on confirmation screens. */
+  utilities?: boolean;
   /** A compact control at the right of the header, such as a settings link. */
   action?: React.ReactNode;
   description?: string;
@@ -34,7 +43,19 @@ export function PageHeader({
           <h1 className="min-w-0 flex-1 truncate font-display text-[1.0625rem] font-semibold tracking-tight text-ink-950 lg:text-xl">
             {title}
           </h1>
-          {action && <div className="flex shrink-0 items-center print:hidden">{action}</div>}
+          <div className="flex shrink-0 items-center print:hidden">
+            {action}
+            {history && (
+              <Link
+                href={history}
+                aria-label="History"
+                className="inline-flex size-10 items-center justify-center rounded-full text-ink-700 transition-colors hover:bg-paper-2"
+              >
+                <History aria-hidden className="size-5" />
+              </Link>
+            )}
+            {utilities && <HeaderUtilities className={history || action ? "max-[359px]:[&>a:last-child]:hidden" : undefined} />}
+          </div>
         </div>
       </header>
       <KycReminder />

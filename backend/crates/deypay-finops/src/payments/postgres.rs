@@ -34,6 +34,59 @@ fn retryable(error: &sqlx::Error) -> bool {
         if matches!(db.code().as_deref(), Some("40P01" | "40001")))
 }
 
+/// Whole seconds from 1 to 3600, or nothing.
+fn retry_after_detail(detail: &str) -> Option<u32> {
+    detail
+        .parse::<u32>()
+        .ok()
+        .filter(|seconds| (1..=3600).contains(seconds))
+}
+
+/// DEC-058: a provider band in USD, as plain decimal text written by DEYPAY.
+/// In millionths of a dollar; None for anything but plain decimal text.
+fn usd_detail(db: &(dyn sqlx::error::DatabaseError + 'static)) -> Option<u64> {
+    let detail = db
+        .try_downcast_ref::<sqlx::postgres::PgDatabaseError>()?
+        .detail()?;
+    usd_micros(detail)
+}
+
+fn usd_micros(text: &str) -> Option<u64> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty()
+        || whole.len() > 12
+        || fraction.len() > 6
+        || fraction.is_empty() == text.contains('.')
+        || !digits(whole)
+        || !digits(fraction)
+    {
+        return None;
+    }
+    let whole: u64 = whole.parse().ok()?;
+    let fraction: u64 = format!("{fraction:0<6}").parse().ok()?;
+    Some(whole * 1_000_000 + fraction)
+}
+
+#[test]
+fn provider_bounds_are_read_exactly_in_micro_dollars() {
+    assert_eq!(usd_micros("1"), Some(1_000_000));
+    assert_eq!(usd_micros("0.2"), Some(200_000));
+    assert_eq!(usd_micros("100000"), Some(100_000_000_000));
+    for bad in [
+        "",
+        "1.",
+        ".5",
+        "1.2345678",
+        "-1",
+        "1e3",
+        "1,000",
+        "1234567890123",
+    ] {
+        assert_eq!(usd_micros(bad), None, "{bad}");
+    }
+}
+
 fn corrupt(error: sqlx::Error) -> PaymentError {
     tracing::error!(event = "payment_decode_failure", error = %error, "Payment result could not be decoded");
     PaymentError::Corrupt
@@ -57,7 +110,25 @@ impl Calls {
                         .and_then(|db| db.code())
                         .map(|c| c.into_owned());
                     let mapped = match &error {
-                        sqlx::Error::Database(_) => PaymentError::from_sqlstate(code.as_deref()),
+                        sqlx::Error::Database(db) => {
+                            match PaymentError::from_sqlstate(code.as_deref()) {
+                                // DEC-057: the provider's Retry-After travels in DETAIL
+                                // as whole seconds (written by DEYPAY, never a value
+                                // from the request).
+                                PaymentError::RateLimited(None) => PaymentError::RateLimited(
+                                    db.try_downcast_ref::<sqlx::postgres::PgDatabaseError>()
+                                        .and_then(|pg| pg.detail())
+                                        .and_then(retry_after_detail),
+                                ),
+                                PaymentError::BelowProviderMinimum(None) => {
+                                    PaymentError::BelowProviderMinimum(usd_detail(db.as_ref()))
+                                }
+                                PaymentError::AboveProviderMaximum(None) => {
+                                    PaymentError::AboveProviderMaximum(usd_detail(db.as_ref()))
+                                }
+                                mapped => mapped,
+                            }
+                        }
                         _ => PaymentError::Unavailable,
                     };
                     if matches!(mapped, PaymentError::Unavailable | PaymentError::Busy) {
@@ -169,6 +240,10 @@ fn quote(row: &PgRow) -> Result<PaymentQuote, PaymentError> {
         fee_bps: get(row, "developer_fee_bps")?,
         fee: amount(row, "developer_fee_minor", fee_precision)?,
         fee_currency: get(row, "developer_fee_currency")?,
+        fee_evidence: get(row, "developer_fee_evidence")?,
+        provider_min_usd: get(row, "provider_min_usd")?,
+        provider_max_usd: get(row, "provider_max_usd")?,
+        settlement_time: get(row, "settlement_time")?,
         provider_fee: amount(row, "provider_fee_minor", fee_precision)?.unwrap_or_default(),
         execution_cost: amount(row, "execution_cost_minor", source_precision)?.unwrap_or_default(),
         total_debit: amount(row, "total_debit_minor", source_precision)?.unwrap_or_default(),
@@ -880,5 +955,19 @@ impl RevenueChainStore for PgRevenueVerification {
             )
             .await?;
         get(&row, "outcome")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retry_after_detail;
+
+    #[test]
+    fn only_bounded_whole_seconds_become_retry_after() {
+        assert_eq!(retry_after_detail("30"), Some(30));
+        assert_eq!(retry_after_detail("3600"), Some(3600));
+        for refused in ["", "0", "3601", "-1", "1.5", " 30", "soon"] {
+            assert_eq!(retry_after_detail(refused), None, "{refused:?}");
+        }
     }
 }

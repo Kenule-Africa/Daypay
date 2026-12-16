@@ -4,7 +4,7 @@ import { RotateCw } from "lucide-react";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
-import { Spinner } from "@/components/ui/spinner";
+import { AppLoader } from "@/components/brand/app-loader";
 import { adminRequest, type AdminFailure } from "@/lib/admin-api";
 
 export type Resource<T> =
@@ -42,11 +42,7 @@ export function ResourceState<T>({
   children: (data: T) => React.ReactNode;
 }) {
   if (resource.state === "loading") {
-    return (
-      <div className="flex items-center gap-3 py-10 text-sm text-ink-500" role="status">
-        <Spinner /> Loading…
-      </div>
-    );
+    return <AppLoader placement="inline" label="Loading" className="py-10" />;
   }
   if (resource.state === "error") {
     const forbidden = resource.failure.status === 403;

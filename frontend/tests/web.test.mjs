@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer, request as httpRequest } from "node:http";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright-core";
@@ -250,8 +252,14 @@ let output = "";
 function reset() {
   state = {
     transferStatus: null, ready: true, me: 200, legal: 200, wallets: 200, transactions: 200, deposits: 200, activity: 200,
-    send: false, withdraw: false, setup: null, custody: null, seen: [], beneficiaries: 200,
+    send: false, withdraw: false, setup: null, custody: null, seen: [], beneficiaries: 200, activityRows: null,
   };
+}
+
+// React reveals streamed Suspense content in batches, possibly after the load
+// event; until then it sits in hidden containers beside the fallback.
+async function revealed(page) {
+  await page.waitForFunction(() => !document.querySelector('[aria-label="Loading transactions"], [hidden][id^="S:"]'));
 }
 
 function json(res, status, body) {
@@ -317,6 +325,7 @@ before(async () => {
       if (req.headers.cookie !== `${SESSION}=${TOKEN}`) return json(res, 401, { error: { code: "AUTHENTICATION_REQUIRED" } });
       if (state.activity !== 200) return json(res, state.activity, { error: { code: "SERVICE_UNAVAILABLE" } });
       if (req.url === "/api/v1/activity?limit=20") {
+        if (state.activityRows) return json(res, 200, { data: state.activityRows, meta: { next: null } });
         return json(res, 200, { data: activityItems.map(item => item.id === sent.id && state.transferStatus ? { ...item, status: state.transferStatus } : item), meta: { next: ACTIVITY_CURSOR } });
       }
       const older = new URLSearchParams({ limit: "20", ...ACTIVITY_CURSOR }).toString();
@@ -375,7 +384,11 @@ before(async () => {
   const webPort = await listen(probe);
   await new Promise(resolve => probe.close(resolve));
   origin = `http://127.0.0.1:${webPort}`;
-  web = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", String(webPort)], {
+  // DEYPAY_WEB_DIR serves another build (the deployed baseline) against the
+  // same test double, for before-and-after screenshots only.
+  const webDir = process.env.DEYPAY_WEB_DIR ?? process.cwd();
+  web = spawn(process.execPath, [join(webDir, "node_modules/next/dist/bin/next"), "start", "-H", "127.0.0.1", "-p", String(webPort)], {
+    cwd: webDir,
     env: { ...process.env, API_BASE_URL: `http://127.0.0.1:${apiPort}`, NEXT_TELEMETRY_DISABLED: "1" },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -556,7 +569,7 @@ test("signed-in customers skip sign-in, and only internal destinations are honou
 
 test("registration shows the current legal versions or a safe unavailable state", async () => {
   let html = await (await get("/register")).text();
-  assert.ok(html.includes("Three quick steps"));
+  assert.ok(html.includes("confirm your email next"));
   assert.ok(!html.includes("Registration is temporarily unavailable"));
   state.legal = 503;
   html = await (await get("/register")).text();
@@ -600,6 +613,9 @@ test("the wallet home shows only the spendable ledger balance", async () => {
     assert.ok(html.includes(shown), shown);
   }
   assert.doesNotMatch(html, />Reserved(?: balance)?<|Total balance|1,234,569\.50/i);
+  // The home shows no transaction list: History is one tap away (DEC-057).
+  assert.ok(!html.includes(sent.reference), "no transactions on the wallet home");
+  assert.match(html, /<img[^>]*data-balance-watermark[^>]*src="\/brand\/deypay-mark\.png"|<img[^>]*src="\/brand\/deypay-mark\.png"[^>]*data-balance-watermark/);
   const reads = state.seen.filter(entry => entry.url === "/api/v1/wallets");
   assert.ok(reads.length >= 1);
   for (const read of reads) assert.equal(read.cookie, signedIn, "only the session cookie is forwarded");
@@ -1064,18 +1080,90 @@ test("activity lists deposits, withdrawals and transfers exactly, each linked to
   const html = await (await get("/app/activity", signedIn)).text();
   for (const shown of [
     processingWithdrawal.reference, creditedDeposit.reference, sent.reference, "10.00", "250.00", "25.50",
-    "Withdrawal", "Deposit", "Sent to @bobmensah", "Processing", "Credited", "Successful",
+    "Withdrawal", "Deposit", "To @bobmensah", "Processing", "Credited", "Successful",
     `/app/withdrawals/${processingWithdrawal.id}`, `/app/deposits/${creditedDeposit.id}`, `/app/payments/${sent.id}`,
     `before=${encodeURIComponent(ACTIVITY_CURSOR.before)}`,
   ]) {
     assert.ok(html.includes(shown), shown);
   }
   const older = await (await get(`/app/activity?before=${encodeURIComponent(ACTIVITY_CURSOR.before)}&before_id=${sent.id}`, signedIn)).text();
-  assert.ok(older.includes("Your money moves will show here.") && !older.includes(sent.reference));
+  assert.ok(older.includes("No older transactions.") && !older.includes(sent.reference));
   state.activity = 503;
   const down = await (await get("/app/activity", signedIn)).text();
   assert.ok(down.includes("Transactions aren&#x27;t loading"));
   for (const hidden of [processingWithdrawal.reference, creditedDeposit.reference, "250.00"]) assert.ok(!down.includes(hidden), hidden);
+});
+
+test("History names who or what each transaction was with, and an empty history says so plainly", async () => {
+  const now = new Date().toISOString();
+  state.activityRows = [
+    { ...activityItems[2], status: "completed", occurred_at: now },
+    { ...activityItems[2], id: received.id, direction: "in", counterparty: "tolu", amount: "25.000000", status: "completed", occurred_at: now },
+    {
+      id: bankOrder.id, type: "pay_anyone", direction: "out", reference: bankOrder.reference, status: "processing", asset: "USDC",
+      network: "base-fixture", amount: "10.250000", fee: "0.050000", counterparty: "Guaranty Trust Bank ******6789",
+      transaction_hash: null, occurred_at: now, bank_code: "000013",
+      counterparty_name: "ADA OBI", counterparty_relationship: "third_party", fiat_amount: "15000.00", fiat_currency: "NGN",
+    },
+    {
+      id: "7d0c2f53-5b64-4d55-9b1d-1f0a8f3c2a10", type: "pay_anyone", direction: "out", reference: "DP-FIXTURE-NONAME",
+      status: "completed", asset: "USDC", network: "base-fixture", amount: "5.000000", fee: "0.050000",
+      counterparty: "Fixture Bank ******4321", transaction_hash: null, occurred_at: now, bank_code: null,
+    },
+    {
+      id: "2b9d1c7e-0f3a-4c8e-8f61-5a7e9d3b4c21", type: "offramp", direction: "out", reference: "DP-FIXTURE-CASHOUT",
+      status: "completed", asset: "USDT", network: "base-fixture", amount: "20.000000", fee: "0.100000",
+      counterparty: "Opay ******1111", transaction_hash: null, occurred_at: now, bank_code: null,
+      counterparty_name: "TEST CUSTOMER", counterparty_relationship: "self", fiat_amount: "30000.00", fiat_currency: "NGN",
+    },
+    {
+      id: onrampOrder.id, type: "onramp", direction: "in", reference: onrampOrder.reference, status: "failed", asset: "USDC",
+      network: "base-fixture", amount: "9.950000", fee: "0.050000", counterparty: "NGN bank transfer", transaction_hash: null, occurred_at: now,
+    },
+  ];
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 375, height: 812 } });
+    await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+    const page = await context.newPage();
+    await page.goto(origin + "/app/activity");
+    await revealed(page);
+    const list = page.locator(`section[aria-labelledby="activity-title"] ul`).first();
+    await list.waitFor();
+    const text = await list.innerText();
+    for (const shown of [
+      "To @bobmensah", "From @tolu", "Paid Ada Obi", "Guaranty Trust Bank · Today", "Paid Fixture Bank ••4321",
+      "Bank payment · Today", "Cash out to Opay ••1111", "Your account · Today", "Added USDC from naira", "Transfer · Today",
+    ]) {
+      assert.ok(text.includes(shown), shown);
+    }
+    // Incoming and final is green; outgoing carries a minus sign; unfinished ones say where they are.
+    const incoming = list.locator("li", { hasText: "From @tolu" });
+    assert.match(await incoming.innerText(), /\+25\.00/);
+    assert.match(await incoming.locator("[data-activity-amount].text-positive").first().innerText(), /\+25\.00/);
+    assert.match(await list.locator("li", { hasText: "To @bobmensah" }).innerText(), /−25\.50/);
+    // A bank payment leads with the naira paid out; a stablecoin row keeps its code.
+    const named = await list.locator("li", { hasText: "Paid Ada Obi" }).innerText();
+    assert.ok(named.includes("In progress") && named.includes("₦15,000.00") && !named.includes("10.25"), named);
+    assert.ok((await list.locator("li", { hasText: "Cash out to Opay" }).innerText()).includes("−₦30,000.00"));
+    assert.ok(!text.includes("TEST CUSTOMER"), "a cash out never shows the customer's own name as a payee");
+    assert.ok((await list.locator("li", { hasText: "Added USDC" }).innerText()).includes("Failed"));
+    assert.equal(await page.getByTestId("history-empty").count(), 0);
+
+    state.activityRows = [];
+    await page.reload();
+    await page.getByTestId("history-empty").waitFor();
+    assert.ok((await page.getByTestId("history-empty").innerText()).includes("No transactions yet"));
+    assert.ok((await page.getByTestId("history-empty").innerText()).includes("Your transactions will appear here once you start using DeyPay."));
+
+    state.activityRows = null;
+    state.activity = 503;
+    await page.reload();
+    await page.getByText("Transactions aren't loading").waitFor();
+    assert.equal(await page.getByTestId("history-empty").count(), 0, "a failed load is never shown as an empty history");
+  } finally {
+    await browser.close();
+  }
 });
 
 test("withdrawal details show the exact terms and a self-built explorer link; only unsent ones can be cancelled", async () => {
@@ -1105,6 +1193,7 @@ test("activity, withdrawal and withdraw pages fit phones and lay out tables only
       for (const path of ["/app/activity", `/app/withdrawals/${processingWithdrawal.id}`, "/app/withdraw"]) {
         await page.goto(origin + path);
         await page.locator("main h1, main h2").first().waitFor();
+        await revealed(page);
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
         const offenders = await page.evaluate(() =>
           [...document.querySelectorAll("body *")]
@@ -1113,7 +1202,7 @@ test("activity, withdrawal and withdraw pages fit phones and lay out tables only
             .map(element => `${element.tagName.toLowerCase()}[${String(element.className).slice(0, 80)}] ${Math.round(element.getBoundingClientRect().width)}px`),
         );
         assert.ok(overflow <= 0, `no horizontal overflow on ${path} at ${width}px (${overflow}px): ${offenders.join(" | ")}`);
-        if (path === "/app/activity") assert.equal(await page.locator("table").isVisible(), desktop, `table at ${width}px`);
+        if (path === "/app/activity") assert.equal(await page.locator("main table:not([hidden])").isVisible(), desktop, `table at ${width}px`);
       }
       await context.close();
     }
@@ -1379,7 +1468,7 @@ test("Pay Anyone confirms the quoted fee and recipient and retries an uncertain 
   try {
     await page.goto(origin + "/app/pay-anyone");
     await page.getByRole("radio", { name: /CHIDI OBI/ }).click();
-    await page.getByLabel("Amount of USDC to send").fill("10");
+    await page.getByLabel("You send", { exact: true }).fill("10");
     await page.getByRole("button", { name: "Review payment" }).click();
     await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
     const review = await page.locator("dl").innerText();
@@ -1434,7 +1523,7 @@ test("a payment asks for the transaction PIN, can create one on the spot, and ca
   try {
     await page.goto(origin + "/app/pay-anyone");
     await page.getByRole("radio", { name: /CHIDI OBI/ }).click();
-    await page.getByLabel("Amount of USDC to send").fill("10");
+    await page.getByLabel("You send", { exact: true }).fill("10");
     await page.getByRole("button", { name: "Review payment" }).click();
     await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
 
@@ -1475,14 +1564,178 @@ test("a wrong transaction PIN says how many tries are left and keeps the prompt 
   try {
     await page.goto(origin + "/app/pay-anyone");
     await page.getByRole("radio", { name: /CHIDI OBI/ }).click();
-    await page.getByLabel("Amount of USDC to send").fill("10");
+    await page.getByLabel("You send", { exact: true }).fill("10");
     await page.getByRole("button", { name: "Review payment" }).click();
     await page.getByRole("button", { name: "Confirm payment" }).click();
     await page.getByLabel("PIN", { exact: true }).fill("1111");
     await page.getByText("Incorrect PIN. 2 tries left.").waitFor();
     assert.equal(await page.getByLabel("PIN", { exact: true }).inputValue(), "");
-    assert.equal(await page.getByRole("link", { name: "Forgot PIN?" }).getAttribute("href"), "/app/security#transaction-pin");
+    assert.equal(await page.getByRole("link", { name: "Forgot PIN?" }).getAttribute("href"), "/app/profile/transaction-pin");
     assert.equal(calls.filter(c => c.path === "/api/v1/payments/bank").length, 0);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("security sessions keep their details readable at 320px; PIN and password have their own screens", async () => {
+  const session = (id, current, device) => ({
+    session_id: id, is_current: current, remembered: false, device,
+    created_at: "2026-12-15T22:40:00Z", last_active_at: "2026-12-15T22:49:00Z", expires_at: "2026-12-15T23:04:00Z",
+  });
+  const { browser, page } = await paymentBrowser((route, call) => {
+    if (call.path === "/api/v1/auth/sessions") {
+      return route.fulfill({ json: { data: [session("a", true, "Chrome on Android"), session("b", false, "Safari on iPhone 15 Pro Max")] } });
+    }
+    if (call.path === "/api/v1/auth/activity") return route.fulfill({ json: { data: [] } });
+    return route.abort();
+  });
+  try {
+    await page.setViewportSize({ width: 320, height: 720 });
+    await page.goto(origin + "/app/security");
+    const rows = page.locator("[data-session]");
+    await rows.first().waitFor();
+    for (const row of await rows.all()) {
+      const width = await row.locator("dl").evaluate(element => element.getBoundingClientRect().width);
+      assert.ok(width >= 180, `session details are ${width}px wide`);
+    }
+    assert.ok((await rows.first().innerText()).includes("Last active"));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), 0);
+    assert.equal(await page.getByRole("link", { name: /Transaction PIN/ }).getAttribute("href"), "/app/profile/transaction-pin");
+    assert.equal(await page.getByRole("link", { name: /^Password/ }).getAttribute("href"), "/app/security/password");
+    assert.equal(await page.locator("#transaction-pin").count(), 1, "older #transaction-pin links still land on the PIN row");
+    await page.goto(origin + "/app/profile");
+    assert.equal(await page.getByRole("link", { name: "Transaction PIN" }).getAttribute("href"), "/app/profile/transaction-pin");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("changing the password goes step by step and returns to the first step when the current one is wrong", async () => {
+  let attempts = 0;
+  const { browser, page, calls } = await paymentBrowser((route, call) => {
+    if (call.path === "/api/v1/auth/password") {
+      attempts += 1;
+      if (attempts === 1) {
+        return route.fulfill({ status: 422, json: { error: { code: "VALIDATION_ERROR", message: "Refused", details: { reason: "current_password_incorrect" } } } });
+      }
+      return route.fulfill({ status: 200, json: { data: { changed: true } } });
+    }
+    return route.abort();
+  });
+  try {
+    await page.goto(origin + "/app/security/password");
+    const next = page.getByRole("button", { name: "Continue" });
+    assert.ok(await next.isDisabled());
+    await page.getByLabel("Current password").fill("wrong-password-1");
+    await next.click();
+    await page.getByRole("heading", { name: "Choose a new password" }).waitFor();
+    await page.getByLabel("New password", { exact: true }).fill("Correct-Horse-Battery-9");
+    await page.getByLabel("Confirm new password").fill("Correct-Horse-Battery-9");
+    await page.getByRole("button", { name: "Change password" }).click();
+    await page.getByText("That isn't your current password.").waitFor();
+    await page.getByLabel("Current password").fill("right-password-1");
+    await page.getByRole("button", { name: "Continue" }).click();
+    // The new password was kept while the current one was corrected.
+    assert.equal(await page.getByLabel("New password", { exact: true }).inputValue(), "Correct-Horse-Battery-9");
+    await page.getByRole("button", { name: "Change password" }).click();
+    await page.getByRole("heading", { name: "Password changed" }).waitFor();
+    const bodies = calls.filter(c => c.path === "/api/v1/auth/password").map(c => c.body);
+    assert.deepEqual(bodies, [
+      { current_password: "wrong-password-1", new_password: "Correct-Horse-Battery-9" },
+      { current_password: "right-password-1", new_password: "Correct-Horse-Battery-9" },
+    ]);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("manual verification turns a PNG into a JPEG under the limit and keeps every field when the server refuses one", async () => {
+  const status = {
+    kyc_case_id: null, status: "not_started", financial_access_enabled: false, session_url: null, session_expires_at: null,
+    manual: { eligible: true, document_types: ["NATIONAL_ID_CARD", "INTERNATIONAL_PASSPORT"], reason: null }, can_start: false, updated_at: null,
+  };
+  let submissions = 0;
+  const { browser, page, calls } = await paymentBrowser((route, call) => {
+    if (call.path === "/api/v1/kyc/status") return route.fulfill({ json: { data: status } });
+    if (call.path === "/api/v1/kyc/manual") {
+      submissions += 1;
+      return route.fulfill({ status: 422, json: { error: { code: "INVALID_MANUAL_KYC", message: "Check", details: { field: "selfie" } } } });
+    }
+    return route.abort();
+  });
+  try {
+    await page.goto(origin + "/app/verification");
+    await page.getByLabel("Legal name").waitFor();
+    // Document names and countries read as words, never codes.
+    assert.ok(await page.getByRole("radio", { name: "International passport" }).isVisible());
+    assert.equal(await page.getByLabel("Country of residence").inputValue(), "NG");
+    assert.ok((await page.getByLabel("Country of residence").innerText()).includes("Nigeria"));
+
+    // A large PNG, drawn in the browser so the test needs no image files.
+    const png = await page.evaluate(async () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 3000;
+      canvas.height = 2000;
+      const context = canvas.getContext("2d");
+      for (let x = 0; x < 3000; x += 50) {
+        context.fillStyle = `hsl(${x % 360} 70% 50%)`;
+        context.fillRect(x, 0, 50, 2000);
+      }
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+      return [...new Uint8Array(await blob.arrayBuffer())];
+    });
+    const file = name => ({ name, mimeType: "image/png", buffer: Buffer.from(png) });
+    await page.getByLabel("Document photo: choose a photo").setInputFiles(file("id.png"));
+    await page.getByTestId("document-photo-size").waitFor();
+    await page.getByLabel("Selfie: choose a photo").setInputFiles(file("me.png"));
+    await page.getByTestId("selfie-photo-size").waitFor();
+
+    await page.getByRole("button", { name: "Submit for review" }).click();
+    assert.equal(submissions, 0, "incomplete details are caught before anything is sent");
+    await page.getByLabel("Legal name").fill("Ada Okafor");
+    await page.getByLabel("Date of birth").fill("1990-05-01");
+    await page.getByLabel("Residential address").fill("12 Marina, Lagos Island");
+    await page.getByRole("radio", { name: "International passport" }).click();
+    await page.getByRole("button", { name: "Submit for review" }).click();
+    await page.getByText("We couldn't read the selfie.").waitFor();
+
+    const body = calls.find(c => c.path === "/api/v1/kyc/manual").body;
+    assert.deepEqual(
+      { ...body, document: undefined, selfie: undefined },
+      { legal_name: "Ada Okafor", date_of_birth: "1990-05-01", residential_address: "12 Marina, Lagos Island", country: "NG",
+        document_type: "INTERNATIONAL_PASSPORT", document: undefined, selfie: undefined },
+    );
+    for (const photo of [body.document, body.selfie]) {
+      const bytes = Buffer.from(photo, "base64");
+      assert.deepEqual([...bytes.subarray(0, 3)], [0xff, 0xd8, 0xff], "sent as a JPEG");
+      assert.ok(bytes.length <= 520 * 1024, `photo is ${bytes.length} bytes`);
+    }
+    // Nothing entered is lost to the refusal.
+    assert.equal(await page.getByLabel("Legal name").inputValue(), "Ada Okafor");
+    assert.equal(await page.getByLabel("Residential address").inputValue(), "12 Marina, Lagos Island");
+    assert.equal(await page.getByTestId("document-photo-size").count(), 1);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("opening the scanner from Payments loads a document whose policy allows the camera", async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+    const page = await context.newPage();
+    await page.goto(origin + "/app/payments");
+    const allowed = () => page.evaluate(() => (document.permissionsPolicy ?? document.featurePolicy)?.allowsFeature("camera") ?? null);
+    const before = await allowed();
+    // Chromium reports the document's policy; where it can't, the response header is the evidence.
+    if (before !== null) assert.equal(before, false, "other screens keep the camera off");
+    const scanner = page.waitForResponse(response => new URL(response.url()).pathname === "/app/scan" && response.request().isNavigationRequest());
+    await page.getByRole("link", { name: "Scan to pay" }).click();
+    const response = await scanner;
+    assert.match(response.headers()["permissions-policy"] ?? "", /camera=\(self\)/);
+    await page.getByRole("button", { name: /Scan with camera/ }).waitFor();
+    if (before !== null) assert.equal(await allowed(), true, "the scanner's own document allows the camera");
   } finally {
     await browser.close();
   }
@@ -1501,8 +1754,11 @@ test("Add Money needs no confirmation and shows the exact transfer details", asy
   });
   try {
     await page.goto(origin + "/app/add-money");
-    await page.getByLabel("Amount to pay").fill("15000");
-    await page.getByRole("button", { name: "Get a quote" }).click();
+    await page.getByLabel("You pay", { exact: true }).fill("15000");
+    // The quote arrives by itself after typing: no "Get a quote" step.
+    await page.getByTestId("quote-countdown").waitFor();
+    assert.match(await page.getByTestId("quote-destination").inputValue(), /^\d/);
+    await page.getByRole("button", { name: "Continue" }).click();
     await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
     const review = await page.locator("dl").innerText();
     assert.ok(review.includes("0.05 USDC"));
@@ -1531,7 +1787,7 @@ test("a conversion quote is requested without fee fields and shows no DEYPAY fee
     call.path === "/api/v1/fx/quotes" ? route.fulfill({ status: 201, json: { data: quote } }) : route.abort());
   try {
     await page.goto(origin + "/app/convert");
-    await page.getByLabel("Amount of USDC to convert").fill("5");
+    await page.getByLabel("You convert", { exact: true }).fill("5");
     await page.getByRole("button", { name: "Review conversion" }).click();
     await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
     assert.equal(await page.getByTestId("quote-fee").innerText(), "None");
@@ -1539,6 +1795,80 @@ test("a conversion quote is requested without fee fields and shows no DEYPAY fee
     await page.getByRole("button", { name: "Edit" }).click();
     await page.getByRole("button", { name: "Review conversion" }).waitFor();
     assert.equal(calls.length, 1, "nothing is submitted without confirmation");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("Cash Out quotes live in both directions: debounced, server-timed, and never a second order while typing", async () => {
+  const quotes = [];
+  const { browser, page, calls } = await paymentBrowser((route, call) => {
+    if (call.path !== "/api/v1/offramp/quotes") return route.abort();
+    quotes.push(call.body);
+    // The server's clock is an hour ahead of the device's; 30 seconds remain either way.
+    const serverNow = Date.now() + 3_600_000;
+    const byReceive = "receive_amount" in call.body;
+    const source = byReceive ? "20.000000" : `${call.body.source_amount}.000000`;
+    const destination = byReceive ? `${call.body.receive_amount}.00` : "187500.00";
+    return route.fulfill({
+      status: 201,
+      json: {
+        data: {
+          ...bankQuote, operation_type: "offramp", server_time: new Date(serverNow).toISOString(),
+          expires_at: new Date(serverNow + 30_000).toISOString(),
+          terms: { ...bankQuote.terms, source: { ...bankOrder.source, amount: source }, destination: { ...bankOrder.destination, amount: destination },
+            beneficiary: { ...bankQuote.terms.beneficiary, account_name: "ADA OKAFOR", account_number_masked: "******1234" } },
+        },
+      },
+    });
+  });
+  try {
+    await page.goto(origin + "/app/cash-out");
+    assert.equal(await page.getByRole("button", { name: "Get a quote" }).count(), 0, "no separate quote step");
+    const review = page.getByRole("button", { name: "Review payment" });
+    assert.ok(await review.isDisabled(), "nothing to review before a quote");
+
+    // Several keystrokes become one request for the final amount.
+    await page.getByLabel("You send", { exact: true }).pressSequentially("125", { delay: 60 });
+    await page.getByTestId("quote-countdown").waitFor();
+    assert.deepEqual(quotes.map(body => body.source_amount), ["125"]);
+    assert.equal(await page.getByTestId("quote-destination").inputValue(), "187,500");
+    assert.match(await page.getByTestId("quote-countdown").innerText(), /^Rate expires in 00:(2\d|30)$/);
+
+    // Typing the amount to receive reverses the direction: the other field is filled only from the quote.
+    await page.getByLabel("You receive", { exact: true }).fill("30000");
+    await page.waitForFunction(() => document.querySelector('[data-testid="quote-source"]')?.value === "20");
+    const last = quotes.at(-1);
+    assert.equal(last.receive_amount, "30000");
+    assert.ok(!("source_amount" in last), "only the edited side is sent");
+
+    // The countdown ticks on its own, without asking again.
+    const before = quotes.length;
+    await page.waitForTimeout(2_200);
+    assert.equal(quotes.length, before);
+    assert.match(await page.getByTestId("quote-countdown").innerText(), /^Rate expires in 00:(1\d|2\d)$/);
+    assert.ok(calls.every(call => call.path === "/api/v1/offramp/quotes"), "no order or reservation while typing");
+    assert.ok(await review.isEnabled());
+  } finally {
+    await browser.close();
+  }
+});
+
+test("Cash Out fits a 320px phone: long account names truncate instead of widening the page", async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 320, height: 720 } });
+    await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+    const page = await context.newPage();
+    for (const path of ["/app/cash-out", "/app/pay-anyone", "/app/add-money", "/app/convert"]) {
+      await page.goto(origin + path);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 0, `${path} overflows by ${overflow}px`);
+      for (const payee of await page.getByTestId("payee").all()) {
+        const box = await payee.boundingBox();
+        assert.ok(box && box.x >= 0 && box.x + box.width <= 320.5, `${path} payee row leaves the screen`);
+      }
+    }
   } finally {
     await browser.close();
   }
@@ -1871,7 +2201,8 @@ const count = (text, pattern) => (text.match(pattern) ?? []).length;
 test("every account screen but the wallet home has exactly one header, one back control and one title", async () => {
   const screens = [
     "/app/activity", "/app/payments", "/app/payments/send", "/app/deposits", "/app/receive", "/app/add-money",
-    "/app/convert", "/app/cash-out", "/app/pay-anyone", "/app/withdraw", "/app/beneficiaries", "/app/profile",
+    "/app/convert", "/app/cash-out", "/app/pay-anyone", "/app/withdraw", "/app/beneficiaries", "/app/profile", "/app/global",
+    "/app/profile/transaction-pin", "/app/security/password",
     "/app/security", "/app/preferences", "/app/trade", "/app/trade/predictions", "/app/trade/gift-cards",
     "/app/verification", `/app/orders/bank_payment/${bankOrder.id}`, `/app/payments/${sent.id}`,
     `/app/deposits/${creditedDeposit.id}`,
@@ -1939,10 +2270,15 @@ test("Deposit offers an external wallet, a DeyPay username and naira, each openi
     assert.ok(options[0][0].startsWith("External Wallet") && options[1][0].startsWith("DeyPay Username") && options[2][0].startsWith("Naira"));
     await sheet.getByRole("link", { name: /^Naira/ }).click();
     await page.waitForURL(url => new URL(url).pathname === "/app/add-money");
-    // Receive is part of Deposit now, not a separate quick action.
+    // Five round quick actions sit below the card (DEC-057).
     await page.goto(origin + "/app");
     const quick = await page.getByRole("navigation", { name: "Quick actions" }).innerText();
-    assert.deepEqual(quick.split("\n").map(line => line.trim()).filter(Boolean), ["Deposit", "Send", "Convert", "Cash Out"]);
+    assert.deepEqual(quick.split("\n").map(line => line.trim()).filter(Boolean), ["Deposit", "Send", "Receive", "Convert", "Pay"]);
+    const card = page.getByRole("region", { name: "Available balance" });
+    assert.equal(await card.getByRole("navigation").count(), 0, "no quick actions inside the card");
+    assert.equal(await card.getByRole("link", { name: "Transactions" }).getAttribute("href"), "/app/activity");
+    await card.getByRole("button", { name: "Deposit" }).click();
+    await page.getByRole("dialog", { name: "Deposit" }).waitFor();
   } finally {
     await browser.close();
   }
@@ -1953,9 +2289,10 @@ test("account screens fit every phone width without horizontal overflow", async 
   try {
     const paths = [
       "/app", "/app/payments", "/app/profile", "/app/security", "/app/beneficiaries", "/app/deposits", "/app/activity",
-      "/app/receive", "/app/withdraw", "/app/trade", `/app/orders/bank_payment/${bankOrder.id}`, `/app/payments/${sent.id}`,
+      "/app/receive", "/app/withdraw", "/app/trade", "/app/global", "/app/cash-out", "/app/pay-anyone", "/app/add-money",
+      "/app/convert", `/app/orders/bank_payment/${bankOrder.id}`, `/app/orders/onramp/${onrampOrder.id}`, `/app/payments/${sent.id}`,
     ];
-    for (const width of [320, 360, 375, 390, 430]) {
+    for (const width of [320, 360, 375, 390, 414, 430]) {
       const context = await browser.newContext({ viewport: { width, height: 800 } });
       await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
       const page = await context.newPage();
@@ -1969,10 +2306,454 @@ test("account screens fit every phone width without horizontal overflow", async 
             .map(element => `${element.tagName.toLowerCase()}.${String(element.className).slice(0, 60)}`),
         }));
         assert.ok(result.overflow <= 0, `${path} at ${width}px overflows by ${result.overflow}px: ${result.offenders.join(" | ")}`);
+        // The phone bar's active destination shows its whole label (DEC-057).
+        const cut = await page.evaluate(() =>
+          [...document.querySelectorAll('nav[aria-label="Account"] a[aria-current="page"] span')]
+            .filter(label => label.offsetParent !== null && label.scrollWidth > label.clientWidth + 0.5)
+            .map(label => label.textContent),
+        );
+        assert.deepEqual(cut, [], `${path} at ${width}px cuts the active navigation label`);
       }
       await context.close();
     }
   } finally {
     await browser.close();
   }
+});
+
+const AUTH_WIDTHS = [320, 360, 375, 390, 414, 430, 768, 1024, 1440];
+const introSeen = { name: "deypay_intro", value: "seen", domain: "127.0.0.1", path: "/" };
+const overlay = page => page.locator('[data-loading-overlay="visible"]');
+
+test("sign-in and registration are composed for every width without overflow", async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const width of AUTH_WIDTHS) {
+      const context = await browser.newContext({ viewport: { width, height: width < 768 ? 740 : 900 } });
+      await context.addCookies([introSeen]);
+      const page = await context.newPage();
+      for (const path of ["/login", "/register"]) {
+        await page.goto(origin + path);
+        await page.locator("main h1").first().waitFor();
+        const layout = await page.evaluate(() => {
+          const main = document.querySelector("main").getBoundingClientRect();
+          const panel = document.querySelector("aside");
+          return {
+            overflow: document.documentElement.scrollWidth - window.innerWidth,
+            outside: [...document.querySelectorAll("main input, main button, main a")]
+              .filter(element => element.offsetParent !== null)
+              .filter(element => {
+                const box = element.getBoundingClientRect();
+                return box.left < -0.5 || box.right > window.innerWidth + 0.5;
+              }).length,
+            mainWidth: main.width,
+            panel: panel ? getComputedStyle(panel).display !== "none" : false,
+            spinners: document.querySelectorAll(".animate-spin").length,
+          };
+        });
+        assert.ok(layout.overflow <= 0, `${path} at ${width}px overflows by ${layout.overflow}px`);
+        assert.equal(layout.outside, 0, `${path} at ${width}px places a control outside the screen`);
+        assert.ok(layout.mainWidth <= 400.5, `${path} at ${width}px stretches the form to ${layout.mainWidth}px`);
+        assert.equal(layout.panel, width >= 1024, `${path} at ${width}px: the brand panel belongs to desktop only`);
+        assert.equal(layout.spinners, 0, "no generic spinner");
+      }
+      // Sign-in offers everything on one screen: recovery, visibility and sign-up.
+      await page.goto(origin + "/login");
+      await page.getByLabel("Email address").waitFor();
+      assert.equal(await page.getByLabel("Email address").getAttribute("autocomplete"), "username");
+      assert.equal(await page.getByLabel("Password", { exact: true }).getAttribute("autocomplete"), "current-password");
+      await page.getByRole("button", { name: "Show password" }).waitFor();
+      await page.getByRole("link", { name: "Forgot password?" }).waitFor();
+      await page.getByRole("link", { name: "Create an account" }).waitFor();
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test("signing in shows only the pulsing logo on a frosted page, keeps the email on failure, then opens the wallet", async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await context.addCookies([introSeen]);
+    const page = await context.newPage();
+    let attempts = 0;
+    let outcome = 401;
+    await page.route("**/api/v1/auth/login", async route => {
+      attempts += 1;
+      await delay(700);
+      if (outcome === 401) return route.fulfill({ status: 401, json: { error: { code: "INVALID_CREDENTIALS" } } });
+      return route.fulfill({ status: 200, json: { data: {} } });
+    });
+    await page.goto(origin + "/login");
+    await page.getByLabel("Email address").fill("ada@example.com");
+    await page.getByLabel("Password", { exact: true }).fill("not-the-password");
+    const submit = page.getByRole("button", { name: "Sign in" });
+    await submit.click();
+    await submit.click({ force: true, timeout: 1_000 }).catch(() => {});
+    await overlay(page).waitFor();
+    const shown = await overlay(page).evaluate(element => ({
+      text: element.innerText.trim(),
+      marks: element.querySelectorAll("img[data-brand-pulse]").length,
+      src: element.querySelector("img")?.getAttribute("src"),
+      fixed: getComputedStyle(element).position,
+      blur: getComputedStyle(element).backdropFilter,
+      spinners: document.querySelectorAll(".animate-spin").length,
+    }));
+    assert.deepEqual(
+      { text: shown.text, marks: shown.marks, src: shown.src, fixed: shown.fixed, spinners: shown.spinners },
+      { text: "", marks: 1, src: "/brand/deypay-mark.png", fixed: "fixed", spinners: 0 },
+      "only the logo, no words or spinner",
+    );
+    assert.match(shown.blur, /blur/);
+    assert.equal(await page.getByRole("status").filter({ hasText: "Please wait" }).count(), 1, "announced to assistive technology");
+    await page.locator('[data-loading-overlay="hidden"]').waitFor({ state: "attached" });
+    await page.getByText("don't match an account").waitFor();
+    assert.equal(attempts, 1, "a second press never sends a second sign-in");
+    assert.equal(await page.getByLabel("Email address").inputValue(), "ada@example.com");
+    assert.equal(await page.getByLabel("Password", { exact: true }).inputValue(), "");
+
+    outcome = 200;
+    await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+    await page.getByLabel("Password", { exact: true }).fill("correct-password");
+    await submit.click();
+    await overlay(page).waitFor();
+    await page.waitForURL("**/app");
+    await page.locator("main").first().waitFor();
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a slow request adds one quiet line after eight seconds; reduced motion keeps the logo still", async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, reducedMotion: "reduce" });
+    await context.addCookies([introSeen]);
+    const page = await context.newPage();
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route("**/api/v1/auth/login", async route => {
+      await held;
+      return route.fulfill({ status: 401, json: { error: { code: "INVALID_CREDENTIALS" } } });
+    });
+    await page.clock.install();
+    await page.goto(origin + "/login");
+    await page.getByLabel("Email address").fill("ada@example.com");
+    await page.getByLabel("Password", { exact: true }).fill("password");
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await page.clock.runFor(1_000);
+    await overlay(page).waitFor();
+    assert.equal(await overlay(page).innerText(), "", "no words before the threshold");
+    const motion = await overlay(page).locator("img").evaluate(image => getComputedStyle(image).animationIterationCount);
+    assert.equal(motion, "1", "reduced motion: the logo does not keep pulsing");
+    await page.clock.runFor(7_500);
+    await overlay(page).getByText("Taking longer than expected…").waitFor();
+    release();
+    await page.getByText("don't match an account").waitFor();
+    assert.equal(await overlay(page).count(), 0, "dismissed when the request ends");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("the pulse is a smooth grow and shrink of the official mark", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await page.goto(origin + "/login");
+    const pulse = await page.evaluate(() => {
+      const image = document.createElement("img");
+      image.className = "animate-mark-pulse";
+      document.body.append(image);
+      const style = getComputedStyle(image);
+      const frames = [...document.styleSheets]
+        .flatMap(sheet => { try { return [...sheet.cssRules]; } catch { return []; } })
+        .flatMap(rule => (rule.cssRules ? [rule, ...rule.cssRules] : [rule]))
+        .find(rule => rule.type === CSSRule.KEYFRAMES_RULE && rule.name === "mark-pulse");
+      return {
+        name: style.animationName, direction: style.animationDirection, count: style.animationIterationCount,
+        frames: frames ? [...frames.cssRules].map(frame => frame.style.transform) : [],
+      };
+    });
+    assert.deepEqual(pulse, { name: "mark-pulse", direction: "alternate", count: "infinite", frames: ["scale(0.9)", "scale(1.1)"] });
+  } finally {
+    await browser.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Visual acceptance (DEC-057): screenshots for human review, captured and
+// uploaded by CI for this revision and for the deployed baseline. Fixtures
+// only: no real customer, credential or provider data. DOM assertions above
+// remain the pass/fail evidence; these images are what a reviewer looks at.
+// ---------------------------------------------------------------------------
+const SCREENS = process.env.DEYPAY_SCREENSHOTS;
+// The baseline predates some screens: there a missing step is recorded, not fatal.
+const BASELINE = process.env.DEYPAY_SCREENSHOTS_BASELINE === "1";
+
+test("visual acceptance screenshots", { skip: !SCREENS && "set DEYPAY_SCREENSHOTS to capture" }, async () => {
+  mkdirSync(SCREENS, { recursive: true });
+  const manifest = [];
+  const today = new Date().toISOString();
+  const historyRows = () => [
+    { ...activityItems[2], status: "completed", occurred_at: today },
+    { ...activityItems[2], id: received.id, direction: "in", counterparty: "tolu", amount: "25.000000", status: "completed", occurred_at: today },
+    {
+      id: bankOrder.id, type: "pay_anyone", direction: "out", reference: bankOrder.reference, status: "processing", asset: "USDC",
+      network: "base-fixture", amount: "10.250000", fee: "0.050000", counterparty: "Guaranty Trust Bank ******6789",
+      transaction_hash: null, occurred_at: today, bank_code: "000013",
+      counterparty_name: "CHINEDU EZE", counterparty_relationship: "third_party", fiat_amount: "45000.00", fiat_currency: "NGN",
+    },
+    {
+      id: "2b9d1c7e-0f3a-4c8e-8f61-5a7e9d3b4c21", type: "offramp", direction: "out", reference: "DP-FIXTURE-CASHOUT",
+      status: "completed", asset: "USDT", network: "base-fixture", amount: "20.000000", fee: "0.100000",
+      counterparty: "Moniepoint ******1111", transaction_hash: null, occurred_at: today, bank_code: "50515",
+      counterparty_name: "ADA OKAFOR", counterparty_relationship: "self", fiat_amount: "30000.00", fiat_currency: "NGN",
+    },
+    {
+      id: onrampOrder.id, type: "onramp", direction: "in", reference: onrampOrder.reference, status: "completed", asset: "USDC",
+      network: "base-fixture", amount: "9.950000", fee: "0.050000", counterparty: "NGN bank transfer", transaction_hash: null,
+      occurred_at: today, fiat_amount: "15000.00", fiat_currency: "NGN",
+    },
+    { ...activityItems[0], occurred_at: "2026-12-01T10:00:00Z" },
+    { ...activityItems[1], occurred_at: "2026-11-28T10:00:00Z" },
+  ];
+  const quote = (kind, seconds, extra = {}) => ({
+    ...bankQuote, operation_type: kind, challenge_id: kind === "onramp" ? null : bankQuote.challenge_id,
+    verification_method: kind === "onramp" ? "none" : "confirmation",
+    server_time: new Date().toISOString(), expires_at: new Date(Date.now() + seconds * 1000).toISOString(),
+    terms: kind === "onramp"
+      ? { ...bankQuote.terms, source: onrampOrder.source, destination: onrampOrder.destination, beneficiary: null,
+          execution_cost: "0.000000", total_debit: "0.000000" }
+      : { ...bankQuote.terms, source: { ...bankOrder.source, amount: "125.000000" }, destination: { ...bankOrder.destination, amount: "187500.00" },
+          beneficiary: { ...bankQuote.terms.beneficiary, account_name: "ADA OKAFOR", account_number_masked: "******1234" } },
+    ...extra,
+  });
+  const note = n => ({
+    id: `0000000${n}-1f2d-4d6b-a830-8cf41a1e9ad4`, type: "PAYMENT_RECEIVED", category: "payment_activity", tone: "positive",
+    title: "Money don land!", body: `You received 25.00 USDC from @tolu. It's in your wallet now and ready to send, convert or cash out (${n}).`,
+    link: null, reference: null, required: false, email_status: null, created_at: `2026-12-15T10:00:0${n}Z`, read_at: null,
+  });
+  const kycStatus = {
+    kyc_case_id: null, status: "not_started", financial_access_enabled: false, session_url: null, session_expires_at: null,
+    manual: { eligible: true, document_types: ["NATIONAL_ID_CARD", "INTERNATIONAL_PASSPORT"], reason: null }, can_start: false, updated_at: null,
+  };
+
+  const browser = await chromium.launch();
+  try {
+    for (const [width, height] of [[320, 720], [390, 844], [768, 1024], [1024, 768], [1440, 900]]) {
+      const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: width < 768 ? 2 : 1 });
+      await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+      // Browser-side API calls: answered here when a shot needs them, otherwise passed on.
+      let answer = null;
+      await context.route("**/api/v1/**", route => {
+        const path = new URL(route.request().url()).pathname;
+        return answer?.(route, path) ?? route.continue();
+      });
+      const shot = async (name, run, { full = true } = {}) => {
+        const page = await context.newPage();
+        page.setDefaultTimeout(15_000);
+        const file = `${String(width).padStart(4, "0")}-${name}.png`;
+        try {
+          reset();
+          answer = null;
+          await run(page);
+          await revealed(page);
+          await page.evaluate(() => document.fonts.ready);
+          await page.screenshot({ path: join(SCREENS, file), fullPage: full, animations: "disabled" });
+          manifest.push({ width, name, file, ok: true });
+        } catch (error) {
+          manifest.push({ width, name, ok: false, error: String(error?.message ?? error).slice(0, 400) });
+          if (!BASELINE) throw new Error(`${name} at ${width}px: ${error?.message ?? error}`);
+        } finally {
+          await page.close();
+        }
+      };
+      const open = path => async page => {
+        await page.goto(origin + path);
+        await page.locator("main h1, main h2").first().waitFor();
+      };
+
+      await shot("wallet-home", open("/app"));
+      await shot("phone-navigation", open("/app"), { full: false });
+      await shot("payments", open("/app/payments"));
+      await shot("global-payments", open("/app/global"));
+      await shot("naira-deposit", open("/app/add-money"));
+      const onramp = seconds => (route, path) => {
+        if (path === "/api/v1/onramp/quotes") return route.fulfill({ status: 201, json: { data: quote("onramp", seconds) } });
+        if (path === "/api/v1/onramp/orders") return route.fulfill({ status: 201, json: { data: onrampOrder } });
+        return null;
+      };
+      await shot("live-quote-naira", async page => {
+        answer = onramp(240);
+        await open("/app/add-money")(page);
+        await page.getByLabel("You pay", { exact: true }).fill("15000");
+        await page.getByTestId("quote-countdown").waitFor({ timeout: 10_000 });
+      });
+      await shot("quote-expired", async page => {
+        answer = onramp(30);
+        await page.clock.install();
+        await open("/app/add-money")(page);
+        await page.getByLabel("You pay", { exact: true }).fill("15000");
+        await page.clock.runFor(2_000);
+        await page.getByTestId("quote-countdown").waitFor({ timeout: 10_000 });
+        // Past the quote and past the customer's activity window: no refresh.
+        await page.clock.fastForward(150_000);
+        await page.getByText("This rate has expired.").waitFor({ timeout: 10_000 });
+      });
+      await shot("funding-instructions", async page => {
+        answer = onramp(240);
+        await open("/app/add-money")(page);
+        await page.getByLabel("You pay", { exact: true }).fill("15000");
+        await page.getByTestId("quote-countdown").waitFor({ timeout: 10_000 });
+        await page.getByRole("button", { name: "Continue" }).click();
+        await page.getByRole("button", { name: "Get payment details" }).click();
+        await page.waitForURL(`**/app/orders/onramp/${onrampOrder.id}`);
+        await page.getByTestId("pay-account").waitFor();
+      });
+      await shot("cash-out", open("/app/cash-out"));
+      await shot("cash-out-live-quote", async page => {
+        answer = (route, path) =>
+          path === "/api/v1/offramp/quotes" ? route.fulfill({ status: 201, json: { data: quote("offramp", 240) } }) : null;
+        await open("/app/cash-out")(page);
+        await page.getByLabel("You send", { exact: true }).fill("125");
+        await page.getByTestId("quote-countdown").waitFor({ timeout: 10_000 });
+      });
+      await shot("history", async page => {
+        state.activityRows = historyRows();
+        await open("/app/activity")(page);
+      });
+      await shot("history-empty", async page => {
+        state.activityRows = [];
+        await open("/app/activity")(page);
+      });
+      await shot("transaction-details-withdrawal", open(`/app/withdrawals/${processingWithdrawal.id}`));
+      await shot("transaction-details-transfer", open(`/app/payments/${sent.id}`));
+      await shot("notification-banner", async page => {
+        let unread = 1;
+        let summaries = 0;
+        answer = (route, path) => {
+          if (path === "/api/v1/notifications/summary") {
+            summaries += 1;
+            return route.fulfill({ json: { data: { unread } } });
+          }
+          if (path === "/api/v1/notifications") return route.fulfill({ json: { data: [2, 1].map(note) } });
+          return null;
+        };
+        await page.clock.install();
+        await open("/app")(page);
+        await page.clock.runFor(16_000);
+        // The first reading is history; only a later rise pops up.
+        for (let i = 0; i < 100 && summaries === 0; i++) await delay(50);
+        await delay(200);
+        unread = 2;
+        await page.clock.runFor(16_000);
+        await page.getByRole("region", { name: "New notifications" }).getByRole("status").first().waitFor({ timeout: 10_000 });
+      }, { full: false });
+      await shot("notifications", open("/app/notifications"));
+      await shot("manual-kyc", async page => {
+        answer = (route, path) => (path === "/api/v1/kyc/status" ? route.fulfill({ json: { data: kycStatus } }) : null);
+        await page.goto(origin + "/app/verification");
+        await page.getByLabel("Legal name").waitFor({ timeout: 10_000 });
+      });
+      await shot("qr-scanner", async page => {
+        await page.goto(origin + "/app/scan");
+        await page.locator("main").first().waitFor();
+        await page.waitForTimeout(1_000);
+      });
+      await shot("profile", open("/app/profile"));
+      await shot("transaction-pin", async page => {
+        answer = (route, path) =>
+          path === "/api/v1/auth/transaction-pin" ? route.fulfill({ json: { data: { configured: true } } }) : null;
+        await open("/app/profile/transaction-pin")(page);
+        await page.getByText("Change PIN", { exact: false }).first().waitFor();
+      });
+      await shot("security-sessions", async page => {
+        const at = { created_at: "2026-12-15T22:40:00Z", last_active_at: "2026-12-15T22:49:00Z", expires_at: "2026-12-15T23:04:00Z" };
+        answer = (route, path) => {
+          if (path === "/api/v1/auth/sessions") {
+            return route.fulfill({ json: { data: [
+              { session_id: "a", is_current: true, remembered: false, device: "Chrome on Android", ...at },
+              { session_id: "b", is_current: false, remembered: false, device: "Safari on iPhone 15 Pro Max", ...at },
+            ] } });
+          }
+          if (path === "/api/v1/auth/activity") {
+            return route.fulfill({ json: { data: [
+              { occurred_at: "2026-12-15T22:40:00Z", activity: "sign_in", detail: null, device: "Chrome on Android", is_current: true },
+            ] } });
+          }
+          return null;
+        };
+        await open("/app/security")(page);
+        await page.getByText("Safari on iPhone 15 Pro Max").first().waitFor();
+      });
+      await shot("password-change", open("/app/security/password"));
+      await shot("trade", open("/app/trade"));
+      await shot("submission-loading", async page => {
+        answer = (route, path) => {
+          if (path === "/api/v1/onramp/quotes") return route.fulfill({ status: 201, json: { data: quote("onramp", 240) } });
+          if (path === "/api/v1/onramp/orders") return new Promise(() => {}); // held: the submission is in flight
+          return null;
+        };
+        await open("/app/add-money")(page);
+        await page.getByLabel("You pay", { exact: true }).fill("15000");
+        await page.getByTestId("quote-countdown").waitFor({ timeout: 10_000 });
+        await page.getByRole("button", { name: "Continue" }).click();
+        await page.getByRole("button", { name: "Get payment details" }).click();
+        await page.locator('[data-loading-overlay="visible"]').waitFor();
+      }, { full: false });
+      await context.close();
+    }
+    // Sign-in, sign-up and the blocking overlay, at every reviewed width.
+    for (const width of AUTH_WIDTHS) {
+      const height = width < 768 ? 760 : width < 1024 ? 1024 : 860;
+      const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: width < 768 ? 2 : 1 });
+      await context.addCookies([introSeen]);
+      const shot = async (name, run) => {
+        const page = await context.newPage();
+        page.setDefaultTimeout(15_000);
+        const file = `${String(width).padStart(4, "0")}-${name}.png`;
+        try {
+          reset();
+          await run(page);
+          await page.evaluate(() => document.fonts.ready);
+          await page.screenshot({ path: join(SCREENS, file), animations: "disabled" });
+          manifest.push({ width, name, file, ok: true });
+        } catch (error) {
+          manifest.push({ width, name, ok: false, error: String(error?.message ?? error).slice(0, 400) });
+          if (!BASELINE) throw new Error(`${name} at ${width}px: ${error?.message ?? error}`);
+        } finally {
+          await page.close();
+        }
+      };
+      await shot("auth-login", async page => {
+        await page.goto(origin + "/login");
+        await page.getByLabel("Email address").waitFor();
+      });
+      await shot("auth-register", async page => {
+        await page.goto(origin + "/register");
+        await page.locator("main h1").first().waitFor();
+      });
+      const signIn = async (page, slow) => {
+        await page.route("**/api/v1/auth/login", () => new Promise(() => {}));
+        if (slow) await page.clock.install();
+        await page.goto(origin + "/login");
+        await page.getByLabel("Email address").fill("ada@example.com");
+        await page.getByLabel("Password", { exact: true }).fill("fixture-password");
+        await page.getByRole("button", { name: "Sign in" }).click();
+        if (slow) await page.clock.runFor(8_500);
+        await page.locator('[data-loading-overlay="visible"]').waitFor();
+        if (slow) await page.locator('[data-loading-overlay="visible"]').getByText("Taking longer than expected…").waitFor();
+      };
+      await shot("auth-login-loading", page => signIn(page, false));
+      await shot("auth-login-loading-slow", page => signIn(page, true));
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+    writeFileSync(join(SCREENS, "manifest.json"), JSON.stringify({ baseline: BASELINE, shots: manifest }, null, 2));
+  }
+  if (!BASELINE) assert.ok(manifest.every(entry => entry.ok), JSON.stringify(manifest.filter(entry => !entry.ok)));
 });

@@ -30,6 +30,7 @@ import { StepUpProvider } from "@/components/admin/step-up";
 import { BrandLogo } from "@/components/brand/logo";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
+import { AppLoader } from "@/components/brand/app-loader";
 import { Spinner } from "@/components/ui/spinner";
 import { adminRequest, leaveConsole, type AdminMe } from "@/lib/admin-api";
 import { cn } from "@/lib/utils";
@@ -160,11 +161,7 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
   }
 
   if (loaded.state === "loading") {
-    return (
-      <div className="flex min-h-dvh items-center justify-center gap-3 text-sm text-ink-500" role="status">
-        <Spinner /> Checking your session…
-      </div>
-    );
+    return <AppLoader label="Checking your session" />;
   }
   if (loaded.state === "unavailable") {
     return (

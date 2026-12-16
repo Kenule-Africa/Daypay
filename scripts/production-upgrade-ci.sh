@@ -107,7 +107,12 @@ check login
 # authentication release, keys, customers, balances and every credential file.
 fingerprint() {
     sql <<'SQL'
-SELECT 'fees '||md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) FROM payments.fee_schedules t;
+-- Fee schedules by their baseline columns, so a column a migration adds
+-- (DEC-058 network_fee_max_minor, NULL on every recorded row) is not a change.
+SELECT 'fees '||md5(coalesce(string_agg(r::text, '|' ORDER BY r::text), '')) FROM payments.fee_schedules t,
+    LATERAL (SELECT t.id, t.operation_type, t.asset_id, t.network_id, t.service_flat_minor, t.service_rate_bps,
+        t.service_min_minor, t.service_max_minor, t.network_fee_mode, t.network_fee_fixed_minor, t.network_fee_buffer_bps,
+        t.valid_from, t.valid_until, t.approval_reference, t.created_by, t.created_at, t.retired_at) r;
 SELECT 'pricing '||md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) FROM payments.pricing_policies t;
 SELECT 'lookup '||md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) FROM payments.account_lookup_policy t;
 SELECT 'limits '||md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) FROM payments.withdrawal_limits t;
@@ -137,13 +142,26 @@ export DEYPAY_ALLOW_LOCAL_IMAGES=yes
 export DEYPAY_COMPOSE_FILE=$root/infrastructure/production/compose.ci-sink.yaml
 DEYPAY_MAINTENANCE=1 new deploy "$release/images.env"
 grep -qx "REVISION=$(awk -F= '$1=="REVISION"{print $2}' "$release/images.env")" "$DEYPAY_DOCKER_CONFIG/images.env"
+# Production is on 202612150002; both pending releases apply in one deploy:
+# DEC-056 (202612160001), then DEC-057 (202612160002), through the newest.
 new schema | grep -qx 202612160001
+new schema | grep -qx 202612160002
+latest=$(find "$root/backend/migrations" -name '*.sql' -printf '%f\n' | sort | tail -n 1 | cut -d_ -f1)
+new schema | grep -qx "$latest"
 new health
 test "$(sql -c "SELECT has_function_privilege('deypay_withdrawal_executor','withdrawals.claim_revenue_sync(uuid,text)','EXECUTE') AND NOT has_table_privilege('deypay_app','payments.revenue_sync','SELECT')")" = t
 
 test "$(sql -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON p.pronamespace=n.oid
     WHERE n.nspname='withdrawals' AND p.proname IN ('record_revenue_wallet','record_revenue_balances','record_revenue_receipts')
       AND NOT has_function_privilege('deypay_withdrawal_executor',p.oid,'EXECUTE')")" = 3
+# DEC-057: quote failures carry their reason, open quotes are indexed for
+# admission, and the API role still cannot touch provider requests directly.
+test "$(sql -c "SELECT count(*) FROM information_schema.columns WHERE table_schema='payments' AND table_name='provider_requests' AND column_name IN ('failure_reason','claimed_at','retry_at')")" = 3
+test "$(sql -c "SELECT count(*) FROM pg_indexes WHERE schemaname='payments' AND indexname='provider_requests_open_quotes'")" = 1
+test "$(sql -c "SELECT NOT has_table_privilege('deypay_app','payments.provider_requests','INSERT') AND NOT has_table_privilege('deypay_app','payments.provider_requests','UPDATE')")" = t
+# The operator's quote health line (production.sh monitor) runs on the upgraded schema.
+sql -f - < "$root/infrastructure/production/quote-health.psql" | grep -q '^last 15 min: [0-9]* quotes, '
+sql -f - < "$root/infrastructure/production/notification-health.psql" | grep -q '^last 24 h: [0-9]* notifications'
 
 # 5. Auth and every worker started on the new release and stay up.
 sleep 20

@@ -1,5 +1,46 @@
 # Engineering handoff
 
+## Pricing, live readiness and branded loading · 16 December 2026 · DEC-058
+
+Same branch and PR (#56), on top of DEC-057. Migrations: `202612160002` (amended, undeployed) and `202612170001` (new). Decision: [DEC-058](DECISIONS.md). Not deployed; no production data, pricing or credential changed.
+
+- **Backend.**
+  - Fee evidence: quotes without fee fields are `POLICY_ESTIMATE`; initiation must confirm fee, asset and recipient before funding or on-ramp instructions (`PROVIDER_FEE_*` cancellations). Conversion may carry the developer fee through OnSwitch's native swap fee; the quote is adjusted by the fee ceiling and a worse initiation output is cancelled. Revenue for conversions posts to 4120.
+  - `RATE_UNAVAILABLE` (PY020) for the provider's missing-rate 404.
+  - Provider bands: `integrations.provider_corridor_limits`, `integrations.record_provider_coverage`, the worker's 30-minute `check_coverage`, `withdrawals.check_provider_band` (PY021/PY022); quotes expose `provider_limits` and `settlement_estimate`.
+  - Admin: `admin.configuration()` adds pricing, funding fees, limits and provider bands (read-only). `infrastructure/postgres/pricing-change.psql` and `production.sh pricing` change one service's fee with a drift guard, audit event and dry run.
+  - Tests in `backend/tests/financial/payments.rs`: `a_quote_without_fee_fields_is_an_estimate_the_initiation_must_confirm`, `a_conversion_carries_the_approved_fee_and_never_funds_a_worse_output`, `provider_payout_bands_follow_the_provider_and_apply_only_while_fresh`; admin configuration assertions in `tests/security/administration.rs`; unit tests for `usd_micros`, `usd_text` and the swap fee mapping.
+- **Frontend.**
+  - Loading: `lib/loading.ts`, `components/ui/loading-overlay.tsx`, `components/brand/brand-pulse.tsx`; every blocking submission uses `useBlockingRequest`. Tests: `tests/loading.test.mjs` and the browser cases for the overlay, the slow line and reduced motion.
+  - Sign-in and registration redesign (`components/auth/*`), screenshots at nine widths.
+  - Quote review: estimated fee note, partner limits, settlement estimate; band and missing-rate messages; receipt "Why it stopped".
+  - Console: pricing, partner limits, funding fees and customer limits panels.
+- **Next.** Owner review of PR #56 once the final SHA's seven jobs are green; one maintenance deployment of DEC-056 + DEC-057 + DEC-058; then the [first live transaction procedure](../deployment/HARMONWEB-PRODUCTION.md#pricing-provider-limits-and-the-first-live-transaction-dec-058). Open items are in BLOCKERS (initiation fee disclosure unverified, conversion activation, console write path, the owner's choice of an approved funding maximum).
+
+## Customer experience refinement · 16 December 2026 · DEC-057
+
+Branch `feat/claude-customer-experience-refinement`, rebased onto `main` at `eab981d` (PR #55, DEC-056, merged). PR #56. Migration `202612160002_live_quote_reliability.sql` (DEC-056's `202612160001` untouched).
+
+- **Backend.**
+  - Quote failures are recorded with a reason (`SUBSCRIPTION` separate from `RATE_LIMITED`) and returned as distinct codes (`PROVIDER_NOT_PERMITTED`, `QUOTE_REJECTED`, `PROVIDER_TIMEOUT` 504, `QUOTE_QUEUE_DELAYED` 503, `RATE_LIMITED` with the provider's own Retry-After, `TRY_AGAIN`). Quotes carry `server_time`.
+  - Quotes reuse the DEC-056 client and pause; the pause is persisted in `retry_at` so Core refuses new quotes while it holds. `claimed_at` splits queue wait from provider time. Admission is serialized per customer by an advisory lock.
+  - The Withdrawals worker has three lanes: `withdrawal_execution`, `provider_requests`, `notification_projection`.
+  - Activity API returns `counterparty_name`, `counterparty_relationship`, `fiat_amount`, `fiat_currency`.
+  - Monitoring: `infrastructure/production/quote-health.psql` and `notification-health.psql`, printed by `production.sh monitor` and run by the upgrade job.
+  - Regression in `backend/tests/financial/payments.rs`: `quote_failures_name_their_cause_and_waiting_quotes_are_shared`, `customer_requests_have_their_own_lane`, `concurrent_quote_requests_cannot_exceed_the_customer_limit`; the Pay Anyone activity test; `manual.rs` unit tests.
+- **Frontend.**
+  - Live two-way quotes (`lib/live-quote.ts`, `components/account/live-quote.tsx`), with the review and PIN expiry handling in `payment-flows.tsx`.
+  - On-ramp funding details with copy actions and a separate deadline.
+  - The floating phone bar with the Trade button, Global Payments, the wallet home, contextual History (`lib/history.ts`), compact cross-tab notification pop-ups.
+  - PIN and password screens, KYC photo normalization (`lib/kyc-photo.ts`), and the scanner camera fix (`DocumentLink`).
+- **Tests.** Node: `live-quote`, `history`, `kyc-photo`. Browser cases cover:
+  - the live quote in both directions, Cash Out at 320 px, and every new screen's header and overflow;
+  - the History rows and their empty and unavailable states;
+  - sessions at 320 px, the stepwise password change, and the KYC upload;
+  - the scanner document policy.
+- **Visual evidence.** The frontend job uploads `visual-acceptance` (25 shots each of this branch and baseline `d1f5025` at 320/390/768/1440 px, with `manifest.json`).
+- **Next.** Owner review of PR #56, then one maintenance deployment of DEC-056 + DEC-057 ([runbook](../deployment/HARMONWEB-PRODUCTION.md#customer-experience-refinement-rollout-dec-057)). After deployment, run `production.sh monitor` and the quote diagnostic procedure to identify the real production quote cause; see BLOCKERS.
+
 ## PR #55 review handoff
 
 The coordinator assigned shared read pacing and corporate resilience to Codex (DEC-056, `202612160001`). Claude must rebase live quotes after #55 merges, take DEC-057 and `202612160002`, and clone the existing authenticated client. Preserve the checkpointed revenue loop and read pause on rebase. Review [provider integration notes](PROVIDER-CAPABILITIES.md#shared-read-controls--dec-056) and the upgrade checks before merging either branch.

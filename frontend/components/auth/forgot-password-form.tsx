@@ -6,12 +6,14 @@ import * as React from "react";
 import { AuthHeading } from "@/components/auth/auth-heading";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/field";
+import { useBlockingRequest } from "@/components/ui/loading-overlay";
 import { Notice } from "@/components/ui/notice";
-import { describeFailure, request } from "@/lib/api";
+import { describeFailure } from "@/lib/api";
 import { validEmail } from "@/lib/validation";
 
 /** POST /api/v1/auth/forgot-password, answered by the isolated verifier with 202 for every valid address. */
 export function ForgotPasswordForm() {
+  const sendBlocking = useBlockingRequest();
   const [email, setEmail] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
   const [failure, setFailure] = React.useState<string | null>(null);
@@ -28,7 +30,7 @@ export function ForgotPasswordForm() {
     setError(null);
     setPending(true);
     const address = email.trim();
-    const result = await request("/api/v1/auth/forgot-password", {
+    const result = await sendBlocking("/api/v1/auth/forgot-password", {
       method: "POST",
       session: "omit",
       json: { email: address },
@@ -92,7 +94,7 @@ export function ForgotPasswordForm() {
           )}
         </Field>
         {failure && <Notice tone="error">{failure}</Notice>}
-        <Button type="submit" size="lg" loading={pending}>
+        <Button type="submit" size="lg" disabled={pending}>
           Send reset link
         </Button>
       </form>

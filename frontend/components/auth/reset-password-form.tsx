@@ -9,8 +9,9 @@ import { useFragmentToken } from "@/components/auth/use-fragment-token";
 import { StateIcon } from "@/components/auth/verify-email";
 import { AppLoader } from "@/components/brand/app-loader";
 import { Button } from "@/components/ui/button";
+import { useBlockingRequest } from "@/components/ui/loading-overlay";
 import { Notice } from "@/components/ui/notice";
-import { describeFailure, request } from "@/lib/api";
+import { describeFailure } from "@/lib/api";
 import { newPasswordReady } from "@/lib/validation";
 
 /**
@@ -19,6 +20,7 @@ import { newPasswordReady } from "@/lib/validation";
  * session cookie, matching the backend's own reset page.
  */
 export function ResetPasswordForm() {
+  const sendBlocking = useBlockingRequest();
   const token = useFragmentToken();
   const [password, setPassword] = React.useState("");
   const [confirmation, setConfirmation] = React.useState("");
@@ -34,7 +36,7 @@ export function ResetPasswordForm() {
     setRejected(null);
     setFailure(null);
     setPending(true);
-    const result = await request("/api/v1/auth/reset-password", {
+    const result = await sendBlocking("/api/v1/auth/reset-password", {
       method: "POST",
       session: "omit",
       json: { token, password },
@@ -113,7 +115,7 @@ export function ResetPasswordForm() {
           confirmLabel="Confirm new password"
         />
         {failure && <Notice tone="error">{failure}</Notice>}
-        <Button type="submit" size="lg" loading={pending} disabled={!newPasswordReady(password, confirmation)}>
+        <Button type="submit" size="lg" disabled={pending || !newPasswordReady(password, confirmation)}>
           Reset password
         </Button>
       </form>

@@ -1,5 +1,13 @@
 # Roadmap task register
 
+## DEC-058 · Pricing, live readiness and branded loading · 16 December 2026
+
+Claude, same branch and PR #56 (owner assignments "Final financial pricing, live transaction readiness and provider integration" and "Authentication redesign, branded loading experience and global UX refinement"). Migrations: amended undeployed `202612160002`, new `202612170001`. Scope delivered: fee-evidence handling and initiation verification, conversion developer fee (owner-confirmed mechanism), missing-rate reason, provider payout bands with history and freshness, quote display of fee estimate, limits and settlement, read-only admin pricing view, versioned pricing procedure, approved maximum for an estimated funding cost (§9; production stays FIXED), branded loading architecture, sign-in and registration redesign, docs and runbook. Not delivered: a console write path for pricing (needs an owner decision on the DBA-only boundary). Status: awaiting the final SHA's Actions run, then owner review. Not deployed.
+
+## DEC-057 · Customer experience refinement · 16 December 2026
+
+Claude owns the customer UI/UX and functional corrections on `feat/claude-customer-experience-refinement` (owner assignment, coordinator allocation DEC-057 and migration `202612160002`). Scope: quote failure diagnostics and admission, live quotes and expiry, the on-ramp funding screen, Cash Out layout, navigation, wallet home, History, notification pop-ups, PIN and password screens, manual KYC photos, the QR camera and the icon/border audit. Integration with DEC-056 (merged in PR #55): quotes reuse the shared client and pause, keep the provider deadline, separate subscription refusals, and run in their own worker lane; notification projection also has its own lane. Not in scope: DEC-056's polling loop, leases, revenue monitoring and migration `202612160001`, which are unchanged. Status: rebased onto `eab981d`, ready for owner review in PR #56 once the final revision's Actions run is green. Not deployed.
+
 ## Coordinator allocation · PR #55 and live quotes
 
 - Codex owns DEC-056 and `202612160001` in PR #55, including provider errors and shared request pacing, corporate read leases and checkpoints, route completeness, grants, monitoring and upgrade checks.

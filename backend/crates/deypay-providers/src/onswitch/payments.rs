@@ -197,6 +197,9 @@ struct PaymentData {
     destination: Option<AmountData>,
     #[serde(default)]
     developer_fee: Option<DeveloperFeeData>,
+    /// A swap states its fees as `fee {total, platform, developer, currency}`.
+    #[serde(default)]
+    fee: Option<QuoteFeeData>,
     #[serde(default)]
     deposit: Option<DepositData>,
     #[serde(default)]
@@ -219,7 +222,21 @@ impl PaymentData {
             rate: self.rate.map(|rate| rate.0),
             source: self.source.and_then(AmountData::into_amount),
             destination: self.destination.and_then(AmountData::into_amount),
-            developer_fee: self.developer_fee.and_then(DeveloperFeeData::into_line),
+            // The fee object when present; otherwise a swap's summary
+            // `fee.developer`, kept even at zero so a fee the provider did
+            // not apply is told apart from one it did not state.
+            developer_fee: match self.developer_fee {
+                Some(line) => line.into_line(),
+                None => self.fee.and_then(|fee| {
+                    let currency = fee.currency.filter(|c| graphic(c, 16))?;
+                    Some(FeeLine {
+                        amount: fee.developer?.0,
+                        currency: currency.to_ascii_uppercase(),
+                        network: None,
+                        recipient: None,
+                    })
+                }),
+            },
             deposit: self.deposit.map(|deposit| Deposit {
                 amount: deposit.amount.0,
                 address: deposit.address.filter(|text| graphic(text, 128)),
@@ -465,7 +482,8 @@ fn quote_body(request: &QuoteRequest) -> Result<(&'static str, String), Provider
             if !asset_code_ok(from_asset) || !asset_code_ok(to_asset) || from_asset == to_asset {
                 return Err(not_sent_invalid());
             }
-            // Swaps support no developer fee: none is ever sent.
+            // The swap quote contract has no developer fee field: none is
+            // sent here; the initiation carries it (DEC-058).
             let body = Body::default()
                 .number("amount", amount)?
                 .text("from_asset", from_asset)?
@@ -546,6 +564,7 @@ fn initiate_body(request: &InitiateRequest) -> Result<(&'static str, String), Pr
             exact_output,
             wallet_address,
             refund_address,
+            developer_fee,
             ..
         } => {
             if !asset_code_ok(from_asset)
@@ -567,7 +586,10 @@ fn initiate_body(request: &InitiateRequest) -> Result<(&'static str, String), Pr
                 )?
                 .text("refund_address", refund_address)?
                 .text("reference", &reference)?;
-            Ok(("/swap/initiate", body.finish()?))
+            Ok((
+                "/swap/initiate",
+                developer(body, developer_fee.as_ref())?.finish()?,
+            ))
         }
     }
 }
@@ -1018,7 +1040,7 @@ mod tests {
     }
 
     #[test]
-    fn fifty_basis_points_are_sent_as_half_a_percent_and_swaps_carry_no_fee() {
+    fn fifty_basis_points_are_sent_as_half_a_percent_and_swaps_carry_it_at_initiation() {
         let (path, body) = quote_body(&QuoteRequest::Onramp {
             fiat: ng(),
             asset: "solana:usdc".into(),
@@ -1052,11 +1074,57 @@ mod tests {
             exact_output: false,
             wallet_address: "0xabc0000000000000000000000000000000000001".into(),
             refund_address: "0xabc0000000000000000000000000000000000002".into(),
+            developer_fee: None,
         })
         .unwrap();
         assert_eq!(path, "/swap/initiate");
         assert!(!body.contains("developer"), "{body}");
         assert!(body.contains(&REFERENCE.to_string()));
+        let (_, body) = initiate_body(&InitiateRequest::Swap {
+            reference: REFERENCE,
+            from_asset: "solana:usdc".into(),
+            to_asset: "solana:usdt".into(),
+            amount: "25.5".into(),
+            exact_output: false,
+            wallet_address: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin".into(),
+            refund_address: "Fh5k1pVqC9VY9Ht3mLsSRnVwZo7y8ymMv1WvJZ4xs5Hj".into(),
+            developer_fee: Some(fee()),
+        })
+        .unwrap();
+        let sent: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(sent["developer_fee"], serde_json::json!(0.5));
+        assert_eq!(
+            sent["developer_recipient"],
+            "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+        );
+    }
+
+    #[test]
+    fn a_swap_answer_reports_its_developer_fee_from_the_fee_summary() {
+        let data: PaymentData = serde_json::from_str(&format!(
+            r#"{{"status":"AWAITING_DEPOSIT","type":"SWAP","reference":"{REFERENCE}","rate":1,"fee":{{"total":0.5,"platform":0.45,"developer":0.05,"currency":"USDC"}},"source":{{"amount":100,"currency":"USDC"}},"destination":{{"amount":99.5,"currency":"USDT"}},"deposit":{{"amount":100,"address":"0x8F3aC91d2B741E59f064E9053a4d2E8F1c0b6D93","asset":"base:usdc","note":["x"]}}}}"#
+        ))
+        .unwrap();
+        let fee = data.into_record().unwrap().developer_fee.unwrap();
+        assert_eq!(
+            (fee.amount.as_str(), fee.currency.as_str()),
+            ("0.05", "USDC")
+        );
+        // A zero developer fee is kept: the provider stated it did not apply one.
+        let data: PaymentData = serde_json::from_str(&format!(
+            r#"{{"status":"AWAITING_DEPOSIT","reference":"{REFERENCE}","fee":{{"total":0.45,"platform":0.45,"developer":0,"currency":"USDC"}}}}"#
+        ))
+        .unwrap();
+        assert_eq!(
+            data.into_record().unwrap().developer_fee.unwrap().amount,
+            "0"
+        );
+        // No fee at all states nothing.
+        let data: PaymentData = serde_json::from_str(&format!(
+            r#"{{"status":"AWAITING_DEPOSIT","reference":"{REFERENCE}"}}"#
+        ))
+        .unwrap();
+        assert!(data.into_record().unwrap().developer_fee.is_none());
     }
 
     #[test]

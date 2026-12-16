@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Clock,
   FileText,
+  KeyRound,
   Landmark,
   LifeBuoy,
   LogOut,
@@ -65,6 +66,7 @@ export function ProfileHub() {
       title: "Settings",
       rows: [
         { href: "/app/security", label: "Security", icon: ShieldCheck },
+        { href: "/app/profile/transaction-pin", label: "Transaction PIN", icon: KeyRound },
         { href: "/app/preferences", label: "Preferences", icon: SlidersHorizontal },
         { href: "/app/preferences#notifications", label: "Notification settings", icon: Bell },
       ],
@@ -100,8 +102,8 @@ export function ProfileHub() {
               {group.title}
             </h2>
             <ul className="overflow-hidden rounded-feature bg-surface shadow-soft">
-              {group.rows.map(({ href, label, icon: Icon, value }, index) => (
-                <li key={href} className={cn(index > 0 && "shadow-[0_-1px_0_rgb(18_16_25/0.05)]")}>
+              {group.rows.map(({ href, label, icon: Icon, value }) => (
+                <li key={href}>
                   <Link href={href} className="group flex min-h-14 items-center gap-3.5 px-4 py-3 transition-colors hover:bg-paper sm:px-5">
                     <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-paper text-ink-600 transition-colors group-hover:bg-brand-50 group-hover:text-brand-600">
                       <Icon aria-hidden className="size-[1.1rem]" />

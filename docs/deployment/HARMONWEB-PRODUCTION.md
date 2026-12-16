@@ -404,3 +404,72 @@ bash scripts/production.sh monitor
 4. Separately approved live acceptance requires a controlled fee-bearing payment, provider reference, one matching receipt, independent finality and a single 1150/1180 collection posting. Reconcile fees, customer liability, treasury and provider evidence. Never repeat uncertain execution. No live payment is authorized by this procedure.
 
 If health or integrity checks fail, stop promotion, isolate affected workers and retain sanitized incident evidence. After schema change do not restart the old worker or force a rollback. Use a reviewed forward fix or separately authorized coordinated recovery with financial reconciliation.
+
+## Customer experience refinement rollout (DEC-057)
+
+**Combined with DEC-056, one maintenance window.** Production runs baseline `d1f5025` (schema ends at `202612150002`). The approved merge of PR #56 carries both DEC-056 (`202612160001`, already on `main`) and DEC-057 (`202612160002`). Deploy them together with the DEC-056 procedure above; do not deploy DEC-056 alone first and then DEC-057 in a second window unless the owner asks for it. No runtime setting, provider credential, payment configuration, pricing, fee or corporate wallet changes. DEC-057 adds no grant file change; the existing grant scripts are reapplied by the deployment as always.
+
+**Before.**
+1. Confirm the owner-approved merged SHA and its Phase 1 run of the **push to `main`**: `backend`, `frontend`, `release`, `production`, `upgrade`, both `staging-init-regression` jobs and `publish` succeeded. `upgrade` proves the path from `d1f5025` through `202612160001` and `202612160002`, the executor revocations, the DEC-057 columns and index, that `deypay_app` cannot write `payments.provider_requests`, and both health queries.
+2. Confirm the maintenance window, recovery owner and backup space. Record privately: corporate registration, route count, last observations, open case count, and a ledger balance snapshot.
+
+**Back up**, as deploy on the host, exactly as in the DEC-056 procedure: `health`, `backup`, `keys-backup` to `$HOME/deypay-key-backups/…`. Store the key backup offline. Stop on any failure.
+
+**Deploy** from the release workstation, once:
+
+```bash
+gh workflow run production-deploy.yml -R Kenule-Africa/Daypay --ref main -f revision="$REVISION" -f action=deploy -f maintenance=true
+```
+
+Follow the run through the environment gate (`gh run watch … --exit-status`). Maintenance stops the API before the migrations, so no old API or worker ever reads the new schema: an old worker would not honour leases (DEC-056) and an old API would not know PY019 or the new failure reasons (DEC-057).
+
+**After,** on the host:
+- `bash scripts/production.sh schema | tail -n 3` ends with `202612160001` and `202612160002`.
+- `health` passes and the startup-failure log check prints `no startup failures`.
+- `bash scripts/production.sh monitor` prints, after DEC-056's corporate lines, a `quotes last 15 min: …` line and a `notifications last 24 h: …` line. Neither prints `unknown`.
+- Complete the DEC-056 checks (items 1–3 above).
+- Signed in as a test customer, Add Money shows "You pay / You receive"; typing either amount fills the other from a server quote with "Rate expires in …". History shows a bank payment as "Paid <name>" with the naira amount first. Do not submit a payment; no live transaction is authorized by this procedure.
+
+**Diagnosing quote failures** (the production failure is not claimed fixed until this shows its cause):
+1. `monitor`'s `quotes` line: counts, p95 queue wait (created → claimed), p95 provider time (claimed → answered), never-claimed requests, failure causes and any current provider pause.
+2. High queue wait or never-claimed requests with low provider time → the worker is behind: check `health`, the withdrawals lane failures and the `provider_requests` lane in the logs. Customers see `QUOTE_QUEUE_DELAYED`.
+3. High provider time or `TIMEOUT` → OnSwitch is slow; `UNAVAILABLE` → it failed or could not be reached.
+4. `RATE_LIMITED` with a pause → OnSwitch throttled DEYPAY; check the `retry_after_seconds` it sent. Do not add a workaround cooldown.
+5. `SUBSCRIPTION` or `NOT_PERMITTED` → the plan or credentials. Only the owner can resolve it with OnSwitch; do not purchase a plan or change credentials from this procedure.
+6. Logs give endpoint, reason, HTTP status, provider code, `retry_after_seconds` and `provider_ms`, with no payload or customer data. Keep sanitized excerpts as evidence:
+
+```bash
+docker compose -p deypay-production --env-file "$DEYPAY_DOCKER_CONFIG/images.env" \
+  -f infrastructure/production/compose.yaml logs --no-color --since 1h api | grep payment_provider_read_failed | tail -n 50
+```
+
+**Notification latency.** `monitor`'s `notifications` line gives p50/p95/max from financial event to in-app notification over 24 h, the projection queue depth and parked events. The browser adds at most 15 s while the app is visible. Record the figures; instant delivery would need push, which is not built.
+
+**If it fails.** No image rollback across a schema change and no database restore without separately authorized coordinated recovery with financial reconciliation. Keep the API stopped if health fails, keep sanitized evidence, and fix forward with a reviewed change.
+
+## Pricing, provider limits and the first live transaction (DEC-058)
+
+**Same window as DEC-056 and DEC-057.** PR #56 also carries `202612170001` and amends the undeployed `202612160002`. Deploy with the procedure above; `upgrade` proves the path from `d1f5025`. The deployment reapplies the grant scripts, which now include the read-only console grants and the provider worker's coverage function. No credential, provider, wallet or address changes. Pricing stays as it is (on-ramp, off-ramp and Pay Anyone 50 bps; conversion 0 bps).
+
+Nothing in this section asks for, prints or needs a key, password, token, wallet identifier or address. Do not paste any of them into a ticket, chat or log.
+
+**After deployment, before any live transaction.**
+1. `bash scripts/production.sh schema | tail -n 3` ends with `202612160002` and `202612170001`.
+2. Within 30 minutes of startup, the console's **Emergency controls → Payment partner limits** lists NG / NGN / BANK for `ONRAMP` and `OFFRAMP` with `fresh: true`, a minimum, a maximum and a settlement time. Record the figures privately. If nothing appears after an hour, check the logs for `Provider coverage unavailable` or `could not be recorded`; quotes still work, with only DEYPAY's own limits.
+3. **Pricing** in the same page shows exactly one active row per service: `ONRAMP`, `OFFRAMP` and `PAY_ANYONE` at 50, `CONVERSION` at 0. **Customer limits** show 100, 500 and 3,000 USD per asset (in minor units) and **Funding network fees** the FIXED 0.20 reservation.
+4. Signed in as the owner's own verified test customer, Cash Out with 0.50 USDC shows "The minimum for this payment is $1" (or the minimum recorded in step 2). With 2 USDC the review shows the DeyPay fee as "About 0.01 USDC (0.5%)", "Included in the amounts above. Confirmed by our partner before anything moves.", the partner limits and settlement time, and "Most taken from your balance". Do not confirm. Before this change the same quote was refused ("We couldn't use the rate we received").
+
+**First live transaction** (only with the owner's explicit authorization for this transaction, a small amount above the recorded minimum, from the owner's own account, to the owner's own verified bank account):
+1. Cash Out the smallest amount the band allows (for example 1.50 USDC). Confirm with the PIN.
+2. Watch the order: it should move to `processing`. If it shows **cancelled** with "Our payment partner's final fee didn't match what you approved", the provider did not disclose the fee at initiation (`PROVIDER_FEE_UNDISCLOSED` in the order's `failure_code` on the console's transaction view). Nothing was funded and the reservation was released. Stop and raise it with OnSwitch (BLOCKERS: initiation fee disclosure); do not retry.
+3. When it completes: the bank credit arrives; the console's transaction view shows the developer fee `EARNED`; the ledger's revenue account 4130 rises by that amount; the corporate balance line in `monitor` rises by the same amount after the next corporate read.
+4. Record the reference, timestamps, amounts and fee privately. Then, separately authorized, one Add Money of the smallest naira amount the band allows, and later one Convert after conversion pricing is activated.
+
+**Activating the approved conversion fee** (owner decision, separate change ticket):
+
+```bash
+bash scripts/production.sh pricing CONVERSION 0 50 '<change reference>' dry-run   # prints before and after, changes nothing
+bash scripts/production.sh pricing CONVERSION 0 50 '<change reference>'
+```
+
+It refuses to run unless exactly one conversion policy is in force at 0 bps, records an audit event, and takes effect for new quotes at once. To revert: `pricing CONVERSION 50 0 '<change reference>'`. Then check the Convert review shows the fee and a lower "You receive". The first live conversion confirms the swap initiation's fee summary, which is not yet seen in production.

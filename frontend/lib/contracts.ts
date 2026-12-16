@@ -89,7 +89,16 @@ export type ApiErrorBody = {
   error?: {
     code?: string;
     message?: string;
-    details?: { reason?: string; fields?: string[]; attempts_remaining?: number; locked_until?: string };
+    /** `field`: the one field a refusal names, e.g. manual KYC (DEC-057). */
+    /** `limit_usd`: the provider's payout bound for the corridor (DEC-058). */
+    details?: {
+      reason?: string;
+      fields?: string[];
+      field?: string;
+      attempts_remaining?: number;
+      locked_until?: string;
+      limit_usd?: string | null;
+    };
   };
 };
 
@@ -380,6 +389,13 @@ export type ActivityItem = {
   occurred_at: string;
   /** The recipient bank's institution code for bank payments and cash-outs, exactly as stored. */
   bank_code?: string | null;
+  /** A bank payment's verified account holder (DEC-057); null when no record holds it. */
+  counterparty_name?: string | null;
+  /** `self`: the customer's own account (a cash out); `third_party`: someone else's. */
+  counterparty_relationship?: "self" | "third_party" | null;
+  /** The naira leg, exact: paid out for a bank payment, paid in for an on-ramp. */
+  fiat_amount?: string | null;
+  fiat_currency?: string | null;
 };
 
 export type ActivityCursor = { before: string; before_id: string };
@@ -504,7 +520,15 @@ export type PaymentKind = "conversion" | "onramp" | "offramp" | "bank_payment";
 /** One side of a payment: a stablecoin on a network, or NGN (network null). */
 export type PaymentLeg = { currency: string; network: string | null; amount: string };
 
-export type PaymentFee = { rate_bps: number; amount: string | null; currency: string | null };
+export type PaymentFee = {
+  rate_bps: number;
+  amount: string | null;
+  currency: string | null;
+  /** DEC-058: the DeyPay fee is inside the quoted amounts, never added to the total. Quotes only. */
+  included?: boolean;
+  /** DEC-058: the amount is the policy's expectation; the provider confirms it before anything moves. */
+  estimated?: boolean;
+};
 
 export type PaymentQuote = {
   quote_id: string;
@@ -512,6 +536,8 @@ export type PaymentQuote = {
   challenge_id: string | null;
   operation_type: PaymentKind;
   expires_at: string;
+  /** The API's clock when the quote was issued (DEC-057). */
+  server_time?: string;
   verification_method: "confirmation" | "none";
   terms: {
     source: PaymentLeg;
@@ -523,6 +549,10 @@ export type PaymentQuote = {
     /** The most the network cost of funding the payment can be; the actual cost is charged. */
     execution_cost: string;
     total_debit: string;
+    /** DEC-058: the payment partner's per-payment band in USD, as last confirmed. */
+    provider_limits?: { min_usd: string | null; max_usd: string | null } | null;
+    /** DEC-058: the partner's own settlement estimate, e.g. "30-120 seconds". */
+    settlement_estimate?: string | null;
     beneficiary: {
       id: string;
       bank_code: string | null;
