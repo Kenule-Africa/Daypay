@@ -653,7 +653,7 @@ async fn finance_rechecks_only_failed_reads_after_retry_after(pool: PgPool) {
     let read = "SELECT admin.revenue(NULL,NULL)";
     let request = "SELECT admin.recheck_revenue('ONSWITCH','HISTORY','Subscription restored')";
     let view = acting(&gateway, &admin.session, read).await.unwrap();
-    assert_eq!(view["sync"][0]["availability"], "STALE");
+    assert_eq!(view["sync"][0]["availability"], "UNVERIFIED");
     assert!(view["sync"][0]["attempted_at"].is_null());
     assert_eq!(view["sync"][1]["availability"], "SUBSCRIPTION_RESTRICTED");
     assert_eq!(view["sync"][1]["recheck_allowed"], false);

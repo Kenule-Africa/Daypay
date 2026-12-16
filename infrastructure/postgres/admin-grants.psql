@@ -52,9 +52,8 @@ GRANT EXECUTE ON FUNCTION withdrawals.request_revenue_read(uuid,text) TO deypay_
 GRANT SELECT ON integrations.provider_environment TO deypay_admin_owner;
 GRANT SELECT (id, provider_id, environment, verification_status, verified_at, retired_at)
     ON payments.revenue_wallets TO deypay_admin_owner;
-GRANT SELECT (revenue_wallet_id, observed_at) ON payments.revenue_balance_observations TO deypay_admin_owner;
 GRANT SELECT (wallet_id, operation, attempted_at, succeeded_at, failures, failure, http_status,
-    retry_at, retry_floor, lease, lease_until) ON payments.revenue_sync TO deypay_admin_owner;
+    retry_at, retry_floor, lease, lease_until, resume_page, partial_at) ON payments.revenue_sync TO deypay_admin_owner;
 
 -- Financial records, read only.
 GRANT SELECT ON ledger.accounts, ledger.balances, ledger.journals, ledger.entries, ledger.accounting_events,

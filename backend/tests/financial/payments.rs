@@ -966,7 +966,8 @@ impl World {
         .bind(json!([
             {"id": "polygon:usdc", "address": POLYGON_USDC, "decimals": 6, "chain_id": "137", "wallet_supported": true},
             {"id": "polygon:usdt", "address": POLYGON_USDT, "decimals": 6, "chain_id": "137", "wallet_supported": true},
-            {"id": "solana:usdc", "address": SOLANA_USDC, "decimals": 6, "chain_id": "10000", "wallet_supported": true}
+            {"id": "solana:usdc", "address": SOLANA_USDC, "decimals": 6, "chain_id": "10000", "wallet_supported": true},
+            {"id": "solana:usdt", "address": "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", "decimals": 6, "chain_id": "10000", "wallet_supported": true}
         ]))
         .bind(vec![8u8; 32])
         .fetch_all(&acting_as(&self.pool, "deypay_provider_worker"))
@@ -1081,6 +1082,7 @@ struct Onswitch {
     initiated: std::sync::Arc<Mutex<Vec<InitiateRequest>>>,
     status: Mutex<Option<PaymentRecord>>,
     history_failure: Option<(u32, ProviderError)>,
+    balances: Vec<(String, String)>,
     revenue_history: Mutex<Vec<ProviderTransfer>>,
 }
 
@@ -1186,7 +1188,11 @@ impl PaymentProvider for Onswitch {
         _: &str,
     ) -> Result<Evidenced<Vec<(String, String)>>, ProviderError> {
         Ok(evidenced(
-            vec![("polygon:usdc".into(), "0.05".into())],
+            if self.balances.is_empty() {
+                vec![("polygon:usdc".into(), "0.05".into())]
+            } else {
+                self.balances.clone()
+            },
             0x18,
         ))
     }
@@ -1225,11 +1231,11 @@ impl TransferProvider for Onswitch {
         {
             return Err(error);
         }
-        let more = self.history_failure.is_some();
-        Ok(evidenced(
-            (self.revenue_history.lock().unwrap().clone(), more),
-            0x19,
-        ))
+        let records = self.revenue_history.lock().unwrap();
+        let offset = (page as usize - 1) * 100;
+        let batch: Vec<_> = records.iter().skip(offset).take(100).cloned().collect();
+        let more = batch.len() == 100 || self.history_failure.is_some();
+        Ok(evidenced((batch, more), 0x19))
     }
 
     async fn fee_estimate(
@@ -1790,24 +1796,7 @@ async fn a_bank_payment_funds_the_provider_once_and_earns_then_collects_its_fee(
         .execute(&world.pool)
         .await
         .unwrap();
-    let report = match executor(&world, provider).run_once(10).await {
-        Ok(report) => report,
-        // The store reports only SQLSTATEs; repeat the receipt call to see
-        // the database's own message.
-        Err(error) => {
-            let wallet: Uuid = scalar(&world.pool, "SELECT id FROM payments.revenue_wallets").await;
-            let replay = sqlx::query("SELECT withdrawals.record_revenue_receipts($1, $2, $3)")
-                .bind(wallet)
-                .bind(json!([{
-                    "asset": "polygon:usdc", "hash": hash(0x5e), "amount": "0.05",
-                    "address": REVENUE_ADDRESS, "reference": reference.to_string(),
-                }]))
-                .bind(vec![9u8; 32])
-                .execute(&acting_as(&world.pool, "deypay_withdrawal_executor"))
-                .await;
-            panic!("revenue history run failed ({error:?}); receipt replay: {replay:?}");
-        }
-    };
+    let report = executor(&world, provider).run_once(10).await.unwrap();
     assert_eq!(report.receipts, 1);
     assert_eq!(world.platform("1150").await, "0");
     let revenue = RevenueVerifier::new(
@@ -1821,13 +1810,7 @@ async fn a_bank_payment_funds_the_provider_once_and_earns_then_collects_its_fee(
 
     // The same receipt seen again is never counted twice, and a revenue
     // receipt never credits a customer.
-    let again = PgPaymentExecution::new(acting_as(&world.pool, "deypay_withdrawal_executor"));
-    let wallet: Uuid = scalar(&world.pool, "SELECT id FROM payments.revenue_wallets").await;
-    let added = again
-        .record_revenue_receipts(wallet, revenue_receipts(&[receipt]), [0x20; 32])
-        .await
-        .unwrap();
-    assert_eq!(added, 0);
+    assert_eq!(replay_receipt(&world, receipt).await, 0);
     assert_eq!(world.platform("1150").await, "50000");
     let deposits: i64 = scalar(&world.pool, "SELECT count(*) FROM payments.deposits").await;
     assert_eq!(deposits, 0);
@@ -2878,7 +2861,6 @@ async fn revenue_binds_only_unambiguous_receipts_and_late_payments_are_recorded(
     // Revenue wallet receipts: one carries the first payment's hash and the
     // second's reference (two payments could claim it); one belongs to the
     // expired payment, whose fee was never earned; one to the second alone.
-    let wallet: Uuid = scalar(&world.pool, "SELECT id FROM payments.revenue_wallets").await;
     let receipt = |tx: u8, order: Uuid| {
         let world = &world;
         async move {
@@ -2894,20 +2876,12 @@ async fn revenue_binds_only_unambiguous_receipts_and_late_payments_are_recorded(
             }
         }
     };
-    let lane = PgPaymentExecution::new(acting_as(&world.pool, "deypay_withdrawal_executor"));
-    for (n, item) in [
+    for item in [
         receipt(0xa1, orders[1]).await,
         receipt(0x5c, orders[2]).await,
         receipt(0x5b, orders[1]).await,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let added = lane
-            .record_revenue_receipts(wallet, revenue_receipts(&[item]), [0x30 + n as u8; 32])
-            .await
-            .unwrap();
-        assert_eq!(added, 1);
+    ] {
+        assert_eq!(replay_receipt(&world, item).await, 1);
     }
     let matches: Vec<(String, String, Option<Uuid>)> = sqlx::query_as(
         "SELECT r.tx_hash, r.match_status, o.id FROM payments.revenue_receipts r
@@ -3209,7 +3183,8 @@ async fn revenue_verification_recovers_on_canonical_match_and_preserves_evidence
         JOIN wallets.assets a ON a.id=t.asset_id WHERE a.symbol='USDT'")
         .execute(&world.pool).await.unwrap();
     let wallet: Uuid = scalar(&world.pool, "SELECT id FROM payments.revenue_wallets").await;
-    let db = acting_as(&world.pool, "deypay_withdrawal_executor");
+    // Exercise canonicalization as the fixture owner. Runtime calls use leases.
+    let db = world.pool.clone();
     let record = "SELECT withdrawals.record_revenue_wallet($1,$2,$3,$4)";
     let eligible = "SELECT count(*) FROM payments.revenue_recipients r
         JOIN payments.revenue_wallets w ON w.id=r.revenue_wallet_id
@@ -3265,6 +3240,28 @@ async fn revenue_verification_recovers_on_canonical_match_and_preserves_evidence
         2
     );
 
+    let partial = "SELECT failure='BALANCE_INCOMPLETE' AND succeeded_at IS NULL
+        AND partial_at IS NOT NULL AND retry_at>=attempted_at+interval '60 seconds'
+        FROM payments.revenue_sync WHERE operation='BALANCE'";
+    assert!(scalar::<bool>(&world.pool, partial).await);
+    assert_eq!(worker.run_once(10).await.unwrap().revenue_reads, 0);
+    sqlx::query("UPDATE payments.revenue_sync SET retry_at=now() WHERE operation='BALANCE'")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let complete = Onswitch {
+        balances: ["polygon:usdc", "polygon:usdt", "solana:usdc", "solana:usdt"]
+            .map(|asset| (asset.into(), "0".into()))
+            .to_vec(),
+        ..Onswitch::default()
+    };
+    executor(&world, complete).run_once(10).await.unwrap();
+    let recovered = "SELECT failure IS NULL AND succeeded_at IS NOT NULL AND partial_at IS NULL
+        FROM payments.revenue_sync WHERE operation='BALANCE'";
+    assert!(scalar::<bool>(&world.pool, recovered).await);
+    let observed = "SELECT count(*) FROM payments.revenue_balance_observations WHERE balance_minor=0";
+    assert_eq!(scalar::<i64>(&world.pool, observed).await, 4);
+
     // A retired binding closes its two recipients immediately and the wallet
     // cannot be reverified against even a previously matching report.
     sqlx::query(
@@ -3310,11 +3307,13 @@ async fn corporate_reads_are_independent_leased_and_recover_after_restart(pool: 
     let replacement = second.claim_sync(wallet, "HISTORY").await.unwrap().unwrap();
     assert!(
         first
-            .finish_sync(&claims[0], RevenueRead::Incomplete)
+            .finish_sync(&claims[0], history_page(1, false))
             .await
             .unwrap()
             .is_none()
     );
+    assert!(scalar::<bool>(&world.pool, "SELECT history_checked_at IS NULL FROM payments.revenue_wallets").await);
+    assert_eq!(scalar::<i64>(&world.pool, "SELECT count(*) FROM payments.revenue_receipts").await, 0);
     let mut limited = ProviderError::new(ProviderErrorKind::RateLimited, Delivery::Answered);
     limited.retry_after_seconds = Some(900);
     second
@@ -3345,7 +3344,6 @@ async fn corporate_reads_are_independent_leased_and_recover_after_restart(pool: 
     );
     for (page, kind, expected) in [
         (2, ProviderErrorKind::Transport, "PROVIDER_TRANSPORT"),
-        (4, ProviderErrorKind::Transport, "HISTORY_INCOMPLETE"),
         (
             1,
             ProviderErrorKind::SubscriptionRestricted,
@@ -3392,5 +3390,81 @@ async fn corporate_reads_are_independent_leased_and_recover_after_restart(pool: 
     let reset =
         "SELECT failures=0 AND retry_at IS NULL AND failure IS NULL AND succeeded_at IS NOT NULL";
     assert!(scalar::<bool>(pool, &format!("{reset} {state}")).await);
+    assert_eq!(world.violations().await, 0);
+}
+
+async fn replay_receipt(world: &World, item: ProviderTransfer) -> u32 {
+    sqlx::query("UPDATE payments.revenue_wallets SET history_checked_at=NULL")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let provider = Onswitch {
+        revenue_history: Mutex::new(vec![item]),
+        ..Onswitch::default()
+    };
+    executor(world, provider).run_once(10).await.unwrap().receipts
+}
+
+fn incoming(i: usize) -> ProviderTransfer {
+    ProviderTransfer {
+        kind: Some("receive".into()),
+        status: Some("successful".into()),
+        asset: Some("polygon:usdc".into()),
+        amount: Some("0.05".into()),
+        transaction_hash: Some(format!("0x{i:064x}")),
+        ..ProviderTransfer::default()
+    }
+}
+
+fn history_page(page: u32, more: bool) -> RevenueRead {
+    RevenueRead::Page(RevenuePage {
+        data: json!({"page":page,"receipts":revenue_receipts(&[incoming(1)])}),
+        digest: [9; 32],
+        more,
+    })
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn history_checkpoints_survive_interruptions_and_refresh_the_head(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let pool = &world.pool;
+    let db = acting_as(pool, "deypay_withdrawal_executor");
+    for query in [
+        "SELECT withdrawals.record_revenue_wallet(NULL,NULL,NULL,NULL)",
+        "SELECT withdrawals.record_revenue_balances(NULL,NULL,NULL)",
+        "SELECT withdrawals.record_revenue_receipts(NULL,NULL,NULL)",
+    ] {
+        let error = sqlx::query(query).execute(&db).await.unwrap_err();
+        assert_eq!(error.as_database_error().unwrap().code().as_deref(), Some("42501"));
+    }
+    let provider = |start, failure| Onswitch {
+        revenue_history: Mutex::new((start..451).map(incoming).collect()),
+        history_failure: failure,
+        ..Onswitch::default()
+    };
+    let count = "SELECT count(*) FROM payments.revenue_receipts";
+    let state = "FROM payments.revenue_sync WHERE operation='HISTORY'";
+    let due = "UPDATE payments.revenue_sync SET retry_at=now() WHERE operation='HISTORY'";
+    let first = executor(&world, provider(1, None));
+    assert_eq!(first.run_once(10).await.unwrap().receipts, 300);
+    assert_eq!(first.run_once(10).await.unwrap().revenue_reads, 0);
+    assert!(scalar::<bool>(pool, &format!("SELECT resume_page=3 AND succeeded_at IS NULL {state}")).await);
+    sqlx::query(due).execute(pool).await.unwrap();
+    let error = ProviderError::new(ProviderErrorKind::Transport, Delivery::Answered);
+    let interrupted = executor(&world, provider(0, Some((4, error))));
+    interrupted.run_once(10).await.unwrap();
+    // One new record at the head, page three overlaps the previous pass.
+    assert_eq!(scalar::<i64>(pool, count).await, 301);
+    assert!(scalar::<bool>(pool, &format!("SELECT resume_page=3 AND failure='PROVIDER_TRANSPORT' {state}")).await);
+    for expected in [400, 451] {
+        sqlx::query(due).execute(pool).await.unwrap();
+        executor(&world, provider(0, None)).run_once(10).await.unwrap();
+        assert_eq!(scalar::<i64>(pool, count).await, expected);
+    }
+    assert!(scalar::<bool>(pool, &format!("SELECT resume_page=2 AND succeeded_at IS NOT NULL AND failure IS NULL {state}")).await);
+    assert_eq!(world.platform("1150").await, "0");
     assert_eq!(world.violations().await, 0);
 }

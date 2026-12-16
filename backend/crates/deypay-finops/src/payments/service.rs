@@ -600,6 +600,7 @@ pub struct RevenueWalletTask {
 }
 
 pub struct RevenueClaim {
+    pub resume_page: u32,
     pub wallet: Uuid,
     pub operation: &'static str,
     pub provider: String,
@@ -615,7 +616,6 @@ pub struct RevenuePage {
 pub enum RevenueRead {
     Page(RevenuePage),
     Failed(ProviderError),
-    Incomplete,
 }
 
 /// What the provider answered to an initiation.
@@ -714,25 +714,6 @@ pub trait PaymentWorkStore: Sync {
         claim: &RevenueClaim,
         result: RevenueRead,
     ) -> impl Future<Output = Result<Option<u32>, PaymentError>> + Send;
-    fn record_revenue_wallet(
-        &self,
-        wallet: Uuid,
-        external_wallet: &str,
-        addresses: Value,
-        sha256: [u8; 32],
-    ) -> impl Future<Output = Result<String, PaymentError>> + Send;
-    fn record_revenue_balances(
-        &self,
-        wallet: Uuid,
-        balances: Value,
-        sha256: [u8; 32],
-    ) -> impl Future<Output = Result<(), PaymentError>> + Send;
-    fn record_revenue_receipts(
-        &self,
-        wallet: Uuid,
-        receipts: Value,
-        sha256: [u8; 32],
-    ) -> impl Future<Output = Result<u32, PaymentError>> + Send;
 }
 
 fn field<'a>(payload: &'a Value, name: &str) -> Option<&'a str> {
@@ -927,9 +908,6 @@ impl PaymentReport {
             > 0
     }
 }
-
-/// How many pages of the revenue wallet's history one pass reads.
-const REVENUE_HISTORY_PAGES: u32 = 3;
 
 pub struct PaymentExecutor<S, P> {
     store: S,
@@ -1150,7 +1128,9 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
                 let Some(claim) = self.store.claim_sync(wallet.id, operation).await? else {
                     continue;
                 };
-                for page in 1..=REVENUE_HISTORY_PAGES {
+                // Always refresh the head. Revisit the last full page before
+                // advancing one page. PostgreSQL checkpoints each response.
+                for page in [1, claim.resume_page, claim.resume_page + 1] {
                     let result = self
                         .read_page(&wallet.external_wallet, operation, page)
                         .await;
@@ -1168,11 +1148,6 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
                     report.receipts += added;
                     if !more {
                         break;
-                    }
-                    if page == REVENUE_HISTORY_PAGES {
-                        self.store
-                            .finish_sync(&claim, RevenueRead::Incomplete)
-                            .await?;
                     }
                 }
             }
@@ -1213,7 +1188,7 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
                 let answer = self.provider.history(wallet, page).await?;
                 let (transfers, more) = answer.value;
                 Ok(RevenuePage {
-                    data: revenue_receipts(&transfers),
+                    data: serde_json::json!({"page": page, "receipts": revenue_receipts(&transfers)}),
                     digest: answer.sha256,
                     more,
                 })

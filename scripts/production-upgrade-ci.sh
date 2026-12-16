@@ -141,6 +141,10 @@ new schema | grep -qx 202612160001
 new health
 test "$(sql -c "SELECT has_function_privilege('deypay_withdrawal_executor','withdrawals.claim_revenue_sync(uuid,text)','EXECUTE') AND NOT has_table_privilege('deypay_app','payments.revenue_sync','SELECT')")" = t
 
+test "$(sql -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON p.pronamespace=n.oid
+    WHERE n.nspname='withdrawals' AND p.proname IN ('record_revenue_wallet','record_revenue_balances','record_revenue_receipts')
+      AND NOT has_function_privilege('deypay_withdrawal_executor',p.oid,'EXECUTE')")" = 3
+
 # 5. Auth and every worker started on the new release and stay up.
 sleep 20
 api=$(dc ps -q api)

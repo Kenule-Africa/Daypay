@@ -7,6 +7,9 @@ CREATE TABLE payments.revenue_sync (
     succeeded_at timestamptz,
     lease uuid,
     lease_until timestamptz,
+    resume_page integer NOT NULL DEFAULT 2 CHECK (resume_page >= 2),
+    lease_step smallint NOT NULL DEFAULT 0 CHECK (lease_step BETWEEN 0 AND 2),
+    partial_at timestamptz,
     failures integer NOT NULL DEFAULT 0,
     failure text,
     http_status integer,
@@ -25,8 +28,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT w.id, w.external_wallet_id,
            v.operation IS NULL AND (w.verified_at IS NULL OR w.verified_at < clock_timestamp() - interval '12 hours'
                OR w.verification_status <> 'VERIFIED'),
-           b.operation IS NULL AND w.verification_status = 'VERIFIED' AND coalesce((SELECT max(o.observed_at)
-               FROM payments.revenue_balance_observations o WHERE o.revenue_wallet_id = w.id), '-infinity')
+           b.operation IS NULL AND w.verification_status = 'VERIFIED' AND coalesce((SELECT s.succeeded_at
+               FROM payments.revenue_sync s WHERE s.wallet_id=w.id AND s.operation='BALANCE'), '-infinity')
                < clock_timestamp() - interval '10 minutes',
            h.operation IS NULL AND w.verification_status = 'VERIFIED'
                AND coalesce(w.history_checked_at, '-infinity') < clock_timestamp() - interval '5 minutes'
@@ -41,7 +44,7 @@ $$;
 -- The existing work function supplies cadence and environment eligibility.
 -- Serialize only the claim, then release all locks before making an HTTP call.
 CREATE FUNCTION withdrawals.claim_revenue_sync(p_wallet uuid,p_operation text)
-RETURNS TABLE(token uuid,provider text)
+RETURNS TABLE(token uuid,provider text,resume_page integer)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE
     v_now timestamptz := clock_timestamp();
@@ -58,8 +61,9 @@ BEGIN
     token := gen_random_uuid();
     INSERT INTO payments.revenue_sync AS s(wallet_id,operation,attempted_at,lease,lease_until)
     VALUES(p_wallet,p_operation,v_now,token,v_now+interval '2 minutes')
-    ON CONFLICT(wallet_id,operation) DO UPDATE SET attempted_at=v_now,lease=excluded.lease,lease_until=excluded.lease_until
-    WHERE (s.lease_until IS NULL OR s.lease_until<=v_now) AND (s.retry_at IS NULL OR s.retry_at<=v_now);
+    ON CONFLICT(wallet_id,operation) DO UPDATE SET attempted_at=v_now,lease_step=0,lease=excluded.lease,lease_until=excluded.lease_until
+    WHERE (s.lease_until IS NULL OR s.lease_until<=v_now) AND (s.retry_at IS NULL OR s.retry_at<=v_now)
+    RETURNING s.resume_page INTO resume_page;
     IF FOUND THEN RETURN NEXT; END IF;
 END;
 $$;
@@ -129,6 +133,10 @@ DECLARE
     s payments.revenue_sync%ROWTYPE;
     v_now timestamptz := clock_timestamp();
     delay_seconds integer;
+    v_page integer;
+    v_expected integer;
+    v_observed integer;
+    v_balances jsonb;
     v_retry timestamptz;
     v_floor timestamptz;
 BEGIN
@@ -145,21 +153,40 @@ BEGIN
         'PROVIDER_AUTHENTICATION','PROVIDER_AUTHORIZATION','PROVIDER_RATE_LIMITED','PROVIDER_TIMEOUT',
         'PROVIDER_UNAVAILABLE','PROVIDER_TRANSPORT','PROVIDER_REJECTED','PROVIDER_INVALID_REQUEST',
         'PROVIDER_INVALID_RESPONSE','PROVIDER_RECONCILIATION','PROVIDER_SECURITY','PROVIDER_NOT_FOUND',
-        'HISTORY_INCOMPLETE') THEN RAISE EXCEPTION 'invalid error code' USING ERRCODE='PY001'; END IF;
+        'BALANCE_INCOMPLETE') THEN RAISE EXCEPTION 'invalid error code' USING ERRCODE='PY001'; END IF;
     IF failure IS NULL THEN
         IF p_operation='VERIFY' THEN
             IF withdrawals.record_revenue_wallet(p_wallet,p_data->>'id',p_data->'addresses',p_digest)<>'VERIFIED'
                 THEN failure := 'WALLET_MISMATCH'; END IF;
         ELSIF p_operation='BALANCE' THEN
-            IF EXISTS (SELECT FROM jsonb_array_elements(p_data) e GROUP BY lower(e->>'asset') HAVING count(*)>1)
-            THEN failure := 'PROVIDER_INVALID_RESPONSE';
-            ELSIF withdrawals.record_revenue_balances(p_wallet,p_data,p_digest)=0
-            THEN failure := 'PROVIDER_INVALID_RESPONSE'; END IF;
+            -- Retain unambiguous observations, even on an incomplete read.
+            -- Missing or conflicting entries are never materialized as zero.
+            SELECT count(*) INTO v_expected FROM payments.revenue_recipients r
+            WHERE r.revenue_wallet_id=p_wallet AND r.retired_at IS NULL;
+            SELECT coalesce(jsonb_agg(b.item),'[]') INTO v_balances
+            FROM (SELECT e AS item,count(*) OVER (PARTITION BY lower(e->>'asset')) AS copies
+                  FROM jsonb_array_elements(p_data) e) b WHERE b.copies=1;
+            v_observed := withdrawals.record_revenue_balances(p_wallet,v_balances,p_digest);
+            IF v_expected=0 OR v_observed<>v_expected THEN
+                failure := 'BALANCE_INCOMPLETE';
+            END IF;
         ELSE
-            added := withdrawals.record_revenue_receipts(p_wallet,p_data,p_digest);
+            v_page := (p_data->>'page')::integer;
+            IF v_page IS DISTINCT FROM (CASE s.lease_step WHEN 0 THEN 1 WHEN 1 THEN s.resume_page
+                    ELSE s.resume_page+1 END) OR p_more IS NULL THEN
+                RAISE EXCEPTION 'unexpected history page' USING ERRCODE='PY001';
+            END IF;
+            added := withdrawals.record_revenue_receipts(p_wallet,p_data->'receipts',p_digest);
             IF p_more THEN
-                UPDATE payments.revenue_sync SET lease_until=v_now+interval '2 minutes'
-                WHERE wallet_id=p_wallet AND operation=p_operation;
+                -- Checkpoint and receipt inserts commit together. The third full
+                -- page yields until the next cycle without declaring success.
+                UPDATE payments.revenue_sync t SET
+                    resume_page=greatest(t.resume_page,v_page),
+                    lease_step=(t.lease_step+1)%3,
+                    lease=CASE WHEN s.lease_step<2 THEN p_token END,
+                    lease_until=CASE WHEN s.lease_step<2 THEN v_now+interval '2 minutes' END,
+                    retry_at=CASE WHEN s.lease_step=2 THEN v_now+interval '5 minutes' ELSE t.retry_at END
+                WHERE t.wallet_id=p_wallet AND t.operation=p_operation;
                 failures := s.failures;
                 RETURN NEXT;
                 RETURN;
@@ -172,7 +199,7 @@ BEGIN
         failures := least(30,s.failures+1);
         delay_seconds := CASE
             WHEN failure IN ('PROVIDER_SUBSCRIPTION','PROVIDER_UNSUPPORTED') THEN 86400
-            WHEN failure IN ('PROVIDER_TRANSPORT','PROVIDER_TIMEOUT','PROVIDER_UNAVAILABLE','PROVIDER_RATE_LIMITED')
+            WHEN failure IN ('PROVIDER_TRANSPORT','PROVIDER_TIMEOUT','PROVIDER_UNAVAILABLE','PROVIDER_RATE_LIMITED','BALANCE_INCOMPLETE')
                 THEN least(3600,60*(1 << least(s.failures,6)))
             ELSE 21600 END;
         IF p_retry>0 THEN
@@ -181,6 +208,9 @@ BEGIN
         v_retry := greatest(v_floor,v_now+make_interval(secs=>delay_seconds+floor(random()*delay_seconds/5)));
     END IF;
     UPDATE payments.revenue_sync t SET lease=NULL,lease_until=NULL,
+        resume_page=CASE WHEN finish_revenue_sync.failure IS NULL THEN 2 ELSE s.resume_page END,
+        partial_at=CASE WHEN finish_revenue_sync.failure='BALANCE_INCOMPLETE' THEN s.attempted_at
+                        WHEN finish_revenue_sync.failure IS NOT NULL THEN s.partial_at END,
         succeeded_at=CASE WHEN finish_revenue_sync.failure IS NULL THEN v_now ELSE s.succeeded_at END,
         failures=finish_revenue_sync.failures,failure=finish_revenue_sync.failure,
         http_status=p_http,retry_at=v_retry,retry_floor=v_floor
@@ -262,17 +292,22 @@ BEGIN
         'wallet', coalesce((SELECT jsonb_agg(to_jsonb(r)||jsonb_build_object(
             'precision',a.accounting_precision,'freshness',CASE
                 WHEN r.reported_at IS NULL THEN 'UNAVAILABLE'
-                WHEN r.reported_at<now()-interval '10 minutes' THEN 'STALE'
+                WHEN r.reported_at<now()-interval '10 minutes' OR EXISTS (
+                    SELECT FROM payments.revenue_sync t JOIN payments.revenue_wallets w ON w.id=t.wallet_id
+                    WHERE t.operation='BALANCE' AND w.retired_at IS NULL AND r.reported_at<t.partial_at
+                ) THEN 'STALE'
                 ELSE 'CURRENT' END) ORDER BY r.asset,r.network_code)
             FROM operations.revenue_wallet_position(v_actor) r JOIN wallets.assets a ON a.symbol=r.asset), '[]'),
         'sync', coalesce((SELECT jsonb_agg(jsonb_build_object(
             'provider',p.provider_code,'environment',w.environment,'operation',k.op,
             'configured',p.enabled,'verification',w.verification_status,'verified_at',w.verified_at,
             'verification_fresh',coalesce(w.verification_status='VERIFIED' AND w.verified_at>now()-interval '2 days',false),
+            'resume_page',CASE WHEN k.op='HISTORY' THEN s.resume_page END,
             'availability',CASE
               WHEN s.failure='PROVIDER_SUBSCRIPTION' THEN 'SUBSCRIPTION_RESTRICTED'
               WHEN s.failure='PROVIDER_UNSUPPORTED' THEN 'UNSUPPORTED'
               WHEN s.failure IS NOT NULL THEN 'UNAVAILABLE'
+              WHEN k.op='HISTORY' AND s.resume_page>2 THEN 'SCANNING'
               WHEN last_read.at IS NULL THEN 'UNVERIFIED'
               WHEN last_read.at<now()-k.cadence THEN 'STALE'
               ELSE 'OPERATIONAL' END,
@@ -292,8 +327,6 @@ BEGIN
             -- history_checked_at might only describe an intermediate page.
             CROSS JOIN LATERAL (SELECT coalesce(s.succeeded_at,CASE
                 WHEN k.op='VERIFY' AND w.verification_status='VERIFIED' THEN w.verified_at
-                WHEN k.op='BALANCE' THEN (SELECT max(o.observed_at)
-                    FROM payments.revenue_balance_observations o WHERE o.revenue_wallet_id=w.id)
             END) AS at) last_read
             WHERE w.retired_at IS NULL),'[]'),
         'receipt_counts',(SELECT jsonb_build_object('matched',count(*) FILTER(WHERE match_status='MATCHED'),

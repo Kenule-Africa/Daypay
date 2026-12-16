@@ -529,6 +529,7 @@ type RevenueRow = {
 };
 
 type ReadState = {
+  resume_page: number | null;
   provider: string;
   environment: string;
   operation: string;
@@ -582,8 +583,14 @@ function RevenueMonitor({ data, reload }: { data: Dict; reload: () => void }) {
               {" "}Next retry · {formatTime(read.retry_at)}
             </Notice>
           )}
-          {read.operation === "HISTORY" && read.availability !== "OPERATIONAL" && (
-            <p>Receipt coverage may be incomplete. Confirm collection through reconciliation.</p>
+          {read.operation === "HISTORY" && (
+            <p>
+              {(read.resume_page ?? 0) > 2 && <>Rechecking page {read.resume_page} after page one. Next pass · {formatTime(read.retry_at)}. </>}
+              A short page ends a scan. Confirm receipt coverage through reconciliation.
+            </p>
+          )}
+          {read.operation === "BALANCE" && read.failure === "BALANCE_INCOMPLETE" && (
+            <p>Some registered routes were missing or unusable. Check each observation below.</p>
           )}
           {recover && read.recheck_allowed && (
             <ActionForm path="/api/v1/admin/revenue/recheck" fixed={{ provider: read.provider, operation: read.operation }}

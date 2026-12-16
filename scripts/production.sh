@@ -564,15 +564,14 @@ SELECT count(*) FROM admin.auth_events
  WHERE event IN ('ACCOUNT_LOCKED','MFA_REPLAY_REFUSED') AND created_at > clock_timestamp() - interval '15 minutes';
 SELECT count(*) FROM operations.reconciliation_cases WHERE status <> 'RESOLVED';
 SELECT concat(p.provider_code,' ',k.op,' ',coalesce(s.failure,
-    CASE WHEN last_read.at IS NULL THEN 'UNVERIFIED' WHEN last_read.at<now()-k.cadence THEN 'STALE' ELSE 'OK' END),
+    CASE WHEN k.op='HISTORY' AND s.resume_page>2 THEN 'SCANNING' WHEN last_read.at IS NULL THEN 'UNVERIFIED' WHEN last_read.at<now()-k.cadence THEN 'STALE' ELSE 'OK' END),
     ' retry ',coalesce(s.retry_at::text,'none'))
 FROM payments.revenue_wallets w JOIN integrations.providers p ON p.id=w.provider_id
 CROSS JOIN (VALUES ('VERIFY',interval '12 hours'),('BALANCE',interval '10 minutes'),('HISTORY',interval '5 minutes')) k(op,cadence)
 LEFT JOIN payments.revenue_sync s ON s.wallet_id=w.id AND s.operation=k.op
 CROSS JOIN LATERAL (SELECT coalesce(s.succeeded_at,CASE
     WHEN k.op='VERIFY' AND w.verification_status='VERIFIED' THEN w.verified_at
-    WHEN k.op='BALANCE' THEN (SELECT max(o.observed_at) FROM payments.revenue_balance_observations o
-        WHERE o.revenue_wallet_id=w.id) END) AS at) last_read
+    END) AS at) last_read
 WHERE w.retired_at IS NULL;
 SQL
 ) || fail=1

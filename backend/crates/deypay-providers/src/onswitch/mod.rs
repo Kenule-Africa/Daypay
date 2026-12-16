@@ -155,12 +155,18 @@ impl OnSwitchConfig {
 }
 
 /// The OnSwitch API client.
+#[derive(Clone)]
 pub struct OnSwitch {
     http: ProviderHttp,
     environment: ProviderEnvironment,
 }
 
 impl OnSwitch {
+    /// Shared by read lanes using clones of this authenticated client.
+    pub fn read_pause(&self) -> Option<std::time::Duration> {
+        self.http.read_pause()
+    }
+
     pub fn new(config: &OnSwitchConfig) -> Result<Self, &'static str> {
         Ok(Self {
             http: ProviderHttp::new(ORIGIN, config.timeouts, credentials(&config.key)?)?,
@@ -1607,6 +1613,23 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn cloned_readers_honor_the_same_provider_deadline() {
+        let reply = answer("429 Slow", "{}").replacen("\r\n", "\r\nRetry-After: 900\r\n", 1);
+        let (origin, server) = serve_once(Some(reply));
+        let reader = OnSwitch::on_loopback(origin, &key());
+        let other = reader.clone();
+        assert!(reader.assets().await.is_err());
+        server.join().unwrap();
+        assert!(other.read_pause().is_some());
+        let Err(error) = other.history("aaaaaaaaaaaaaaaaaaaaaaaa", 1).await else {
+            panic!("paused read reached provider");
+        };
+        assert_eq!(error.kind, ProviderErrorKind::RateLimited);
+        assert_eq!(error.delivery, Delivery::NotSent);
+        assert!(error.retry_after_seconds.unwrap() > 890);
     }
 
     #[tokio::test]
