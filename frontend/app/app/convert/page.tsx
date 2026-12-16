@@ -10,6 +10,7 @@ export default async function ConvertPage({ searchParams }: { searchParams: Prom
   const [wallets, { asset }] = await Promise.all([loadWalletDetails(), searchParams]);
   return (
     <PaymentPage
+      history="/app/activity?type=conversion"
       title="Convert"
       description="USDC ⇄ USDT on the same network. No DeyPay fee."
       back="/app"

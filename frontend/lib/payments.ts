@@ -280,12 +280,18 @@ export function paymentFailure(code: string, status = 0): string {
       return "This service is temporarily unavailable. Your balance is safe; please try again later.";
     case "QUOTE_UNAVAILABLE":
       return "This amount can't be quoted right now. Try a different amount.";
-    case "PROVIDER_UNAVAILABLE":
     case "PROVIDER_TIMEOUT":
+      return "Our payment partner didn't answer in time. Please try again in a moment.";
+    case "PROVIDER_UNAVAILABLE":
+      return "Our payment partner is unavailable right now. Your balance is safe; please try again shortly.";
+    case "PROVIDER_NOT_PERMITTED":
+      return "This service is paused while we resolve an issue with our payment partner. Your balance is safe.";
+    case "QUOTE_REJECTED":
+      return "We couldn't use the rate we received. Please try again.";
     case "TRY_AGAIN":
-      return "This is taking longer than usual. Please try again in a moment.";
+      return "Lots of people are requesting rates right now. Please try again in a few seconds.";
     case "RATE_LIMITED":
-      return "Too many attempts. Wait a little, then try again.";
+      return "Too many rate requests. Wait a few seconds, then try again.";
     case "KYC_REQUIRED":
       return "Identity verification is needed before you can use this service. Verify your identity from Verification in your account.";
     case "ACCOUNT_RESTRICTED":
@@ -295,9 +301,9 @@ export function paymentFailure(code: string, status = 0): string {
     case "INSUFFICIENT_FUNDS":
       return "Your available balance doesn't cover the amount and costs.";
     case "QUOTE_EXPIRED":
-      return "This quote has expired. Get a new quote to continue.";
+      return "This rate has expired. Refresh the rate to continue.";
     case "AUTHORIZATION_INVALID":
-      return "This confirmation is no longer valid. Get a new quote and confirm again.";
+      return "This confirmation is no longer valid. Refresh the rate and confirm again.";
     case "IDEMPOTENCY_CONFLICT":
       return "This payment clashes with an earlier request. Start again.";
     case "WALLET_NOT_READY":

@@ -58,7 +58,7 @@ export default async function DepositsPage({ searchParams }: { searchParams: Pro
   const [panel, history] = await Promise.all([receive(search), loadDeposits(one(search.cursor))]);
   return (
     <>
-      <PageHeader title="External Wallet" description="Send USDC or USDT from any crypto wallet." back={{ href: "/app" }} />
+      <PageHeader title="External Wallet" description="Send USDC or USDT from any crypto wallet." back={{ href: "/app" }} history="/app/activity?type=deposit" />
       <div className="grid grid-cols-1 gap-5 lg:gap-8">
         {panel}
         {history.state === "ok" ? (

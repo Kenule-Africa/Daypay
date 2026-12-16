@@ -10,21 +10,25 @@ import {
   EyeOff,
   History,
   Info,
+  Landmark,
+  QrCode,
   ScanFace,
   Send,
   Wallet as WalletIcon,
 } from "lucide-react";
+import Image from "next/image";
 import Link from "next/link";
 import { Popover } from "radix-ui";
 import * as React from "react";
 import { useAccount } from "@/components/account/account-context";
 import { ActionSheet, OptionList, type SheetOption } from "@/components/account/action-sheet";
 import { DepositChooser, SendChooser } from "@/components/account/send-chooser";
+import { BRAND } from "@/components/brand/logo-assets";
 import { TokenIcon } from "@/components/ui/token-icon";
 import type { Wallet } from "@/lib/contracts";
 import { KYC_PATH } from "@/lib/kyc";
 import { cn } from "@/lib/utils";
-import { assetShares, displayAmount, nairaEstimate, restrictionText, stablecoinTotal } from "@/lib/wallets";
+import { displayAmount, nairaEstimate, restrictionText, stablecoinTotal } from "@/lib/wallets";
 
 const HIDE_KEY = "deypay:hide-balance";
 const HIDDEN = "••••••";
@@ -69,12 +73,14 @@ function amountParts(text: string): [string, string, string] {
   return match ? [match[1], match[2], match[3] ?? ""] : ["", text, ""];
 }
 
-// The quick actions. Deposit and Send open choosers; each option leads straight into its flow.
+// The five quick actions under the balance card (DEC-057). Deposit and Send
+// open choosers; each option leads straight into its flow.
 const actions = [
   { label: "Deposit", icon: ArrowDownToLine, chooser: DepositChooser },
   { label: "Send", icon: Send, chooser: SendChooser },
+  { label: "Receive", icon: QrCode, href: "/app/receive" },
   { label: "Convert", icon: ArrowLeftRight, href: "/app/convert" },
-  { label: "Cash Out", icon: Banknote, href: "/app/cash-out" },
+  { label: "Pay", icon: Landmark, href: "/app/pay-anyone" },
 ] as const;
 
 function ActionButton({ action }: { action: (typeof actions)[number] }) {
@@ -82,10 +88,10 @@ function ActionButton({ action }: { action: (typeof actions)[number] }) {
   const className = "group flex w-full min-w-0 flex-col items-center gap-2 rounded-panel py-1 outline-offset-4";
   const inner = (
     <>
-      <span className="inline-flex size-11 items-center justify-center rounded-full bg-white/[0.08] text-white ring-1 ring-inset ring-white/[0.12] transition-[background-color,transform] duration-300 ease-out-expo group-hover:-translate-y-0.5 group-hover:bg-brand-500 group-hover:ring-brand-400 group-active:scale-95 sm:size-12">
-        <Icon aria-hidden className="size-[1.125rem]" strokeWidth={1.9} />
+      <span className="inline-flex size-[3.25rem] items-center justify-center rounded-full bg-surface text-ink-900 shadow-soft transition-[background-color,color,transform] duration-300 ease-out-expo group-hover:-translate-y-0.5 group-hover:text-brand-600 group-active:scale-95 min-[360px]:size-14">
+        <Icon aria-hidden className="size-5" strokeWidth={1.9} />
       </span>
-      <span className="text-xs font-medium text-white/80">{label}</span>
+      <span className="text-xs font-medium text-ink-700 min-[360px]:text-[0.8125rem]">{label}</span>
     </>
   );
   if ("href" in action) {
@@ -105,16 +111,27 @@ function ActionButton({ action }: { action: (typeof actions)[number] }) {
   );
 }
 
+function QuickActions() {
+  return (
+    <nav aria-label="Quick actions">
+      <ul className="grid grid-cols-5 gap-1">
+        {actions.map(action => (
+          <li key={action.label} className="min-w-0">
+            <ActionButton action={action} />
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
+}
+
 export function WalletHome({
   wallets,
   setupNotice,
-  children,
 }: {
   wallets: Wallet[] | null;
   /** A short wallet-preparation message while addresses are being created. */
   setupNotice: string | null;
-  /** The recent-transactions list, rendered on the server. */
-  children: React.ReactNode;
 }) {
   const { profile } = useAccount();
   const [hidden, toggle] = useHiddenBalance();
@@ -126,6 +143,7 @@ export function WalletHome({
       <h1 className="sr-only">Wallet</h1>
       <div className="grid min-w-0 grid-cols-1 gap-5">
         <BalanceCard wallets={wallets} hidden={hidden} toggle={toggle} />
+        <QuickActions />
 
         {setupNotice && (
           <Link href="/app/setup" className="flex items-center gap-3 rounded-panel bg-paper-2 p-4 text-sm text-ink-800 transition-colors hover:bg-paper-3">
@@ -152,7 +170,9 @@ export function WalletHome({
             <ChevronRight aria-hidden className="size-4 shrink-0 text-brand-500 transition-transform group-hover:translate-x-0.5" />
           </Link>
         )}
+      </div>
 
+      <div className="min-w-0">
         {list.length > 0 && (
           <section aria-labelledby="assets-title" className="rounded-feature bg-surface p-2 shadow-soft sm:p-3">
             <h2 id="assets-title" className="px-3 pb-1 pt-3 font-display text-base font-semibold text-ink-900 sm:px-4">
@@ -168,106 +188,99 @@ export function WalletHome({
           </section>
         )}
       </div>
-
-      <div className={cn("min-w-0", hidden && "[&_.tabular-nums]:blur-[6px]")}>{children}</div>
     </div>
   );
 }
 
+/**
+ * The balance card: the spendable balance, a link to every transaction and
+ * one Deposit action. The DeyPay mark sits faintly behind the figures.
+ */
 function BalanceCard({ wallets, hidden, toggle }: { wallets: Wallet[] | null; hidden: boolean; toggle: () => void }) {
   const list = wallets ?? [];
   const usd = stablecoinTotal(list, "available");
   const ngn = list.length > 0 ? splitEstimate(nairaEstimate(list, "available")) : null;
-  const shares = assetShares(list);
   const headline = ngn ?? (usd ? `$${usd}` : null);
   const [symbol, whole, fraction] = headline ? amountParts(headline) : ["", "—", ""];
 
   return (
-    <section
-      aria-label="Available balance"
-      className="relative isolate overflow-hidden rounded-hero bg-ink-950 text-white shadow-pop ring-1 ring-inset ring-white/[0.06]"
-    >
-      {/* One quiet light from the brand, nothing more. */}
+    <section aria-label="Available balance" className="relative isolate overflow-hidden rounded-hero bg-ink-950 text-white shadow-pop">
+      {/* One quiet light from the brand and the mark as a watermark, nothing more. */}
       <div aria-hidden className="absolute -right-24 -top-32 -z-10 size-80 rounded-full bg-brand-600/35 blur-[100px]" />
-      <div className="px-5 pb-5 pt-4 sm:px-7 sm:pb-6 sm:pt-6">
-        <div className="flex items-center justify-between gap-3">
-          <span className="flex items-center gap-1.5 text-[0.8125rem] font-medium tracking-wide text-ink-300">
-            Available balance
+      <Image
+        src={BRAND.mark.src}
+        width={BRAND.mark.width}
+        height={BRAND.mark.height}
+        alt=""
+        aria-hidden
+        unoptimized
+        draggable={false}
+        data-balance-watermark
+        className="pointer-events-none absolute -bottom-10 right-[-2rem] -z-10 h-44 w-auto select-none opacity-[0.16] sm:h-52"
+      />
+      <div className="px-5 pb-5 pt-4 sm:px-7 sm:pb-6 sm:pt-5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex min-w-0 items-center gap-0.5 text-[0.8125rem] font-medium tracking-wide text-ink-300">
+            <span className="truncate">Available balance</span>
             <EstimateInfo />
+            <button
+              type="button"
+              onClick={toggle}
+              aria-pressed={hidden}
+              aria-label={hidden ? "Show balance" : "Hide balance"}
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-full text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
+            >
+              {hidden ? <EyeOff aria-hidden className="size-4" /> : <Eye aria-hidden className="size-4" />}
+            </button>
           </span>
-          <button
-            type="button"
-            onClick={toggle}
-            aria-pressed={hidden}
-            aria-label={hidden ? "Show balance" : "Hide balance"}
-            className="-mr-2 inline-flex size-10 items-center justify-center rounded-full text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
+          <Link
+            href="/app/activity"
+            className="mr-[-0.5rem] inline-flex shrink-0 items-center gap-0.5 rounded-full py-1.5 pl-3 pr-2 text-[0.8125rem] font-medium text-ink-200 transition-colors hover:bg-white/10 hover:text-white"
           >
-            {hidden ? <EyeOff aria-hidden className="size-[1.15rem]" /> : <Eye aria-hidden className="size-[1.15rem]" />}
-          </button>
+            Transactions <ChevronRight aria-hidden className="size-4" />
+          </Link>
         </div>
 
         {wallets === null ? (
           <p className="mt-4 text-sm text-ink-300">Your balance isn&apos;t available right now. Please try again shortly.</p>
         ) : (
-          <>
-            <p className="mt-4 min-w-0 font-display font-semibold leading-none tracking-tight tabular-nums">
-              {hidden ? (
-                <span className="text-[1.75rem] sm:text-[2.25rem]">{HIDDEN}</span>
-              ) : (
-                <>
-                  <span className="sr-only">{ngn ? `≈ ${ngn}` : headline ?? "Unavailable"}</span>
-                  <span aria-hidden className="flex min-w-0 flex-wrap items-baseline">
-                    {ngn && <span className="mr-1 self-start pt-0.5 text-sm font-medium text-ink-400">≈</span>}
-                    <span className="mr-0.5 text-lg font-medium text-ink-300 sm:text-xl">{symbol}</span>
-                    <span className={cn("min-w-0 break-all", amountSize(whole))}>{whole}</span>
-                    <span className="text-lg text-ink-400 sm:text-xl">{fraction}</span>
-                  </span>
-                </>
-              )}
-            </p>
-            <p className="mt-2.5 flex flex-wrap items-center gap-2 text-[0.8125rem] tabular-nums text-ink-300">
-              {hidden ? (
-                "Balance hidden"
-              ) : ngn && usd ? (
-                <span className="rounded-full bg-white/[0.07] px-2.5 py-1 font-medium text-ink-200">{`$${usd} USD`}</span>
-              ) : ngn === null && usd ? (
-                "Naira estimate unavailable"
-              ) : null}
-            </p>
-            {!hidden && shares.length > 0 && (
-              <div className="mt-5">
-                <div aria-hidden className="flex h-1.5 gap-0.5 overflow-hidden rounded-full bg-white/[0.06]">
-                  {shares.map((share, index) => (
-                    <span
-                      key={share.asset}
-                      style={{ width: `${share.percent}%` }}
-                      className={cn("h-full rounded-full", index === 0 ? "bg-brand-300" : "bg-white/70")}
-                    />
-                  ))}
-                </div>
-                <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-400" aria-label="Balance by asset">
-                  {shares.map((share, index) => (
-                    <li key={share.asset} className="inline-flex items-center gap-1.5">
-                      <span aria-hidden className={cn("size-1.5 rounded-full", index === 0 ? "bg-brand-300" : "bg-white/70")} />
-                      {`${share.asset} ${share.percent}%`}
-                    </li>
-                  ))}
-                </ul>
-              </div>
+          <p className="mt-4 min-w-0 font-display font-semibold leading-none tracking-tight tabular-nums">
+            {hidden ? (
+              <span className="text-[1.75rem] sm:text-[2.25rem]">{HIDDEN}</span>
+            ) : (
+              <>
+                <span className="sr-only">{ngn ? `≈ ${ngn}` : headline ?? "Unavailable"}</span>
+                <span aria-hidden className="flex min-w-0 flex-wrap items-baseline">
+                  {ngn && <span className="mr-1 self-start pt-0.5 text-sm font-medium text-ink-400">≈</span>}
+                  <span className="mr-0.5 text-lg font-medium text-ink-300 sm:text-xl">{symbol}</span>
+                  <span className={cn("min-w-0 break-all", amountSize(whole))}>{whole}</span>
+                  <span className="text-lg text-ink-400 sm:text-xl">{fraction}</span>
+                </span>
+              </>
             )}
-          </>
+          </p>
         )}
-      </div>
 
-      <nav aria-label="Quick actions" className="border-t border-white/[0.07] px-3 pb-4 pt-4 sm:px-5 sm:pb-5">
-        <ul className="grid grid-cols-4 gap-1">
-          {actions.map(action => (
-            <li key={action.label}>
-              <ActionButton action={action} />
-            </li>
-          ))}
-        </ul>
-      </nav>
+        <div className="mt-6 flex flex-wrap items-end justify-between gap-3">
+          <p className="min-w-0 text-[0.8125rem] tabular-nums text-ink-300">
+            {wallets === null ? null : hidden ? (
+              "Balance hidden"
+            ) : ngn && usd ? (
+              <span className="rounded-full bg-white/[0.07] px-2.5 py-1 font-medium text-ink-200">{`$${usd} USD`}</span>
+            ) : ngn === null && usd ? (
+              "Naira estimate unavailable"
+            ) : null}
+          </p>
+          <DepositChooser>
+            <button
+              type="button"
+              className="ml-auto inline-flex h-11 min-w-[9.5rem] items-center justify-center gap-2 rounded-full bg-white px-5 text-sm font-semibold text-ink-950 transition-[background-color,transform] duration-200 hover:bg-brand-50 active:scale-[0.98]"
+            >
+              <ArrowDownToLine aria-hidden className="size-4" /> Deposit
+            </button>
+          </DepositChooser>
+        </div>
+      </div>
     </section>
   );
 }
@@ -319,7 +332,7 @@ function AssetRow({ wallet, hidden }: { wallet: Wallet; hidden: boolean }) {
           data-asset={wallet.asset}
           className="flex w-full items-center gap-3.5 rounded-panel p-3 text-left transition-colors hover:bg-paper sm:p-4"
         >
-          <TokenIcon asset={wallet.asset} className="size-10" />
+          <TokenIcon asset={wallet.asset} className="size-9" />
           <span className="min-w-0 flex-1">
             <span className="block text-sm font-semibold text-ink-900">{wallet.asset}</span>
             <span className="block truncate text-sm text-ink-500">{wallet.asset_name}</span>

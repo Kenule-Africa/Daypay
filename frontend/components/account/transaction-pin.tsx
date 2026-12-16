@@ -15,7 +15,8 @@ import type { TransactionPinStatus, WithdrawalProof } from "@/lib/contracts";
 import { acceptablePin, PIN_LENGTH, pinFailure } from "@/lib/pin";
 
 const PIN_PATH = "/api/v1/auth/transaction-pin";
-export const PIN_SETTINGS = "/app/security#transaction-pin";
+/** Where the transaction PIN is managed: its own screen under Profile (DEC-057). */
+export const PIN_SETTINGS = "/app/profile/transaction-pin";
 
 type Asked = { challenge: string; resolve: (result: ApiResult<WithdrawalProof>) => void };
 type Stage = "enter" | "create" | "repeat" | "locked";

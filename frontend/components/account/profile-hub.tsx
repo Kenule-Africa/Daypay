@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Clock,
   FileText,
+  KeyRound,
   Landmark,
   LifeBuoy,
   LogOut,
@@ -65,6 +66,7 @@ export function ProfileHub() {
       title: "Settings",
       rows: [
         { href: "/app/security", label: "Security", icon: ShieldCheck },
+        { href: "/app/profile/transaction-pin", label: "Transaction PIN", icon: KeyRound },
         { href: "/app/preferences", label: "Preferences", icon: SlidersHorizontal },
         { href: "/app/preferences#notifications", label: "Notification settings", icon: Bell },
       ],

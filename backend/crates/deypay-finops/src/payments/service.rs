@@ -48,6 +48,13 @@ pub enum PaymentError {
     QuoteExpired,
     ProviderDeclined,
     ProviderUnavailable,
+    /// The provider refused DEYPAY's own access (authentication or plan):
+    /// nothing a customer can change (DEC-057).
+    ProviderNotPermitted,
+    /// The provider answered, but its figures cannot be used (DEC-057).
+    ProviderAnswerUnusable,
+    /// No provider answer arrived in time (DEC-057).
+    ProviderTimeout,
     RateLimited,
     AccountNotVerified,
     NotFound,
@@ -84,6 +91,10 @@ impl PaymentError {
             Some("PY012") => Self::AccountNotVerified,
             Some("PY013" | "WD020") => Self::NotFound,
             Some("PY014" | "WD010") => Self::IdempotencyConflict,
+            Some("PY015") => Self::ProviderNotPermitted,
+            Some("PY016") => Self::ProviderAnswerUnusable,
+            Some("PY017") => Self::ProviderTimeout,
+            Some("PY018") => Self::Busy,
             Some("WD007") => Self::KycRequired,
             Some("WD008" | "LE009" | "LE003") => Self::Restricted,
             Some("WD009") => Self::AuthorizationInvalid,
@@ -909,6 +920,33 @@ impl PaymentReport {
     }
 }
 
+/// Why a provider read produced no usable answer, kept on the request so
+/// the customer is told the actual cause (DEC-057). Classification only:
+/// scheduling, retries and pacing belong to the provider resilience layer.
+pub fn failure_reason(error: &ProviderError) -> &'static str {
+    match error.kind {
+        ProviderErrorKind::RateLimited => "RATE_LIMITED",
+        // A plan restriction is DEC-056's own classification: kept apart from
+        // credentials so the operator knows which one to fix.
+        ProviderErrorKind::SubscriptionRestricted => "SUBSCRIPTION",
+        ProviderErrorKind::Authentication | ProviderErrorKind::Authorization => "NOT_PERMITTED",
+        ProviderErrorKind::Timeout => "TIMEOUT",
+        ProviderErrorKind::InvalidResponse => "INVALID_ANSWER",
+        ProviderErrorKind::InvalidRequest
+        | ProviderErrorKind::NotFound
+        | ProviderErrorKind::Rejected
+            if error.delivery == Delivery::Answered =>
+        {
+            "REFUSED"
+        }
+        _ => "UNAVAILABLE",
+    }
+}
+
+fn failure_note(reason: &str) -> Option<Value> {
+    Some(serde_json::json!({ "reason": reason }))
+}
+
 pub struct PaymentExecutor<S, P> {
     store: S,
     provider: P,
@@ -1011,7 +1049,9 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
                 report.answered += 1;
             }
             Ok(_) => {
-                self.store.record_answer(task, "FAILED", None, None).await?;
+                self.store
+                    .record_answer(task, "FAILED", failure_note("INVALID_ANSWER"), None)
+                    .await?;
             }
             Err(error) => {
                 report.provider_errors += 1;
@@ -1023,7 +1063,19 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
                             | ProviderErrorKind::Rejected
                     );
                 let outcome = if refused { "REJECTED" } else { "FAILED" };
-                self.store.record_answer(task, outcome, None, None).await?;
+                // DEC-057: the cause is kept so the customer is told it; the
+                // endpoint and cause only are logged, never amounts.
+                let cause = failure_reason(&error);
+                tracing::warn!(
+                    event = "payment_provider_read_failed",
+                    endpoint,
+                    reason = cause,
+                    http_status = error.http_status,
+                    "Provider read failed"
+                );
+                self.store
+                    .record_answer(task, outcome, failure_note(cause), None)
+                    .await?;
             }
         }
         Ok(())

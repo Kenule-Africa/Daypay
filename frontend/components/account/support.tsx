@@ -65,7 +65,7 @@ export function NewSupportCase({ reference }: { reference?: string }) {
             aria-invalid={invalid || undefined}
             value={category}
             onChange={event => setCategory(event.target.value)}
-            className="h-11 w-full rounded-control border border-ink-900/10 bg-surface px-3 text-sm text-ink-900"
+            className="h-11 w-full rounded-control bg-paper px-3 text-sm text-ink-900"
           >
             <option value="">Choose a topic</option>
             {supportCategories.map(option => (

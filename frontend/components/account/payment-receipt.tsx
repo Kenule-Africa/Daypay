@@ -3,6 +3,9 @@ import { ReceiptFrame } from "@/components/account/receipt-frame";
 import { ExternalLink, Landmark } from "lucide-react";
 import type { ReactNode } from "react";
 import { DepositRefresh } from "@/components/account/deposit-refresh";
+import { FundingDeadline } from "@/components/account/funding-deadline";
+import { CopyValue } from "@/components/ui/copy-value";
+import { CopyText } from "@/components/ui/copy-value";
 import { BankLogo } from "@/components/ui/bank-logo";
 import { NetworkIcon, TokenIcon } from "@/components/ui/token-icon";
 import type { PaymentLeg, PaymentOrder } from "@/lib/contracts";
@@ -47,47 +50,80 @@ function money(value: string | null, currency: string | null): ReactNode {
 
 const leg = (value: PaymentLeg) => money(value.amount, value.currency);
 
-/** What the customer pays to fund an on-ramp: shown only while the order awaits it. */
+/**
+ * What the customer pays to fund an on-ramp: shown only while the order
+ * awaits it. Every value is the payment partner's own instruction.
+ */
 function Instructions({ order }: { order: PaymentOrder }) {
   const instructions = order.status === "awaiting_payment" ? readInstructions(order.payment_instructions) : null;
   if (!instructions) return null;
+  const row = "flex min-w-0 items-center justify-between gap-3 py-3";
   return (
-    <section aria-labelledby="pay-title" className="mt-6 rounded-panel bg-brand-50 p-4 sm:p-5">
+    <section aria-labelledby="pay-title" className="mt-6 rounded-panel bg-brand-50 p-4 sm:p-5" data-testid="funding">
       <h2 id="pay-title" className="flex items-center gap-2 font-semibold text-brand-800">
         <Landmark aria-hidden className="size-5" /> Transfer exactly this amount
       </h2>
-      <dl className="mt-3 grid gap-3 text-sm sm:grid-cols-2">
-        <div>
-          <dt className="text-ink-500">Amount</dt>
-          <dd className="mt-0.5 font-display text-lg font-semibold text-ink-950" data-testid="pay-amount">
-            {money(instructions.amount, "NGN")}
-          </dd>
+      <dl className="mt-2 grid grid-cols-1 text-sm">
+        <div className={row}>
+          <div className="min-w-0">
+            <dt className="text-ink-500">Amount</dt>
+            <dd className="mt-0.5 font-display text-xl font-semibold text-ink-950" data-testid="pay-amount">
+              {money(instructions.amount, "NGN")}
+            </dd>
+          </div>
+          <CopyValue value={instructions.amount} label="amount" />
         </div>
-        <div>
-          <dt className="text-ink-500">Pay before</dt>
-          <dd className="mt-0.5 font-medium text-ink-900">{when(order.instructions_expire_at)}</dd>
+        <div className={row}>
+          <div className="min-w-0">
+            <dt className="text-ink-500">Bank</dt>
+            <dd className="mt-0.5 flex min-w-0 items-center gap-2 font-medium text-ink-900">
+              <BankLogo code={instructions.bank_code} name={instructions.bank_name} className="size-6 shrink-0" />
+              <span className="truncate">{instructions.bank_name}</span>
+            </dd>
+          </div>
         </div>
-        <div>
-          <dt className="text-ink-500">Bank</dt>
-          <dd className="mt-0.5 flex items-center gap-2 font-medium text-ink-900">
-            <BankLogo code={instructions.bank_code} name={instructions.bank_name} className="size-7" />
-            {instructions.bank_name}
-          </dd>
+        <div className={row}>
+          <div className="min-w-0">
+            <dt className="text-ink-500">Account number</dt>
+            <dd className="mt-0.5 font-mono text-lg font-semibold tracking-wide text-ink-950" data-testid="pay-account">
+              {instructions.account_number}
+            </dd>
+          </div>
+          <CopyValue value={instructions.account_number} label="account number" />
         </div>
-        <div>
-          <dt className="text-ink-500">Account number</dt>
-          <dd className="mt-0.5 font-mono text-base font-semibold tracking-wide text-ink-950" data-testid="pay-account">
-            {instructions.account_number}
-          </dd>
+        <div className={row}>
+          <div className="min-w-0">
+            <dt className="text-ink-500">Account name</dt>
+            <dd className="mt-0.5 break-words font-medium text-ink-900">{instructions.account_name}</dd>
+          </div>
         </div>
-        <div className="sm:col-span-2">
-          <dt className="text-ink-500">Account name</dt>
-          <dd className="mt-0.5 font-medium text-ink-900">{instructions.account_name}</dd>
+        <div className={row}>
+          <div className="min-w-0">
+            <dt className="text-ink-500">Reference</dt>
+            <dd className="mt-0.5 break-all font-mono font-medium text-ink-900" data-testid="pay-reference">
+              {order.reference}
+            </dd>
+          </div>
+          <CopyValue value={order.reference} label="reference" />
+        </div>
+        <div className={row}>
+          <div className="min-w-0">
+            <dt className="text-ink-500">You receive</dt>
+            <dd className="mt-0.5 font-medium text-ink-900">{leg(order.destination)}</dd>
+          </div>
+        </div>
+        <div className={row}>
+          <div className="min-w-0">
+            <dt className="text-ink-500">Pay before</dt>
+            <dd className="mt-0.5">
+              <FundingDeadline expiresAt={order.instructions_expire_at} />
+            </dd>
+          </div>
         </div>
       </dl>
-      <p className="mt-3 text-sm leading-relaxed text-ink-600">
-        Send the exact amount in one transfer from a bank account in your name. A different amount may delay or fail the
-        payment.
+      <p className="mt-2 text-xs leading-relaxed text-ink-600">
+        Send the exact amount in one transfer from an account in your name. Your stablecoin arrives once the partner
+        confirms the transfer and it&apos;s verified. If you paid after the deadline, contact support with the reference.
       </p>
     </section>
   );
@@ -99,7 +135,7 @@ function RefundPanel({ order, asset }: { order: PaymentOrder; asset: string }) {
   if (!refund || !order.refund) return null;
   const { expected_amount: expected, credited_amount: credited } = order.refund;
   return (
-    <section aria-labelledby="refund-title" className="mt-6 rounded-panel border border-ink-100 p-4 sm:p-5" data-testid="refund">
+    <section aria-labelledby="refund-title" className="mt-6 rounded-panel bg-paper p-4 sm:p-5" data-testid="refund">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 id="refund-title" className="font-semibold text-ink-950">
           Refund
@@ -140,7 +176,7 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
       "None"
     );
   const rows: [string, ReactNode][] = [
-    ["Reference", <span key="reference" className="font-mono">{order.reference}</span>],
+    ["Reference", <CopyText key="reference" value={order.reference} label="reference" />],
     [kind === "onramp" ? "You pay" : "You send", leg(order.source)],
     [kind === "conversion" || kind === "onramp" ? "You receive" : "Recipient gets", leg(order.destination)],
   ];
@@ -195,7 +231,7 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
     rows.push([
       "Transaction",
       <span key="hash" className="grid grid-cols-1 gap-1">
-        <span className="break-all font-mono text-[0.8125rem]">{order.transaction_hash}</span>
+        <CopyText value={order.transaction_hash} label="transaction hash" className="text-[0.8125rem]" />
         {explorer && (
           <a href={explorer} target="_blank" rel="noopener noreferrer" className="inline-flex w-fit items-center gap-1 text-brand-600 hover:underline">
             View on explorer <ExternalLink aria-hidden className="size-3.5" />
@@ -221,7 +257,7 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3.5">
-          <TokenIcon asset={asset} className="size-12" />
+          <TokenIcon asset={asset} className="size-11" />
           <div className="min-w-0">
             <h2 className="text-sm font-normal text-ink-500">{paymentKindName[kind]}</h2>
             <p className="mt-0.5 font-display text-2xl font-semibold tabular-nums text-ink-950">

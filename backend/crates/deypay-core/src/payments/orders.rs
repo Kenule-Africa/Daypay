@@ -147,13 +147,31 @@ fn not_found() -> Response {
     )
 }
 
+/// The provider did not answer within the API's bounded wait. The request
+/// stays queued, so an identical retry shares it (DEC-057).
 fn waiting() -> Response {
     error(
-        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::GATEWAY_TIMEOUT,
         "PROVIDER_TIMEOUT",
         "This is taking longer than usual; try again shortly",
         json!({}),
     )
+}
+
+/// DEYPAY's per-customer quote limits, or the provider limiting DEYPAY's
+/// key. OnSwitch documents no Retry-After, so DEYPAY asks for 10 seconds.
+fn rate_limited() -> Response {
+    let mut response = error(
+        StatusCode::TOO_MANY_REQUESTS,
+        "RATE_LIMITED",
+        "Too many requests; try again shortly",
+        json!({}),
+    );
+    response.headers_mut().insert(
+        HeaderName::from_static("retry-after"),
+        HeaderValue::from_static("10"),
+    );
+    response
 }
 
 fn failure(problem: PaymentError) -> Response {
@@ -207,11 +225,36 @@ fn failure(problem: PaymentError) -> Response {
             "PROVIDER_UNAVAILABLE",
             "The service is temporarily unavailable; try again shortly",
         ),
-        PaymentError::RateLimited => (
-            StatusCode::TOO_MANY_REQUESTS,
-            "RATE_LIMITED",
-            "Too many requests; try again shortly",
+        PaymentError::ProviderNotPermitted => {
+            tracing::error!(
+                event = "payment_provider_not_permitted",
+                "The payment provider refused DEYPAY's access"
+            );
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PROVIDER_NOT_PERMITTED",
+                "This service is not available right now",
+            )
+        }
+        PaymentError::ProviderAnswerUnusable => {
+            tracing::warn!(
+                event = "payment_quote_unusable",
+                "A provider quote failed DEYPAY's checks"
+            );
+            (
+                StatusCode::BAD_GATEWAY,
+                "QUOTE_REJECTED",
+                "This amount cannot be quoted right now; try a different amount",
+            )
+        }
+        PaymentError::ProviderTimeout => (
+            StatusCode::GATEWAY_TIMEOUT,
+            "PROVIDER_TIMEOUT",
+            "This is taking longer than usual; try again shortly",
         ),
+        PaymentError::RateLimited => {
+            return rate_limited();
+        }
         PaymentError::AccountNotVerified => (
             unprocessable,
             "ACCOUNT_NOT_VERIFIED",
@@ -263,11 +306,19 @@ fn failure(problem: PaymentError) -> Response {
             "SESSION_INVALID",
             "Sign in again to continue",
         ),
-        PaymentError::Busy => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "TRY_AGAIN",
-            "Please try again",
-        ),
+        PaymentError::Busy => {
+            let mut response = error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "TRY_AGAIN",
+                "Please try again",
+                json!({}),
+            );
+            response.headers_mut().insert(
+                HeaderName::from_static("retry-after"),
+                HeaderValue::from_static("3"),
+            );
+            return response;
+        }
         PaymentError::Unavailable => {
             tracing::warn!(event = "payment_store_unavailable", "Payments unavailable");
             return unavailable_response();
@@ -312,12 +363,44 @@ fn kind_name(kind: &str) -> &'static str {
     }
 }
 
+/// The current UTC time as RFC 3339 with milliseconds.
+fn utc_now() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    rfc3339(now.as_secs(), now.subsec_millis())
+}
+
+/// Civil date from days since 1970-01-01 (H. Hinnant's algorithm).
+fn rfc3339(seconds: u64, millis: u32) -> String {
+    let days = i64::try_from(seconds / 86_400).unwrap_or(0);
+    let rest = seconds % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
 fn quote_json(quote: &PaymentQuote) -> Value {
     json!({
         "quote_id": quote.id.to_string(),
         "challenge_id": quote.challenge.map(|c| c.to_string()),
         "operation_type": kind_name(&quote.kind),
         "expires_at": quote.expires_at,
+        // The API's clock when the quote was returned, so a countdown is
+        // exact on a device whose clock is wrong (DEC-057).
+        "server_time": utc_now(),
         "verification_method": quote.verification_method.to_ascii_lowercase(),
         "terms": {
             "source": leg_json(&quote.source),
@@ -961,5 +1044,17 @@ mod tests {
         assert_eq!(PATHS.len(), 16);
         let unique: std::collections::BTreeSet<_> = PATHS.iter().collect();
         assert_eq!(unique.len(), PATHS.len());
+    }
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::rfc3339;
+
+    #[test]
+    fn formats_utc_instants() {
+        assert_eq!(rfc3339(0, 0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(rfc3339(951_782_400, 5), "2000-02-29T00:00:00.005Z");
+        assert_eq!(rfc3339(1_797_379_199, 999), "2026-12-15T23:59:59.999Z");
     }
 }

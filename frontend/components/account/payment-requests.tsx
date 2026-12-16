@@ -67,8 +67,8 @@ export function NewPaymentRequest({ assets }: { assets: ("USDC" | "USDT")[] }) {
             <label
               key={option}
               className={cn(
-                "flex h-11 flex-1 cursor-pointer items-center justify-center rounded-control border text-sm font-semibold transition-colors",
-                asset === option ? "border-brand-500 bg-brand-50 text-brand-700" : "border-ink-900/10 text-ink-700 hover:bg-paper",
+                "flex h-11 flex-1 cursor-pointer items-center justify-center rounded-control text-sm font-semibold transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-brand-500",
+                asset === option ? "bg-brand-50 text-brand-700" : "bg-paper text-ink-700 hover:bg-paper-2",
                 !assets.includes(option) && "cursor-not-allowed opacity-50",
               )}
             >
@@ -118,8 +118,8 @@ export function NewPaymentRequest({ assets }: { assets: ("USDC" | "USDT")[] }) {
             <label
               key={option.hours}
               className={cn(
-                "flex h-11 cursor-pointer items-center justify-center rounded-control border text-sm font-medium transition-colors",
-                hours === option.hours ? "border-brand-500 bg-brand-50 text-brand-700" : "border-ink-900/10 text-ink-700 hover:bg-paper",
+                "flex h-11 cursor-pointer items-center justify-center rounded-control text-sm font-medium transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-brand-500",
+                hours === option.hours ? "bg-brand-50 text-brand-700" : "bg-paper text-ink-700 hover:bg-paper-2",
               )}
             >
               <input

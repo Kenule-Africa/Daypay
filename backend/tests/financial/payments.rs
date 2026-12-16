@@ -1076,6 +1076,8 @@ fn onramp_record(status: &str, hash: Option<String>) -> PaymentRecord {
 #[derive(Default)]
 struct Onswitch {
     quote: Mutex<Option<Quote>>,
+    /// The error a quote meets instead, when set.
+    quote_error: Mutex<Option<ProviderError>>,
     /// Every quote request received, to check exactly what was sent.
     quoted: std::sync::Arc<Mutex<Vec<QuoteRequest>>>,
     initiation: Mutex<Option<Result<PaymentRecord, ProviderError>>>,
@@ -1100,6 +1102,9 @@ fn unavailable() -> ProviderError {
 impl PaymentProvider for Onswitch {
     async fn quote(&self, request: &QuoteRequest) -> Result<Evidenced<Quote>, ProviderError> {
         self.quoted.lock().unwrap().push(request.clone());
+        if let Some(error) = *self.quote_error.lock().unwrap() {
+            return Err(error);
+        }
         self.quote
             .lock()
             .unwrap()
@@ -3511,4 +3516,134 @@ async fn history_checkpoints_survive_interruptions_and_refresh_the_head(pool: Pg
     );
     assert_eq!(world.platform("1150").await, "0");
     assert_eq!(world.violations().await, 0);
+}
+
+fn onramp_input(amount: &str) -> QuoteInput<'_> {
+    QuoteInput {
+        kind: PaymentKind::Onramp,
+        asset: "USDC",
+        network: "polygon",
+        to_asset: None,
+        amount,
+        exact_output: false,
+        beneficiary: None,
+    }
+}
+
+fn failing(kind: ProviderErrorKind, retry_after_seconds: Option<u32>) -> Onswitch {
+    let mut error = ProviderError::new(kind, Delivery::Answered).with_status(match kind {
+        ProviderErrorKind::RateLimited => 429,
+        ProviderErrorKind::Authorization => 403,
+        ProviderErrorKind::Timeout => 408,
+        _ => 503,
+    });
+    error.retry_after_seconds = retry_after_seconds;
+    Onswitch {
+        quote_error: Mutex::new(Some(error)),
+        ..Onswitch::default()
+    }
+}
+
+/// DEC-057: every quote failure names its cause, an identical waiting quote
+/// is shared and unanswered quotes are bounded.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn quote_failures_name_their_cause_and_waiting_quotes_are_shared(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let alice = world.customer(1, 0).await;
+    let request = |amount: &'static str| {
+        let (store, alice) = (&world.store, &alice);
+        async move {
+            store
+                .request_quote(alice.id, &alice.session, &onramp_input(amount))
+                .await
+        }
+    };
+    let result = |id: Uuid| {
+        let (store, alice) = (&world.store, &alice);
+        async move {
+            store
+                .quote_result(alice.id, &alice.session, id)
+                .await
+                .map(|_| ())
+        }
+    };
+
+    // A repeated tap shares the waiting request; another amount does not.
+    let first = request("15000").await.unwrap();
+    assert_eq!(request("15000").await.unwrap(), first);
+    let second = request("16000").await.unwrap();
+    let third = request("17000").await.unwrap();
+    assert_ne!(first, second);
+    // At most three unanswered quotes per customer.
+    assert_eq!(request("18000").await, Err(PaymentError::RateLimited));
+
+    // The provider limits DEYPAY: each read is told so, never "try again".
+    let limited = failing(ProviderErrorKind::RateLimited, Some(30));
+    let sent = limited.quoted.clone();
+    executor(&world, limited).run_once(10).await.unwrap();
+    assert_eq!(sent.lock().unwrap().len(), 3);
+    for id in [first, second, third] {
+        assert_eq!(result(id).await, Err(PaymentError::RateLimited));
+    }
+    let reasons: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT failure_reason FROM payments.provider_requests WHERE user_id = $1 ORDER BY created_at",
+    )
+    .bind(alice.id)
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(reasons, vec![Some("RATE_LIMITED".to_owned()); 3]);
+
+    // Each other cause is reported as itself.
+    for (kind, expected) in [
+        (
+            ProviderErrorKind::Authorization,
+            PaymentError::ProviderNotPermitted,
+        ),
+        (ProviderErrorKind::Timeout, PaymentError::ProviderTimeout),
+        (
+            ProviderErrorKind::Unavailable,
+            PaymentError::ProviderUnavailable,
+        ),
+    ] {
+        let id = request("19000").await.unwrap();
+        executor(&world, failing(kind, None))
+            .run_once(10)
+            .await
+            .unwrap();
+        assert_eq!(result(id).await, Err(expected), "{kind:?}");
+    }
+    // A refusal is a declined quote, never "try again".
+    let id = request("19000").await.unwrap();
+    executor(&world, failing(ProviderErrorKind::InvalidRequest, None))
+        .run_once(10)
+        .await
+        .unwrap();
+    assert_eq!(result(id).await, Err(PaymentError::ProviderDeclined));
+    // Figures that fail DEYPAY's checks are refused as unusable.
+    let id = request("19000").await.unwrap();
+    let wrong = Onswitch {
+        quote: Mutex::new(Some(Quote {
+            rate: "1500".into(),
+            expires_at: None,
+            source: amount("14000", "NGN"),
+            destination: amount("9.95", "USDC"),
+            fee: None,
+            developer_fee: Some(fee_line("0.05")),
+        })),
+        ..Onswitch::default()
+    };
+    executor(&world, wrong).run_once(10).await.unwrap();
+    assert_eq!(result(id).await, Err(PaymentError::ProviderAnswerUnusable));
+    // A request nobody answered in time is a timeout, not "unavailable".
+    let id = request("19000").await.unwrap();
+    sqlx::query("UPDATE payments.provider_requests SET expires_at = clock_timestamp() - interval '1 second' WHERE id = $1")
+        .bind(id)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(result(id).await, Err(PaymentError::ProviderTimeout));
 }

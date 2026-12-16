@@ -453,3 +453,9 @@ A local frontend cannot sign in to the production API: Auth accepts state-changi
 4. Delete `frontend/.qa/`, or sign the QA customer out everywhere, when finished.
 
 This inspects the deployed revision. To check a branch against a real backend, deploy it to a staging site whose origin that backend approves and set `DEYPAY_QA_BASE_URL` to it.
+
+### Customer experience checks (DEC-057)
+
+- Run builds, lint, typechecks and the test suites on GitHub Actions, not locally. The browser suite (`frontend/tests/web.test.mjs`) covers every phone width from 320 px upward against a fixture API, including the live quote and the scanner's camera policy.
+- To check the QR camera by hand, open Scan to pay from Payments. It loads as a full page so the scanner gets its own `Permissions-Policy: camera=(self)`. The camera needs HTTPS or `localhost`.
+- Manual KYC photos are converted to JPEG in the browser. HEIC works only where the browser can decode it (Safari); elsewhere the customer is asked for a JPEG, PNG or WebP.

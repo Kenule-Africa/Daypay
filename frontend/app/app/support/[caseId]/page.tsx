@@ -53,7 +53,7 @@ export default async function SupportCasePage({ params }: { params: Promise<{ ca
               </li>
             ))}
           </ol>
-          <div className="mt-6 border-t border-ink-900/[0.06] pt-5">
+          <div className="mt-6 rounded-panel bg-paper p-4 sm:p-5">
             <SupportReply supportCase={item} />
           </div>
         </section>

@@ -9,9 +9,12 @@ export function PaymentPage({
   title,
   description,
   back = "/app/payments",
+  history,
   wallets,
   children,
 }: {
+  /** The filtered transaction history for this flow. */
+  history?: string;
   eyebrow?: string;
   title: string;
   description?: string;
@@ -22,7 +25,7 @@ export function PaymentPage({
 }) {
   return (
     <>
-      <PageHeader title={title} description={description} back={{ href: back }} />
+      <PageHeader title={title} description={description} back={{ href: back }} history={history} />
       {wallets.state !== "ok" ? (
         <ActivityUnavailable
           title="We can't load your wallets right now"

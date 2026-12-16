@@ -1,5 +1,22 @@
 # Engineering handoff
 
+## Customer experience refinement · 16 December 2026 · DEC-057
+
+Branch `feat/claude-customer-experience-refinement` from `main` at d1f5025. Migration `202612160002_live_quote_reliability.sql`.
+
+- **Backend.** Quote failures are recorded with a reason and returned as distinct codes (`PROVIDER_NOT_PERMITTED`, `QUOTE_REJECTED`, `PROVIDER_TIMEOUT` 504, `RATE_LIMITED` and `TRY_AGAIN` with Retry-After). Quotes carry `server_time`. Admission allows 3 unanswered quotes per customer and 200 in all, and identical waiting requests are shared. Manual KYC refusals name their field. Regression: `quote_failures_name_their_cause_and_waiting_quotes_are_shared` in `backend/tests/financial/payments.rs`, plus the `manual.rs` unit tests.
+- **Frontend.**
+  - Live two-way quotes (`lib/live-quote.ts`, `components/account/live-quote.tsx`), with the review and PIN expiry handling in `payment-flows.tsx`.
+  - On-ramp funding details with copy actions and a separate deadline.
+  - The floating phone bar with the Trade button, Global Payments, the wallet home, contextual History (`lib/history.ts`), compact cross-tab notification pop-ups.
+  - PIN and password screens, KYC photo normalization (`lib/kyc-photo.ts`), and the scanner camera fix (`DocumentLink`).
+- **Tests.** Node: `live-quote`, `history`, `kyc-photo`. Browser cases cover:
+  - the live quote in both directions, Cash Out at 320 px, and every new screen's header and overflow;
+  - the History rows and their empty and unavailable states;
+  - sessions at 320 px, the stepwise password change, and the KYC upload;
+  - the scanner document policy.
+- **Next.** After PR #55 merges: rebase, map the quote reasons onto PR #55's provider categories, resolve conflicts in `payments/service.rs`, `backend/tests/financial/payments.rs` and `scripts/production-upgrade-ci.sh`, and run full Actions on the integrated revision. Deploy with `maintenance=true` ([runbook](../deployment/HARMONWEB-PRODUCTION.md#customer-experience-refinement-rollout-dec-057)).
+
 ## PR #55 review handoff
 
 The coordinator assigned shared read pacing and corporate resilience to Codex (DEC-056, `202612160001`). Claude must rebase live quotes after #55 merges, take DEC-057 and `202612160002`, and clone the existing authenticated client. Preserve the checkpointed revenue loop and read pause on rebase. Review [provider integration notes](PROVIDER-CAPABILITIES.md#shared-read-controls--dec-056) and the upgrade checks before merging either branch.

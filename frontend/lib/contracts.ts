@@ -89,7 +89,8 @@ export type ApiErrorBody = {
   error?: {
     code?: string;
     message?: string;
-    details?: { reason?: string; fields?: string[]; attempts_remaining?: number; locked_until?: string };
+    /** `field`: the one field a refusal names, e.g. manual KYC (DEC-057). */
+    details?: { reason?: string; fields?: string[]; field?: string; attempts_remaining?: number; locked_until?: string };
   };
 };
 
@@ -512,6 +513,8 @@ export type PaymentQuote = {
   challenge_id: string | null;
   operation_type: PaymentKind;
   expires_at: string;
+  /** The API's clock when the quote was issued (DEC-057). */
+  server_time?: string;
   verification_method: "confirmation" | "none";
   terms: {
     source: PaymentLeg;

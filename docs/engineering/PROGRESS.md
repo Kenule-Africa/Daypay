@@ -1,5 +1,17 @@
 # Engineering progress
 
+## DEC-057 · Customer experience refinement · 16 December 2026
+
+Diagnosed the generic "taking longer than usual" quote failure. Provider failures are now recorded with a reason and named to the customer, and quote admission is bounded and shared. Added live two-way quotes with a server-timed countdown and expiry handling through review and PIN entry. Also delivered:
+
+- the on-ramp funding screen with copy actions and its own deadline;
+- the Cash Out overflow fix;
+- the floating phone navigation, Global Payments, the wallet home and contextual History;
+- compact cross-tab notification pop-ups, PIN and password screens, KYC photo normalization with field-specific refusals, and the QR camera policy fix;
+- the icon and borderless audit.
+
+Node and browser tests were added for each. The CI evidence for each pushed revision is in the PR; the integrated run follows the rebase onto PR #55.
+
 ## DEC-056 · PR #55 independent review
 
 Codex retains `202612160001` and shared provider controls. Claude has DEC-057 and `202612160002` reserved for live quotes after rebase. Removed direct runtime access to three record helpers. Added overlapping durable history recovery, shared read cooldowns, per-route partial balance handling and upgrade ACL checks. [Review revision bbfc6c0](https://github.com/Kenule-Africa/Daypay/actions/runs/49683682710) passed 556 backend tests, with three separate sandbox tests ignored, plus frontend and PostgreSQL 16/18. Its logs confirm the 451-record interrupted traversal, stale lease rejection, four-route recovery, admin freshness and cloned-reader cooldown tests. The subsequent adapter regression covers a malformed sibling alongside explicit zero and decimal observations. See [PR #55](https://github.com/Kenule-Africa/Daypay/pull/55) for final SHA and upgrade evidence. Entitlement, independent gap reconciliation and live collection remain open.

@@ -1,0 +1,455 @@
+-- DEC-057 · Live quote reliability (forward-only).
+--
+-- Production customers saw "This is taking longer than usual" for every
+-- quote problem: a provider failure of any kind, a provider answer DEYPAY
+-- refuses, and no answer in time all looked the same. This migration keeps
+-- why a provider request failed and gives each cause its own code, shares an
+-- identical quote that is still waiting instead of asking the provider twice,
+-- and bounds unanswered quotes per customer and overall.
+--
+-- Same signatures as 202612090002, so existing grants are unchanged.
+--
+-- New error codes (mapped in deypay-finops::payments):
+--   PY015 the provider refused DEYPAY's access (authentication, plan)
+--   PY016 the provider answered but its figures cannot be used
+--   PY017 the provider did not answer in time
+--   PY018 the shared quote queue is full
+-- PY011 now also covers the provider limiting requests.
+
+ALTER TABLE payments.provider_requests ADD COLUMN failure_reason text
+    CHECK (failure_reason IS NULL OR failure_reason IN ('RATE_LIMITED','NOT_PERMITTED','TIMEOUT','UNAVAILABLE',
+                                                        'INVALID_ANSWER','REFUSED'));
+ALTER TABLE payments.provider_requests ADD CONSTRAINT provider_request_reason_only_on_failure
+    CHECK (failure_reason IS NULL OR status IN ('FAILED','REJECTED'));
+CREATE INDEX provider_requests_open_quotes ON payments.provider_requests(user_id)
+    WHERE request_kind = 'QUOTE' AND status IN ('PENDING','CLAIMED');
+
+CREATE OR REPLACE FUNCTION withdrawals.request_payment_quote(p_customer uuid, p_session_digest text, p_kind text,
+    p_asset text, p_network text, p_to_asset text, p_amount text, p_side text, p_beneficiary uuid)
+RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '10s' AS $$
+DECLARE
+    v_session uuid := payments.active_session(p_customer, p_session_digest);
+    v_route record;
+    v_to record;
+    v_state record;
+    v_policy payments.pricing_policies%ROWTYPE;
+    v_recipient record;
+    -- Copied out of the records above where they are assigned: a record
+    -- that a kind never assigns can't be read, even in an unused branch.
+    v_to_network uuid;
+    v_to_code text;
+    v_recipient_id uuid;
+    v_recipient_address text;
+    v_beneficiary payments.bank_beneficiaries%ROWTYPE;
+    v_exact boolean;
+    v_amount numeric;
+    v_amount_precision integer;
+    v_terms jsonb;
+    v_payload jsonb;
+    v_request uuid;
+BEGIN
+    IF p_kind IS NULL OR p_kind NOT IN ('ONRAMP','OFFRAMP','PAY_ANYONE','CONVERSION')
+       OR p_side IS NULL OR p_side NOT IN ('SOURCE','DESTINATION') THEN
+        RAISE EXCEPTION 'invalid quote request' USING ERRCODE = 'PY001';
+    END IF;
+    v_exact := p_side = 'DESTINATION';
+    SELECT NULL::uuid AS asset_network_id INTO v_to;
+    SELECT NULL::uuid AS recipient_id, NULL::text AS address INTO v_recipient;
+    SELECT * INTO v_route FROM withdrawals.payment_route(p_customer, p_asset, p_network);
+    SELECT * INTO v_state FROM wallets.lock_wallet_for_spending(p_customer, v_route.asset_id);
+    PERFORM withdrawals.require_eligible(v_state);
+    PERFORM withdrawals.payment_ceiling(p_kind, v_route.asset_network_id);
+    v_policy := withdrawals.pricing_policy(p_kind);
+    IF EXISTS (SELECT 1 FROM payments.provider_requests r WHERE r.user_id = p_customer
+               AND r.request_kind = 'QUOTE' AND r.created_at > clock_timestamp() - interval '1 minute'
+               HAVING count(*) >= 20) THEN
+        RAISE EXCEPTION 'too many quotes; try again shortly' USING ERRCODE = 'PY011';
+    END IF;
+    -- DEC-057: at most three unanswered quotes per customer, and a bounded
+    -- shared queue so every customer's quotes stay answerable within the
+    -- API's wait while the provider key is shared.
+    IF (SELECT count(*) FROM payments.provider_requests r WHERE r.user_id = p_customer AND r.request_kind = 'QUOTE'
+        AND r.status IN ('PENDING','CLAIMED') AND r.expires_at > clock_timestamp()) >= 3 THEN
+        RAISE EXCEPTION 'too many quotes; try again shortly' USING ERRCODE = 'PY011';
+    END IF;
+    IF (SELECT count(*) FROM payments.provider_requests r WHERE r.request_kind = 'QUOTE'
+        AND r.status IN ('PENDING','CLAIMED') AND r.expires_at > clock_timestamp()) >= 200 THEN
+        RAISE EXCEPTION 'quotes are busy; try again shortly' USING ERRCODE = 'PY018';
+    END IF;
+    IF p_kind = 'CONVERSION' THEN
+        IF p_to_asset IS NULL OR p_to_asset = p_asset THEN
+            RAISE EXCEPTION 'choose two different stablecoins' USING ERRCODE = 'PY003';
+        END IF;
+        SELECT * INTO v_to FROM withdrawals.payment_route(p_customer, p_to_asset, p_network);
+        v_to_network := v_to.asset_network_id;
+        v_to_code := v_to.provider_asset_code;
+        SELECT * INTO v_state FROM wallets.lock_wallet_for_spending(p_customer, v_to.asset_id);
+        PERFORM withdrawals.require_eligible(v_state);
+        IF wallets.lock_receive_blocker(v_to.wallet_id, v_to.asset_network_id) IS NOT NULL THEN
+            RAISE EXCEPTION 'this wallet cannot receive the converted asset now' USING ERRCODE = 'PY005';
+        END IF;
+        v_amount_precision := CASE WHEN v_exact THEN v_to.accounting_precision ELSE v_route.accounting_precision END;
+    ELSIF p_kind = 'ONRAMP' THEN
+        IF wallets.lock_receive_blocker(v_route.wallet_id, v_route.asset_network_id) IS NOT NULL THEN
+            RAISE EXCEPTION 'this wallet cannot receive this asset now' USING ERRCODE = 'PY005';
+        END IF;
+        v_amount_precision := CASE WHEN v_exact THEN v_route.accounting_precision ELSE 2 END;
+    ELSE
+        SELECT * INTO v_beneficiary FROM payments.bank_beneficiaries b
+        WHERE b.id = p_beneficiary AND b.user_id = p_customer AND b.removed_at IS NULL;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'unknown beneficiary' USING ERRCODE = 'PY004';
+        END IF;
+        IF v_beneficiary.verified_at < clock_timestamp() - interval '30 days' THEN
+            RAISE EXCEPTION 'verify this bank account again' USING ERRCODE = 'PY004';
+        END IF;
+        IF NOT withdrawals.routable_institution(withdrawals.payment_provider(), integrations.declared_environment(),
+                                                v_beneficiary.bank_code) THEN
+            RAISE EXCEPTION 'this bank is not available right now' USING ERRCODE = 'PY005';
+        END IF;
+        IF p_kind = 'OFFRAMP' AND v_beneficiary.relationship <> 'SELF' THEN
+            RAISE EXCEPTION 'cash out goes to a bank account in your own name; use Pay Anyone for others'
+                USING ERRCODE = 'PY004';
+        END IF;
+        v_amount_precision := CASE WHEN v_exact THEN 2 ELSE v_route.accounting_precision END;
+    END IF;
+    v_amount := withdrawals.entered_amount(p_amount, v_amount_precision);
+    IF v_policy.developer_fee_bps > 0 THEN
+        -- On-ramp fees arrive in the destination asset, off-ramp fees in the
+        -- source asset: both are this route.
+        SELECT * INTO v_recipient FROM withdrawals.revenue_recipient(v_route.asset_network_id, v_route.provider_id,
+            true);
+        v_recipient_id := v_recipient.recipient_id;
+        v_recipient_address := v_recipient.address;
+    END IF;
+    v_terms := jsonb_build_object('kind', p_kind, 'session_id', v_session, 'side', p_side,
+        'amount_minor', v_amount::text, 'amount_precision', v_amount_precision,
+        'asset_network_id', v_route.asset_network_id, 'to_asset_network_id', v_to_network,
+        'pricing_policy_id', v_policy.id, 'developer_fee_bps', v_policy.developer_fee_bps,
+        'revenue_recipient_id', v_recipient_id, 'beneficiary_id', v_beneficiary.id);
+    -- v_to is assigned only for a conversion, so it is read only there.
+    IF p_kind = 'CONVERSION' THEN
+        v_payload := jsonb_build_object('endpoint', 'swap/quote',
+            'amount', withdrawals.minor_decimal(v_amount, v_amount_precision), 'from_asset', v_route.provider_asset_code,
+            'to_asset', v_to_code, 'exact_output', v_exact);
+    ELSE
+        v_payload := jsonb_build_object('endpoint', CASE p_kind WHEN 'ONRAMP' THEN 'onramp/quote' ELSE 'offramp/quote' END,
+            'amount', withdrawals.minor_decimal(v_amount, v_amount_precision), 'asset', v_route.provider_asset_code,
+            'country', 'NG', 'currency', 'NGN', 'channel', 'BANK', 'exact_output', v_exact)
+            || CASE WHEN v_policy.developer_fee_bps > 0 THEN jsonb_build_object(
+                   'developer_fee', withdrawals.fee_percent(v_policy.developer_fee_bps),
+                   'developer_recipient', v_recipient_address) ELSE '{}'::jsonb END;
+    END IF;
+    -- An identical quote still waiting for the provider is shared, never
+    -- asked twice (a repeated tap or a second tab). An answered one is not:
+    -- each answered request builds its own single-use quote.
+    SELECT r.id INTO v_request FROM payments.provider_requests r
+    WHERE r.user_id = p_customer AND r.request_kind = 'QUOTE' AND r.status IN ('PENDING','CLAIMED')
+      AND r.expires_at > clock_timestamp() + interval '15 seconds' AND r.terms = v_terms AND r.payload = v_payload
+    ORDER BY r.created_at DESC LIMIT 1;
+    IF v_request IS NOT NULL THEN
+        RETURN v_request;
+    END IF;
+    INSERT INTO payments.provider_requests(user_id, provider_id, environment, request_kind, terms, payload, expires_at)
+    VALUES (p_customer, v_route.provider_id, integrations.declared_environment(), 'QUOTE', v_terms, v_payload,
+        clock_timestamp() + interval '1 minute')
+    RETURNING id INTO v_request;
+    RETURN v_request;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION withdrawals.payment_quote_result(p_customer uuid, p_session_digest text, p_request uuid)
+RETURNS TABLE(state text, quote_id uuid, challenge_id uuid, expires_at text, operation_type text,
+    source_currency text, source_network text, source_precision smallint, source_amount_minor text,
+    destination_currency text, destination_network text, destination_precision smallint,
+    destination_amount_minor text, exact_output boolean, rate text, developer_fee_bps integer,
+    developer_fee_minor text, developer_fee_currency text, provider_fee_minor text, execution_cost_minor text,
+    total_debit_minor text, beneficiary_id uuid, bank_name text, account_number_masked text, account_name text,
+    verification_method text, bank_code text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '10s' AS $$
+#variable_conflict use_column
+DECLARE
+    v_session uuid := payments.active_session(p_customer, p_session_digest);
+    v_request payments.provider_requests%ROWTYPE;
+    v_existing uuid;
+    v_t jsonb;
+    v_a jsonb;
+    v_kind text;
+    v_route record;
+    v_to record;
+    v_policy payments.pricing_policies%ROWTYPE;
+    v_requested numeric;
+    v_exact boolean;
+    v_src_precision integer;
+    v_dst_precision integer;
+    v_src numeric;
+    v_dst numeric;
+    v_fee numeric := 0;
+    v_fee_text text;
+    v_fee_symbol text;
+    v_fee_recipient text;
+    v_fee_ceiling numeric;
+    v_provider_fee numeric := 0;
+    v_cost record;
+    v_total numeric;
+    v_ceiling numeric;
+    v_state record;
+    v_expiry timestamptz := clock_timestamp() + interval '5 minutes';
+    v_provider_expiry timestamptz;
+    v_quote payments.payment_quotes%ROWTYPE;
+    v_challenge uuid;
+BEGIN
+    SELECT * INTO v_request FROM payments.provider_requests r
+    WHERE r.id = p_request AND r.user_id = p_customer AND r.request_kind = 'QUOTE' FOR UPDATE;
+    IF NOT FOUND OR (v_request.terms ->> 'session_id')::uuid IS DISTINCT FROM v_session THEN
+        RAISE EXCEPTION 'unknown quote request' USING ERRCODE = 'PY013';
+    END IF;
+    SELECT q.id INTO v_existing FROM payments.payment_quotes q WHERE q.provider_request_id = p_request;
+    IF v_existing IS NOT NULL THEN
+        RETURN QUERY SELECT v.* FROM withdrawals.quote_view(v_existing) v;
+        RETURN;
+    END IF;
+    IF v_request.status IN ('PENDING','CLAIMED') AND v_request.expires_at > clock_timestamp() THEN
+        RETURN QUERY SELECT 'PENDING'::text, NULL::uuid, NULL::uuid, NULL::text, v_request.terms ->> 'kind',
+            NULL::text, NULL::text, NULL::smallint, NULL::text, NULL::text, NULL::text, NULL::smallint, NULL::text,
+            NULL::boolean, NULL::text, NULL::integer, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text,
+            NULL::uuid, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text;
+        RETURN;
+    END IF;
+    IF v_request.status = 'REJECTED' THEN
+        RAISE EXCEPTION 'the provider cannot quote this payment' USING ERRCODE = 'PY009';
+    END IF;
+    -- DEC-057: say why there is no quote, never only "try again".
+    IF v_request.status = 'EXPIRED' OR (v_request.status IN ('PENDING','CLAIMED')) THEN
+        RAISE EXCEPTION 'the provider did not answer in time' USING ERRCODE = 'PY017';
+    END IF;
+    IF v_request.status = 'FAILED' AND v_request.failure_reason = 'RATE_LIMITED' THEN
+        RAISE EXCEPTION 'the provider is limiting requests; try again shortly' USING ERRCODE = 'PY011';
+    END IF;
+    IF v_request.status = 'FAILED' AND v_request.failure_reason = 'NOT_PERMITTED' THEN
+        RAISE EXCEPTION 'the provider refused this account access' USING ERRCODE = 'PY015';
+    END IF;
+    IF v_request.status = 'FAILED' AND v_request.failure_reason = 'TIMEOUT' THEN
+        RAISE EXCEPTION 'the provider did not answer in time' USING ERRCODE = 'PY017';
+    END IF;
+    IF v_request.status = 'FAILED' AND v_request.failure_reason = 'INVALID_ANSWER' THEN
+        RAISE EXCEPTION 'the provider answer is unusable' USING ERRCODE = 'PY016';
+    END IF;
+    IF v_request.status <> 'ANSWERED' THEN
+        RAISE EXCEPTION 'quotes are temporarily unavailable' USING ERRCODE = 'PY010';
+    END IF;
+    IF v_request.answered_at < clock_timestamp() - interval '2 minutes' THEN
+        RAISE EXCEPTION 'this quote is no longer valid' USING ERRCODE = 'PY008';
+    END IF;
+
+    v_t := v_request.terms;
+    v_a := v_request.answer;
+    v_kind := v_t ->> 'kind';
+    v_exact := v_t ->> 'side' = 'DESTINATION';
+    v_requested := (v_t ->> 'amount_minor')::numeric;
+    SELECT NULL::uuid AS fee_schedule_id, 0::numeric AS fee_minor, NULL::uuid AS estimate_id INTO v_cost;
+    SELECT NULL::uuid AS asset_network_id, NULL::text AS symbol, NULL::smallint AS accounting_precision INTO v_to;
+    SELECT an.id AS asset_network_id, a.id AS asset_id, a.symbol, a.accounting_precision, n.id AS network_id,
+           n.code AS network_code INTO v_route
+    FROM wallets.asset_networks an JOIN wallets.assets a ON a.id = an.asset_id JOIN wallets.networks n ON n.id = an.network_id
+    WHERE an.id = (v_t ->> 'asset_network_id')::uuid;
+    IF v_kind = 'CONVERSION' THEN
+        SELECT an.id AS asset_network_id, a.id AS asset_id, a.symbol, a.accounting_precision INTO v_to
+        FROM wallets.asset_networks an JOIN wallets.assets a ON a.id = an.asset_id
+        WHERE an.id = (v_t ->> 'to_asset_network_id')::uuid;
+    END IF;
+    SELECT * INTO v_policy FROM payments.pricing_policies p WHERE p.id = (v_t ->> 'pricing_policy_id')::uuid;
+    IF v_policy.retired_at IS NOT NULL THEN
+        RAISE EXCEPTION 'this quote is no longer valid' USING ERRCODE = 'PY008';
+    END IF;
+
+    -- The provider's figures, at the precision of each side.
+    v_src_precision := CASE WHEN v_kind = 'ONRAMP' THEN 2 ELSE v_route.accounting_precision END;
+    v_dst_precision := CASE v_kind WHEN 'ONRAMP' THEN v_route.accounting_precision
+                                   WHEN 'CONVERSION' THEN v_to.accounting_precision ELSE 2 END;
+    v_src := withdrawals.decimal_minor(v_a #>> '{source,amount}', v_src_precision, 'CEIL');
+    v_dst := withdrawals.decimal_minor(v_a #>> '{destination,amount}', v_dst_precision, 'FLOOR');
+    IF v_src IS NULL OR v_dst IS NULL OR v_src <= 0 OR v_dst <= 0
+       OR (v_a ->> 'rate') IS NULL OR (v_a ->> 'rate') !~ '^[0-9]{1,24}(\.[0-9]{1,18})?$'
+       OR (NOT v_exact AND withdrawals.decimal_minor(v_a #>> '{source,amount}', v_src_precision, 'EXACT')
+                           IS DISTINCT FROM v_requested)
+       OR (v_exact AND withdrawals.decimal_minor(v_a #>> '{destination,amount}', v_dst_precision, 'EXACT')
+                       IS DISTINCT FROM v_requested) THEN
+        RAISE EXCEPTION 'the provider quote does not match the request' USING ERRCODE = 'PY016';
+    END IF;
+    IF v_policy.developer_fee_bps > 0 THEN
+        v_fee_text := v_a #>> '{developer_fee,amount}';
+        v_fee_symbol := upper(v_a #>> '{developer_fee,currency}');
+        v_fee_recipient := v_a #>> '{developer_fee,recipient}';
+        v_fee := withdrawals.decimal_minor(v_fee_text, v_route.accounting_precision, 'FLOOR');
+        -- A quote may state the fee in NGN (documented example); it is paid
+        -- in the stablecoin, so it is compared at the quoted rate. The
+        -- initiation record states the fee in the stablecoin and is the
+        -- binding check before anything moves.
+        IF v_fee_symbol = 'NGN' AND withdrawals.decimal_minor(v_fee_text, 2, 'EXACT') IS NOT NULL
+           AND (v_a ->> 'rate')::numeric > 0 THEN
+            v_fee := floor(withdrawals.decimal_minor(v_fee_text, 2, 'EXACT') / 100.0 / (v_a ->> 'rate')::numeric
+                           * (10::numeric ^ v_route.accounting_precision));
+            v_fee_symbol := v_route.symbol;
+        END IF;
+        -- At most the policy's share of the gross fee-asset amount (on-ramp:
+        -- the stablecoins delivered plus the fee; off-ramp: the stablecoins
+        -- paid), with 2% tolerance for the provider's rounding.
+        v_fee_ceiling := ceil((CASE WHEN v_kind = 'ONRAMP' THEN v_dst + coalesce(v_fee, 0) ELSE v_src END)
+            * v_policy.developer_fee_bps / 10000.0 * 1.02) + 1;
+        IF v_fee IS NULL OR v_fee <= 0 OR v_fee > v_fee_ceiling
+           OR v_fee_symbol IS NULL OR v_fee_symbol NOT IN (v_route.symbol, v_route.symbol || '0')
+           OR (v_fee_recipient IS NOT NULL AND v_fee_recipient IS DISTINCT FROM
+               (SELECT r.address FROM payments.revenue_recipients r
+                WHERE r.id = (v_t ->> 'revenue_recipient_id')::uuid)
+               AND lower(v_fee_recipient) IS DISTINCT FROM
+               (SELECT lower(r.address) FROM payments.revenue_recipients r
+                WHERE r.id = (v_t ->> 'revenue_recipient_id')::uuid)) THEN
+            RAISE EXCEPTION 'the provider quote does not disclose the authorized developer fee' USING ERRCODE = 'PY016';
+        END IF;
+        PERFORM withdrawals.revenue_recipient(v_route.asset_network_id, v_request.provider_id, true);
+    END IF;
+    IF v_kind = 'CONVERSION' AND (v_a #>> '{fee,total}') IS NOT NULL THEN
+        v_provider_fee := coalesce(withdrawals.decimal_minor(v_a #>> '{fee,total}', v_route.accounting_precision,
+            'CEIL'), 0);
+    END IF;
+    IF (v_a ->> 'expires_at') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9:]+)$' THEN
+        BEGIN
+            v_provider_expiry := (v_a ->> 'expires_at')::timestamptz;
+        EXCEPTION WHEN OTHERS THEN
+            v_provider_expiry := NULL;
+        END;
+        IF v_provider_expiry IS NOT NULL THEN
+            v_expiry := least(v_expiry, v_provider_expiry);
+        END IF;
+        IF v_expiry <= clock_timestamp() + interval '30 seconds' THEN
+            RAISE EXCEPTION 'this quote is no longer valid' USING ERRCODE = 'PY008';
+        END IF;
+    END IF;
+
+    -- DEYPAY's checks on the actual figures.
+    SELECT * INTO v_state FROM wallets.lock_wallet_for_spending(p_customer, v_route.asset_id);
+    PERFORM withdrawals.require_eligible(v_state);
+    v_ceiling := withdrawals.payment_ceiling(v_kind, v_route.asset_network_id);
+    IF v_kind = 'ONRAMP' THEN
+        IF v_dst > v_ceiling THEN
+            RAISE EXCEPTION 'the payment exceeds the activated ceiling' USING ERRCODE = 'WD014';
+        END IF;
+        v_total := v_src;
+    ELSE
+        SELECT * INTO v_cost FROM withdrawals.funding_cost(v_route.asset_id, v_route.network_id,
+            v_route.asset_network_id, v_route.accounting_precision);
+        v_total := v_src + v_cost.fee_minor;
+        IF v_total > v_ceiling THEN
+            RAISE EXCEPTION 'the payment exceeds the activated ceiling' USING ERRCODE = 'WD014';
+        END IF;
+        PERFORM withdrawals.spending_gate(p_customer, v_route.asset_id, v_total);
+        PERFORM withdrawals.check_limits(p_customer, v_route.asset_id, v_src);
+        IF withdrawals.available(p_customer, v_route.asset_id) < v_total THEN
+            RAISE EXCEPTION 'the available balance does not cover the amount and costs' USING ERRCODE = 'WD016';
+        END IF;
+    END IF;
+
+    v_quote.id := gen_random_uuid();
+    IF v_kind <> 'ONRAMP' THEN
+        UPDATE identity.verification_challenges c SET revoked_at = clock_timestamp()
+        WHERE c.user_id = p_customer AND c.session_id = v_session AND c.operation_type = v_kind
+          AND c.consumed_at IS NULL AND c.revoked_at IS NULL;
+        INSERT INTO identity.verification_challenges(user_id, challenge_type, code_hash, session_id, operation_type,
+            binding_version, binding_digest, expires_at)
+        VALUES (p_customer, 'TRANSACTION_CONFIRMATION', 'none:explicit-confirmation', v_session, v_kind, 1,
+            withdrawals.payment_binding(v_kind, p_customer, v_quote.id, v_route.asset_network_id, v_src,
+                coalesce(v_cost.fee_minor, 0),
+                CASE v_kind WHEN 'CONVERSION' THEN v_to.symbol ELSE 'NGN' END, v_dst, v_fee,
+                (v_t ->> 'revenue_recipient_id')::uuid, (v_t ->> 'beneficiary_id')::uuid, v_total), v_expiry)
+        RETURNING id INTO v_challenge;
+        INSERT INTO audit.audit_events(actor_type, actor_id, action, resource_type, resource_id, metadata)
+        VALUES ('CUSTOMER', p_customer, 'TRANSACTION_AUTHORIZATION_REQUESTED', 'AUTHORIZATION_CHALLENGE', v_challenge,
+            jsonb_build_object('operation_type', v_kind, 'session_id', v_session, 'quote_id', v_quote.id));
+    END IF;
+    INSERT INTO payments.payment_quotes(id, provider_request_id, user_id, session_id, operation_type, provider_id,
+        environment, wallet_profile_id, source_asset_network_id, source_currency, source_precision,
+        source_amount_minor, destination_asset_network_id, destination_currency, destination_precision,
+        destination_amount_minor, exact_output, rate, pricing_policy_id, developer_fee_bps, developer_fee_minor,
+        developer_fee_asset_network_id, revenue_recipient_id, provider_fee_minor, execution_cost_minor,
+        fee_schedule_id, network_fee_estimate_id, total_debit_minor, beneficiary_id, provider_quote,
+        evidence_sha256, challenge_id, expires_at)
+    VALUES (v_quote.id, p_request, p_customer, v_session, v_kind, v_request.provider_id, v_request.environment,
+        v_state.wallet_id,
+        CASE WHEN v_kind <> 'ONRAMP' THEN v_route.asset_network_id END,
+        CASE WHEN v_kind = 'ONRAMP' THEN 'NGN' ELSE v_route.symbol END, v_src_precision, v_src,
+        CASE v_kind WHEN 'ONRAMP' THEN v_route.asset_network_id WHEN 'CONVERSION' THEN v_to.asset_network_id END,
+        CASE v_kind WHEN 'ONRAMP' THEN v_route.symbol WHEN 'CONVERSION' THEN v_to.symbol ELSE 'NGN' END,
+        v_dst_precision, v_dst, v_exact, v_a ->> 'rate', v_policy.id, v_policy.developer_fee_bps, v_fee,
+        CASE WHEN v_policy.developer_fee_bps > 0 THEN v_route.asset_network_id END,
+        (v_t ->> 'revenue_recipient_id')::uuid, v_provider_fee, coalesce(v_cost.fee_minor, 0), v_cost.fee_schedule_id,
+        v_cost.estimate_id, v_total, (v_t ->> 'beneficiary_id')::uuid, v_a, v_request.evidence_sha256, v_challenge,
+        v_expiry)
+    RETURNING * INTO v_quote;
+    RETURN QUERY SELECT v.* FROM withdrawals.quote_view(v_quote.id) v;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION withdrawals.record_provider_answer(p_request uuid, p_lease uuid, p_outcome text, p_answer jsonb,
+    p_sha256 bytea) RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_request payments.provider_requests%ROWTYPE;
+    v_lookup payments.account_lookups%ROWTYPE;
+    v_stamp timestamptz := clock_timestamp();
+    v_name text;
+BEGIN
+    IF p_outcome IS NULL OR p_outcome NOT IN ('ANSWERED','REJECTED','FAILED')
+       OR (p_outcome = 'ANSWERED' AND (p_answer IS NULL OR jsonb_typeof(p_answer) NOT IN ('object','array')))
+       OR (p_sha256 IS NOT NULL AND length(p_sha256) <> 32) THEN
+        RAISE EXCEPTION 'invalid provider answer' USING ERRCODE = 'PY001';
+    END IF;
+    SELECT * INTO v_request FROM payments.provider_requests r WHERE r.id = p_request FOR UPDATE;
+    IF NOT FOUND OR v_request.status <> 'CLAIMED' OR v_request.lease_token IS DISTINCT FROM p_lease THEN
+        RETURN 'STALE';
+    END IF;
+    -- DEC-057: a failure or refusal may carry {"reason": ...}; nothing else
+    -- of a non-answer is kept.
+    UPDATE payments.provider_requests r SET status = p_outcome, lease_token = NULL, locked_until = NULL,
+        answer = CASE WHEN p_outcome = 'ANSWERED' THEN p_answer END, evidence_sha256 = p_sha256, answered_at = v_stamp,
+        failure_reason = CASE WHEN p_outcome <> 'ANSWERED' AND jsonb_typeof(p_answer) = 'object'
+                                   AND p_answer ->> 'reason' IN ('RATE_LIMITED','NOT_PERMITTED','TIMEOUT',
+                                       'UNAVAILABLE','INVALID_ANSWER','REFUSED')
+                              THEN p_answer ->> 'reason' END
+    WHERE r.id = p_request;
+    IF v_request.request_kind = 'ACCOUNT_LOOKUP' THEN
+        SELECT * INTO v_lookup FROM payments.account_lookups l
+        WHERE l.id = (v_request.terms ->> 'lookup_id')::uuid FOR UPDATE;
+        v_name := btrim(p_answer ->> 'account_name');
+        IF p_outcome = 'ANSWERED' AND v_name ~ '^[^[:cntrl:]]{1,128}$'
+           AND p_answer ->> 'account_number' = v_lookup.account_number THEN
+            UPDATE payments.account_lookups l SET status = 'VERIFIED', account_name = v_name,
+                evidence_sha256 = p_sha256, resolved_at = v_stamp
+            WHERE l.id = v_lookup.id;
+        ELSIF p_outcome <> 'FAILED' THEN
+            UPDATE payments.account_lookups l SET status = 'NOT_VERIFIED', evidence_sha256 = p_sha256,
+                resolved_at = v_stamp
+            WHERE l.id = v_lookup.id;
+        END IF;
+    ELSIF v_request.request_kind = 'INSTITUTIONS' AND p_outcome = 'ANSWERED' AND jsonb_typeof(p_answer) = 'array' THEN
+        -- One row per code. A code returned for more than one institution
+        -- (names differing beyond case and spacing) is kept as ambiguous,
+        -- never resolved by picking one of its names.
+        INSERT INTO payments.institutions(provider_id, environment, country, code, name, ambiguous, refreshed_at)
+        SELECT v_request.provider_id, v_request.environment, 'NG', g.code,
+               CASE WHEN g.identities = 1 THEN g.first_name ELSE left(g.names, 128) END, g.identities > 1, v_stamp
+        FROM (SELECT e ->> 'code' AS code,
+                     count(DISTINCT lower(regexp_replace(btrim(e ->> 'name'), '\s+', ' ', 'g'))) AS identities,
+                     min(btrim(e ->> 'name')) AS first_name,
+                     string_agg(DISTINCT btrim(e ->> 'name'), ' | ' ORDER BY btrim(e ->> 'name')) AS names
+              FROM jsonb_array_elements(p_answer) e
+              WHERE jsonb_typeof(e) = 'object' AND (e ->> 'code') ~ '^[A-Za-z0-9_-]{1,32}$'
+                AND (e ->> 'name') ~ '^[^[:cntrl:]]{1,128}$'
+              GROUP BY e ->> 'code') g
+        ON CONFLICT (provider_id, environment, country, code)
+        DO UPDATE SET name = EXCLUDED.name, ambiguous = EXCLUDED.ambiguous, refreshed_at = EXCLUDED.refreshed_at;
+    END IF;
+    RETURN p_outcome;
+END;
+$$;

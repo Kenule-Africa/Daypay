@@ -2,7 +2,7 @@
 
 ## IMP-P9-001 · DEC-052 amendment
 
-Authenticated GET /api/v1/kyc/status includes manual eligibility, document_types and reason. POST /api/v1/kyc/manual takes legal_name, date_of_birth (YYYY-MM-DD), residential_address, country (two uppercase letters), document_type, document and selfie (base64 JPEG, 768 KiB each). Admin GET /api/v1/admin/kyc/manual accepts after. POST /api/v1/admin/kyc/manual/{id}/evidence returns private review data. POST /api/v1/admin/kyc/manual/{id}/decision accepts decision, reason and checks. Wallet list and detail include nullable ngn_rate as exact decimal text. The manual queue exposes single_reviewer. REVOKE always needs two reviewers. APPROVE, REJECT and CORRECTIONS need one when the enabled policy explicitly authorizes this, otherwise two. [Current operating procedure](engineering/ONSWITCH-WALLET-RECOVERY.md)
+Authenticated GET /api/v1/kyc/status includes manual eligibility, document_types and reason. POST /api/v1/kyc/manual takes legal_name, date_of_birth (YYYY-MM-DD), residential_address, country (two uppercase letters), document_type, document and selfie (base64 JPEG, 768 KiB each). A refusal is `422 INVALID_MANUAL_KYC` with `details.field` naming the one field to correct (`legal_name`, `date_of_birth`, `residential_address`, `country`, `document_type`, `document`, `selfie`, or `request` for a malformed body); an unusable policy or sealing key is `503`, not a refusal (DEC-057). Admin GET /api/v1/admin/kyc/manual accepts after. POST /api/v1/admin/kyc/manual/{id}/evidence returns private review data. POST /api/v1/admin/kyc/manual/{id}/decision accepts decision, reason and checks. Wallet list and detail include nullable ngn_rate as exact decimal text. The manual queue exposes single_reviewer. REVOKE always needs two reviewers. APPROVE, REJECT and CORRECTIONS need one when the enabled policy explicitly authorizes this, otherwise two. [Current operating procedure](engineering/ONSWITCH-WALLET-RECOVERY.md)
 
 # API SPECIFICATION AND CONTRACT DESIGN
 ## REST API Architecture, Authentication, Wallet Operations, Payment Orchestration, Provider Integration and Administrative Interfaces
@@ -1888,7 +1888,16 @@ This subsection records the routes §§22–27 describe, as built. Where it diff
   - `operation_type` is one of `conversion`, `onramp`, `offramp` or `bank_payment`.
   - `verification_method` is `confirmation`, or `none` for an on-ramp.
   - `execution_cost` is the most the funding transfer's network cost can be; the actual cost is charged (DEC-031).
-  - If the provider has not answered within about 12 s, the route returns `503 PROVIDER_TIMEOUT`; repeat the request.
+  - The quote also carries `server_time` (RFC 3339, UTC) so a client counts down to `expires_at` on the server's clock, not the device's (DEC-057).
+  - If the provider has not answered within about 12 s, the route returns `504 PROVIDER_TIMEOUT`. The waiting request is kept: repeating the same request within its life shares it instead of asking the provider again (DEC-057).
+  - Admission (DEC-057): at most 3 unanswered quotes per customer (a 4th returns `429 RATE_LIMITED`), and at most 200 unanswered across all customers (`503 TRY_AGAIN`). An identical unanswered request with more than 15 s left is reused. The existing 20 quotes a minute per customer still applies.
+  - Each refusal names its cause; none is reported as another:
+    - `429 RATE_LIMITED`, `Retry-After: 10`: the customer's limit, or the provider limited DEYPAY's requests.
+    - `503 TRY_AGAIN`, `Retry-After: 3`: DEYPAY's shared queue is full.
+    - `503 PROVIDER_NOT_PERMITTED`: the provider refused DEYPAY's credentials or plan. Not retried automatically; an operator must act.
+    - `503 PROVIDER_UNAVAILABLE`: the provider failed or could not be reached.
+    - `502 QUOTE_REJECTED`: the provider answered, but the answer did not match the request or DEYPAY's fee and was not used.
+    - `504 PROVIDER_TIMEOUT`: no answer in time, or the request expired before it was answered.
 - **Confirmation.** A quote with a `challenge_id` is confirmed through `POST /api/v1/withdrawals/authorizations/{challenge_id}/confirm` (Auth), which returns `authorization_token`.
 - **Submission routes.**
   - Required: header `Idempotency-Key` (8–128 of `A–Z a–z 0–9 _ . : -`).
@@ -1931,8 +1940,10 @@ This subsection records the routes §§22–27 describe, as built. Where it diff
   | 422 | `VALIDATION_ERROR`, `INVALID_AMOUNT`, `UNSUPPORTED_ASSET`, `BENEFICIARY_INVALID`, `QUOTE_UNAVAILABLE`, `ACCOUNT_NOT_VERIFIED`, `LIMIT_EXCEEDED`, `INSUFFICIENT_FUNDS` |
   | 403 | `SERVICE_NOT_ENABLED`, `KYC_REQUIRED`, `ACCOUNT_RESTRICTED`, `AUTHORIZATION_INVALID` |
   | 409 | `QUOTE_EXPIRED`, `IDEMPOTENCY_CONFLICT`, `WALLET_NOT_READY`, `BALANCE_UNDER_REVIEW` |
-  | 429 | `RATE_LIMITED` |
-  | 503 | `SERVICE_NOT_CONFIGURED`, `SERVICE_UNAVAILABLE` (also returned when the company revenue recipient is not verified), `PROVIDER_UNAVAILABLE`, `PROVIDER_TIMEOUT`, `TRY_AGAIN` |
+  | 429 | `RATE_LIMITED` (with `Retry-After`) |
+  | 502 | `QUOTE_REJECTED` |
+  | 503 | `SERVICE_NOT_CONFIGURED`, `SERVICE_UNAVAILABLE` (also returned when the company revenue recipient is not verified), `PROVIDER_UNAVAILABLE`, `PROVIDER_NOT_PERMITTED`, `TRY_AGAIN` (with `Retry-After`) |
+  | 504 | `PROVIDER_TIMEOUT` |
 
 | Route | Body / query | Notes |
 |---|---|---|

@@ -82,6 +82,19 @@
 - **Page headers** are a title, with at most one short line beneath it. Prefer a clear label to an explanatory paragraph; keep legal, risk and fee text.
 - **Long content** (names, device strings, addresses, references) truncates when a full value is available elsewhere, and otherwise wraps with `overflow-wrap: anywhere`. Never hide overflow globally.
 
+### Customer app refinements (DEC-057)
+These rules take precedence over the matching DEC-053/DEC-054 rules above.
+
+- **Phone navigation.** A floating rounded bar holds Wallet, Payments, Global and Profile. Beside it is a separate round purple Trade button with the DeyPay unicorn mark; its active state is a deeper purple, not a ring. The bar sits above the safe area, and content is padded so the bar never covers the last row. Desktop keeps the sidebar with the same five destinations.
+- **Header utilities.** The bell and Support sit at the top right of the wallet home and of each destination header.
+- **Wallet home.** The balance card carries a faint DeyPay watermark, a Transactions link and a Deposit button. Five round quick actions follow the card: Deposit, Send, Receive, Convert, Pay. The home screen shows no transaction list; History does.
+- **Live quotes.** Amounts are quoted as the customer types, in either direction, with no "Get a quote" button. The button says Continue or "Review …". Field labels are "You pay", "You send", "You convert", "You receive" and "They receive". The countdown uses the server's clock. An expired or changed quote must be accepted again before the PIN. The quote countdown is never shown as a funding deadline.
+- **History.** Rows read as sentences ("Paid GTBank ••6789", "Received from @ada"), grouped by Lagos day, with overlapping asset and direction icons. Empty, loading and unavailable states each have their own wording. References, addresses and hashes have copy actions.
+- **Notifications.** Pop-ups are compact (DeyPay tile, title and at most two lines). Each notification pops up in one tab only.
+- **Icons.** Token and bank artwork fills its circle with no white disc or ring. A screen uses one icon size per row type.
+- **No borders.** Separate items with tint (`bg-paper`, `bg-brand-50`) and spacing. Focus is shown with an outline on keyboard focus only.
+- **No route-level `loading.tsx`.** Pages stream behind `Suspense` with skeletons, so redirects and 404s keep their status codes.
+
 ### Product language
 - Use the customer terms: To DeyPay, To Bank Account, To Crypto Wallet, Add Money, Cash Out, Convert, Transactions, Verify Your Identity, Wallet. Avoid on-ramp, off-ramp, custody and similar internal words in the UI.
 - Celebrate only confirmed outcomes: "Confam!" for completed outgoing money, "Money don land!" for credited incoming money, "You're good to go!" for approved identity. Pending items use calm, plain wording; failures, restrictions and security messages stay in formal English.

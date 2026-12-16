@@ -14,7 +14,7 @@ export default async function WithdrawPage({ searchParams }: { searchParams: Pro
   const open = funded.some(wallet => wallet.networks.some(network => network.withdrawal.available));
   return (
     <>
-      <PageHeader title="To Crypto Wallet" description="Double-check the network and address." back={{ href: "/app/payments", label: "Payments" }} />
+      <PageHeader title="To Crypto Wallet" description="Double-check the network and address." back={{ href: "/app/payments", label: "Payments" }} history="/app/activity?type=withdrawal" />
       {wallets.state !== "ok" ? (
         <ActivityUnavailable
           title="We can't load your wallets right now"

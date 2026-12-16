@@ -1,5 +1,14 @@
 # Blockers and release gates
 
+## Customer experience refinement · 2026-12-16 (`feat/claude-customer-experience-refinement`, DEC-057)
+
+- **Sequencing — PR #55.** Codex owns provider resilience (DEC-056, migration `202612160001`): the shared polling loop, provider pacing and the Free-plan re-polling fix. This branch must be rebased onto `main` after PR #55 merges, its quote failure reasons mapped onto PR #55's normalized provider categories, and full Actions verification repeated on the integrated revision before review.
+- **Evidence — production quote failures.** The cause seen in production cannot be confirmed from the repository alone. After deployment, the `payment_provider_read_failed` log line and `payments.provider_requests.failure_reason` show which provider answer causes it. A `NOT_PERMITTED` reason points to the OnSwitch plan or credentials, which only the owner can resolve with OnSwitch.
+- **OnSwitch — undocumented quote contract.** The documentation gives no rate limits, no 429 or Retry-After contract, no 401/403/5xx shapes, no quote time-to-live or rate lock, no quote id on initiate, and no rule for late, partial or excess bank transfers. DEYPAY keeps its 5-minute cap and 30-second confirmation margin, sends 10 s as Retry-After for a provider limit, and tells customers to contact support with the reference for a late transfer. Questions for OnSwitch are in [PROVIDER-CAPABILITIES.md](PROVIDER-CAPABILITIES.md#onswitch-quotes-and-funding-dec-057).
+- **API — bank payee name in History.** A Pay Anyone activity record carries only the bank and the masked account, so History shows "Paid GTBank ••6789", not the account holder's name. Showing the name needs `account_name` added to the activity API, a shared contract change for the coordinator.
+- **Not built — global corridors.** Global Payments lists Nigeria (bank transfer through Pay Anyone) only. No other country, currency or rail is approved or integrated.
+- **Not measured — notification latency in production.** The browser now learns of a notification within 15 s while visible. The server-side delay (event to notification row) depends on the worker tick and was not measured in production.
+
 ## DEC-056 · Corporate history access · 16 December 2026
 
 **Open.** Owner evidence confirms verification, USDC and USDT balances on Polygon and Solana, and enabled admin reconciliation. OnSwitch Free plan denies `GET /wallet/{wallet_id}/transactions?page=1&limit=100` (HTTP 400). History success remains unknown. Verify reduced polling after deployment. Only the provider/account owner can restore entitlement. Full pages now advance a durable overlapping checkpoint. Unstable ordering, concurrent inserts and growth exceeding scan throughput can still leave gaps. Confirm terminal observations and reconcile independently. Verify all four balance lines together after deployment. Real receipt matching, chain finality and collection require approved live acceptance.

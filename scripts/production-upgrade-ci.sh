@@ -137,13 +137,23 @@ export DEYPAY_ALLOW_LOCAL_IMAGES=yes
 export DEYPAY_COMPOSE_FILE=$root/infrastructure/production/compose.ci-sink.yaml
 DEYPAY_MAINTENANCE=1 new deploy "$release/images.env"
 grep -qx "REVISION=$(awk -F= '$1=="REVISION"{print $2}' "$release/images.env")" "$DEYPAY_DOCKER_CONFIG/images.env"
+# Production is on 202612150002; both pending releases apply in one deploy:
+# DEC-056 (202612160001), then DEC-057 (202612160002), through the newest.
 new schema | grep -qx 202612160001
+new schema | grep -qx 202612160002
+latest=$(find "$root/backend/migrations" -name '*.sql' -printf '%f\n' | sort | tail -n 1 | cut -d_ -f1)
+new schema | grep -qx "$latest"
 new health
 test "$(sql -c "SELECT has_function_privilege('deypay_withdrawal_executor','withdrawals.claim_revenue_sync(uuid,text)','EXECUTE') AND NOT has_table_privilege('deypay_app','payments.revenue_sync','SELECT')")" = t
 
 test "$(sql -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON p.pronamespace=n.oid
     WHERE n.nspname='withdrawals' AND p.proname IN ('record_revenue_wallet','record_revenue_balances','record_revenue_receipts')
       AND NOT has_function_privilege('deypay_withdrawal_executor',p.oid,'EXECUTE')")" = 3
+# DEC-057: quote failures carry their reason, open quotes are indexed for
+# admission, and the API role still cannot touch provider requests directly.
+test "$(sql -c "SELECT count(*) FROM information_schema.columns WHERE table_schema='payments' AND table_name='provider_requests' AND column_name='failure_reason'")" = 1
+test "$(sql -c "SELECT count(*) FROM pg_indexes WHERE schemaname='payments' AND indexname='provider_requests_open_quotes'")" = 1
+test "$(sql -c "SELECT NOT has_table_privilege('deypay_app','payments.provider_requests','INSERT') AND NOT has_table_privilege('deypay_app','payments.provider_requests','UPDATE')")" = t
 
 # 5. Auth and every worker started on the new release and stay up.
 sleep 20

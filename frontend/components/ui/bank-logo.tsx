@@ -37,7 +37,7 @@ export function BankLogo({
   return (
     <span
       className={cn(
-        "inline-flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-[30%] ring-1 ring-ink-900/8",
+        "inline-flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-[30%]",
         fallback ? "bg-paper-2" : "bg-white",
         className,
       )}

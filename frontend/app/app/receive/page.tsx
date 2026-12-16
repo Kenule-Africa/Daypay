@@ -26,7 +26,7 @@ export default async function ReceivePage() {
   const payload = origin && profile.username ? usernameQrPayload(origin, profile.username) : null;
   return (
     <>
-      <PageHeader title="DeyPay Username" description="Share your username or code to get paid." back={{ href: "/app" }} />
+      <PageHeader title="DeyPay Username" description="Share your username or code to get paid." back={{ href: "/app" }} history="/app/activity?type=received" />
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-6">
         <section className="flex flex-col items-center gap-5 rounded-feature bg-surface p-5 text-center shadow-soft sm:p-6">
           {payload ? (

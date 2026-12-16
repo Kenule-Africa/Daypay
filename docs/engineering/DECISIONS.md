@@ -1,5 +1,62 @@
 # Engineering decisions
 
+## Customer experience refinement · DEC-057 · 2026-12-16
+
+Owner-directed on `feat/claude-customer-experience-refinement`. Coordinator allocation: DEC-057 and migration `202612160002_live_quote_reliability.sql`. DEC-056 and migration `202612160001` belong to Codex's PR #55 (provider resilience). This change does not restructure the financial polling loop and adds no provider pacing; once PR #55 merges, this branch is rebased and the quote lifecycle mapped onto that foundation.
+
+### DEC-057 — Named quote failures, live two-way quotes, and customer-flow corrections
+
+1. **Why Naira quotes showed "This is taking longer than usual".** Evidence from the code (production logs were not available):
+   - Every provider failure (refusal, rate limit, plan restriction, timeout, an answer that did not match the request) reached the customer as the same code family, and the browser mapped all of them to that one sentence.
+   - Quotes are answered on the withdrawals lane, after the withdrawal executor and the other payment work in the same tick, so slow work ahead of a quote delays it. PR #55 also found an OnSwitch Free-plan refusal that made corporate wallet reads repeat about every 1.6 s. Both belong to Codex's PR #55 and are not changed here.
+   - Recorded as a blocker: confirming the production cause needs the provider read logs that this change now writes.
+2. **Diagnostics and admission (migration `202612160002`).**
+   - `payments.provider_requests.failure_reason`: `RATE_LIMITED`, `NOT_PERMITTED`, `TIMEOUT`, `UNAVAILABLE`, `INVALID_ANSWER` or `REFUSED`, recorded only on failure.
+   - Each provider read failure is logged as `payment_provider_read_failed` with the endpoint, the reason and the HTTP status. No payload is logged.
+   - The quote result maps each reason to its own code; see API §payments.
+   - Admission: at most 3 unanswered quotes per customer and 200 in all. An identical unanswered request with more than 15 s left is shared, not re-sent.
+   - Grants and function signatures are unchanged (`CREATE OR REPLACE`).
+3. **Live quotes in the browser** (Add Money, Cash Out, Pay Anyone, Convert; `lib/live-quote.ts`).
+   - Two fields, "You pay / You receive" or "You send / You receive". The field edited last sets the direction; the other field is filled only from the server's quote, never estimated.
+   - Typing waits 600 ms, and requests are at least 1.5 s apart. A newer request cancels an older one, and an older answer is ignored. An identical valid quote is reused.
+   - Nothing is ordered or reserved while typing. There is no "Get a quote" step: Continue opens the review.
+   - Retries: two automatic retries at most, honouring `Retry-After`. Never automatic for a refusal, a limit or `PROVIDER_NOT_PERMITTED`.
+4. **Quote expiry.**
+   - The countdown ("Rate expires in 00:24") uses the quote's `server_time`, so a wrong device clock is harmless. It ticks without requests and recounts when the tab returns.
+   - An expired quote is refreshed automatically only while the page is visible and the customer was active in the last 2 minutes, at most 3 times.
+   - In review, a refreshed quote with different terms must be accepted again ("Accept and confirm"). A quote within 5 s of expiry is refreshed before the PIN is asked for. A quote that expires during PIN entry is refused by the server and refreshed, with the reason shown.
+5. **Funding deadline ≠ quote expiry.**
+   - The on-ramp's bank details and `instructions_expire_at` come from the payment order and are shown with copy actions and their own countdown.
+   - A quote expiring never replaces them. A late transfer is never described as impossible: the customer is told to contact support with the reference.
+6. **Cash Out overflow.** Cause: implicit `auto` grid columns grew to the widest bank name and pushed the page sideways. Fixed with `grid-cols-1` (`minmax(0,1fr)`), `min-w-0` and truncation, not by hiding overflow.
+7. **Navigation.**
+   - Phones: a floating bar with Wallet, Payments, Global and Profile. The active item shows its label on a light pill. Trade is a separate round purple button with an original unicorn mark. It fits 320 px and clears the home indicator.
+   - Desktop keeps the sidebar, with Trade and without the bell. Notifications and support sit at the right of every header, and money screens add a History action.
+   - Global Payments lists only what is live (Nigeria, bank transfer, through Pay Anyone) and says other countries are not available yet.
+8. **Wallet home and History.**
+   - Home: the balance card carries the DeyPay mark faintly, a Transactions link and one Deposit button. Five round quick actions sit below it: Deposit, Send, Receive, Convert and Pay. The home loads no transaction list.
+   - History rows read as "To @user", "From @user", "Paid GTBank ••6789" or "Added USDC from naira", with overlapping marks. Final incoming money is green, and unfinished entries show their status.
+   - Loading streams behind a skeleton inside the page (no route-level `loading.tsx`, which broke redirect and 404 statuses). Empty ("No transactions yet") and unavailable are distinct states.
+   - A bank payment's activity record holds only the bank and the masked account, so no account holder's name is shown (see BLOCKERS).
+9. **Credentials.**
+   - The transaction PIN has its own screen at `/app/profile/transaction-pin` (create, change, forgot, reset). The PIN prompt's "Forgot PIN?" links there, and `/app/security#transaction-pin` still lands on a PIN row.
+   - Changing the password takes two steps at `/app/security/password`. The API checks the current password at submission; a wrong one returns to step one with the new password kept.
+   - Security sessions use a grid so the details stay readable at 320 px.
+10. **Manual KYC photos.**
+    - The browser decodes JPEG, PNG, WebP and HEIC (HEIC only where the browser can open it), scales to a 1,600 px edge and re-encodes as JPEG under 520 KiB. The server re-encodes at quality 88 and must stay under 768 KiB.
+    - The server still decodes and validates every photo.
+    - A refusal now names its field (`details.field`), and the form keeps everything entered. An unusable policy or sealing key returns 503 instead of a misleading 422.
+11. **QR camera.**
+    - Root cause: a Permissions-Policy applies to the document. `/app/scan` alone sends `camera=(self)`, but reaching it by in-app navigation kept the previous page's `camera=()`, so `getUserMedia` failed at once and the customer saw "refused".
+    - The entry link now loads the scanner as its own document, and the scanner reloads itself once if its document still blocks the camera.
+    - Permission states and device errors have distinct messages. The rear camera is preferred, and streams stop on completion, on hide and on leaving. Choosing a picture still works.
+12. **Notifications.**
+    - There is no push channel. A visible page now asks for the unread count every 15 s instead of 30 s, and at once when shown again, so the worst-case delay before the browser learns of a notification halves.
+    - Server-side delay depends on the notification projection in the worker tick (Codex's PR #55); it was not measured in production.
+    - One arrival makes one pop-up across open tabs (Web Locks plus a stored list of shown ids). Pop-ups are compact: one-line title, two-line message, tap to open.
+13. **Icons and surfaces.** Token, currency and network marks come from one component, with no white disc or outline. Decorative borders and dividers in customer screens are replaced by spacing and tonal surfaces. Focus outlines and the scanner frame stay.
+14. **Activation.** `production.sh deploy` applies the migration with the others; no manual step. Deploy with the workflow's `maintenance` input so no old API serves the new schema.
+
 ## DEC-056 · Independent review corrections
 
 Coordinator allocation reserves DEC-057 and `202612160002` for Claude's subsequent live quote changes. PR #55 retains DEC-056 and its unpublished `202612160001`. Codex owns shared provider controls and corporate monitoring.

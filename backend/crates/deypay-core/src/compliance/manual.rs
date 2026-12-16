@@ -80,42 +80,77 @@ fn photo(encoded: &str) -> Option<String> {
     (clean.len() <= PHOTO_LIMIT).then(|| STANDARD.encode(clean.as_slice()))
 }
 
-fn seal(bytes: &[u8], policy: &Value, case: Uuid, customer: Uuid) -> Option<(Vec<u8>, String)> {
-    let mut form: Submission = serde_json::from_slice(bytes).ok()?;
+/// Why a submission was refused: the one field to correct (DEC-057), or
+/// `Unavailable` when the policy or sealing key is unusable (not the
+/// customer's fault). The field names are the request's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    Field(&'static str),
+    Unavailable,
+}
+
+fn seal(
+    bytes: &[u8],
+    policy: &Value,
+    case: Uuid,
+    customer: Uuid,
+) -> Result<(Vec<u8>, String), Refusal> {
+    let mut form: Submission =
+        serde_json::from_slice(bytes).map_err(|_| Refusal::Field("request"))?;
     let valid_text = |s: &str, max: usize| {
         (2..=max).contains(&s.trim().chars().count()) && !s.chars().any(char::is_control)
     };
-    if !valid_text(&form.legal_name, 160)
-        || !valid_text(&form.residential_address, 500)
-        || form.country.len() != 2
-        || !form.country.bytes().all(|c| c.is_ascii_uppercase())
-        || !valid_dob(&form.date_of_birth, policy["latest_birth_date"].as_str()?)
-        || !policy["document_types"]
-            .as_array()?
-            .iter()
-            .any(|v| v.as_str() == Some(form.document_type.as_str()))
-    {
-        return None;
+    let latest = policy["latest_birth_date"]
+        .as_str()
+        .ok_or(Refusal::Unavailable)?;
+    let types = policy["document_types"]
+        .as_array()
+        .ok_or(Refusal::Unavailable)?;
+    if !valid_text(&form.legal_name, 160) {
+        return Err(Refusal::Field("legal_name"));
     }
-    form.document = photo(&form.document)?;
-    form.selfie = photo(&form.selfie)?;
+    if !valid_dob(&form.date_of_birth, latest) {
+        return Err(Refusal::Field("date_of_birth"));
+    }
+    if !valid_text(&form.residential_address, 500) {
+        return Err(Refusal::Field("residential_address"));
+    }
+    if form.country.len() != 2 || !form.country.bytes().all(|c| c.is_ascii_uppercase()) {
+        return Err(Refusal::Field("country"));
+    }
+    if !types
+        .iter()
+        .any(|v| v.as_str() == Some(form.document_type.as_str()))
+    {
+        return Err(Refusal::Field("document_type"));
+    }
+    form.document = photo(&form.document).ok_or(Refusal::Field("document"))?;
+    form.selfie = photo(&form.selfie).ok_or(Refusal::Field("selfie"))?;
     let kind = form.document_type.clone();
-    let key = PublicKey::from_slice(&hex::decode(policy["public_key"].as_str()?).ok()?).ok()?;
+    let key = policy["public_key"]
+        .as_str()
+        .and_then(|k| hex::decode(k).ok())
+        .and_then(|k| PublicKey::from_slice(&k).ok())
+        .ok_or(Refusal::Unavailable)?;
     let plain = Zeroizing::new(
         serde_json::to_vec(
             &json!({"case_id":case.to_string(),"customer":customer.to_string(),"submission":form}),
         )
-        .ok()?,
+        .map_err(|_| Refusal::Unavailable)?,
     );
-    Some((key.seal(&mut OsRng, &plain).ok()?, kind))
+    let packet = key
+        .seal(&mut OsRng, &plain)
+        .map_err(|_| Refusal::Unavailable)?;
+    Ok((packet, kind))
 }
 
-fn invalid() -> Response {
+/// 422 naming the field to correct; nothing about the photo's content is echoed.
+fn invalid(field: &str) -> Response {
     error(
         StatusCode::UNPROCESSABLE_ENTITY,
         "INVALID_MANUAL_KYC",
         "Check your identity details and upload two readable JPEG photos under 768 KiB each.",
-        json!({}),
+        json!({ "field": field }),
     )
 }
 
@@ -151,20 +186,22 @@ pub(super) async fn submit(
         );
     };
     let Ok(bytes) = to_bytes(req.into_body(), 2_200_000).await else {
-        return invalid();
+        return invalid("request");
     };
     let mut random = [0u8; 16];
     if getrandom::getrandom(&mut random).is_err() {
         return unavailable_response();
     }
     let case = uuid::Builder::from_random_bytes(random).into_uuid();
-    let Ok(Some((packet, kind))) = tokio::task::spawn_blocking(move || {
+    let (packet, kind) = match tokio::task::spawn_blocking(move || {
         let _permit = permit;
         seal(&bytes, &policy, case, id)
     })
     .await
-    else {
-        return invalid();
+    {
+        Ok(Ok(sealed)) => sealed,
+        Ok(Err(Refusal::Field(field))) => return invalid(field),
+        Ok(Err(Refusal::Unavailable)) | Err(_) => return unavailable_response(),
     };
     match sqlx::query_scalar::<_, Uuid>("SELECT kyc.manual_submit($1,$2,$3,$4,$5)")
         .bind(id)
@@ -235,7 +272,60 @@ mod tests {
         record["case_id"] = json!(user.to_string());
         assert!(open_evidence(&record, &key).is_none());
         form["document"] = json!("bm90LWEtanBlZw==");
-        assert!(seal(&serde_json::to_vec(&form).unwrap(), &policy, id, user).is_none());
+        assert_eq!(
+            seal(&serde_json::to_vec(&form).unwrap(), &policy, id, user).unwrap_err(),
+            Refusal::Field("document")
+        );
+    }
+
+    #[test]
+    fn a_refusal_names_the_field_to_correct() {
+        let secret = SecretKey::generate(&mut OsRng);
+        let public = hex::encode(secret.public_key().as_bytes());
+        let policy = json!({"public_key":public,"latest_birth_date":"2008-12-14","document_types":["PASSPORT"]});
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+            .encode_image(&image::RgbImage::new(32, 32))
+            .unwrap();
+        let photo = STANDARD.encode(bytes);
+        let good = json!({"legal_name":"Test Applicant","date_of_birth":"2000-01-01","country":"NG",
+            "residential_address":"Test address","document_type":"PASSPORT","document":photo,"selfie":photo});
+        let id = Uuid::from_u128(10);
+        let refusal = |field: &str, value: Value| {
+            let mut form = good.clone();
+            form[field] = value;
+            seal(&serde_json::to_vec(&form).unwrap(), &policy, id, id).unwrap_err()
+        };
+        assert_eq!(
+            refusal("legal_name", json!("A")),
+            Refusal::Field("legal_name")
+        );
+        assert_eq!(
+            refusal("date_of_birth", json!("2010-01-01")),
+            Refusal::Field("date_of_birth")
+        );
+        assert_eq!(
+            refusal("residential_address", json!(" ")),
+            Refusal::Field("residential_address")
+        );
+        assert_eq!(refusal("country", json!("ng")), Refusal::Field("country"));
+        assert_eq!(
+            refusal("document_type", json!("DRIVERS_LICENSE")),
+            Refusal::Field("document_type")
+        );
+        assert_eq!(
+            refusal("selfie", json!("bm90LWEtanBlZw==")),
+            Refusal::Field("selfie")
+        );
+        assert_eq!(
+            seal(b"{}", &policy, id, id).unwrap_err(),
+            Refusal::Field("request")
+        );
+        let broken = json!({"latest_birth_date":"2008-12-14","document_types":["PASSPORT"],"public_key":"zz"});
+        assert_eq!(
+            seal(&serde_json::to_vec(&good).unwrap(), &broken, id, id).unwrap_err(),
+            Refusal::Unavailable
+        );
     }
 
     #[test]

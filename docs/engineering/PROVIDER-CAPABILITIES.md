@@ -243,3 +243,19 @@ Only the OnSwitch adapter recognizes the Free plan denial on reads. A generic 40
 Use `OnSwitch::clone()` from the configured FinOps client for concurrent quote, payment and withdrawal readers. Clones share the authenticated transport and a monotonic cooldown. `OnSwitch::read_pause()` reports the remaining duration for queue admission. A 429 extends the deadline using Retry-After or a 10-second fallback. During the pause a read fails locally with `ProviderErrorKind::RateLimited`, `Delivery::NotSent` and remaining `retry_after_seconds` rounded up. No request is automatically replayed. Already dispatched requests and state-changing delivery rules remain unchanged.
 
 This control is scoped to client clones in one process. Corporate operation deadlines also persist in PostgreSQL. Claude's DEC-057 must reuse this interface on rebase, preserve the longer provider deadline even if a quote expires earlier, and map `SubscriptionRestricted` separately from transient throttling. Do not instantiate a new client per quote or retain a separate ProviderPace timer.
+
+## OnSwitch quotes and funding (DEC-057)
+
+Reviewed 2026-12-16 against `docs/providers/Switch-Docs` and the published OnSwitch documentation. Only what is documented is relied on.
+
+| Topic | Documented | DEYPAY behaviour |
+|---|---|---|
+| Quote expiry | `data.expiry` in examples (about 5 min for on-ramp, about 15 min for swap); no stated time-to-live, binding or rate lock | Expiry is the earlier of the provider's and DEYPAY's 5-minute cap; a quote needs more than 30 s left to be confirmed; the client counts down with `server_time` |
+| Initiate and quote | Initiate takes no quote id | DEYPAY sends the quoted terms and refuses a mismatched answer (`QUOTE_REJECTED`) |
+| On-ramp funding | `deposit{amount, expires_at, account_number, account_name, bank_code, bank_name}`, "30 minutes expiry window, can only be used once" | Shown exactly as given, with its own deadline; never replaced when a quote expires |
+| Late, partial or excess transfers | Not documented | Never shown as impossible; the customer contacts support with the reference; reconciliation follows the provider's status |
+| Rate limits, 429, Retry-After | Not documented | A provider 429 is recorded as `RATE_LIMITED`; DEYPAY answers `429` with `Retry-After: 10` |
+| 401/403/5xx bodies | Not documented (only 400 BadRequest) | 401/403 are recorded as `NOT_PERMITTED` and answered `503 PROVIDER_NOT_PERMITTED`; 5xx and network failures as `UNAVAILABLE` |
+| NGN bank coverage | Example minimum $1, maximum $100,000 | The provider's coverage is not overridden; DEYPAY's own limits apply first |
+
+Questions for OnSwitch: per-key rate limits and the 429 contract; whether a quote is binding until `expiry`; how late, partial or excess on-ramp transfers are settled; error bodies for 401, 403 and 5xx; which plan features (including corporate wallet reads) the current subscription allows.

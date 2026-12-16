@@ -404,3 +404,19 @@ bash scripts/production.sh monitor
 4. Separately approved live acceptance requires a controlled fee-bearing payment, provider reference, one matching receipt, independent finality and a single 1150/1180 collection posting. Reconcile fees, customer liability, treasury and provider evidence. Never repeat uncertain execution. No live payment is authorized by this procedure.
 
 If health or integrity checks fail, stop promotion, isolate affected workers and retain sanitized incident evidence. After schema change do not restart the old worker or force a rollback. Use a reviewed forward fix or separately authorized coordinated recovery with financial reconciliation.
+
+## Customer experience refinement rollout (DEC-057)
+
+One release from `feat/claude-customer-experience-refinement`, merged after Codex's PR #55 and rebased onto it. It adds migration `202612160002_live_quote_reliability.sql` after PR #55's `202612160001`. No runtime setting, provider credential, payment configuration, grant file or corporate wallet changes.
+
+**Before.** Wait for the Phase 1 run of the **push to `main`** for the merged SHA, as for DEC-055. Its `release`, `production`, `upgrade` and `publish` jobs must succeed. `upgrade` checks that the schema ends with the newest migration in the repository.
+
+**Deploy with maintenance,** exactly as for DEC-055 above: take a backup on the host, then run `production-deploy.yml` with `action=deploy` and `maintenance=true` for the approved SHA. The migration replaces three payment functions with the same signatures and adds one nullable column. An old API would read new error states it does not know, which is why maintenance is required.
+
+**After,** on the host:
+- `bash scripts/production.sh schema | tail -n 1` prints `202612160002`.
+- `health` and `monitor` pass, and the startup-failure log check prints `no startup failures`.
+- Signed in as a test customer, Add Money shows "You pay / You receive". Typing an amount shows a rate and "Rate expires in …" without pressing any button.
+- If quotes fail, the API log line `payment_provider_read_failed` names the endpoint, the reason and the HTTP status. `NOT_PERMITTED` means the provider refused DEYPAY's credentials or plan, which an operator must resolve with OnSwitch. Never work around it in code.
+
+**If it fails.** As for DEC-055: no image rollback across a schema change and no database restore. Keep the API stopped if health fails, read the logs and fix forward.

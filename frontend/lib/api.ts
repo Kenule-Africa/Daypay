@@ -12,10 +12,14 @@ export type ApiFailure = {
   code: string;
   reason?: string;
   fields?: string[];
+  /** The single field a refusal names (`details.field`). */
+  field?: string;
   /** Transaction PIN (DEC-055): wrong guesses left before the PIN pauses. */
   attemptsRemaining?: number;
   /** Transaction PIN (DEC-055): when a paused PIN can be used again. */
   lockedUntil?: string;
+  /** Seconds from the response's Retry-After header, when it has one. */
+  retryAfter?: number;
 };
 export type ApiSuccess<T> = { ok: true; status: number; data: T };
 export type ApiResult<T> = ApiSuccess<T> | ApiFailure;
@@ -114,14 +118,17 @@ export async function request<T = Record<string, never>>(
     return { ok: true, status: response.status, data: data as T };
   }
   const error = (body as ApiErrorBody | null)?.error;
+  const retryAfter = Number.parseInt(response.headers.get("retry-after") ?? "", 10);
   return {
     ok: false,
     status: response.status,
     code: error?.code ?? "UNKNOWN",
     reason: error?.details?.reason,
     fields: error?.details?.fields,
+    field: typeof error?.details?.field === "string" ? error.details.field : undefined,
     attemptsRemaining: error?.details?.attempts_remaining,
     lockedUntil: error?.details?.locked_until,
+    retryAfter: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined,
   };
 }
 

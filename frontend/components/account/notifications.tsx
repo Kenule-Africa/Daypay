@@ -11,7 +11,10 @@ import type { AppNotification } from "@/lib/contracts";
 import { notificationHeadline, notificationHref, unreadBadge, when } from "@/lib/experience";
 import { cn } from "@/lib/utils";
 
-const POLL_MS = 30_000;
+// How often a visible page asks for the unread count. There is no push
+// channel; a hidden page never asks, and a page asks at once when shown again
+// (DEC-057: was 30 s; halving it halves the worst-case delay of a pop-up).
+const POLL_MS = 15_000;
 
 // One unread count shared by every bell on the page (the desktop rail and the
 // phone header), refreshed by a single poller while any bell is mounted.
@@ -66,7 +69,7 @@ export function subscribeUnread(listener: (value: number | null) => void) {
 
 /**
  * The unread count beside the account navigation. The server supplies it with
- * each account render; the page then asks every 30 seconds while visible and
+ * each account render; the page then asks every 15 seconds while visible and
  * when it becomes visible again. The same count drives the in-app toasts. There
  * is no socket or push channel. Without an answer it shows the plain bell.
  */
