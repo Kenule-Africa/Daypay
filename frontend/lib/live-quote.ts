@@ -185,6 +185,7 @@ export type QuoteProblem =
   | "declined"
   | "closed"
   | "limit"
+  | "band"
   | "funds"
   | "other";
 
@@ -217,6 +218,9 @@ export function quoteProblem(code: string): QuoteProblem {
       return "closed";
     case "LIMIT_EXCEEDED":
       return "limit";
+    case "BELOW_PROVIDER_MINIMUM":
+    case "ABOVE_PROVIDER_MAXIMUM":
+      return "band";
     case "INSUFFICIENT_FUNDS":
       return "funds";
     default:

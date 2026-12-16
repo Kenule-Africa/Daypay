@@ -17,6 +17,8 @@
 --   PY019 no worker picked the quote up in time (DEYPAY's own queue)
 --   PY020 the provider has no rate for this route right now (its 404
 --         "No onramp rate found", observed in production 2026-12-16)
+--   PY021 the amount is below the provider's corridor minimum (DETAIL: USD)
+--   PY022 the amount is above the provider's corridor maximum (DETAIL: USD)
 -- PY011 now also covers the provider limiting requests; its DETAIL, when
 -- present, is the provider's Retry-After in whole seconds.
 --
@@ -84,6 +86,226 @@ LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
                 ELSE floor(p_source * p_bps / 10000::numeric) END;
 $$;
 REVOKE ALL ON FUNCTION withdrawals.expected_developer_fee(text, integer, numeric, numeric) FROM PUBLIC;
+
+-- DEC-058 · Provider corridor limits. OnSwitch publishes per-corridor payout
+-- bands (GET /coverage: payout_limit.{CHANNEL}.min/max as display strings
+-- such as "$1" and "$100,000", USD notional per transaction) that change
+-- without notice (production 2026-12-16 showed $1 where an earlier read
+-- showed $0.20). The provider worker records each band here; a change
+-- retires the old row and inserts a new one, so the history is kept and the
+-- row in force is always the provider's latest statement. A band is applied
+-- only while fresh: a stale band is ignored (the provider still enforces its
+-- own) and DEYPAY's own limits always apply as well, so the stricter wins.
+CREATE TABLE integrations.provider_corridor_limits (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    environment text NOT NULL CHECK (environment IN ('sandbox','production')),
+    provider_code text NOT NULL CHECK (provider_code ~ '^[A-Z][A-Z0-9_]{1,31}$'),
+    country text NOT NULL CHECK (country ~ '^[A-Z]{2}$'),
+    currency text NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
+    direction text NOT NULL CHECK (direction IN ('ONRAMP','OFFRAMP')),
+    channel text NOT NULL CHECK (channel ~ '^[A-Z][A-Z_]{1,31}$'),
+    -- NULL: the provider lists the corridor but states no bound.
+    min_usd numeric(24,6) CHECK (min_usd IS NULL OR min_usd >= 0),
+    max_usd numeric(24,6) CHECK (max_usd IS NULL OR max_usd > 0),
+    settlement_time text CHECK (settlement_time IS NULL OR length(settlement_time) BETWEEN 1 AND 64),
+    evidence_sha256 bytea NOT NULL CHECK (octet_length(evidence_sha256) = 32),
+    observed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    last_seen_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    retired_at timestamptz,
+    CHECK (min_usd IS NULL OR max_usd IS NULL OR min_usd <= max_usd),
+    CHECK (last_seen_at >= observed_at),
+    CHECK (retired_at IS NULL OR retired_at >= observed_at)
+);
+CREATE UNIQUE INDEX provider_corridor_limits_current ON integrations.provider_corridor_limits(
+    environment, provider_code, country, currency, direction, channel) WHERE retired_at IS NULL;
+COMMENT ON TABLE integrations.provider_corridor_limits IS
+    'DEC-058: provider payout bands per corridor, as last stated by the provider; history kept by retire-and-insert.';
+
+-- A recorded band never changes: only when it was last seen and when it was
+-- replaced do.
+CREATE FUNCTION integrations.guard_provider_corridor_limit() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'provider corridor limits are kept' USING ERRCODE = 'PV006';
+    END IF;
+    IF (to_jsonb(NEW) - 'last_seen_at' - 'retired_at') IS DISTINCT FROM (to_jsonb(OLD) - 'last_seen_at' - 'retired_at')
+       OR OLD.retired_at IS NOT NULL OR NEW.last_seen_at < OLD.last_seen_at THEN
+        RAISE EXCEPTION 'a recorded provider corridor limit cannot change' USING ERRCODE = 'PV006';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER provider_corridor_limit_guard BEFORE UPDATE OR DELETE ON integrations.provider_corridor_limits
+    FOR EACH ROW EXECUTE FUNCTION integrations.guard_provider_corridor_limit();
+REVOKE ALL ON FUNCTION integrations.guard_provider_corridor_limit() FROM PUBLIC;
+
+-- A coverage amount: "$" then a whole number (optionally grouped by commas in
+-- threes) and at most six decimals. Anything else is NULL, never a guess.
+CREATE FUNCTION integrations.coverage_usd(p_text text) RETURNS numeric
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT CASE WHEN p_text ~ '^\$([0-9]{1,3}(,[0-9]{3})+|[0-9]{1,18})(\.[0-9]{1,6})?$'
+                THEN replace(substr(p_text, 2), ',', '')::numeric END;
+$$;
+REVOKE ALL ON FUNCTION integrations.coverage_usd(text) FROM PUBLIC;
+
+-- Records one direction of the provider's coverage answer. The whole answer
+-- is refused (PV006, nothing changes) if any listed band cannot be read, so
+-- a malformed answer is never half applied; the bands already recorded then
+-- age out of freshness rather than being trusted indefinitely.
+CREATE FUNCTION integrations.record_provider_coverage(p_provider text, p_direction text, p_coverage jsonb,
+    p_evidence bytea)
+RETURNS TABLE(country text, currency text, channel text, change text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '10s' AS $$
+#variable_conflict use_column
+DECLARE
+    v_environment text := integrations.declared_environment();
+    v_item jsonb;
+    v_currency text;
+    v_channel text;
+    v_band jsonb;
+    v_min numeric;
+    v_max numeric;
+    v_settlement text;
+    v_current integrations.provider_corridor_limits%ROWTYPE;
+    v_seen text[] := ARRAY[]::text[];
+    v_key text;
+    v_found boolean;
+BEGIN
+    IF v_environment IS NULL THEN
+        RAISE EXCEPTION 'the provider environment is not declared' USING ERRCODE = 'PV001';
+    END IF;
+    IF p_provider IS NULL OR NOT EXISTS (SELECT 1 FROM integrations.providers p WHERE p.provider_code = p_provider)
+       OR p_direction IS NULL OR p_direction NOT IN ('ONRAMP','OFFRAMP')
+       OR p_evidence IS NULL OR octet_length(p_evidence) <> 32
+       OR jsonb_typeof(p_coverage) IS DISTINCT FROM 'array' THEN
+        RAISE EXCEPTION 'coverage answer is not usable' USING ERRCODE = 'PV006';
+    END IF;
+    IF jsonb_array_length(p_coverage) > 300 THEN
+        RAISE EXCEPTION 'coverage answer is not usable' USING ERRCODE = 'PV006';
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('deypay.integrations.coverage|' || p_provider, 0));
+    FOR v_item IN SELECT value FROM jsonb_array_elements(p_coverage) LOOP
+        IF jsonb_typeof(v_item) IS DISTINCT FROM 'object'
+           OR jsonb_typeof(v_item -> 'direction') IS DISTINCT FROM 'array'
+           OR jsonb_typeof(v_item -> 'currency') IS DISTINCT FROM 'array'
+           OR jsonb_typeof(v_item -> 'channel') IS DISTINCT FROM 'array'
+           OR coalesce(v_item ->> 'country', '') !~ '^[A-Z]{2}$' THEN
+            RAISE EXCEPTION 'coverage answer is not usable' USING ERRCODE = 'PV006';
+        END IF;
+        CONTINUE WHEN NOT (v_item -> 'direction') ? p_direction;
+        FOR v_currency IN SELECT value FROM jsonb_array_elements_text(v_item -> 'currency') LOOP
+            FOR v_channel IN SELECT value FROM jsonb_array_elements_text(v_item -> 'channel') LOOP
+                IF v_currency !~ '^[A-Z]{3}$' OR v_channel !~ '^[A-Z][A-Z_]{1,31}$' THEN
+                    RAISE EXCEPTION 'coverage answer is not usable' USING ERRCODE = 'PV006';
+                END IF;
+                v_band := v_item #> ARRAY['payout_limit', v_channel];
+                v_min := NULL;
+                v_max := NULL;
+                IF v_band IS NOT NULL AND jsonb_typeof(v_band) <> 'null' THEN
+                    IF jsonb_typeof(v_band) <> 'object'
+                       OR (v_band ? 'min' AND integrations.coverage_usd(v_band ->> 'min') IS NULL)
+                       OR (v_band ? 'max' AND integrations.coverage_usd(v_band ->> 'max') IS NULL) THEN
+                        RAISE EXCEPTION 'coverage answer is not usable' USING ERRCODE = 'PV006';
+                    END IF;
+                    v_min := integrations.coverage_usd(v_band ->> 'min');
+                    v_max := integrations.coverage_usd(v_band ->> 'max');
+                    IF v_max = 0 OR (v_min IS NOT NULL AND v_max IS NOT NULL AND v_min > v_max) THEN
+                        RAISE EXCEPTION 'coverage answer is not usable' USING ERRCODE = 'PV006';
+                    END IF;
+                END IF;
+                v_settlement := nullif(left(btrim(v_item #>> ARRAY['settlement_time', v_channel]), 64), '');
+                v_key := (v_item ->> 'country') || '|' || v_currency || '|' || v_channel;
+                CONTINUE WHEN v_key = ANY (v_seen);
+                v_seen := v_seen || v_key;
+                SELECT * INTO v_current FROM integrations.provider_corridor_limits l
+                WHERE l.environment = v_environment AND l.provider_code = p_provider
+                  AND l.country = v_item ->> 'country' AND l.currency = v_currency
+                  AND l.direction = p_direction AND l.channel = v_channel AND l.retired_at IS NULL
+                FOR UPDATE;
+                v_found := FOUND;
+                IF v_found AND v_current.min_usd IS NOT DISTINCT FROM v_min AND v_current.max_usd IS NOT DISTINCT FROM v_max
+                   AND v_current.settlement_time IS NOT DISTINCT FROM v_settlement THEN
+                    UPDATE integrations.provider_corridor_limits l SET last_seen_at = clock_timestamp()
+                    WHERE l.id = v_current.id;
+                    country := v_item ->> 'country'; currency := v_currency; channel := v_channel;
+                    change := 'UNCHANGED';
+                    RETURN NEXT;
+                    CONTINUE;
+                END IF;
+                IF v_found THEN
+                    UPDATE integrations.provider_corridor_limits l SET retired_at = clock_timestamp()
+                    WHERE l.id = v_current.id;
+                END IF;
+                INSERT INTO integrations.provider_corridor_limits(environment, provider_code, country, currency,
+                    direction, channel, min_usd, max_usd, settlement_time, evidence_sha256)
+                VALUES (v_environment, p_provider, v_item ->> 'country', v_currency, p_direction, v_channel, v_min,
+                    v_max, v_settlement, p_evidence);
+                country := v_item ->> 'country'; currency := v_currency; channel := v_channel;
+                change := CASE WHEN v_found THEN 'CHANGED' ELSE 'NEW' END;
+                RETURN NEXT;
+            END LOOP;
+        END LOOP;
+    END LOOP;
+    -- A corridor the provider no longer lists carries no band of its own.
+    FOR v_current IN SELECT * FROM integrations.provider_corridor_limits l
+        WHERE l.environment = v_environment AND l.provider_code = p_provider AND l.direction = p_direction
+          AND l.retired_at IS NULL AND NOT (l.country || '|' || l.currency || '|' || l.channel = ANY (v_seen))
+        FOR UPDATE LOOP
+        UPDATE integrations.provider_corridor_limits l SET retired_at = clock_timestamp() WHERE l.id = v_current.id;
+        country := v_current.country; currency := v_current.currency; channel := v_current.channel;
+        change := 'WITHDRAWN';
+        RETURN NEXT;
+    END LOOP;
+END;
+$$;
+REVOKE ALL ON FUNCTION integrations.record_provider_coverage(text, text, jsonb, bytea) FROM PUBLIC;
+
+-- The provider's band in force for a fiat payment: NG / NGN over BANK, the
+-- only corridor DEYPAY quotes. NULLs when none is recorded or the band was
+-- not confirmed within the last two hours (the worker reads coverage every
+-- 30 minutes).
+CREATE FUNCTION withdrawals.provider_corridor_band(p_kind text, p_provider uuid,
+    OUT min_usd numeric, OUT max_usd numeric, OUT settlement_time text)
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT l.min_usd, l.max_usd, l.settlement_time
+    FROM integrations.provider_corridor_limits l
+    JOIN integrations.providers p ON p.provider_code = l.provider_code
+    WHERE p.id = p_provider AND l.environment = integrations.declared_environment()
+      AND l.country = 'NG' AND l.currency = 'NGN' AND l.channel = 'BANK' AND l.retired_at IS NULL
+      AND l.direction = CASE p_kind WHEN 'ONRAMP' THEN 'ONRAMP' WHEN 'OFFRAMP' THEN 'OFFRAMP'
+                                    WHEN 'PAY_ANYONE' THEN 'OFFRAMP' END
+      AND l.last_seen_at > clock_timestamp() - interval '2 hours';
+$$;
+REVOKE ALL ON FUNCTION withdrawals.provider_corridor_band(text, uuid) FROM PUBLIC;
+
+-- Refuses a stablecoin amount outside the provider's band in force. The
+-- band is in USD; USDC and USDT are counted at one dollar each (the
+-- provider's notional, an assumption recorded in DEC-058). DETAIL is the
+-- bound as plain decimal text, written by DEYPAY.
+--   PY021 below the provider's minimum   PY022 above the provider's maximum
+CREATE FUNCTION withdrawals.check_provider_band(p_kind text, p_provider uuid, p_stablecoin_minor numeric,
+    p_precision integer) RETURNS void
+LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_band record;
+    v_usd numeric := p_stablecoin_minor / (10::numeric ^ p_precision);
+BEGIN
+    IF p_kind NOT IN ('ONRAMP','OFFRAMP','PAY_ANYONE') THEN
+        RETURN;
+    END IF;
+    SELECT * INTO v_band FROM withdrawals.provider_corridor_band(p_kind, p_provider);
+    IF v_band.min_usd IS NOT NULL AND v_usd < v_band.min_usd THEN
+        RAISE EXCEPTION 'the amount is below the provider minimum' USING ERRCODE = 'PY021',
+            DETAIL = trim_scale(v_band.min_usd)::text;
+    END IF;
+    IF v_band.max_usd IS NOT NULL AND v_usd > v_band.max_usd THEN
+        RAISE EXCEPTION 'the amount is above the provider maximum' USING ERRCODE = 'PY022',
+            DETAIL = trim_scale(v_band.max_usd)::text;
+    END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION withdrawals.check_provider_band(text, uuid, numeric, integer) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION withdrawals.request_payment_quote(p_customer uuid, p_session_digest text, p_kind text,
     p_asset text, p_network text, p_to_asset text, p_amount text, p_side text, p_beneficiary uuid)
@@ -161,6 +383,11 @@ BEGIN
         v_amount_precision := CASE WHEN v_exact THEN 2 ELSE v_route.accounting_precision END;
     END IF;
     v_amount := withdrawals.entered_amount(p_amount, v_amount_precision);
+    -- The provider's band, before asking it, when the entered side is the
+    -- stablecoin (the other side is checked on the answer).
+    IF (p_kind IN ('OFFRAMP','PAY_ANYONE') AND NOT v_exact) OR (p_kind = 'ONRAMP' AND v_exact) THEN
+        PERFORM withdrawals.check_provider_band(p_kind, v_route.provider_id, v_amount, v_route.accounting_precision);
+    END IF;
     IF v_policy.developer_fee_bps > 0 THEN
         -- On-ramp fees arrive in the destination asset, off-ramp fees in the
         -- source asset: both are this route.
@@ -498,6 +725,10 @@ BEGIN
             RAISE EXCEPTION 'this quote is no longer valid' USING ERRCODE = 'PY008';
         END IF;
     END IF;
+
+    -- The provider's band on the stablecoin side of the answer.
+    PERFORM withdrawals.check_provider_band(v_kind, v_request.provider_id,
+        CASE WHEN v_kind = 'ONRAMP' THEN v_dst ELSE v_src END, v_route.accounting_precision);
 
     -- DEYPAY's checks on the actual figures.
     SELECT * INTO v_state FROM wallets.lock_wallet_for_spending(p_customer, v_route.asset_id);

@@ -20,6 +20,8 @@ export type ApiFailure = {
   lockedUntil?: string;
   /** Seconds from the response's Retry-After header, when it has one. */
   retryAfter?: number;
+  /** DEC-058: the provider's payout bound in USD for a refused amount. */
+  limitUsd?: string;
 };
 export type ApiSuccess<T> = { ok: true; status: number; data: T };
 export type ApiResult<T> = ApiSuccess<T> | ApiFailure;
@@ -128,6 +130,10 @@ export async function request<T = Record<string, never>>(
     field: typeof error?.details?.field === "string" ? error.details.field : undefined,
     attemptsRemaining: error?.details?.attempts_remaining,
     lockedUntil: error?.details?.locked_until,
+    limitUsd:
+      typeof error?.details?.limit_usd === "string" && /^\d{1,18}(\.\d{1,6})?$/.test(error.details.limit_usd)
+        ? error.details.limit_usd
+        : undefined,
     retryAfter: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined,
   };
 }

@@ -57,6 +57,10 @@ pub enum PaymentError {
     ProviderTimeout,
     /// The provider has no rate for this route right now (its quote 404).
     RateUnavailable,
+    /// Outside the provider's payout band for the corridor (DEC-058), with
+    /// the bound as DEYPAY recorded it, in millionths of a US dollar.
+    BelowProviderMinimum(Option<u64>),
+    AboveProviderMaximum(Option<u64>),
     /// No worker picked the quote up in time: DEYPAY's own queue (DEC-057).
     QueueDelayed,
     /// DEYPAY's quote limits, or the provider limiting DEYPAY's key; with the
@@ -103,6 +107,8 @@ impl PaymentError {
             Some("PY018") => Self::Busy,
             Some("PY019") => Self::QueueDelayed,
             Some("PY020") => Self::RateUnavailable,
+            Some("PY021") => Self::BelowProviderMinimum(None),
+            Some("PY022") => Self::AboveProviderMaximum(None),
             Some("WD007") => Self::KycRequired,
             Some("WD008" | "LE009" | "LE003") => Self::Restricted,
             Some("WD009") => Self::AuthorizationInvalid,
@@ -1543,6 +1549,14 @@ mod tests {
         ));
         let refused = ProviderError::new(ProviderErrorKind::InvalidRequest, Delivery::Answered);
         assert_eq!(failure_reason(&refused), "REFUSED");
+        assert!(matches!(
+            PaymentError::from_sqlstate(Some("PY021")),
+            PaymentError::BelowProviderMinimum(None)
+        ));
+        assert!(matches!(
+            PaymentError::from_sqlstate(Some("PY022")),
+            PaymentError::AboveProviderMaximum(None)
+        ));
     }
 
     #[test]

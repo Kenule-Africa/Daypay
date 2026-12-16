@@ -1585,6 +1585,7 @@ async fn fee_bearing_payments_need_a_verified_recipient_and_conversions_carry_no
     }
     // DEC-058: conversion may carry a fee, but only one policy is ever in
     // force: a second active row closes the product rather than guessing.
+    // (Each call is rolled back, so the second runs in one batch.)
     assert_eq!(
         sqlstate(
             &world.pool,
@@ -1597,7 +1598,9 @@ async fn fee_bearing_payments_need_a_verified_recipient_and_conversions_carry_no
     assert_eq!(
         sqlstate(
             &world.pool,
-            "SELECT withdrawals.pricing_policy('CONVERSION')"
+            "INSERT INTO payments.pricing_policies(operation_type, developer_fee_bps, approval_reference)
+             VALUES ('CONVERSION', 50, 'x'), ('CONVERSION', 0, 'y');
+             SELECT withdrawals.pricing_policy('CONVERSION');"
         )
         .await
         .as_deref(),
@@ -1613,6 +1616,220 @@ fn offramp_quote_without_fee_fields() -> Quote {
         developer_fee: None,
         ..offramp_quote()
     }
+}
+
+/// One NG/NGN corridor as OnSwitch's coverage lists it (DEC-058).
+fn coverage(direction: &str, min: &str, max: &str) -> Value {
+    json!([{
+        "country": "NG",
+        "currency": ["NGN"],
+        "continent": "AFRICA",
+        "default_channel": "BANK",
+        "channel": ["BANK"],
+        "direction": [direction],
+        "settlement_time": { "BANK": "30-120 seconds" },
+        "payout_limit": { "note": "USD notional per transaction", "BANK": { "min": min, "max": max } }
+    }])
+}
+
+async fn record_coverage(
+    world: &World,
+    direction: &str,
+    answer: Value,
+) -> Result<Vec<(String, String, String, String)>, sqlx::Error> {
+    // As the provider worker's own role: the grants are part of what is tested.
+    sqlx::query_as(
+        "SELECT country, currency, channel, change
+         FROM integrations.record_provider_coverage('ONSWITCH', $1, $2, $3)",
+    )
+    .bind(direction)
+    .bind(answer)
+    .bind(vec![0x5a_u8; 32])
+    .fetch_all(&acting_as(&world.pool, "deypay_provider_worker"))
+    .await
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn provider_payout_bands_follow_the_provider_and_apply_only_while_fresh(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let alice = world.customer(1, 100_000_000).await;
+    let beneficiary = world.beneficiary(&alice).await;
+    let answered = || Onswitch {
+        quote: Mutex::new(Some(offramp_quote_without_fee_fields())),
+        ..Onswitch::default()
+    };
+    let change = |rows: Vec<(String, String, String, String)>| {
+        rows.into_iter()
+            .map(|(country, currency, channel, change)| {
+                format!("{country}/{currency}/{channel}:{change}")
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // No band recorded: only DEYPAY's own limits apply.
+    world
+        .quote(&alice, pay_anyone(beneficiary), answered())
+        .await
+        .unwrap();
+
+    // A $20 minimum refuses 10 USDC before the provider is asked, and names
+    // the minimum so the customer can fix the amount.
+    let rows = record_coverage(&world, "OFFRAMP", coverage("OFFRAMP", "$20", "$100,000"))
+        .await
+        .unwrap();
+    assert_eq!(change(rows), ["NG/NGN/BANK:NEW"]);
+    let untouched = Onswitch::default();
+    let refused = world
+        .quote(&alice, pay_anyone(beneficiary), untouched)
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(PaymentError::BelowProviderMinimum(Some(20_000_000)))
+        ),
+        "{refused:?}"
+    );
+    // The NGN side was entered: the band is checked on the provider's answer.
+    let exact = QuoteInput {
+        amount: "15000",
+        exact_output: true,
+        ..pay_anyone(beneficiary)
+    };
+    let refused = world.quote(&alice, exact, answered()).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(PaymentError::BelowProviderMinimum(Some(20_000_000)))
+        ),
+        "{refused:?}"
+    );
+
+    // The provider lowers its minimum to $0.20 and later restores $1: each
+    // statement replaces the last and the history is kept.
+    let rows = record_coverage(&world, "OFFRAMP", coverage("OFFRAMP", "$0.20", "$100,000"))
+        .await
+        .unwrap();
+    assert_eq!(change(rows), ["NG/NGN/BANK:CHANGED"]);
+    let rows = record_coverage(&world, "OFFRAMP", coverage("OFFRAMP", "$1", "$100,000"))
+        .await
+        .unwrap();
+    assert_eq!(change(rows), ["NG/NGN/BANK:CHANGED"]);
+    let rows = record_coverage(&world, "OFFRAMP", coverage("OFFRAMP", "$1", "$100,000"))
+        .await
+        .unwrap();
+    assert_eq!(change(rows), ["NG/NGN/BANK:UNCHANGED"]);
+    let history: Vec<(Option<String>, Option<String>, Option<String>, bool)> = sqlx::query_as(
+        "SELECT min_usd::text, max_usd::text, settlement_time, retired_at IS NULL
+         FROM integrations.provider_corridor_limits ORDER BY observed_at, id",
+    )
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    let band = |min: &str, current| {
+        (
+            Some(min.to_owned()),
+            Some("100000.000000".to_owned()),
+            Some("30-120 seconds".to_owned()),
+            current,
+        )
+    };
+    assert_eq!(
+        history,
+        [
+            band("20.000000", false),
+            band("0.200000", false),
+            band("1.000000", true)
+        ]
+    );
+    world
+        .quote(&alice, pay_anyone(beneficiary), answered())
+        .await
+        .unwrap();
+
+    // A $5 maximum refuses 10 USDC; the stricter of the two limits wins.
+    record_coverage(&world, "OFFRAMP", coverage("OFFRAMP", "$1", "$5"))
+        .await
+        .unwrap();
+    let refused = world
+        .quote(&alice, pay_anyone(beneficiary), Onswitch::default())
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(PaymentError::AboveProviderMaximum(Some(5_000_000)))
+        ),
+        "{refused:?}"
+    );
+    // An on-ramp band says nothing about cashing out.
+    record_coverage(&world, "ONRAMP", coverage("ONRAMP", "$50", "$60"))
+        .await
+        .unwrap();
+
+    // A band nobody has confirmed for over two hours is not applied.
+    sqlx::query("ALTER TABLE integrations.provider_corridor_limits DISABLE TRIGGER provider_corridor_limit_guard")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE integrations.provider_corridor_limits
+         SET observed_at = observed_at - interval '3 hours', last_seen_at = last_seen_at - interval '3 hours',
+             retired_at = retired_at - interval '3 hours'",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE integrations.provider_corridor_limits ENABLE TRIGGER provider_corridor_limit_guard")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    world
+        .quote(&alice, pay_anyone(beneficiary), answered())
+        .await
+        .unwrap();
+
+    // A band that cannot be read exactly refuses the whole answer: nothing
+    // is guessed and nothing changes.
+    for (min, max) in [
+        ("1 USD", "$5"),
+        ("$1", "$1.0.0"),
+        ("$1,00", "$5"),
+        ("$6", "$5"),
+        ("$1", "$0"),
+    ] {
+        let refused = record_coverage(&world, "OFFRAMP", coverage("OFFRAMP", min, max)).await;
+        let code = refused
+            .unwrap_err()
+            .as_database_error()
+            .and_then(|db| db.code())
+            .map(|code| code.into_owned());
+        assert_eq!(code.as_deref(), Some("PV006"), "{min} {max}");
+    }
+    let current: i64 = scalar(
+        &world.pool,
+        "SELECT count(*) FROM integrations.provider_corridor_limits WHERE retired_at IS NULL",
+    )
+    .await;
+    assert_eq!(current, 2);
+
+    // A recorded band never changes, and a corridor the provider stops
+    // listing keeps no band.
+    let edit = sqlx::query("UPDATE integrations.provider_corridor_limits SET min_usd = 0")
+        .execute(&world.pool)
+        .await;
+    assert!(edit.is_err());
+    let rows = record_coverage(&world, "OFFRAMP", json!([])).await.unwrap();
+    assert_eq!(change(rows), ["NG/NGN/BANK:WITHDRAWN"]);
+
+    // No runtime role but the provider worker records coverage.
+    let denied = sqlx::query(
+        "SELECT integrations.record_provider_coverage('ONSWITCH', 'OFFRAMP', '[]'::jsonb, decode(repeat('00', 32), 'hex'))",
+    )
+    .execute(&acting_as(&world.pool, "deypay_app"))
+    .await;
+    assert!(denied.is_err());
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
@@ -1808,14 +2025,13 @@ async fn a_conversion_carries_the_approved_fee_and_never_funds_a_worse_output(po
     world.configure_revenue().await;
     world.verify_revenue().await;
     // The approved 0.5 % conversion policy replaces the 0 % one.
-    sqlx::query(
-        "UPDATE payments.pricing_policies SET retired_at = now() WHERE operation_type = 'CONVERSION';
-         INSERT INTO payments.pricing_policies(operation_type, developer_fee_bps, approval_reference)
+    for sql in [
+        "UPDATE payments.pricing_policies SET retired_at = now() WHERE operation_type = 'CONVERSION'",
+        "INSERT INTO payments.pricing_policies(operation_type, developer_fee_bps, approval_reference)
          VALUES ('CONVERSION', 50, 'TEST-FIXTURE')",
-    )
-    .execute(&world.pool)
-    .await
-    .unwrap();
+    ] {
+        sqlx::query(sql).execute(&world.pool).await.unwrap();
+    }
     let alice = world.customer(1, 100_000_000).await;
     let convert = || QuoteInput {
         kind: PaymentKind::Conversion,

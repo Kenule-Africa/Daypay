@@ -90,7 +90,15 @@ export type ApiErrorBody = {
     code?: string;
     message?: string;
     /** `field`: the one field a refusal names, e.g. manual KYC (DEC-057). */
-    details?: { reason?: string; fields?: string[]; field?: string; attempts_remaining?: number; locked_until?: string };
+    /** `limit_usd`: the provider's payout bound for the corridor (DEC-058). */
+    details?: {
+      reason?: string;
+      fields?: string[];
+      field?: string;
+      attempts_remaining?: number;
+      locked_until?: string;
+      limit_usd?: string | null;
+    };
   };
 };
 

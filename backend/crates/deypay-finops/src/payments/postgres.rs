@@ -42,6 +42,51 @@ fn retry_after_detail(detail: &str) -> Option<u32> {
         .filter(|seconds| (1..=3600).contains(seconds))
 }
 
+/// DEC-058: a provider band in USD, as plain decimal text written by DEYPAY.
+/// In millionths of a dollar; None for anything but plain decimal text.
+fn usd_detail(db: &(dyn sqlx::error::DatabaseError + 'static)) -> Option<u64> {
+    let detail = db
+        .try_downcast_ref::<sqlx::postgres::PgDatabaseError>()?
+        .detail()?;
+    usd_micros(detail)
+}
+
+fn usd_micros(text: &str) -> Option<u64> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty()
+        || whole.len() > 12
+        || fraction.len() > 6
+        || fraction.is_empty() == text.contains('.')
+        || !digits(whole)
+        || !digits(fraction)
+    {
+        return None;
+    }
+    let whole: u64 = whole.parse().ok()?;
+    let fraction: u64 = format!("{fraction:0<6}").parse().ok()?;
+    Some(whole * 1_000_000 + fraction)
+}
+
+#[test]
+fn provider_bounds_are_read_exactly_in_micro_dollars() {
+    assert_eq!(usd_micros("1"), Some(1_000_000));
+    assert_eq!(usd_micros("0.2"), Some(200_000));
+    assert_eq!(usd_micros("100000"), Some(100_000_000_000));
+    for bad in [
+        "",
+        "1.",
+        ".5",
+        "1.2345678",
+        "-1",
+        "1e3",
+        "1,000",
+        "1234567890123",
+    ] {
+        assert_eq!(usd_micros(bad), None, "{bad}");
+    }
+}
+
 fn corrupt(error: sqlx::Error) -> PaymentError {
     tracing::error!(event = "payment_decode_failure", error = %error, "Payment result could not be decoded");
     PaymentError::Corrupt
@@ -75,6 +120,12 @@ impl Calls {
                                         .and_then(|pg| pg.detail())
                                         .and_then(retry_after_detail),
                                 ),
+                                PaymentError::BelowProviderMinimum(None) => {
+                                    PaymentError::BelowProviderMinimum(usd_detail(db.as_ref()))
+                                }
+                                PaymentError::AboveProviderMaximum(None) => {
+                                    PaymentError::AboveProviderMaximum(usd_detail(db.as_ref()))
+                                }
                                 mapped => mapped,
                             }
                         }

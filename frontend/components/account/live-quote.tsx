@@ -303,6 +303,13 @@ export function quoteMessage(result: ApiFailure): string {
       return "This service is paused right now. Your balance is safe.";
     case "declined":
       return "This amount can't be priced right now. Try a different amount.";
+    case "band":
+      if (result.limitUsd) {
+        return result.code === "BELOW_PROVIDER_MINIMUM"
+          ? `The minimum for this payment is $${result.limitUsd}. Try a larger amount.`
+          : `The maximum for this payment is $${result.limitUsd}. Try a smaller amount.`;
+      }
+      return paymentFailure(result.code, result.status);
     default:
       return paymentFailure(result.code, result.status);
   }

@@ -176,6 +176,56 @@ fn rate_limited(retry_after_seconds: Option<u32>) -> Response {
     response
 }
 
+/// Millionths of a dollar as plain decimal text: 200000 is "0.2".
+fn usd_text(micros: u64) -> String {
+    let whole = micros / 1_000_000;
+    let fraction = micros % 1_000_000;
+    if fraction == 0 {
+        whole.to_string()
+    } else {
+        let fraction = format!("{fraction:06}");
+        format!("{whole}.{}", fraction.trim_end_matches('0'))
+    }
+}
+
+#[test]
+fn provider_bounds_read_as_plain_dollars() {
+    assert_eq!(usd_text(1_000_000), "1");
+    assert_eq!(usd_text(200_000), "0.2");
+    assert_eq!(usd_text(100_000_000_000), "100000");
+    assert_eq!(usd_text(1_050_000), "1.05");
+}
+
+/// DEC-058: outside the provider's payout band for the corridor. The bound,
+/// when DEYPAY recorded one, is returned in USD so the amount can be fixed.
+fn outside_band(below: bool, limit_micros: Option<u64>) -> Response {
+    let limit_usd = limit_micros.map(usd_text);
+    let (code, message) = match (below, &limit_usd) {
+        (true, Some(limit)) => (
+            "BELOW_PROVIDER_MINIMUM",
+            format!("The minimum for this payment is ${limit}"),
+        ),
+        (true, None) => (
+            "BELOW_PROVIDER_MINIMUM",
+            "This amount is below the minimum for this payment".to_owned(),
+        ),
+        (false, Some(limit)) => (
+            "ABOVE_PROVIDER_MAXIMUM",
+            format!("The maximum for this payment is ${limit}"),
+        ),
+        (false, None) => (
+            "ABOVE_PROVIDER_MAXIMUM",
+            "This amount is above the maximum for this payment".to_owned(),
+        ),
+    };
+    error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        code,
+        &message,
+        json!({ "limit_usd": limit_usd }),
+    )
+}
+
 fn failure(problem: PaymentError) -> Response {
     let unprocessable = StatusCode::UNPROCESSABLE_ENTITY;
     let (status, code, message) = match problem {
@@ -257,6 +307,8 @@ fn failure(problem: PaymentError) -> Response {
         PaymentError::RateLimited(retry_after_seconds) => {
             return rate_limited(retry_after_seconds);
         }
+        PaymentError::BelowProviderMinimum(limit) => return outside_band(true, limit),
+        PaymentError::AboveProviderMaximum(limit) => return outside_band(false, limit),
         PaymentError::RateUnavailable => {
             // The provider's own rate outage: one retry a minute is enough.
             let mut response = error(

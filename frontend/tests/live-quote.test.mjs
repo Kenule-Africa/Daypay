@@ -152,6 +152,11 @@ test("each failure keeps its own cause instead of one generic message", () => {
   assert.equal(quoteProblem("SERVICE_NOT_ENABLED"), "closed");
   assert.equal(quoteProblem("LIMIT_EXCEEDED"), "limit");
   assert.equal(quoteProblem("INSUFFICIENT_FUNDS"), "funds");
+  // DEC-058: outside the provider's payout band; the customer must change the amount.
+  assert.equal(quoteProblem("BELOW_PROVIDER_MINIMUM"), "band");
+  assert.equal(quoteProblem("ABOVE_PROVIDER_MAXIMUM"), "band");
+  assert.equal(retryDelay("BELOW_PROVIDER_MINIMUM", 0), null);
+  assert.notEqual(paymentFailure("BELOW_PROVIDER_MINIMUM", 422), paymentFailure("ABOVE_PROVIDER_MAXIMUM", 422));
   assert.equal(quoteProblem("SOMETHING_NEW"), "other");
 
   const codes = ["PROVIDER_TIMEOUT", "PROVIDER_UNAVAILABLE", "PROVIDER_NOT_PERMITTED", "QUOTE_REJECTED", "TRY_AGAIN", "RATE_LIMITED", "QUOTE_QUEUE_DELAYED"];

@@ -302,6 +302,10 @@ export function paymentFailure(code: string, status = 0): string {
       return "Your account can't make payments right now. Contact support for help.";
     case "LIMIT_EXCEEDED":
       return "This amount is above your limit.";
+    case "BELOW_PROVIDER_MINIMUM":
+      return "This amount is below the minimum for this payment. Try a larger amount.";
+    case "ABOVE_PROVIDER_MAXIMUM":
+      return "This amount is above the maximum for this payment. Try a smaller amount.";
     case "INSUFFICIENT_FUNDS":
       return "Your available balance doesn't cover the amount and costs.";
     case "QUOTE_EXPIRED":
