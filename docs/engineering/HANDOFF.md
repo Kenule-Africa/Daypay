@@ -1,5 +1,15 @@
 # Engineering handoff
 
+## Payment confirmation and administrative alerts · 16 December 2026 · DEC-059, DEC-060
+
+Branch `feat/claude-dec-059-payment-confirmation`, PR #57, from `main` at `d15d1c7`. Migrations `202612180001`, `202612180002`, `202612180003` (new, undeployed; deployed history through `202612170001` untouched). Decisions: [DEC-059 and DEC-060](DECISIONS.md). Not deployed; no production data, pricing, limits or credentials changed; ONRAMP stays deactivated.
+
+- **Backend.** Declarations, confirmation requests, issue reports, adaptive lookups, held on-ramps, rechecks, investigation, indicators, service notices and capability reporting (DEC-059). `admin.run_alerts` in `deypay-admin`, the admin email lane in the worker (`NotificationMailer::admin_tick`), the template in `deypay-shared::notifications::admin`, and the `/api/v1/admin/inbox`, `/reports/{id}` and `/alert-settings` endpoints (DEC-060).
+- **Frontend.** On-ramp confirmation UI, shareable receipts, history filters (DEC-059). Console bell and dropdown, `/admin/inbox`, `/admin/reports/[id]`, `/admin/alert-settings` (DEC-060).
+- **Tests.** `tests/financial/payments.rs` (DEC-059); three DEC-060 cases in `tests/security/administration.rs` (routing, dedup, recovery, mailer claim/finish/lease, approvals, flood cap, mute rules, settings authorization and audit, weekly/daily reports); frontend `tests/verification.test.mjs`, `tests/admin-alerts.test.mjs`. All run in GitHub Actions only.
+- **Deploy notes.** Set `EMAIL_NOTIFICATION_ADMIN_BASE_URL` and `WITHDRAWALS_ONSWITCH_PAYMENT_CALLBACK_URL`; the first alert run is a silent baseline. Follow the [acceptance procedure](../deployment/HARMONWEB-PRODUCTION.md#payment-confirmation-and-administrative-alerts-dec-059-dec-060).
+- **Next.** Owner review of PR #57 after green Actions on the final SHA; deployment; acceptance; then the owner's decision on ONRAMP reactivation and an external uptime monitor (BLOCKERS).
+
 ## Pricing, live readiness and branded loading · 16 December 2026 · DEC-058
 
 Same branch and PR (#56), on top of DEC-057. Migrations: `202612160002` (amended, undeployed) and `202612170001` (new). Decision: [DEC-058](DECISIONS.md). Not deployed; no production data, pricing or credential changed.

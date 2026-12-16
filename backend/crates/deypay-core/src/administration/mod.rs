@@ -497,6 +497,64 @@ endpoint!(
     id,
     [("reason", Text)]
 );
+
+// Administrator notification centre, alert settings and health reports
+// (DEC-060). Every read and write is bound to the calling operator in
+// PostgreSQL; organisation settings require ADMIN_ROLE_MANAGE with step-up.
+endpoint!(
+    ADMIN_NOTIFICATIONS,
+    "SELECT admin.my_notifications($1, $2, $3, $4::timestamptz, $5, $6)",
+    [
+        ("unread", Bool),
+        ("category", Text),
+        ("priority", Text),
+        ("before", Time),
+        ("before_id", Id),
+        ("limit", Int)
+    ]
+);
+endpoint!(
+    ADMIN_NOTIFICATION_SUMMARY,
+    "SELECT admin.notification_summary()",
+    []
+);
+endpoint!(
+    ADMIN_NOTIFICATION_READ,
+    "SELECT admin.read_notification($1)",
+    id,
+    []
+);
+endpoint!(
+    ADMIN_NOTIFICATIONS_READ_ALL,
+    "SELECT admin.read_all_notifications()",
+    []
+);
+endpoint!(ALERT_REPORT, "SELECT admin.alert_report($1)", id, []);
+endpoint!(ALERT_SETTINGS, "SELECT admin.alert_settings_view()", []);
+endpoint!(
+    ALERT_SETTINGS_UPDATE,
+    "SELECT admin.update_alert_settings($1, $2)",
+    [("settings", Json), ("reason", Text)]
+);
+endpoint!(
+    ALERT_RECIPIENT,
+    "SELECT admin.set_alert_recipient($1, $2, $3, $4)",
+    [
+        ("list", Text),
+        ("administrator", Id),
+        ("member", Bool),
+        ("reason", Text)
+    ]
+);
+endpoint!(
+    ALERT_PREFERENCES,
+    "SELECT admin.update_my_alert_preferences($1, $2, $3)",
+    [
+        ("email_muted", Json),
+        ("informational_email", Bool),
+        ("daily_reminder", Bool)
+    ]
+);
 endpoint!(
     SUSPEND,
     "SELECT to_jsonb(admin.suspend_operations($1, $2, $3, $4))",
@@ -654,6 +712,17 @@ pub fn routes(api: Api) -> Router {
         .route(&p("/providers"), read(&PROVIDERS))
         .route(&p("/jobs/{id}/requeue"), write(&JOB_REQUEUE))
         .route(&p("/notifications/emails"), read(&EMAILS))
+        .route(&p("/inbox"), read(&ADMIN_NOTIFICATIONS))
+        .route(&p("/inbox/summary"), read(&ADMIN_NOTIFICATION_SUMMARY))
+        .route(&p("/inbox/read-all"), write(&ADMIN_NOTIFICATIONS_READ_ALL))
+        .route(&p("/inbox/{id}/read"), write(&ADMIN_NOTIFICATION_READ))
+        .route(&p("/reports/{id}"), read(&ALERT_REPORT))
+        .route(
+            &p("/alert-settings"),
+            read(&ALERT_SETTINGS).merge(write(&ALERT_SETTINGS_UPDATE)),
+        )
+        .route(&p("/alert-settings/recipients"), write(&ALERT_RECIPIENT))
+        .route(&p("/alert-settings/mine"), write(&ALERT_PREFERENCES))
         .route(&p("/audit"), read(&AUDIT))
         .route(&p("/administrators"), read(&ADMINISTRATORS))
         .route(&p("/administrators/{id}"), read(&ADMINISTRATOR))

@@ -19,7 +19,8 @@ GRANT USAGE ON SCHEMA admin, identity, customers, compliance, kyc, payments, led
 
 -- Administrative tables (immutability is enforced by triggers).
 GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA admin TO deypay_admin_owner;
-GRANT DELETE ON admin.credentials, admin.login_windows, admin.operator_contexts TO deypay_admin_owner;
+GRANT DELETE ON admin.credentials, admin.login_windows, admin.operator_contexts, admin.alert_recipients
+    TO deypay_admin_owner;
 REVOKE UPDATE ON admin.auth_events, admin.customer_notes FROM deypay_admin_owner;
 -- Only the ledger owner's operator binding reads the context (ledger.session_operator).
 GRANT USAGE ON SCHEMA admin TO deypay_ledger_owner;
@@ -28,6 +29,16 @@ GRANT SELECT ON admin.operator_contexts TO deypay_ledger_owner;
 -- (withdrawals.customer_capabilities), with the same rule the initiations enforce.
 GRANT USAGE ON SCHEMA admin TO deypay_withdrawals_owner;
 GRANT EXECUTE ON FUNCTION admin.suspended(text,uuid,uuid) TO deypay_withdrawals_owner;
+-- DEC-060: the notification mailer claims administrative alert emails through
+-- withdrawals.claim_admin_emails / finish_admin_email (owned by the
+-- withdrawals owner, like the customer queue). They read the email row, its
+-- notification and the recipient's status and permission; nothing else here.
+GRANT SELECT, UPDATE ON admin.notification_emails TO deypay_withdrawals_owner;
+GRANT SELECT (id, user_id, alert_id, generation, event, priority, template_data) ON admin.notifications
+    TO deypay_withdrawals_owner;
+GRANT SELECT (id, generation, permission, resolved_at) ON admin.alerts TO deypay_withdrawals_owner;
+GRANT SELECT (user_id, status) ON admin.administrators TO deypay_withdrawals_owner;
+GRANT EXECUTE ON FUNCTION admin.holds(uuid,text) TO deypay_withdrawals_owner;
 
 -- Identity: administrators are identity.users rows without a customer
 -- credential; suspension changes the status; restriction ends sessions.
@@ -115,6 +126,12 @@ GRANT UPDATE (status, attempts, available_at, lease_token, locked_until) ON inte
 GRANT SELECT ON notifications.email_deliveries, notifications.email_events TO deypay_admin_owner;
 GRANT SELECT (id, kind) ON notifications.notifications TO deypay_admin_owner;
 GRANT SELECT ON support.cases TO deypay_admin_owner;
+-- DEC-060: the alert sources (admin.alert_sources) read states and times only.
+GRANT SELECT (id, case_id, author_type, internal_only, created_at) ON support.messages TO deypay_admin_owner;
+GRANT SELECT (id, asset_id, detected_at, resolved_at) ON payments.custody_shortfalls TO deypay_admin_owner;
+GRANT SELECT (id, status, created_at, completed_at) ON payments.internal_transfers TO deypay_admin_owner;
+GRANT SELECT (event_id, parked_at) ON notifications.pending_events TO deypay_admin_owner;
+GRANT SELECT (id, manual_policy_id, status, updated_at) ON compliance.kyc_cases TO deypay_admin_owner;
 
 -- The existing operator routines the administrative wrappers call.
 GRANT EXECUTE ON FUNCTION
@@ -263,6 +280,16 @@ GRANT EXECUTE ON FUNCTION
     admin.end_service_notice(uuid,text),
     admin.requeue_job(uuid,text),
     admin.email_deliveries(text,timestamptz,integer),
+    admin.run_alerts(text),
+    admin.my_notifications(boolean,text,text,timestamptz,uuid,integer),
+    admin.notification_summary(),
+    admin.read_notification(uuid),
+    admin.read_all_notifications(),
+    admin.alert_report(uuid),
+    admin.alert_settings_view(),
+    admin.update_alert_settings(jsonb,text),
+    admin.set_alert_recipient(text,uuid,boolean,text),
+    admin.update_my_alert_preferences(jsonb,boolean,boolean),
     admin.audit_log(uuid,text,text,uuid,timestamptz,timestamptz,timestamptz,uuid,integer),
     admin.configuration()
 TO deypay_admin_gateway;

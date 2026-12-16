@@ -80,6 +80,10 @@ DEC-057 adds no process, setting or credential. Inside the `withdrawals` process
 
 DEC-058 adds no process, setting or credential. The provider worker (`deypay_provider_worker`) also reads OnSwitch coverage for NG/NGN on and off ramp at most every 30 minutes (first at startup) and records it through `integrations.record_provider_coverage`, the one new function in its interface; its readiness probe requires exactly that interface. A failed read is logged (`Provider coverage unavailable`) and changes nothing; recorded bands stop applying after two hours without confirmation.
 
+DEC-059 adds one optional setting, `WITHDRAWALS_ONSWITCH_PAYMENT_CALLBACK_URL` (sent as `callback_url` with each payment initiation; HTTPS only in production), and no process or credential.
+
+DEC-060 adds no process or credential. The `admin` lane (`deypay-admin`, gateway login) runs `admin.run_alerts` every `ADMIN_ADMIN_ALERTS_POLL_SECONDS` (default 60, 15–600); `ADMIN_ADMIN_ALERTS_ENABLED=false` stops it. It records `DEYPAY_RELEASE_REVISION` (the image sets `ADMIN_DEYPAY_RELEASE_REVISION` from its build revision) in each run. The `email` lane's mailer (`deypay_notification_mailer`) gains `withdrawals.claim_admin_emails` and `withdrawals.finish_admin_email` and a second loop, `admin_alert_email`, enabled when `EMAIL_NOTIFICATION_ADMIN_BASE_URL` is a valid origin (an invalid value fails startup; a missing one logs `admin_alert_email_not_configured` and keeps the queue). Its readiness probe requires both functions. The mailer reads no admin table.
+
 The custody signer reads its KEK set from the protected file that the supervisor writes. `CUSTODY_KEK` holds comma-separated `reference=hex` records, and the file holds one record per line. Inject the value through the platform's secret store; it is never logged.
 
 ## Corporate read incidents · DEC-056

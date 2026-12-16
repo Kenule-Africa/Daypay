@@ -9,6 +9,8 @@
 //! the configured application origin joined with an `/app/...` path.
 use serde_json::Value;
 
+pub mod admin;
+
 /// The environment setting that names the customer application's origin,
 /// for example `https://deypay.app`. It is never compiled in.
 pub const APP_BASE_URL: &str = "NOTIFICATION_APP_BASE_URL";

@@ -3093,3 +3093,23 @@ No external infrastructure provider should control the complete DEYPAY product s
 ### DEC-056 review clarification
 
 `sync[].resume_page` is the history overlap page. SCANNING means a further bounded pass is scheduled at `retry_at`. A successful history timestamp indicates a short page was observed. The contract offers no stable snapshot. BALANCE_INCOMPLETE leaves `succeeded_at` at the last full read or null. Use `wallet[].freshness` on each route.
+
+## Payment confirmation, capabilities and service notices · DEC-059
+
+- `POST /api/v1/onramp/orders/{order_id}/payment-declaration` (customer session, no body). Records "I've made the payment" for the customer's own on-ramp while it can still settle; idempotent per order (a repeat returns `200` with the first report). Queues one provider confirmation request and an immediate status lookup. Never credits anything. The order's `verification` object (also on `GET /api/v1/onramp/orders/{order_id}`) reports `declared_at`, `confirmation_status`, `confirmation_provider_status`, `confirmation_answered_at`, `reason`, `last_checked_at`, `delayed`, `under_investigation`, `watch_until` and `issue`.
+- `POST /api/v1/onramp/orders/{order_id}/issues` (customer session, `Idempotency-Key`). Body: `transferred_at` (RFC 3339), `amount` (naira, decimal text), `originating_bank`, optional `bank_reference`, `nip_session_id`, `note`. Opens one high-priority `DEPOSIT_NOT_RECEIVED` support case linked to the order. Unknown fields are refused; no credentials, card data, PINs or codes are accepted; no file upload.
+- `GET /api/v1/service-notices` (customer session): `data[]` of notices in force with `id`, `scope`, `provider`, `severity`, `title`, `message`, `published_at`; no personal data.
+- Wallet listings report per-stablecoin capabilities (`deposit`, `send`, `withdraw`, `add_money`, `cash_out`, `pay_anyone`, `convert`) from `withdrawals.customer_capabilities` combined with account and wallet eligibility; when they cannot be read, nothing is offered as available.
+- Admin: `GET /api/v1/admin/payment-indicators`, `GET /api/v1/admin/payment-orders/{id}/investigation`, `POST /api/v1/admin/payment-orders/{id}/rechecks` (`reason`), `GET|POST /api/v1/admin/service-notices` (`scope`, `provider`, `suspension_id`, `severity`, `title`, `message`), `POST /api/v1/admin/service-notices/{id}/end` (`reason`). Rechecks are audited and rate-limited (one a minute per order, thirty a minute overall).
+
+## Administrative notifications and reports · DEC-060
+
+All require an administrator session (`DASHBOARD_VIEW`); each administrator reads only their own notifications. Writes use the console's existing write protections.
+
+- `GET /api/v1/admin/inbox?unread=&category=&priority=&before=&before_id=&limit=` → `{ items, next, unread }`. `category` ∈ KYC, SUPPORT, PAYMENTS, APPROVALS, RECONCILIATION, COMPLIANCE, CUSTODY, OPERATIONS, SYSTEM, SECURITY, ACCESS, REPORTS; `priority` ∈ CRITICAL, ACTION, INFO, REPORT; unknown values → `422`. Items: `id, event (OPENED|RESOLVED|REPORT|REMINDER), category, category_label, priority, title, body, link (console path), reference, created_at, read_at, report_id, open`.
+- `GET /api/v1/admin/inbox/summary` → `{ unread, unread_attention, recent[8] }` (the bell).
+- `POST /api/v1/admin/inbox/{id}/read`, `POST /api/v1/admin/inbox/read-all`.
+- `GET /api/v1/admin/reports/{id}`: a weekly health report, for its recipients and `CONFIGURATION_VIEW` holders (others `404`). `content` holds `period, status (HEALTHY|DEGRADED|CRITICAL|UNKNOWN), status_note, infrastructure, financial, workload, issues`; items without evidence are `UNKNOWN`.
+- `GET /api/v1/admin/alert-settings` → `mine` (muted categories, informational email choice, daily summary), `mutable_categories`, `mandatory`, `can_manage`; plus `settings`, `recipients`, `latest_run` and recent `reports` for `CONFIGURATION_VIEW` or `ADMIN_ROLE_MANAGE` holders (otherwise `null`).
+- `POST /api/v1/admin/alert-settings` `{ settings, reason }` and `POST /api/v1/admin/alert-settings/recipients` `{ list (WEEKLY_REPORT|ESCALATION|OVERSIGHT), administrator, member, reason }`: `ADMIN_ROLE_MANAGE` with recent MFA (`428` otherwise), reason 10–1000 characters, audited. Only changed keys are sent; unknown keys, time zones or out-of-range values → `422`.
+- `POST /api/v1/admin/alert-settings/mine` `{ email_muted[], informational_email (bool|null), daily_reminder }`: muting SECURITY, SYSTEM or CUSTODY → `422`.

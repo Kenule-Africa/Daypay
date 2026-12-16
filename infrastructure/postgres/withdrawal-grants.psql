@@ -239,7 +239,10 @@ TO deypay_app;
 GRANT USAGE ON SCHEMA withdrawals TO deypay_notification_mailer;
 GRANT EXECUTE ON FUNCTION
     withdrawals.claim_notification_emails(integer,integer,integer),
-    withdrawals.finish_notification_email(uuid,uuid,text,text,integer)
+    withdrawals.finish_notification_email(uuid,uuid,text,text,integer),
+    -- DEC-060: administrative alert emails (admin.notification_emails).
+    withdrawals.claim_admin_emails(integer,integer,integer),
+    withdrawals.finish_admin_email(uuid,uuid,text,text,integer)
 TO deypay_notification_mailer;
 GRANT EXECUTE ON FUNCTION withdrawals.project_notifications(integer) TO deypay_withdrawal_executor;
 -- The provider webhook listener records email delivery reports, which change
@@ -573,6 +576,8 @@ BEGIN
         ('deypay_provider_webhooks', 'withdrawals.record_email_event(text,text,timestamptz)'),
         ('deypay_notification_mailer', 'withdrawals.claim_notification_emails(integer,integer,integer)'),
         ('deypay_notification_mailer', 'withdrawals.finish_notification_email(uuid,uuid,text,text,integer)'),
+        ('deypay_notification_mailer', 'withdrawals.claim_admin_emails(integer,integer,integer)'),
+        ('deypay_notification_mailer', 'withdrawals.finish_admin_email(uuid,uuid,text,text,integer)'),
         ('deypay_app', 'withdrawals.customer_activity_page(uuid,timestamptz,uuid,integer,text[],text[],date,date,text)'),
         ('deypay_app', 'withdrawals.notification_preferences(uuid)'),
         ('deypay_app', 'withdrawals.update_notification_preferences(uuid,boolean,boolean,boolean,boolean,boolean)'),

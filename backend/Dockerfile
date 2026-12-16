@@ -14,6 +14,8 @@ RUN cargo build --release --locked -p deypay-runtime -p deypay-custody --bins \
 FROM ${RUNTIME_IMAGE}
 ARG REVISION
 LABEL org.opencontainers.image.title="deypay-api" org.opencontainers.image.revision=$REVISION
+# DEC-060: the admin lane records the release it runs in alert runs and weekly reports.
+ENV ADMIN_DEYPAY_RELEASE_REVISION=$REVISION
 RUN apt-get update && apt-get install -y --no-install-recommends nginx-light util-linux procps \
     && rm -rf /var/lib/apt/lists/* && mkdir -p /run/deypay /opt/deypay
 COPY --from=build --chmod=0555 /tmp/deypay-unix-only /usr/local/bin/

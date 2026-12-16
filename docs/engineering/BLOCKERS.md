@@ -1,5 +1,15 @@
 # Blockers and release gates
 
+## Payment confirmation and administrative alerts · 2026-12-16 (`feat/claude-dec-059-payment-confirmation`, DEC-059, DEC-060)
+
+- **Recommended — independent uptime monitor.** DEC-060 alerts run inside the admin process and cannot report a complete outage of the server, the database or that process. The host `production.sh monitor` cron runs on the same server. An external monitor (outside Harmonweb) polling `https://deypay.app` and `https://admin.deypay.app` with its own notification channel is recommended; choosing and paying for one is the owner's decision. Until then, API availability is UNKNOWN in the weekly report.
+- **Not evidenced — backups, TLS and RPC in reports.** The database keeps no records of backups, certificate expiry or RPC probes, so the weekly report shows them as UNKNOWN. They are checked by `production.sh monitor` on the host, whose results are not stored in PostgreSQL.
+- **Configuration — admin email origin.** Administrative emails need `EMAIL_NOTIFICATION_ADMIN_BASE_URL=https://admin.deypay.app` in production `runtime.env`. Without it the email lane keeps them queued (durable) and logs `admin_alert_email_not_configured`; in-app notifications work regardless.
+- **Owner action — recipient lists.** With empty lists, critical oversight and escalations go to `ADMIN_ROLE_MANAGE` holders and the weekly report to `CONFIGURATION_VIEW` holders. Set named recipients in Alert settings if that is not wanted.
+- **Not supported — receipt uploads on payment issue reports.** DEC-059 issue reports accept structured fields only; there is no approved document store or malware scanning for customer uploads.
+- **OnSwitch — confirmation semantics.** `POST /payment/confirm` answered PROCESSING and later AWAITING_DEPOSIT (observed). DEYPAY treats every answer as a prompt to look up the order, never as settlement. Whether OnSwitch sends payment callbacks to `ONSWITCH_PAYMENT_CALLBACK_URL` in production is unverified until the first callback is received.
+- **Unchanged — ONRAMP stays deactivated** until the owner reactivates it through the existing activation process after acceptance.
+
 ## Pricing and live readiness · 2026-12-16 (`feat/claude-customer-experience-refinement`, DEC-058)
 
 - **Unverified — initiation fee disclosure.** Fiat quotes in production omit the fee fields (observed). DEYPAY now accepts them as an estimate and requires the initiation record to state the fee before funding (documented, not yet seen in production). If production initiation also omits it, every fee-bearing order is cancelled unfunded with `PROVIDER_FEE_UNDISCLOSED`: safe, but no fee-bearing payment can complete. The first live transaction answers this; if it fails this way, OnSwitch must confirm how the applied fee is disclosed (initiation, status or webhook) before the check can be changed.

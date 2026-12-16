@@ -3,6 +3,8 @@
 import {
   Activity,
   BadgeCheck,
+  Bell,
+  BellRing,
   BookOpenCheck,
   CircleDollarSign,
   ClipboardCheck,
@@ -26,6 +28,7 @@ import {
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import * as React from "react";
+import { NotificationBell } from "@/components/admin/notification-centre";
 import { StepUpProvider } from "@/components/admin/step-up";
 import { BrandLogo } from "@/components/brand/logo";
 import { Button } from "@/components/ui/button";
@@ -52,6 +55,7 @@ export function useCan(...permissions: string[]): boolean {
 // permissions; the API enforces the same permissions independently.
 const navigation = [
   { href: "/admin", label: "Overview", icon: Gauge, any: ["DASHBOARD_VIEW"] },
+  { href: "/admin/inbox", label: "Notifications", icon: Bell, any: ["DASHBOARD_VIEW"] },
   { href: "/admin/approvals", label: "Approvals", icon: ClipboardCheck, any: ["DASHBOARD_VIEW"] },
   { href: "/admin/customers", label: "Customers", icon: Users, any: ["CUSTOMER_VIEW"] },
   { href: "/admin/kyc", label: "Identity review", icon: BadgeCheck, any: ["KYC_REVIEW_VIEW"] },
@@ -68,8 +72,20 @@ const navigation = [
   { href: "/admin/access-reviews", label: "Access reviews", icon: ClipboardCheck, any: ["ADMIN_DIRECTORY_VIEW"] },
   { href: "/admin/audit", label: "Audit log", icon: FileSearch, any: ["AUDIT_VIEW"] },
   { href: "/admin/emergency", label: "Emergency controls", icon: OctagonPause, any: ["EMERGENCY_SUSPEND", "EMERGENCY_RESTORE", "CONFIGURATION_VIEW"] },
+  { href: "/admin/alert-settings", label: "Alert settings", icon: BellRing, any: ["DASHBOARD_VIEW"] },
   { href: "/admin/settings", label: "Your security", icon: Settings, any: [] as string[] },
 ];
+
+const DESKTOP = "(min-width: 1024px)";
+const subscribeDesktop = (change: () => void) => {
+  const query = window.matchMedia(DESKTOP);
+  query.addEventListener("change", change);
+  return () => query.removeEventListener("change", change);
+};
+/** One bell is mounted (and polls) at a time: in the phone header or above desktop content. */
+function useDesktop(): boolean | null {
+  return React.useSyncExternalStore<boolean | null>(subscribeDesktop, () => window.matchMedia(DESKTOP).matches, () => null);
+}
 
 const within = (pathname: string, href: string) =>
   href === "/admin" ? pathname === "/admin" : pathname === href || pathname.startsWith(`${href}/`);
@@ -138,6 +154,7 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
   const [loaded, setLoaded] = React.useState<Loaded>({ state: "loading" });
   const [menu, setMenu] = React.useState(false);
   const [signingOut, setSigningOut] = React.useState(false);
+  const desktop = useDesktop();
 
   React.useEffect(() => {
     let live = true;
@@ -202,9 +219,12 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
                 Admin
               </span>
             </Link>
-            <Button variant="quiet" size="icon" aria-label={menu ? "Close menu" : "Open menu"} aria-expanded={menu} onClick={() => setMenu(v => !v)}>
-              {menu ? <X aria-hidden /> : <Menu aria-hidden />}
-            </Button>
+            <div className="flex items-center gap-1">
+              {desktop === false && <NotificationBell />}
+              <Button variant="quiet" size="icon" aria-label={menu ? "Close menu" : "Open menu"} aria-expanded={menu} onClick={() => setMenu(v => !v)}>
+                {menu ? <X aria-hidden /> : <Menu aria-hidden />}
+              </Button>
+            </div>
           </header>
           {menu && (
             <div className="fixed inset-x-0 bottom-0 top-[3.75rem] z-30 overflow-y-auto bg-ink-950 p-4 text-paper lg:hidden">
@@ -215,7 +235,8 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
             </div>
           )}
 
-          <main id="main" className="mx-auto w-full max-w-site px-4 pb-20 pt-4 sm:px-6 lg:px-10 lg:pt-10">
+          <main id="main" className="mx-auto w-full max-w-site px-4 pb-20 pt-4 sm:px-6 lg:px-10 lg:pt-4">
+            <div className="mb-2 hidden min-h-10 justify-end lg:flex">{desktop === true && <NotificationBell />}</div>
             {children}
           </main>
         </div>

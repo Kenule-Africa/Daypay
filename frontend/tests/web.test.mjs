@@ -700,7 +700,7 @@ test("payment details render for a participant; unknown and malformed ids are no
 
 test("sending stays closed until a wallet may send, then shows the confirmation flow", async () => {
   const closed = await (await get("/app/payments/send", signedIn)).text();
-  assert.ok(closed.includes("Sending isn"), "the closed state is explained");
+  assert.ok(closed.includes("Sending to DeyPay users isn"), "the closed state is explained");
   assert.ok(!closed.includes("Review transfer"));
   state.send = true;
   const open = await (await get("/app/payments/send", signedIn)).text();

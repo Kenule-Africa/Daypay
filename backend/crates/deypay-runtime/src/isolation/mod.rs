@@ -73,6 +73,7 @@ const MAIL_KEYS: &[&str] = &[
     "EMAIL_NOTIFICATIONS_ENABLED",
     "EMAIL_NOTIFICATION_BATCH",
     "NOTIFICATION_APP_BASE_URL",
+    "NOTIFICATION_ADMIN_BASE_URL",
     "WORKER_POLL_MS",
 ];
 pub const LANES: &[Lane] = &[
@@ -210,6 +211,9 @@ pub const LANES: &[Lane] = &[
             "ADMIN_ORIGIN",
             "ADMIN_RECONCILIATION_ENABLED",
             "ADMIN_RECONCILIATION_POLL_SECONDS",
+            "ADMIN_ALERTS_ENABLED",
+            "ADMIN_ALERTS_POLL_SECONDS",
+            "DEYPAY_RELEASE_REVISION",
         ],
         pool: 3,
     },

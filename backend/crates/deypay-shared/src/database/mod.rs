@@ -187,6 +187,8 @@ impl WorkloadAccess {
                     functions.extend([
                         "withdrawals.claim_notification_emails(integer,integer,integer)",
                         "withdrawals.finish_notification_email(uuid,uuid,text,text,integer)",
+                        "withdrawals.claim_admin_emails(integer,integer,integer)",
+                        "withdrawals.finish_admin_email(uuid,uuid,text,text,integer)",
                     ]);
                 }
                 if verification {
@@ -235,7 +237,8 @@ impl WorkloadAccess {
                     'dispatch_password_reset_email','claim_password_reset_email','prepare_password_reset_email','finish_password_reset_email',
                     'dispatch_transaction_pin_reset_email','claim_transaction_pin_reset_email',
                     'prepare_transaction_pin_reset_email','finish_transaction_pin_reset_email'))
-                 AND NOT ($3 AND n.nspname = 'withdrawals' AND p.proname IN ('claim_notification_emails','finish_notification_email')))"
+                 AND NOT ($3 AND n.nspname = 'withdrawals' AND p.proname IN ('claim_notification_emails','finish_notification_email',
+                   'claim_admin_emails','finish_admin_email')))"
         ).bind(roles).bind(required).bind(email).fetch_one(pool);
         matches!(
             tokio::time::timeout(Duration::from_secs(2), check).await,

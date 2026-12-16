@@ -711,3 +711,649 @@ async fn finance_rechecks_only_failed_reads_after_retry_after(pool: PgPool) {
     assert_eq!(view["sync"][1]["recheck_allowed"], false);
     assert!(view["sync"][1]["succeeded_at"].is_null());
 }
+
+// ---------------------------------------------------------------- DEC-060
+// Administrative alerts, notifications, emails and reports. admin.run_alerts
+// is called by the admin process as the gateway; the notification mailer
+// reaches the email rows only through withdrawals.claim/finish_admin_email.
+
+async fn run_alerts(gateway: &PgPool) -> Value {
+    sqlx::query_scalar("SELECT admin.run_alerts('test-revision')")
+        .fetch_one(gateway)
+        .await
+        .unwrap()
+}
+
+/// (administrator, event, emailed) for one alert's notifications.
+async fn notified(pool: &PgPool, key: &str) -> Vec<(Uuid, String, bool)> {
+    sqlx::query_as(
+        "SELECT n.user_id, n.event, e.id IS NOT NULL FROM admin.notifications n
+         JOIN admin.alerts a ON a.id = n.alert_id
+         LEFT JOIN admin.notification_emails e ON e.notification_id = n.id
+         WHERE a.dedup_key = $1 ORDER BY n.event, n.user_id",
+    )
+    .bind(key)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+type Claimed = (Uuid, Uuid, String, Value, bool, i32);
+
+async fn claim(pool: &PgPool, lease_seconds: i32) -> Vec<Claimed> {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE deypay_notification_mailer")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let rows = sqlx::query_as(
+        "SELECT delivery_id, lease, email, template_data, critical, attempt
+         FROM withdrawals.claim_admin_emails(10, $1, 0)",
+    )
+    .bind(lease_seconds)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    rows
+}
+
+async fn finish(
+    pool: &PgPool,
+    delivery: Uuid,
+    lease: Uuid,
+    outcome: &str,
+    reference: Option<&str>,
+    retry: Option<i32>,
+) -> Result<String, String> {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE deypay_notification_mailer")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let status = sqlx::query_scalar::<_, String>(
+        "SELECT withdrawals.finish_admin_email($1, $2, $3, $4, $5)",
+    )
+    .bind(delivery)
+    .bind(lease)
+    .bind(outcome)
+    .bind(reference)
+    .bind(retry)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| code(&e))?;
+    tx.commit().await.unwrap();
+    Ok(status)
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn alerts_reach_the_right_roles_once_and_announce_recovery(pool: PgPool) {
+    let gateway = setup(&pool).await;
+    let platform = activate(
+        &pool,
+        &gateway,
+        "platform@example.test",
+        &["PLATFORM_ADMINISTRATION"],
+    )
+    .await;
+    let security = activate(
+        &pool,
+        &gateway,
+        "security@example.test",
+        &["SECURITY_OPERATIONS"],
+    )
+    .await;
+    let support = activate(
+        &pool,
+        &gateway,
+        "support@example.test",
+        &["CUSTOMER_SUPPORT"],
+    )
+    .await;
+
+    // Only the gateway runs the scan; runtime roles cannot, and the
+    // gateway cannot reach the internal delivery helpers.
+    assert_eq!(
+        sqlstate_as(&pool, "deypay_kyc_worker", "SELECT admin.run_alerts(NULL)")
+            .await
+            .as_deref(),
+        Some("42501")
+    );
+    let private: bool = sqlx::query_scalar(
+        "SELECT has_function_privilege('deypay_admin_gateway', 'admin.alert_sources()', 'EXECUTE')
+             OR has_function_privilege('deypay_admin_gateway',
+                 'admin.deliver_alert(uuid,uuid,uuid,integer,text,text,text,text,text,text,text,jsonb,boolean)',
+                 'EXECUTE')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!private);
+
+    // The first run is a baseline: whatever is already open is recorded
+    // in-app only, so a deployment never floods anyone's inbox.
+    assert_eq!(run_alerts(&gateway).await["baseline"], true);
+    let emails: i64 = sqlx::query_scalar("SELECT count(*) FROM admin.notification_emails")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(emails, 0);
+
+    // Activation itself was recorded (in-app) by the baseline; clear it.
+    for admin in [&platform, &security] {
+        acting(
+            &gateway,
+            &admin.session,
+            "SELECT admin.read_all_notifications()",
+        )
+        .await
+        .unwrap();
+    }
+
+    // A critical security signal reaches session-control holders and the
+    // oversight fallback (role managers) by email, never support.
+    sqlx::query(
+        "INSERT INTO admin.auth_events(user_id, event, alert) VALUES ($1, 'MFA_REPLAY_REFUSED', true)",
+    )
+    .bind(support.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(run_alerts(&gateway).await["baseline"], false);
+    let mut expected = vec![
+        (platform.id, "OPENED".to_owned(), true),
+        (security.id, "OPENED".to_owned(), true),
+    ];
+    expected.sort();
+    assert_eq!(
+        notified(&pool, "SECURITY_EVENT:MFA_REPLAY_REFUSED").await,
+        expected
+    );
+
+    // A repeated observation updates the alert; it never fans out again.
+    run_alerts(&gateway).await;
+    sqlx::query(
+        "INSERT INTO admin.auth_events(user_id, event, alert) VALUES ($1, 'MFA_REPLAY_REFUSED', true)",
+    )
+    .bind(support.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    run_alerts(&gateway).await;
+    assert_eq!(
+        notified(&pool, "SECURITY_EVENT:MFA_REPLAY_REFUSED").await,
+        expected
+    );
+
+    // Each administrator sees only their own notifications.
+    let empty = acting(
+        &gateway,
+        &support.session,
+        "SELECT admin.my_notifications(NULL, NULL, NULL, NULL, NULL, NULL)",
+    )
+    .await
+    .unwrap();
+    assert_eq!(empty["items"], serde_json::json!([]));
+    let summary = acting(
+        &gateway,
+        &security.session,
+        "SELECT admin.notification_summary()",
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary["unread"], 1);
+    assert_eq!(summary["unread_attention"], 1);
+    let item = summary["recent"][0].clone();
+    assert_eq!(item["priority"], "CRITICAL");
+    assert_eq!(item["link"], "/admin/audit");
+    assert_eq!(item["open"], true);
+    let theirs: Uuid =
+        sqlx::query_scalar("SELECT id FROM admin.notifications WHERE user_id = $1 LIMIT 1")
+            .bind(platform.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        acting(
+            &gateway,
+            &security.session,
+            &format!("SELECT admin.read_notification('{theirs}')")
+        )
+        .await
+        .unwrap_err(),
+        "AD404"
+    );
+    acting(
+        &gateway,
+        &security.session,
+        &format!(
+            "SELECT admin.read_notification('{}')",
+            item["id"].as_str().unwrap()
+        ),
+    )
+    .await
+    .unwrap();
+    let filtered = acting(
+        &gateway,
+        &security.session,
+        "SELECT admin.my_notifications(true, NULL, NULL, NULL, NULL, NULL)",
+    )
+    .await
+    .unwrap();
+    assert_eq!(filtered["items"], serde_json::json!([]));
+    assert_eq!(filtered["unread"], 0);
+    assert_eq!(
+        acting(
+            &gateway,
+            &security.session,
+            "SELECT admin.my_notifications(NULL, 'NOPE', NULL, NULL, NULL, NULL)"
+        )
+        .await
+        .unwrap_err(),
+        "AD422"
+    );
+
+    // The mailer claims critical emails first, through its interface only.
+    assert_eq!(
+        sqlstate_as(
+            &pool,
+            "deypay_notification_mailer",
+            "SELECT count(*) FROM admin.notification_emails"
+        )
+        .await
+        .as_deref(),
+        Some("42501")
+    );
+    let claimed = claim(&pool, 60).await;
+    assert_eq!(claimed.len(), 2);
+    for (_, _, email, template, critical, attempt) in &claimed {
+        assert!(*critical);
+        assert_eq!(*attempt, 1);
+        assert!(email.ends_with("@example.test"));
+        assert!(
+            template["subject"]
+                .as_str()
+                .unwrap()
+                .starts_with("[DeyPay Admin] ")
+        );
+        assert_eq!(template["link"], "/admin/audit");
+    }
+    let (first, first_lease) = (claimed[0].0, claimed[0].1);
+    let (second, second_lease) = (claimed[1].0, claimed[1].1);
+    assert_eq!(
+        finish(
+            &pool,
+            first,
+            Uuid::new_v4(),
+            "ACCEPTED",
+            Some("msg-1"),
+            None
+        )
+        .await,
+        Err("NT409".to_owned()),
+        "a stale lease cannot finish"
+    );
+    assert_eq!(
+        finish(&pool, first, first_lease, "ACCEPTED", Some("msg-1"), None).await,
+        Ok("ACCEPTED".to_owned())
+    );
+    assert_eq!(
+        finish(&pool, second, second_lease, "TRANSIENT", None, Some(60)).await,
+        Ok("PENDING".to_owned())
+    );
+    assert!(claim(&pool, 60).await.is_empty(), "the retry waits");
+
+    // A lock opens an action alert; once it has been clear for ten minutes
+    // it resolves and whoever was told hears that it recovered (in-app).
+    sqlx::query(
+        "UPDATE admin.credentials SET locked_until = clock_timestamp() + interval '1 hour' WHERE user_id = $1",
+    )
+    .bind(support.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    run_alerts(&gateway).await;
+    let key = format!("ADMIN_LOCKED:{}", support.id);
+    assert_eq!(notified(&pool, &key).await.len(), 2);
+    sqlx::query("UPDATE admin.credentials SET locked_until = NULL WHERE user_id = $1")
+        .bind(support.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    run_alerts(&gateway).await;
+    let open: bool =
+        sqlx::query_scalar("SELECT resolved_at IS NULL FROM admin.alerts WHERE dedup_key = $1")
+            .bind(&key)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(open, "a condition must stay clear for ten minutes first");
+    sqlx::query(
+        "UPDATE admin.alerts SET last_seen_at = clock_timestamp() - interval '11 minutes' WHERE dedup_key = $1",
+    )
+    .bind(&key)
+    .execute(&pool)
+    .await
+    .unwrap();
+    run_alerts(&gateway).await;
+    let mut after = notified(&pool, &key).await;
+    after.retain(|(_, event, _)| event == "RESOLVED");
+    let mut recovered = vec![
+        (platform.id, "RESOLVED".to_owned(), false),
+        (security.id, "RESOLVED".to_owned(), false),
+    ];
+    recovered.sort();
+    assert_eq!(after, recovered);
+    run_alerts(&gateway).await;
+    let mut again = notified(&pool, &key).await;
+    again.retain(|(_, event, _)| event == "RESOLVED");
+    assert_eq!(again.len(), 2, "recovery is announced once");
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn approvals_never_alert_their_requester_and_lost_leases_are_not_resent(pool: PgPool) {
+    let gateway = setup(&pool).await;
+    let maker = activate(
+        &pool,
+        &gateway,
+        "maker@example.test",
+        &["PLATFORM_ADMINISTRATION"],
+    )
+    .await;
+    let checker = activate(
+        &pool,
+        &gateway,
+        "checker@example.test",
+        &["PLATFORM_ADMINISTRATION"],
+    )
+    .await;
+    let security = activate(
+        &pool,
+        &gateway,
+        "security@example.test",
+        &["SECURITY_OPERATIONS"],
+    )
+    .await;
+    run_alerts(&gateway).await;
+
+    let request = acting(
+        &gateway,
+        &maker.session,
+        &format!(
+            "SELECT to_jsonb(admin.request_approval('ROLE_GRANT', '{}', '{{\"role\":\"READ_ONLY_AUDITOR\"}}', 'Quarterly audit evidence review'))",
+            security.id
+        ),
+    )
+    .await
+    .unwrap();
+    run_alerts(&gateway).await;
+    let key = format!("APPROVAL:{}", request.as_str().unwrap());
+    assert_eq!(
+        notified(&pool, &key).await,
+        vec![(checker.id, "OPENED".to_owned(), true)]
+    );
+
+    // A lost lease outside the provider's idempotency window is not resent
+    // for a non-critical email: its outcome is unknown.
+    let claimed = claim(&pool, 30).await;
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].2, "checker@example.test");
+    assert!(!claimed[0].4);
+    assert_eq!(claimed[0].3["link"], "/admin/approvals");
+    sqlx::query(
+        "UPDATE admin.notification_emails SET locked_until = clock_timestamp() - interval '1 second' WHERE id = $1",
+    )
+    .bind(claimed[0].0)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(claim(&pool, 30).await.is_empty());
+    let (status, reason): (String, Option<String>) = sqlx::query_as(
+        "SELECT status, failure_reason FROM admin.notification_emails WHERE id = $1",
+    )
+    .bind(claimed[0].0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (status.as_str(), reason.as_deref()),
+        ("UNCERTAIN", Some("LEASE_EXPIRED"))
+    );
+
+    // Past the hourly cap, non-critical alerts stay in-app; critical ones
+    // and mandatory categories are never held back or muted.
+    sqlx::raw_sql(&format!(
+        "UPDATE admin.alert_settings SET hourly_email_cap = 5;
+         WITH a AS (INSERT INTO admin.alerts(dedup_key, kind, category, priority, permission, condition, title, body,
+                        button, link)
+                    VALUES ('TEST_CAP:ONE', 'TEST_CAP', 'KYC', 'ACTION', 'KYC_REVIEW_DECIDE', false, 'Cap test',
+                        'Cap test body', 'Open', '/admin/kyc') RETURNING id),
+              n AS (INSERT INTO admin.notifications(user_id, alert_id, generation, event, category, priority, title,
+                        body, link, template_data)
+                    SELECT '{0}', a.id, g, 'OPENED', 'KYC', 'ACTION', 'Cap test', 'Cap test body', '/admin/kyc', '{{}}'
+                    FROM a CROSS JOIN generate_series(1, 5) g RETURNING id)
+         INSERT INTO admin.notification_emails(notification_id, user_id, critical, expires_at)
+         SELECT n.id, '{0}', false, clock_timestamp() + interval '1 day' FROM n;",
+        checker.id
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let decisions: (bool, bool, bool) = sqlx::query_as(
+        "SELECT admin.alert_emails($1, 'KYC', 'ACTION'), admin.alert_emails($1, 'SECURITY', 'CRITICAL'),
+                admin.alert_emails($2, 'KYC', 'ACTION')",
+    )
+    .bind(checker.id)
+    .bind(maker.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(decisions, (false, true, true));
+    acting(
+        &gateway,
+        &maker.session,
+        "SELECT admin.update_my_alert_preferences('[\"KYC\"]', NULL, true)",
+    )
+    .await
+    .unwrap();
+    let muted: (bool, bool) = sqlx::query_as(
+        "SELECT admin.alert_emails($1, 'KYC', 'ACTION'), admin.alert_emails($1, 'KYC', 'CRITICAL')",
+    )
+    .bind(maker.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(muted, (false, true));
+    assert_eq!(
+        acting(
+            &gateway,
+            &maker.session,
+            "SELECT admin.update_my_alert_preferences('[\"SECURITY\"]', NULL, true)"
+        )
+        .await
+        .unwrap_err(),
+        "AD422",
+        "security alerts cannot be muted"
+    );
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn settings_are_restricted_and_audited_and_reports_are_sent_once(pool: PgPool) {
+    let gateway = setup(&pool).await;
+    let platform = activate(
+        &pool,
+        &gateway,
+        "platform@example.test",
+        &["PLATFORM_ADMINISTRATION"],
+    )
+    .await;
+    let support = activate(
+        &pool,
+        &gateway,
+        "support@example.test",
+        &["CUSTOMER_SUPPORT"],
+    )
+    .await;
+
+    let change = |settings: &str| {
+        format!(
+            "SELECT admin.update_alert_settings('{settings}', 'Weekly report moved for the team')"
+        )
+    };
+    assert_eq!(
+        acting(
+            &gateway,
+            &support.session,
+            &change("{\"hourly_email_cap\":30}")
+        )
+        .await
+        .unwrap_err(),
+        "LE013"
+    );
+    for invalid in [
+        "{\"bogus\":1}",
+        "{\"timezone\":\"Mars/Base\"}",
+        "{\"weekly_time\":\"25:00\"}",
+        "{\"escalation_minutes\":1}",
+    ] {
+        assert_eq!(
+            acting(&gateway, &platform.session, &change(invalid))
+                .await
+                .unwrap_err(),
+            "AD422",
+            "{invalid}"
+        );
+    }
+    acting(
+        &gateway,
+        &platform.session,
+        &change("{\"hourly_email_cap\":30}"),
+    )
+    .await
+    .unwrap();
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit.audit_events WHERE action = 'ALERT_SETTINGS_CHANGED' AND actor_id = $1
+           AND metadata #>> '{after,hourly_email_cap}' = '30'",
+    )
+    .bind(platform.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1);
+    assert_eq!(
+        acting(
+            &gateway,
+            &platform.session,
+            &format!(
+                "SELECT admin.set_alert_recipient('WEEKLY_REPORT', '{}', true, 'Support should see the report')",
+                support.id
+            )
+        )
+        .await
+        .unwrap_err(),
+        "AD422",
+        "the report goes only to configuration or revenue viewers"
+    );
+    let support_view = acting(
+        &gateway,
+        &support.session,
+        "SELECT admin.alert_settings_view()",
+    )
+    .await
+    .unwrap();
+    assert_eq!(support_view["settings"], Value::Null);
+    assert_eq!(support_view["can_manage"], false);
+    let platform_view = acting(
+        &gateway,
+        &platform.session,
+        "SELECT admin.alert_settings_view()",
+    )
+    .await
+    .unwrap();
+    assert_eq!(platform_view["settings"]["hourly_email_cap"], 30);
+    assert_eq!(platform_view["can_manage"], true);
+
+    // Schedule both reports for a minute ago (local time). The baseline run
+    // sends none; the next run sends each once; later runs send nothing.
+    sqlx::raw_sql(
+        "UPDATE admin.alert_settings SET
+             weekly_weekday = extract(isodow FROM (clock_timestamp() AT TIME ZONE timezone) - interval '1 minute'),
+             weekly_time = date_trunc('minute', (clock_timestamp() AT TIME ZONE timezone) - interval '1 minute')::time,
+             daily_time = date_trunc('minute', (clock_timestamp() AT TIME ZONE timezone) - interval '1 minute')::time",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    run_alerts(&gateway).await;
+    let reports: i64 = sqlx::query_scalar("SELECT count(*) FROM admin.alert_reports")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(reports, 0);
+    run_alerts(&gateway).await;
+    run_alerts(&gateway).await;
+    let (report, recipients, status): (Uuid, i32, String) = sqlx::query_as(
+        "SELECT id, recipients, content->>'status' FROM admin.alert_reports WHERE kind = 'WEEKLY'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(recipients, 1, "configuration viewers only");
+    assert!(["HEALTHY", "DEGRADED", "CRITICAL", "UNKNOWN"].contains(&status.as_str()));
+    let told: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT n.user_id, e.id IS NOT NULL FROM admin.notifications n
+         LEFT JOIN admin.notification_emails e ON e.notification_id = n.id WHERE n.report_id = $1",
+    )
+    .bind(report)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(told, vec![(platform.id, true)]);
+    let content = acting(
+        &gateway,
+        &platform.session,
+        &format!("SELECT admin.alert_report('{report}')"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        content["content"]["infrastructure"]["api_availability"]["status"], "UNKNOWN",
+        "availability is never inferred"
+    );
+    assert_eq!(
+        content["content"]["infrastructure"]["revision"],
+        "test-revision"
+    );
+    assert_eq!(
+        acting(
+            &gateway,
+            &support.session,
+            &format!("SELECT admin.alert_report('{report}')")
+        )
+        .await
+        .unwrap_err(),
+        "AD404"
+    );
+    // The daily summary goes once, only to administrators with something
+    // outstanding (the platform administrator was told about the critical
+    // out-of-console bootstrap); support has nothing and gets nothing.
+    let daily: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM admin.alert_reports WHERE kind = 'DAILY'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(daily, 1);
+    let reminded: Vec<Uuid> =
+        sqlx::query_scalar("SELECT user_id FROM admin.notifications WHERE event = 'REMINDER'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(reminded, vec![platform.id]);
+    let runs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM admin.alert_runs WHERE revision = 'test-revision'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(runs, 3);
+}

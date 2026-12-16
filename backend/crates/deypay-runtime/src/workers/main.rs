@@ -193,6 +193,25 @@ async fn main() -> Result<(), Box<dyn Error>> {
         });
     }
     if let Some(worker) = mailer {
+        // DEC-060: administrative alert emails on their own lane, so neither
+        // queue can hold up the other. Without a console origin the queue is
+        // kept, durable, until NOTIFICATION_ADMIN_BASE_URL is configured.
+        if worker.sends_admin_alerts() {
+            let worker = worker.clone();
+            let pool = pool.clone();
+            let stop = stopping.clone();
+            let failures = health.lane();
+            tasks.spawn(async move {
+                scheduler::run("admin_alert_email", stop, idle, failures, || {
+                    worker.admin_tick(&pool)
+                })
+                .await
+            });
+        } else {
+            tracing::warn!(
+                "admin_alert_email_not_configured: set NOTIFICATION_ADMIN_BASE_URL to email administrators"
+            );
+        }
         let pool = pool.clone();
         let stop = stopping.clone();
         let failures = health.lane();
