@@ -901,7 +901,15 @@ async fn alerts_reach_the_right_roles_once_and_announce_recovery(pool: PgPool) {
     )
     .await
     .unwrap();
-    assert_eq!(summary["unread"], 1);
+    let diagnostic: Vec<(String, String, i32, String)> = sqlx::query_as(
+        "SELECT coalesce(a.dedup_key, 'report'), n.event, n.generation, n.priority FROM admin.notifications n
+         LEFT JOIN admin.alerts a ON a.id = n.alert_id WHERE n.user_id = $1 AND n.read_at IS NULL",
+    )
+    .bind(security.id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(summary["unread"], 1, "unread: {diagnostic:?}");
     assert_eq!(summary["unread_attention"], 1);
     let item = summary["recent"][0].clone();
     assert_eq!(item["priority"], "CRITICAL");
@@ -1096,7 +1104,11 @@ async fn approvals_never_alert_their_requester_and_lost_leases_are_not_resent(po
     // A lost lease outside the provider's idempotency window is not resent
     // for a non-critical email: its outcome is unknown.
     let claimed = claim(&pool, 30).await;
-    assert_eq!(claimed.len(), 1);
+    let subjects: Vec<String> = claimed
+        .iter()
+        .map(|c| format!("{} {}", c.2, c.3["subject"]))
+        .collect();
+    assert_eq!(claimed.len(), 1, "claimed: {subjects:?}");
     assert_eq!(claimed[0].2, "checker@example.test");
     assert!(!claimed[0].4);
     assert_eq!(claimed[0].3["link"], "/admin/approvals");
