@@ -1,5 +1,19 @@
 # Engineering progress
 
+## DEC-058 · Pricing, live readiness and branded loading · 16 December 2026
+
+Found why fee-bearing fiat quotes failed in production: OnSwitch prices the developer fee into the rate but omits the fee fields, and the quote check required them (PY016). Such quotes are now accepted as a policy estimate, shown as one, and the fee is verified at initiation before anything moves. Also delivered:
+
+- the conversion developer fee through OnSwitch's native swap fee (owner-confirmed), with the receivable amount adjusted and a worse initiation refused;
+- a named missing-rate failure (`RATE_UNAVAILABLE`);
+- provider payout bands synced every 30 minutes with history and freshness, enforced at quote time and shown on the quote;
+- a read-only pricing view in the console and a versioned, audited pricing procedure;
+- an approved maximum for an estimated funding cost, refused above it (production funding stays FIXED $0.20);
+- the branded loading system (pulsing official mark, frosted overlay, no flash, 8-second note, safe timeouts for financial requests) across every blocking action;
+- the sign-in and registration redesign.
+
+Evidence: GitHub Actions on the final SHA, recorded in PR #56. Production behaviour of initiation fee disclosure remains unverified until the first live transaction.
+
 ## DEC-057 · Customer experience refinement · 16 December 2026
 
 Diagnosed the generic "taking longer than usual" quote failure. Provider failures are now recorded with a reason and named to the customer, and quote admission is bounded and shared. Added live two-way quotes with a server-timed countdown and expiry handling through review and PIN entry. Also delivered:

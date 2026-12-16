@@ -1,5 +1,22 @@
 # Engineering handoff
 
+## Pricing, live readiness and branded loading · 16 December 2026 · DEC-058
+
+Same branch and PR (#56), on top of DEC-057. Migrations: `202612160002` (amended, undeployed) and `202612170001` (new). Decision: [DEC-058](DECISIONS.md). Not deployed; no production data, pricing or credential changed.
+
+- **Backend.**
+  - Fee evidence: quotes without fee fields are `POLICY_ESTIMATE`; initiation must confirm fee, asset and recipient before funding or on-ramp instructions (`PROVIDER_FEE_*` cancellations). Conversion may carry the developer fee through OnSwitch's native swap fee; the quote is adjusted by the fee ceiling and a worse initiation output is cancelled. Revenue for conversions posts to 4120.
+  - `RATE_UNAVAILABLE` (PY020) for the provider's missing-rate 404.
+  - Provider bands: `integrations.provider_corridor_limits`, `integrations.record_provider_coverage`, the worker's 30-minute `check_coverage`, `withdrawals.check_provider_band` (PY021/PY022); quotes expose `provider_limits` and `settlement_estimate`.
+  - Admin: `admin.configuration()` adds pricing, funding fees, limits and provider bands (read-only). `infrastructure/postgres/pricing-change.psql` and `production.sh pricing` change one service's fee with a drift guard, audit event and dry run.
+  - Tests in `backend/tests/financial/payments.rs`: `a_quote_without_fee_fields_is_an_estimate_the_initiation_must_confirm`, `a_conversion_carries_the_approved_fee_and_never_funds_a_worse_output`, `provider_payout_bands_follow_the_provider_and_apply_only_while_fresh`; admin configuration assertions in `tests/security/administration.rs`; unit tests for `usd_micros`, `usd_text` and the swap fee mapping.
+- **Frontend.**
+  - Loading: `lib/loading.ts`, `components/ui/loading-overlay.tsx`, `components/brand/brand-pulse.tsx`; every blocking submission uses `useBlockingRequest`. Tests: `tests/loading.test.mjs` and the browser cases for the overlay, the slow line and reduced motion.
+  - Sign-in and registration redesign (`components/auth/*`), screenshots at nine widths.
+  - Quote review: estimated fee note, partner limits, settlement estimate; band and missing-rate messages; receipt "Why it stopped".
+  - Console: pricing, partner limits, funding fees and customer limits panels.
+- **Next.** Owner review of PR #56 once the final SHA's seven jobs are green; one maintenance deployment of DEC-056 + DEC-057 + DEC-058; then the [first live transaction procedure](../deployment/HARMONWEB-PRODUCTION.md#pricing-provider-limits-and-the-first-live-transaction-dec-058). Open items are in BLOCKERS (initiation fee disclosure unverified, conversion activation, console write path, the owner's choice of an approved funding maximum).
+
 ## Customer experience refinement · 16 December 2026 · DEC-057
 
 Branch `feat/claude-customer-experience-refinement`, rebased onto `main` at `eab981d` (PR #55, DEC-056, merged). PR #56. Migration `202612160002_live_quote_reliability.sql` (DEC-056's `202612160001` untouched).

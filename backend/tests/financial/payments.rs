@@ -1618,6 +1618,80 @@ fn offramp_quote_without_fee_fields() -> Quote {
     }
 }
 
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn an_estimated_network_cost_never_exceeds_its_approved_maximum(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    // A fresh estimate of $0.05 and of $0.10, each with a 20 % buffer, against
+    // an approved maximum of 0.10 USDC: 0.06 is reserved, 0.12 is refused.
+    let cost = |usd: &'static str| {
+        let pool = world.pool.clone();
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            let schedule: Uuid = sqlx::query_scalar(
+                "INSERT INTO payments.fee_schedules(operation_type, asset_id, network_fee_mode, network_fee_buffer_bps,
+                     network_fee_max_minor, approval_reference)
+                 SELECT 'WITHDRAWAL', id, 'PROVIDER_ESTIMATE', 2000, 100000, 'TEST-FIXTURE' FROM wallets.assets
+                 WHERE symbol = 'USDC' RETURNING id",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO payments.network_fee_estimates(provider_id, environment, asset_network_id,
+                     estimated_fee_usd, evidence_sha256)
+                 SELECT p.id, integrations.declared_environment(), an.id, $1::numeric, decode(repeat('ab', 32), 'hex')
+                 FROM integrations.providers p, wallets.asset_networks an
+                 JOIN wallets.assets a ON a.id = an.asset_id JOIN wallets.networks n ON n.id = an.network_id
+                 WHERE p.provider_code = 'ONSWITCH' AND a.symbol = 'USDC' AND n.code = 'polygon'",
+            )
+            .bind(usd)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            let result: Result<String, sqlx::Error> = sqlx::query_scalar(
+                "SELECT (withdrawals.network_fee(f, an.id, 6)).fee_minor::text
+                 FROM payments.fee_schedules f, wallets.asset_networks an
+                 JOIN wallets.assets a ON a.id = an.asset_id JOIN wallets.networks n ON n.id = an.network_id
+                 WHERE f.id = $1 AND a.symbol = 'USDC' AND n.code = 'polygon'",
+            )
+            .bind(schedule)
+            .fetch_one(&mut *tx)
+            .await;
+            tx.rollback().await.unwrap();
+            result.map_err(|error| {
+                error
+                    .as_database_error()
+                    .and_then(|db| db.code())
+                    .map(|code| code.into_owned())
+            })
+        }
+    };
+    assert_eq!(cost("0.05").await, Ok("60000".to_owned()));
+    assert_eq!(cost("0.10").await, Err(Some("WD012".to_owned())));
+
+    // Only an estimate takes a maximum, and a recorded maximum never changes.
+    assert_eq!(
+        sqlstate(
+            &world.pool,
+            "INSERT INTO payments.fee_schedules(operation_type, asset_id, network_fee_mode, network_fee_fixed_minor,
+                 network_fee_max_minor, approval_reference)
+             SELECT 'WITHDRAWAL', id, 'FIXED', 1, 2, 'x' FROM wallets.assets WHERE symbol = 'USDC'"
+        )
+        .await
+        .as_deref(),
+        Some("23514")
+    );
+    assert!(
+        sqlstate(
+            &world.pool,
+            "UPDATE payments.fee_schedules SET network_fee_max_minor = 1 WHERE operation_type = 'PAYMENT_FUNDING'"
+        )
+        .await
+        .is_some()
+    );
+}
+
 /// A recorded band: minimum, maximum, settlement time, and whether current.
 type BandRow = (Option<String>, Option<String>, Option<String>, bool);
 

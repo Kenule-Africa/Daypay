@@ -319,6 +319,61 @@ BEGIN
 END;
 $$;
 
+-- DEC-058 · An approved maximum for an estimated network cost (assignment
+-- §9). A PROVIDER_ESTIMATE schedule may carry network_fee_max_minor: the
+-- fresh estimate plus its buffer is reserved and the actual cost charged
+-- (DEC-031), and an estimate above the maximum is refused (WD012) instead of
+-- being reserved. NULL keeps the earlier behaviour; FIXED schedules take no
+-- maximum. Production funding stays FIXED (0.20) until the database
+-- administrator records a new schedule.
+ALTER TABLE payments.fee_schedules ADD COLUMN network_fee_max_minor numeric
+    CHECK (network_fee_max_minor IS NULL OR (network_fee_max_minor > 0
+        AND network_fee_max_minor = trunc(network_fee_max_minor) AND network_fee_max_minor < 1e30));
+ALTER TABLE payments.fee_schedules ADD CONSTRAINT fee_schedule_maximum_only_for_estimates
+    CHECK (network_fee_max_minor IS NULL OR network_fee_mode = 'PROVIDER_ESTIMATE');
+-- The history guard names every column a recorded schedule keeps.
+DROP TRIGGER fee_schedule_history ON payments.fee_schedules;
+CREATE TRIGGER fee_schedule_history BEFORE UPDATE ON payments.fee_schedules FOR EACH ROW
+    WHEN (OLD.retired_at IS NOT NULL OR NEW.retired_at IS NULL
+          OR (OLD.id, OLD.operation_type, OLD.asset_id, OLD.network_id, OLD.service_flat_minor, OLD.service_rate_bps,
+              OLD.service_min_minor, OLD.service_max_minor, OLD.network_fee_mode, OLD.network_fee_fixed_minor,
+              OLD.network_fee_buffer_bps, OLD.network_fee_max_minor, OLD.valid_from, OLD.valid_until,
+              OLD.approval_reference, OLD.created_by, OLD.created_at)
+             IS DISTINCT FROM
+             (NEW.id, NEW.operation_type, NEW.asset_id, NEW.network_id, NEW.service_flat_minor, NEW.service_rate_bps,
+              NEW.service_min_minor, NEW.service_max_minor, NEW.network_fee_mode, NEW.network_fee_fixed_minor,
+              NEW.network_fee_buffer_bps, NEW.network_fee_max_minor, NEW.valid_from, NEW.valid_until,
+              NEW.approval_reference, NEW.created_by, NEW.created_at))
+    EXECUTE FUNCTION audit.reject_mutation();
+
+CREATE OR REPLACE FUNCTION withdrawals.network_fee(p_schedule payments.fee_schedules, p_asset_network uuid, p_precision integer,
+    OUT fee_minor numeric, OUT estimate_id uuid)
+LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_usd numeric;
+BEGIN
+    IF p_schedule.network_fee_mode = 'FIXED' THEN
+        fee_minor := p_schedule.network_fee_fixed_minor;
+        estimate_id := NULL;
+        RETURN;
+    END IF;
+    SELECT e.id, e.estimated_fee_usd INTO estimate_id, v_usd FROM payments.network_fee_estimates e
+    WHERE e.asset_network_id = p_asset_network AND e.environment = integrations.declared_environment()
+      AND e.observed_at > clock_timestamp() - interval '10 minutes'
+    ORDER BY e.observed_at DESC LIMIT 1;
+    IF estimate_id IS NULL THEN
+        RAISE EXCEPTION 'a current network fee estimate is not available' USING ERRCODE = 'WD012';
+    END IF;
+    fee_minor := ceil(v_usd * (10::numeric ^ p_precision) * (10000 + p_schedule.network_fee_buffer_bps) / 10000.0);
+    -- DEC-058: an estimate above the approved maximum closes the service
+    -- until costs fall, rather than reserving or charging more.
+    IF p_schedule.network_fee_max_minor IS NOT NULL AND fee_minor > p_schedule.network_fee_max_minor THEN
+        RAISE EXCEPTION 'the network cost is above the approved maximum' USING ERRCODE = 'WD012';
+    END IF;
+END;
+$$;
+
+
 -- DEC-058 · Pricing in the administration console, read-only. Pricing,
 -- funding fees and limits are still written only by the database
 -- administrator (infrastructure/postgres/pricing-change.psql, versioned and
@@ -382,6 +437,7 @@ BEGIN
         'funding_fees', coalesce((SELECT jsonb_agg(jsonb_build_object('operation', f.operation_type, 'asset', a.symbol,
             'network', n.code, 'mode', f.network_fee_mode,
             'fixed_minor', admin.minor_text(f.network_fee_fixed_minor), 'buffer_bps', f.network_fee_buffer_bps,
+            'max_minor', admin.minor_text(f.network_fee_max_minor),
             'precision', a.accounting_precision, 'approval_reference', f.approval_reference,
             'valid_from', f.valid_from) ORDER BY f.operation_type, a.symbol, n.code)
             FROM payments.fee_schedules f JOIN wallets.assets a ON a.id = f.asset_id
