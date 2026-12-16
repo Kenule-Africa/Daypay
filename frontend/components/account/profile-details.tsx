@@ -7,10 +7,11 @@ import { PageHeader, Section } from "@/components/account/page-header";
 import { ProfilePhoto } from "@/components/account/profile-photo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useBlockingRequest } from "@/components/ui/loading-overlay";
 import { Field, Input } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { accountStatus, formatDay } from "@/lib/account";
-import { describeFailure, request } from "@/lib/api";
+import { describeFailure } from "@/lib/api";
 import type { Profile } from "@/lib/contracts";
 import { countryName } from "@/lib/countries";
 import { validName } from "@/lib/validation";
@@ -91,6 +92,7 @@ function Detail({
 
 /** PATCH /api/v1/me with first_name and last_name while the names remain editable. */
 function NameForm() {
+  const send = useBlockingRequest();
   const { profile, setProfile } = useAccount();
   const [first, setFirst] = React.useState(profile.first_name);
   const [last, setLast] = React.useState(profile.last_name);
@@ -131,7 +133,7 @@ function NameForm() {
     if (last.trim() !== profile.last_name) body.last_name = last.trim();
     if (Object.keys(body).length === 0) return;
     setPending(true);
-    const result = await request<Profile>("/api/v1/me", { method: "PATCH", json: body });
+    const result = await send<Profile>("/api/v1/me", { method: "PATCH", json: body });
     setPending(false);
     if (result.ok && result.data) {
       setProfile(result.data);

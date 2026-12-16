@@ -63,6 +63,16 @@
 - Desktop may include a sophisticated supporting brand panel; mobile prioritizes the actual form.
 - Show field-level validation, password reveal controls, loading, failure, retry, and success/next-step states.
 - Email verification is required before eligible login. Do not make registration alone appear to create an active session.
+- **Layout (DEC-058).** Phones: a white, app-like screen with the logo top-left, the form starting near the top (it never re-centres when the keyboard opens) and no horizontal overflow from 320px. Desktop (≥1024px): the form column on the left at a fixed reading width (at most 25rem) and an understated deep-purple DeyPay panel on the right with the product story; no stock photography or decorative clutter. Fields carry a quiet leading icon, sign-in keeps "Forgot password?" in the password label row, and autofill hints (`username`, `current-password`, `email`, `tel`, `new-password`) stay intact for password managers.
+
+### Loading (DEC-058)
+- **The DeyPay mark is the only loading indicator.** `BrandPulse` (official `public/brand/deypay-mark.png`, proportions kept) grows and shrinks smoothly between 90% and 110% (`mark-pulse`, 1.8 s, alternate). No spinner, progress bar, card, rotation or bounce anywhere; `Spinner` itself renders the small pulsing mark (on a light tile inside buttons, never recoloured).
+- **Blocking actions** (sign-in, registration, verification, password recovery and reset, PIN create/confirm/change/reset, payment and transfer submission, withdrawal and its cancellation, bank account save/remove, name change, session revoke, payment links, manual verification) use the one shared frosted overlay: translucent white, a light 5px blur, the mark centred, a 200ms fade. It appears only after 150ms (fast requests show nothing) and is never held open to show the animation.
+- **No words during normal loading.** After 8 s (`SLOW_AFTER_MS`) one neutral line appears beneath the logo: "Taking longer than expected…". It is positioned so the logo never moves.
+- **It always ends.** Every hold ends on success, failure, cancellation or its timeout (45 s; 120 s for photo uploads). Auth requests are then aborted and explained. Money-moving submissions are never aborted: the overlay leaves and the customer is told to check the transaction's status, because retrying could duplicate the request. After a successful sign-in or payment the overlay stays until the destination page has rendered, then hands over to the status screen; nobody waits behind it for a bank payout or chain confirmation.
+- **Concurrency.** One tracker counts holds, so concurrent requests share one overlay and none can dismiss another's. While shown, the page beneath is `inert` and focus returns afterwards.
+- **Non-blocking states.** Live quotes, polling, notifications and background refreshes never use the overlay: they use the small mark in place (quote area "Updating") or skeletons, and loaded content stays visible.
+- **Accessibility.** A polite live region says "Please wait" (and the slow line) for assistive technology. With reduced motion the mark is shown still.
 
 ### Authenticated account application
 - Show the **real signed-in customer's details** from backend APIs: name, username, image, email/verification state, account status, preferences, and active sessions.

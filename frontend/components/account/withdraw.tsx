@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
+import { STILL_CONFIRMING, useBlockingRequest } from "@/components/ui/loading-overlay";
 import { usePinConfirmation } from "@/components/account/transaction-pin";
 import { Field, Input } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
@@ -60,6 +61,7 @@ function useCountdown(expiresAt: string | null): number | null {
  * twice; the server reserves the funds before anything is sent.
  */
 export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[]; initialAsset?: string }) {
+  const send = useBlockingRequest();
   const first =
     wallets.find(w => w.asset === initialAsset) ?? wallets.find(w => w.networks.some(usable)) ?? wallets[0];
   const [walletId, setWalletId] = React.useState(first?.id);
@@ -138,11 +140,11 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
       token = confirmed.data.authorization_token;
       setStep({ ...step, token });
     }
-    const result = await request<Withdrawal>("/api/v1/withdrawals", {
+    const result = await send<Withdrawal>("/api/v1/withdrawals", {
       method: "POST",
       headers: { "Idempotency-Key": step.key },
       json: { quote_id: step.quote.quote_id, authorization_token: token },
-    });
+    }, { abortOnTimeout: false, onTimeout: () => setError(STILL_CONFIRMING) });
     setPending(false);
     if (result.ok) {
       setStep({ name: "done", withdrawal: result.data });
@@ -286,7 +288,7 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
             </Button>
           ) : (
             <Button type="button" onClick={submit} disabled={pending} className="w-full sm:w-auto">
-              {pending ? <Spinner /> : <Send aria-hidden />}
+              <Send aria-hidden />
               {step.uncertain ? "Retry withdrawal" : "Confirm withdrawal"}
             </Button>
           )}
@@ -463,6 +465,7 @@ export function WithdrawFlow({ wallets, initialAsset }: { wallets: WalletDetail[
 
 /** Cancels a withdrawal that hasn't been sent yet; the page then shows the released funds. */
 export function CancelWithdrawal({ id }: { id: string }) {
+  const send = useBlockingRequest();
   const router = useRouter();
   const [pending, setPending] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -471,7 +474,7 @@ export function CancelWithdrawal({ id }: { id: string }) {
   async function cancel() {
     setPending(true);
     setError(null);
-    const result = await request<Withdrawal>(`/api/v1/withdrawals/${id}/cancel`, { method: "POST", json: {} });
+    const result = await send<Withdrawal>(`/api/v1/withdrawals/${id}/cancel`, { method: "POST", json: {} });
     setPending(false);
     if (!result.ok) {
       setError(failure(result));
@@ -486,7 +489,7 @@ export function CancelWithdrawal({ id }: { id: string }) {
       {asking ? (
         <div className="flex flex-col gap-2 sm:flex-row">
           <Button type="button" variant="danger" onClick={cancel} disabled={pending} className="w-full sm:w-auto">
-            {pending ? <Spinner /> : null} Yes, cancel withdrawal
+            Yes, cancel withdrawal
           </Button>
           <Button type="button" variant="quiet" onClick={() => setAsking(false)} disabled={pending} className="w-full sm:w-auto">
             Keep it

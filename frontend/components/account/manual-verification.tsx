@@ -3,10 +3,10 @@
 import { Camera, Check, ImageUp, RefreshCw, Trash2 } from "lucide-react";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
+import { useBlockingRequest } from "@/components/ui/loading-overlay";
 import { Field, Input, inputClass } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
-import { request } from "@/lib/api";
 import { countries, DEFAULT_COUNTRY } from "@/lib/countries";
 import {
   documentName,
@@ -114,6 +114,7 @@ function today(): string {
 }
 
 export function ManualVerification({ types, onDone }: { types: string[]; onDone: () => Promise<void> }) {
+  const send = useBlockingRequest();
   const [name, setName] = React.useState("");
   const [dob, setDob] = React.useState("");
   const [address, setAddress] = React.useState("");
@@ -138,7 +139,7 @@ export function ManualVerification({ types, onDone }: { types: string[]; onDone:
     setFailure(null);
     if (Object.keys(problems).length > 0 || documentPhoto.state !== "ready" || selfie.state !== "ready") return;
     setBusy(true);
-    const result = await request("/api/v1/kyc/manual", {
+    const result = await send("/api/v1/kyc/manual", {
       method: "POST",
       json: {
         legal_name: name.trim(),
@@ -149,7 +150,7 @@ export function ManualVerification({ types, onDone }: { types: string[]; onDone:
         document: documentPhoto.photo.base64,
         selfie: selfie.photo.base64,
       },
-    });
+    }, { timeoutMs: 120_000 });
     setBusy(false);
     if (result.ok) {
       await onDone();

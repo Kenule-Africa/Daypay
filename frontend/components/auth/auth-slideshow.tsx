@@ -2,7 +2,6 @@
 
 import * as React from "react";
 import { Badge } from "@/components/ui/badge";
-import { cn } from "@/lib/utils";
 import { SlideArt, slides } from "./showcase";
 
 const INTERVAL_MS = 6000;
@@ -38,14 +37,10 @@ export function AuthSlideshow() {
     <aside
       onPointerEnter={() => setPaused(true)}
       onPointerLeave={() => setPaused(false)}
-      className="relative isolate hidden overflow-hidden rounded-[2rem] bg-ink-950 text-paper lg:flex lg:flex-col"
+      className="relative isolate m-3 ml-0 hidden overflow-hidden rounded-[1.75rem] bg-brand-900 text-paper lg:flex lg:flex-col"
     >
-      <div aria-hidden className="absolute -left-32 -top-32 -z-10 size-[30rem] animate-breathe rounded-full bg-brand-600/35 blur-[120px]" />
-      <div aria-hidden className="absolute -bottom-48 -right-24 -z-10 size-[28rem] rounded-full bg-brand-800/45 blur-[120px]" />
-      <div
-        aria-hidden
-        className="absolute inset-0 -z-10 opacity-[0.07] [background-image:radial-gradient(rgb(255_255_255)_1px,transparent_1px)] [background-size:22px_22px] [mask-image:radial-gradient(ellipse_70%_60%_at_50%_40%,black,transparent)]"
-      />
+      {/* One soft light from above: the panel stays quiet beside the form. */}
+      <div aria-hidden className="absolute inset-0 -z-10 bg-[radial-gradient(ellipse_80%_55%_at_50%_0%,rgb(108_60_255/0.42),transparent_70%)]" />
 
       {/* The story, for assistive technology, without the motion. */}
       <ul className="sr-only">
@@ -63,17 +58,16 @@ export function AuthSlideshow() {
         </div>
       </div>
 
-      <div aria-hidden className="px-10 pb-10 xl:px-14 xl:pb-14">
+      <div aria-hidden className="px-10 pb-12 xl:px-14 xl:pb-14">
         <div key={slide.id} className="max-w-md animate-rise">
           {slide.soon && (
             <Badge tone="dark" className="mb-4">
               Coming soon
             </Badge>
           )}
-          <p className="font-display text-[2.4rem] font-semibold leading-[1.05] tracking-tight text-white xl:text-5xl">{slide.title}</p>
-          <p className="mt-3 text-[1.0625rem] leading-relaxed text-ink-300">{slide.line}</p>
+          <p className="font-display text-[2.1rem] font-semibold leading-[1.08] tracking-tight text-white xl:text-[2.6rem]">{slide.title}</p>
+          <p className="mt-3 text-[1.0625rem] leading-relaxed text-brand-100/80">{slide.line}</p>
         </div>
-        <p className={cn("mt-10 text-sm text-ink-500")}>DeyPay is a product of Kenule Africa.</p>
       </div>
     </aside>
   );

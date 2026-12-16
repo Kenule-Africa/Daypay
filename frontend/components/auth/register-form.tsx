@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, AtSign, Check, CircleAlert, MailCheck } from "lucide-react";
+import { ArrowLeft, ArrowRight, AtSign, Check, CircleAlert, Mail, MailCheck, Phone } from "lucide-react";
 import Link from "next/link";
 import * as React from "react";
 import { AuthHeading } from "@/components/auth/auth-heading";
@@ -10,9 +10,10 @@ import { useUsernameAvailability, type Availability } from "@/components/auth/us
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, Input, inputClass } from "@/components/ui/field";
+import { useBlockingRequest } from "@/components/ui/loading-overlay";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
-import { describeFailure, request } from "@/lib/api";
+import { describeFailure } from "@/lib/api";
 import type { LegalDocument } from "@/lib/contracts";
 import type { Country } from "@/lib/countries";
 import { cn } from "@/lib/utils";
@@ -102,6 +103,7 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
   const [sentTo, setSentTo] = React.useState<string | null>(null);
   const headingRef = React.useRef<HTMLHeadingElement>(null);
   const availability = useUsernameAvailability(form.username);
+  const send = useBlockingRequest();
 
   const set = <K extends keyof Form>(key: K, value: Form[K]) => {
     setForm(current => ({ ...current, [key]: value }));
@@ -149,7 +151,7 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
     setPending(true);
     setFailure(null);
     const email = form.email.trim();
-    const result = await request("/api/v1/auth/register", {
+    const result = await send("/api/v1/auth/register", {
       method: "POST",
       session: "omit",
       json: {
@@ -186,7 +188,7 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
 
   return (
     <>
-      <AuthHeading title="Create your account" description="Three quick steps and you're in." />
+      <AuthHeading title="Create your account" description="It takes about a minute. You'll confirm your email next." />
       <ol aria-label="Registration progress" className="mt-8 grid grid-cols-3 gap-2">
         {steps.map((label, index) => (
           <li key={label} aria-current={index === step ? "step" : undefined}>
@@ -278,6 +280,8 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
                     autoComplete="email"
                     autoCapitalize="none"
                     spellCheck={false}
+                    placeholder="you@example.com"
+                    leading={<Mail />}
                     value={form.email}
                     onChange={event => set("email", event.target.value)}
                     aria-describedby={describedBy}
@@ -297,6 +301,7 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
                     inputMode="tel"
                     autoComplete="tel"
                     placeholder="+234 801 234 5678"
+                    leading={<Phone />}
                     value={form.phone}
                     onChange={event => set("phone", event.target.value)}
                     aria-describedby={describedBy}
@@ -316,21 +321,18 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
                 hint="People pay you on DeyPay with this."
               >
                 {({ id, describedBy, invalid }) => (
-                  <div className="relative">
-                    <AtSign aria-hidden className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-ink-400" />
-                    <Input
-                      id={id}
-                      autoComplete="username"
-                      autoCapitalize="none"
-                      spellCheck={false}
-                      maxLength={31}
-                      value={form.username}
-                      onChange={event => set("username", event.target.value.trim())}
-                      aria-describedby={describedBy}
-                      invalid={invalid}
-                      className="pl-10"
-                    />
-                  </div>
+                  <Input
+                    id={id}
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    maxLength={31}
+                    leading={<AtSign />}
+                    value={form.username}
+                    onChange={event => set("username", event.target.value.trim())}
+                    aria-describedby={describedBy}
+                    invalid={invalid}
+                  />
                 )}
               </Field>
               <NewPasswordFields
@@ -374,8 +376,7 @@ export function RegisterForm({ countries, legal }: { countries: Country[]; legal
           <Button
             type="submit"
             size="lg"
-            loading={pending}
-            disabled={step === steps.length - 1 && !newPasswordReady(form.password, form.password_confirmation)}
+            disabled={pending || (step === steps.length - 1 && !newPasswordReady(form.password, form.password_confirmation))}
             className="flex-1"
           >
             {step < steps.length - 1 ? (

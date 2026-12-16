@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
+import { STILL_CONFIRMING, useBlockingRequest } from "@/components/ui/loading-overlay";
 import { usePinConfirmation } from "@/components/account/transaction-pin";
 import { Field, Input } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
@@ -41,6 +42,7 @@ export function SendTransfer({
   /** From a scanned DeyPay QR code: prefilled only; the customer still looks up, reviews and confirms. */
   initialUsername?: string;
 }) {
+  const send = useBlockingRequest();
   const router = useRouter();
   const [step, setStep] = React.useState<Step>({ name: "compose" });
   const [username, setUsername] = React.useState(initialUsername ?? "");
@@ -121,11 +123,11 @@ export function SendTransfer({
       token = confirmed.data.authorization_token;
       setStep({ ...step, token });
     }
-    const result = await request<Withdrawal>("/api/v1/withdrawals", {
+    const result = await send<Withdrawal>("/api/v1/withdrawals", {
       method: "POST",
       headers: { "Idempotency-Key": step.key },
       json: { quote_id: step.quote.quote_id, authorization_token: token },
-    });
+    }, { abortOnTimeout: false, onTimeout: () => setError(STILL_CONFIRMING) });
     setPending(false);
     if (result.ok) {
       setStep({ name: "done", transfer: result.data });
@@ -202,7 +204,7 @@ export function SendTransfer({
         )}
         <div className="mt-6 flex flex-wrap gap-3">
           <Button type="button" onClick={send} disabled={pending || expired}>
-            {pending ? <Spinner /> : <Send aria-hidden />}
+            <Send aria-hidden />
             {step.uncertain ? "Retry payment" : "Confirm and send"}
           </Button>
           <Button

@@ -4,10 +4,10 @@ import { ArrowLeft, CircleCheck, Send } from "lucide-react";
 import Link from "next/link";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
+import { STILL_CONFIRMING, useBlockingRequest } from "@/components/ui/loading-overlay";
 import { usePinConfirmation } from "@/components/account/transaction-pin";
 import { Field, Input } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
-import { Spinner } from "@/components/ui/spinner";
 import { request, type ApiFailure } from "@/lib/api";
 import type { InternalTransferQuote, PublicPaymentRequest, Withdrawal } from "@/lib/contracts";
 import { paymentRequestFailure } from "@/lib/experience";
@@ -40,6 +40,7 @@ function failure(result: ApiFailure): string {
  * Idempotency-Key. Nothing happens until the payer presses each button.
  */
 export function PayRequest({ token, paymentRequest }: { token: string; paymentRequest: PublicPaymentRequest }) {
+  const send = useBlockingRequest();
   const [step, setStep] = React.useState<Step>({ name: "start" });
   const [amount, setAmount] = React.useState("");
   const [amountError, setAmountError] = React.useState<string | undefined>();
@@ -94,11 +95,11 @@ export function PayRequest({ token, paymentRequest }: { token: string; paymentRe
       authorization = confirmed.data.authorization_token;
       setStep({ ...step, token: authorization });
     }
-    const result = await request<Withdrawal>("/api/v1/withdrawals", {
+    const result = await send<Withdrawal>("/api/v1/withdrawals", {
       method: "POST",
       headers: { "Idempotency-Key": step.key },
       json: { quote_id: step.quote.quote_id, authorization_token: authorization },
-    });
+    }, { abortOnTimeout: false, onTimeout: () => setError(STILL_CONFIRMING) });
     setPending(false);
     if (result.ok) {
       setStep({ name: "done", transfer: result.data });
@@ -169,7 +170,7 @@ export function PayRequest({ token, paymentRequest }: { token: string; paymentRe
         )}
         <div className="mt-6 flex flex-wrap gap-3">
           <Button type="button" onClick={send} disabled={pending || expired}>
-            {pending ? <Spinner /> : <Send aria-hidden />}
+            <Send aria-hidden />
             {step.uncertain ? "Retry payment" : "Confirm and pay"}
           </Button>
           <Button

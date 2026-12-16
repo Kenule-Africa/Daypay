@@ -9,6 +9,7 @@ import { useSignOut } from "@/components/account/use-sign-out";
 import { AppLoader } from "@/components/brand/app-loader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useBlockingRequest } from "@/components/ui/loading-overlay";
 import { ConfirmAction, ConfirmCancel, ConfirmContent, ConfirmDialog, ConfirmTrigger } from "@/components/ui/dialog";
 import { Notice } from "@/components/ui/notice";
 import { formatMoment } from "@/lib/account";
@@ -68,6 +69,7 @@ function SecurityLinks() {
 
 /** GET /api/v1/auth/sessions and DELETE /api/v1/auth/sessions/{id}, served by the isolated verifier. */
 function Sessions() {
+  const send = useBlockingRequest();
   const [load, setLoad] = React.useState<Load>({ state: "loading" });
   const [revoking, setRevoking] = React.useState<string | null>(null);
   const [message, setMessage] = React.useState<{ tone: "success" | "error"; text: string } | null>(null);
@@ -92,7 +94,7 @@ function Sessions() {
   }, [refresh]);
 
   async function revoke(session: Session): Promise<boolean> {
-    const result = await request(`/api/v1/auth/sessions/${encodeURIComponent(session.session_id)}`, { method: "DELETE" });
+    const result = await send(`/api/v1/auth/sessions/${encodeURIComponent(session.session_id)}`, { method: "DELETE" });
     if (result.ok && session.is_current) {
       endSession("signed_out");
       return true;

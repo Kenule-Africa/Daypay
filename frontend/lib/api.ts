@@ -145,6 +145,7 @@ async function readJson(response: Response): Promise<unknown> {
 
 /** Customer-facing wording for failures that every flow handles the same way. */
 export function describeFailure(failure: ApiFailure, subject = "This service"): string {
+  if (failure.code === "TIMEOUT") return "DeyPay is taking too long to respond. Check your connection and try again.";
   switch (failure.status) {
     case 0:
       return "We couldn't reach DeyPay. Check your connection and try again.";

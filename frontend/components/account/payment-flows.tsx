@@ -15,10 +15,11 @@ import {
 import { usePinConfirmation } from "@/components/account/transaction-pin";
 import { BankLogo } from "@/components/ui/bank-logo";
 import { Button } from "@/components/ui/button";
+import { STILL_CONFIRMING, useBlockingRequest } from "@/components/ui/loading-overlay";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { NetworkIcon, TokenIcon } from "@/components/ui/token-icon";
-import { request, type ApiFailure } from "@/lib/api";
+import type { ApiFailure } from "@/lib/api";
 import type { Beneficiary, PaymentKind, PaymentLeg, PaymentOrder, PaymentQuote, WalletDetail, WalletNetwork } from "@/lib/contracts";
 import { compareDecimal, CONFIRM_MARGIN_SECONDS, termsChanged, trimAmount, type QuoteSide } from "@/lib/live-quote";
 import {
@@ -166,6 +167,7 @@ function ReviewCard({
   setReview: (review: Review) => void;
   onEdit: () => void;
 }) {
+  const send = useBlockingRequest();
   const router = useRouter();
   const [pending, setPending] = React.useState(false);
   const [refreshing, setRefreshing] = React.useState(false);
@@ -212,11 +214,11 @@ function ReviewCard({
       setReview({ ...review, token, changed: false });
     }
     const body = token ? { quote_id: review.quote.quote_id, authorization_token: token } : { quote_id: review.quote.quote_id };
-    const result = await request<PaymentOrder>(paymentEndpoints[kind].submit, {
+    const result = await send<PaymentOrder>(paymentEndpoints[kind].submit, {
       method: "POST",
       headers: { "Idempotency-Key": review.key },
       json: body,
-    });
+    }, { abortOnTimeout: false, keep: outcome => outcome.ok, onTimeout: () => setError(STILL_CONFIRMING) });
     if (result.ok) {
       router.push(orderHref(kind, result.data.id));
       return;
@@ -285,7 +287,7 @@ function ReviewCard({
           </Button>
         ) : (
           <Button type="button" onClick={submit} disabled={busy} className="w-full sm:w-auto">
-            {pending ? <Spinner /> : <Send aria-hidden />}
+            <Send aria-hidden />
             {review.uncertain
               ? "Retry payment"
               : review.changed

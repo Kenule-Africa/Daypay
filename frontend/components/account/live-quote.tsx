@@ -338,7 +338,7 @@ function AmountBox({
         </label>
         {computing && (
           <span className="inline-flex items-center gap-1.5 text-xs text-ink-500" aria-hidden>
-            <Spinner className="size-3" /> Updating
+            <Spinner /> Updating
           </span>
         )}
       </div>

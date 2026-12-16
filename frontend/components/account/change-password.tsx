@@ -6,6 +6,7 @@ import * as React from "react";
 import { useAccount } from "@/components/account/account-context";
 import { NewPasswordFields } from "@/components/auth/new-password-fields";
 import { Button } from "@/components/ui/button";
+import { useBlockingRequest } from "@/components/ui/loading-overlay";
 import { Field, PasswordInput } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { describeFailure, endSession, request } from "@/lib/api";
@@ -33,6 +34,7 @@ const REASONS: Record<string, { step: "current" | "new"; text: string }> = {
  * Success keeps this session and signs out every other one.
  */
 export function ChangePasswordFlow() {
+  const send = useBlockingRequest();
   const [step, setStep] = React.useState<Step>("current");
   const [current, setCurrent] = React.useState("");
   const [password, setPassword] = React.useState("");
@@ -47,7 +49,7 @@ export function ChangePasswordFlow() {
     setPending(true);
     setErrors({});
     setFailure(null);
-    const result = await request("/api/v1/auth/password", {
+    const result = await send("/api/v1/auth/password", {
       method: "POST",
       json: { current_password: current, new_password: password },
     });

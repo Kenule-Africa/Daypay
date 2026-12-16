@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import { connection } from "next/server";
+import { LoadingProvider } from "@/components/ui/loading-overlay";
 import "./globals.css";
 
 // Self-hosted variable fonts under the SIL Open Font License (Fontsource packages).
@@ -48,7 +49,9 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   await connection();
   return (
     <html lang="en" className={`${body.variable} ${heading.variable}`}>
-      <body className="min-h-dvh">{children}</body>
+      <body className="min-h-dvh">
+        <LoadingProvider>{children}</LoadingProvider>
+      </body>
     </html>
   );
 }

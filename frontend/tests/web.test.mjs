@@ -569,7 +569,7 @@ test("signed-in customers skip sign-in, and only internal destinations are honou
 
 test("registration shows the current legal versions or a safe unavailable state", async () => {
   let html = await (await get("/register")).text();
-  assert.ok(html.includes("Three quick steps"));
+  assert.ok(html.includes("confirm your email next"));
   assert.ok(!html.includes("Registration is temporarily unavailable"));
   state.legal = 503;
   html = await (await get("/register")).text();
@@ -2321,6 +2321,168 @@ test("account screens fit every phone width without horizontal overflow", async 
   }
 });
 
+const AUTH_WIDTHS = [320, 360, 375, 390, 414, 430, 768, 1024, 1440];
+const introSeen = { name: "deypay_intro", value: "seen", domain: "127.0.0.1", path: "/" };
+const overlay = page => page.locator('[data-loading-overlay="visible"]');
+
+test("sign-in and registration are composed for every width without overflow", async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const width of AUTH_WIDTHS) {
+      const context = await browser.newContext({ viewport: { width, height: width < 768 ? 740 : 900 } });
+      await context.addCookies([introSeen]);
+      const page = await context.newPage();
+      for (const path of ["/login", "/register"]) {
+        await page.goto(origin + path);
+        await page.locator("main h1").first().waitFor();
+        const layout = await page.evaluate(() => {
+          const main = document.querySelector("main").getBoundingClientRect();
+          const panel = document.querySelector("aside");
+          return {
+            overflow: document.documentElement.scrollWidth - window.innerWidth,
+            outside: [...document.querySelectorAll("main input, main button, main a")]
+              .filter(element => element.offsetParent !== null)
+              .filter(element => {
+                const box = element.getBoundingClientRect();
+                return box.left < -0.5 || box.right > window.innerWidth + 0.5;
+              }).length,
+            mainWidth: main.width,
+            panel: panel ? getComputedStyle(panel).display !== "none" : false,
+            spinners: document.querySelectorAll(".animate-spin").length,
+          };
+        });
+        assert.ok(layout.overflow <= 0, `${path} at ${width}px overflows by ${layout.overflow}px`);
+        assert.equal(layout.outside, 0, `${path} at ${width}px places a control outside the screen`);
+        assert.ok(layout.mainWidth <= 400.5, `${path} at ${width}px stretches the form to ${layout.mainWidth}px`);
+        assert.equal(layout.panel, width >= 1024, `${path} at ${width}px: the brand panel belongs to desktop only`);
+        assert.equal(layout.spinners, 0, "no generic spinner");
+      }
+      // Sign-in offers everything on one screen: recovery, visibility and sign-up.
+      await page.goto(origin + "/login");
+      await page.getByLabel("Email address").waitFor();
+      assert.equal(await page.getByLabel("Email address").getAttribute("autocomplete"), "username");
+      assert.equal(await page.getByLabel("Password", { exact: true }).getAttribute("autocomplete"), "current-password");
+      await page.getByRole("button", { name: "Show password" }).waitFor();
+      await page.getByRole("link", { name: "Forgot password?" }).waitFor();
+      await page.getByRole("link", { name: "Create an account" }).waitFor();
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test("signing in shows only the pulsing logo on a frosted page, keeps the email on failure, then opens the wallet", async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await context.addCookies([introSeen]);
+    const page = await context.newPage();
+    let attempts = 0;
+    let outcome = 401;
+    await page.route("**/api/v1/auth/login", async route => {
+      attempts += 1;
+      await delay(700);
+      if (outcome === 401) return route.fulfill({ status: 401, json: { error: { code: "INVALID_CREDENTIALS" } } });
+      return route.fulfill({ status: 200, json: { data: {} } });
+    });
+    await page.goto(origin + "/login");
+    await page.getByLabel("Email address").fill("ada@example.com");
+    await page.getByLabel("Password", { exact: true }).fill("not-the-password");
+    const submit = page.getByRole("button", { name: "Sign in" });
+    await submit.click();
+    await submit.click({ force: true, timeout: 1_000 }).catch(() => {});
+    await overlay(page).waitFor();
+    const shown = await overlay(page).evaluate(element => ({
+      text: element.innerText.trim(),
+      marks: element.querySelectorAll("img[data-brand-pulse]").length,
+      src: element.querySelector("img")?.getAttribute("src"),
+      fixed: getComputedStyle(element).position,
+      blur: getComputedStyle(element).backdropFilter,
+      spinners: document.querySelectorAll(".animate-spin").length,
+    }));
+    assert.deepEqual(
+      { text: shown.text, marks: shown.marks, src: shown.src, fixed: shown.fixed, spinners: shown.spinners },
+      { text: "", marks: 1, src: "/brand/deypay-mark.png", fixed: "fixed", spinners: 0 },
+      "only the logo, no words or spinner",
+    );
+    assert.match(shown.blur, /blur/);
+    assert.equal(await page.getByRole("status").filter({ hasText: "Please wait" }).count(), 1, "announced to assistive technology");
+    await page.locator('[data-loading-overlay="hidden"]').waitFor({ state: "attached" });
+    await page.getByText("don't match an account").waitFor();
+    assert.equal(attempts, 1, "a second press never sends a second sign-in");
+    assert.equal(await page.getByLabel("Email address").inputValue(), "ada@example.com");
+    assert.equal(await page.getByLabel("Password", { exact: true }).inputValue(), "");
+
+    outcome = 200;
+    await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+    await page.getByLabel("Password", { exact: true }).fill("correct-password");
+    await submit.click();
+    await overlay(page).waitFor();
+    await page.waitForURL("**/app");
+    await page.locator("main").first().waitFor();
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a slow request adds one quiet line after eight seconds; reduced motion keeps the logo still", async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, reducedMotion: "reduce" });
+    await context.addCookies([introSeen]);
+    const page = await context.newPage();
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route("**/api/v1/auth/login", async route => {
+      await held;
+      return route.fulfill({ status: 401, json: { error: { code: "INVALID_CREDENTIALS" } } });
+    });
+    await page.clock.install();
+    await page.goto(origin + "/login");
+    await page.getByLabel("Email address").fill("ada@example.com");
+    await page.getByLabel("Password", { exact: true }).fill("password");
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await page.clock.runFor(1_000);
+    await overlay(page).waitFor();
+    assert.equal(await overlay(page).innerText(), "", "no words before the threshold");
+    const motion = await overlay(page).locator("img").evaluate(image => getComputedStyle(image).animationIterationCount);
+    assert.equal(motion, "1", "reduced motion: the logo does not keep pulsing");
+    await page.clock.runFor(7_500);
+    await overlay(page).getByText("Taking longer than expected…").waitFor();
+    release();
+    await page.getByText("don't match an account").waitFor();
+    assert.equal(await overlay(page).count(), 0, "dismissed when the request ends");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("the pulse is a smooth grow and shrink of the official mark", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await page.goto(origin + "/login");
+    const pulse = await page.evaluate(() => {
+      const image = document.createElement("img");
+      image.className = "animate-mark-pulse";
+      document.body.append(image);
+      const style = getComputedStyle(image);
+      const frames = [...document.styleSheets]
+        .flatMap(sheet => { try { return [...sheet.cssRules]; } catch { return []; } })
+        .flatMap(rule => (rule.cssRules ? [rule, ...rule.cssRules] : [rule]))
+        .find(rule => rule.type === CSSRule.KEYFRAMES_RULE && rule.name === "mark-pulse");
+      return {
+        name: style.animationName, direction: style.animationDirection, count: style.animationIterationCount,
+        frames: frames ? [...frames.cssRules].map(frame => frame.style.transform) : [],
+      };
+    });
+    assert.deepEqual(pulse, { name: "mark-pulse", direction: "alternate", count: "infinite", frames: ["scale(0.9)", "scale(1.1)"] });
+  } finally {
+    await browser.close();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Visual acceptance (DEC-057): screenshots for human review, captured and
 // uploaded by CI for this revision and for the deployed baseline. Fixtures
@@ -2381,7 +2543,7 @@ test("visual acceptance screenshots", { skip: !SCREENS && "set DEYPAY_SCREENSHOT
 
   const browser = await chromium.launch();
   try {
-    for (const [width, height] of [[320, 720], [390, 844], [768, 1024], [1440, 900]]) {
+    for (const [width, height] of [[320, 720], [390, 844], [768, 1024], [1024, 768], [1440, 900]]) {
       const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: width < 768 ? 2 : 1 });
       await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
       // Browser-side API calls: answered here when a shot needs them, otherwise passed on.
@@ -2529,6 +2691,64 @@ test("visual acceptance screenshots", { skip: !SCREENS && "set DEYPAY_SCREENSHOT
       });
       await shot("password-change", open("/app/security/password"));
       await shot("trade", open("/app/trade"));
+      await shot("submission-loading", async page => {
+        answer = (route, path) => {
+          if (path === "/api/v1/onramp/quotes") return route.fulfill({ status: 201, json: { data: quote("onramp", 240) } });
+          if (path === "/api/v1/onramp/orders") return new Promise(() => {}); // held: the submission is in flight
+          return null;
+        };
+        await open("/app/add-money")(page);
+        await page.getByLabel("You pay", { exact: true }).fill("15000");
+        await page.getByTestId("quote-countdown").waitFor({ timeout: 10_000 });
+        await page.getByRole("button", { name: "Continue" }).click();
+        await page.getByRole("button", { name: "Get payment details" }).click();
+        await page.locator('[data-loading-overlay="visible"]').waitFor();
+      }, { full: false });
+      await context.close();
+    }
+    // Sign-in, sign-up and the blocking overlay, at every reviewed width.
+    for (const width of AUTH_WIDTHS) {
+      const height = width < 768 ? 760 : width < 1024 ? 1024 : 860;
+      const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: width < 768 ? 2 : 1 });
+      await context.addCookies([introSeen]);
+      const shot = async (name, run) => {
+        const page = await context.newPage();
+        page.setDefaultTimeout(15_000);
+        const file = `${String(width).padStart(4, "0")}-${name}.png`;
+        try {
+          reset();
+          await run(page);
+          await page.evaluate(() => document.fonts.ready);
+          await page.screenshot({ path: join(SCREENS, file), animations: "disabled" });
+          manifest.push({ width, name, file, ok: true });
+        } catch (error) {
+          manifest.push({ width, name, ok: false, error: String(error?.message ?? error).slice(0, 400) });
+          if (!BASELINE) throw new Error(`${name} at ${width}px: ${error?.message ?? error}`);
+        } finally {
+          await page.close();
+        }
+      };
+      await shot("auth-login", async page => {
+        await page.goto(origin + "/login");
+        await page.getByLabel("Email address").waitFor();
+      });
+      await shot("auth-register", async page => {
+        await page.goto(origin + "/register");
+        await page.locator("main h1").first().waitFor();
+      });
+      const signIn = async (page, slow) => {
+        await page.route("**/api/v1/auth/login", () => new Promise(() => {}));
+        if (slow) await page.clock.install();
+        await page.goto(origin + "/login");
+        await page.getByLabel("Email address").fill("ada@example.com");
+        await page.getByLabel("Password", { exact: true }).fill("fixture-password");
+        await page.getByRole("button", { name: "Sign in" }).click();
+        if (slow) await page.clock.runFor(8_500);
+        await page.locator('[data-loading-overlay="visible"]').waitFor();
+        if (slow) await page.getByText("Taking longer than expected…").waitFor();
+      };
+      await shot("auth-login-loading", page => signIn(page, false));
+      await shot("auth-login-loading-slow", page => signIn(page, true));
       await context.close();
     }
   } finally {
