@@ -621,6 +621,8 @@ export type PaymentOrder = {
   created_at: string;
   completed_at: string | null;
   updated_at: string;
+  /** On-ramps only (DEC-059): the customer's report and DeyPay's checks. Never evidence of payment. */
+  verification?: PaymentVerification | null;
 };
 
 /** Whether delivered stablecoins have been credited by the deposit pipeline. */

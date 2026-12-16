@@ -1,10 +1,9 @@
 import { orderReceipt } from "@/lib/receipts";
 import { ReceiptFrame } from "@/components/account/receipt-frame";
-import { ExternalLink, Landmark } from "lucide-react";
+import { ChevronDown, ExternalLink } from "lucide-react";
 import type { ReactNode } from "react";
 import { DepositRefresh } from "@/components/account/deposit-refresh";
-import { FundingDeadline } from "@/components/account/funding-deadline";
-import { CopyValue } from "@/components/ui/copy-value";
+import { OnrampFunding } from "@/components/account/onramp-funding";
 import { CopyText } from "@/components/ui/copy-value";
 import { BankLogo } from "@/components/ui/bank-logo";
 import { NetworkIcon, TokenIcon } from "@/components/ui/token-icon";
@@ -17,7 +16,6 @@ import {
   paymentKindName,
   paymentStage,
   providerStatusText,
-  readInstructions,
   refundState,
   stopReason,
 } from "@/lib/payments";
@@ -50,85 +48,6 @@ function money(value: string | null, currency: string | null): ReactNode {
 }
 
 const leg = (value: PaymentLeg) => money(value.amount, value.currency);
-
-/**
- * What the customer pays to fund an on-ramp: shown only while the order
- * awaits it. Every value is the payment partner's own instruction.
- */
-function Instructions({ order }: { order: PaymentOrder }) {
-  const instructions = order.status === "awaiting_payment" ? readInstructions(order.payment_instructions) : null;
-  if (!instructions) return null;
-  const row = "flex min-w-0 items-center justify-between gap-3 py-3";
-  return (
-    <section aria-labelledby="pay-title" className="mt-6 rounded-panel bg-brand-50 p-4 sm:p-5" data-testid="funding">
-      <h2 id="pay-title" className="flex items-center gap-2 font-semibold text-brand-800">
-        <Landmark aria-hidden className="size-5" /> Transfer exactly this amount
-      </h2>
-      <dl className="mt-2 grid grid-cols-1 text-sm">
-        <div className={row}>
-          <div className="min-w-0">
-            <dt className="text-ink-500">Amount</dt>
-            <dd className="mt-0.5 font-display text-xl font-semibold text-ink-950" data-testid="pay-amount">
-              {money(instructions.amount, "NGN")}
-            </dd>
-          </div>
-          <CopyValue value={instructions.amount} label="amount" />
-        </div>
-        <div className={row}>
-          <div className="min-w-0">
-            <dt className="text-ink-500">Bank</dt>
-            <dd className="mt-0.5 flex min-w-0 items-center gap-2 font-medium text-ink-900">
-              <BankLogo code={instructions.bank_code} name={instructions.bank_name} className="size-6 shrink-0" />
-              <span className="truncate">{instructions.bank_name}</span>
-            </dd>
-          </div>
-        </div>
-        <div className={row}>
-          <div className="min-w-0">
-            <dt className="text-ink-500">Account number</dt>
-            <dd className="mt-0.5 font-mono text-lg font-semibold tracking-wide text-ink-950" data-testid="pay-account">
-              {instructions.account_number}
-            </dd>
-          </div>
-          <CopyValue value={instructions.account_number} label="account number" />
-        </div>
-        <div className={row}>
-          <div className="min-w-0">
-            <dt className="text-ink-500">Account name</dt>
-            <dd className="mt-0.5 break-words font-medium text-ink-900">{instructions.account_name}</dd>
-          </div>
-        </div>
-        <div className={row}>
-          <div className="min-w-0">
-            <dt className="text-ink-500">Reference</dt>
-            <dd className="mt-0.5 break-all font-mono font-medium text-ink-900" data-testid="pay-reference">
-              {order.reference}
-            </dd>
-          </div>
-          <CopyValue value={order.reference} label="reference" />
-        </div>
-        <div className={row}>
-          <div className="min-w-0">
-            <dt className="text-ink-500">You receive</dt>
-            <dd className="mt-0.5 font-medium text-ink-900">{leg(order.destination)}</dd>
-          </div>
-        </div>
-        <div className={row}>
-          <div className="min-w-0">
-            <dt className="text-ink-500">Pay before</dt>
-            <dd className="mt-0.5">
-              <FundingDeadline expiresAt={order.instructions_expire_at} />
-            </dd>
-          </div>
-        </div>
-      </dl>
-      <p className="mt-2 text-xs leading-relaxed text-ink-600">
-        Send the exact amount in one transfer from an account in your name. Your stablecoin arrives once the partner
-        confirms the transfer and it&apos;s verified. If you paid after the deadline, contact support with the reference.
-      </p>
-    </section>
-  );
-}
 
 /** Whether a failed payment's funds have come back to the wallet. */
 function RefundPanel({ order, asset }: { order: PaymentOrder; asset: string }) {
@@ -176,6 +95,8 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
     ) : (
       "None"
     );
+  // The essentials stay in view; everything else sits under "More details"
+  // (still in the page, the print-out and the shared copy).
   const rows: [string, ReactNode][] = [
     ["Reference", <CopyText key="reference" value={order.reference} label="reference" />],
     [kind === "onramp" ? "You pay" : "You send", leg(order.source)],
@@ -198,8 +119,9 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
       </span>,
     ]);
   }
+  const more: [string, ReactNode][] = [];
   if (network) {
-    rows.push([
+    more.push([
       "Network",
       <span key="network" className="inline-flex items-center gap-1.5">
         <NetworkIcon network={network} className="size-4" />
@@ -207,10 +129,10 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
       </span>,
     ]);
   }
-  if (order.rate) rows.push(["Rate", <span key="rate" className="tabular-nums">{order.rate}</span>]);
+  if (order.rate) more.push(["Rate", <span key="rate" className="tabular-nums">{order.rate}</span>]);
   rows.push(["DeyPay fee", fee]);
   if (kind !== "onramp") {
-    rows.push(
+    more.push(
       order.actual_execution_cost !== null
         ? ["Network cost charged", money(order.actual_execution_cost, asset)]
         : ["Network cost (at most)", money(order.execution_cost, asset)],
@@ -223,15 +145,16 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
     ]);
   }
   if (kind === "onramp" || kind === "conversion") {
-    rows.push(["Credited to your wallet", creditedText(order)]);
+    more.push(["Credited to your wallet", creditedText(order)]);
   }
   const partner = providerStatusText(order.provider_status);
-  if (partner) rows.push(["Payment partner status", partner]);
+  if (partner) more.push(["Payment partner status", partner]);
   const stopped = order.status === "cancelled" || order.status === "failed" ? stopReason(order.failure_code) : null;
   if (stopped) rows.push(["Why it stopped", stopped]);
-  rows.push(["Started", when(order.created_at)], ["Completed", when(order.completed_at)]);
+  rows.push([order.completed_at ? "Completed" : "Started", when(order.completed_at ?? order.created_at)]);
+  if (order.completed_at) more.push(["Started", when(order.created_at)]);
   if (order.transaction_hash) {
-    rows.push([
+    more.push([
       "Transaction",
       <span key="hash" className="grid grid-cols-1 gap-1">
         <CopyText value={order.transaction_hash} label="transaction hash" className="text-[0.8125rem]" />
@@ -270,29 +193,42 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
             </p>
           </div>
         </div>
-        <span className={cn("inline-flex w-fit items-center whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold", toneClass[stage.tone])}>
+        <span data-receipt-status className={cn("inline-flex w-fit items-center whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold", toneClass[stage.tone])}>
           {stage.label}
         </span>
       </div>
       <p className="mt-5 max-w-2xl text-sm leading-relaxed text-ink-600">{stage.detail}</p>
-      {(isPaymentInProgress(order.status) || isRefundInProgress(order)) && (
+      {((isPaymentInProgress(order.status) && kind !== "onramp") || isRefundInProgress(order)) && (
         <div className="mt-2">
           <DepositRefresh active />
         </div>
       )}
-      <Instructions order={order} />
+      <OnrampFunding order={order} />
       <RefundPanel order={order} asset={asset} />
-      <dl className="mt-6 grid gap-3 rounded-panel bg-paper p-4 text-sm sm:grid-cols-2">
+      <dl className="mt-6 grid grid-cols-1 divide-y divide-ink-900/5 rounded-panel bg-paper px-4 text-sm">
         {rows.map(([label, value]) => (
-          <div key={label} className="min-w-0">
-            <dt className="text-ink-500">{label}</dt>
-            <dd className="mt-0.5 break-words font-medium text-ink-900">{value}</dd>
+          <div key={label} className="flex min-w-0 items-start justify-between gap-4 py-3">
+            <dt className="shrink-0 text-ink-500">{label}</dt>
+            <dd className="min-w-0 text-right font-medium text-ink-900 [&>*]:ml-auto">{value}</dd>
           </div>
         ))}
       </dl>
-      <p className="mt-4 text-sm text-ink-500">
-        Keep the reference for support. DeyPay never asks for your password or a confirmation code to fix a payment.
-      </p>
+      {more.length > 0 && (
+        <details className="group mt-3 rounded-panel bg-paper px-4 text-sm" data-receipt-more>
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 py-3 font-medium text-ink-700 [&::-webkit-details-marker]:hidden">
+            More details
+            <ChevronDown aria-hidden className="size-4 transition-transform group-open:rotate-180" />
+          </summary>
+          <dl className="grid grid-cols-1 divide-y divide-ink-900/5 border-t border-ink-900/5">
+            {more.map(([label, value]) => (
+              <div key={label} className="flex min-w-0 items-start justify-between gap-4 py-3">
+                <dt className="shrink-0 text-ink-500">{label}</dt>
+                <dd className="min-w-0 break-words text-right font-medium text-ink-900 [&>*]:ml-auto">{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </details>
+      )}
     </ReceiptFrame>
   );
 }

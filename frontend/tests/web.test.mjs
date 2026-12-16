@@ -253,6 +253,7 @@ function reset() {
   state = {
     transferStatus: null, ready: true, me: 200, legal: 200, wallets: 200, transactions: 200, deposits: 200, activity: 200,
     send: false, withdraw: false, setup: null, custody: null, seen: [], beneficiaries: 200, activityRows: null,
+    verification: null,
   };
 }
 
@@ -353,7 +354,9 @@ before(async () => {
         return json(res, 200, { data: [ownAccount, otherAccount] });
       }
       if (req.url === `/api/v1/payments/bank/${bankOrder.id}`) return json(res, 200, { data: bankOrder });
-      if (req.url === `/api/v1/onramp/orders/${onrampOrder.id}`) return json(res, 200, { data: onrampOrder });
+      if (req.url === `/api/v1/onramp/orders/${onrampOrder.id}`) {
+        return json(res, 200, { data: { ...onrampOrder, verification: state.verification ?? null } });
+      }
       if (req.url === `/api/v1/payments/bank/${refundingOrder.id}`) return json(res, 200, { data: refundingOrder });
       if (req.url === `/api/v1/fx/conversions/${settlingConversion.id}`) return json(res, 200, { data: settlingConversion });
       return json(res, 404, { error: { code: "TRANSACTION_NOT_FOUND", message: "Payment not found", details: {} } });
@@ -1773,6 +1776,52 @@ test("Add Money needs no confirmation and shows the exact transfer details", asy
     assert.deepEqual(calls[1].body, { quote_id: quote.quote_id });
     assert.match(calls[1].key, /^[A-Za-z0-9_.:-]{8,128}$/);
   } finally {
+    await browser.close();
+  }
+});
+
+test("'I've made the payment' asks DeyPay to check, then shows the verification state without claiming receipt", async () => {
+  const declared = {
+    declared_at: "2026-12-16T10:00:00Z", confirmation_status: "queued", confirmation_provider_status: null,
+    confirmation_answered_at: null, reason: null, last_checked_at: null, delayed: false, under_investigation: false,
+    watch_until: null, issue: null,
+  };
+  const { browser, page, calls } = await paymentBrowser((route, call) => {
+    if (call.path === `/api/v1/onramp/orders/${onrampOrder.id}/payment-declaration`) {
+      state.verification = declared;
+      return route.fulfill({ status: 202, json: { data: { order_id: onrampOrder.id, declared_at: declared.declared_at, confirmation_status: "queued", replayed: false } } });
+    }
+    if (call.path === `/api/v1/onramp/orders/${onrampOrder.id}/issues`) {
+      state.verification = { ...declared, issue: { case_reference: "SC-0001", status: "open", reported_at: declared.declared_at } };
+      return route.fulfill({ status: 201, json: { data: { id: onrampOrder.id, order_id: onrampOrder.id, case_reference: "SC-0001", status: "open", reported_at: declared.declared_at, replayed: false } } });
+    }
+    return route.abort();
+  });
+  try {
+    await page.goto(origin + `/app/orders/onramp/${onrampOrder.id}`);
+    assert.equal(await page.getByRole("button", { name: "Report a payment issue" }).count(), 0, "no issue before the customer says they paid");
+    await page.getByTestId("declare-payment").click();
+    await page.getByText("Checking your payment").waitFor();
+    assert.ok(await page.getByText("We're verifying your bank transfer. You don't need to send the money again.").isVisible());
+    assert.equal(await page.getByTestId("declare-payment").count(), 0, "declared once");
+    assert.equal(await page.getByTestId("pay-account").innerText(), "0123456789", "the account details stay available");
+    // The issue form never asks for secrets and sends only the accepted fields.
+    await page.getByRole("button", { name: "Report a payment issue" }).click();
+    const form = page.getByTestId("issue-form");
+    assert.equal(await form.locator('input[type="password"]').count(), 0);
+    assert.doesNotMatch((await form.innerText()).replace(/never ask for[^.]*\./i, ""), /\b(PIN|password|OTP)\b/i);
+    await page.getByLabel("When you sent it").fill("2026-12-16T10:30");
+    await page.getByLabel("Bank you sent from").fill("GTBank");
+    await page.getByRole("button", { name: "Send report" }).click();
+    await page.getByText("SC-0001").waitFor();
+    const report = calls.find(c => c.path.endsWith("/issues"));
+    assert.match(report.key, /^[A-Za-z0-9_.:-]{8,128}$/);
+    assert.deepEqual(Object.keys(report.body).sort(), ["amount", "originating_bank", "transferred_at"]);
+    assert.equal(report.body.amount, "15000.00");
+    const html = await page.content();
+    assert.ok(!/Money don land|has been added/.test(html), "nothing claims the money arrived");
+  } finally {
+    state.verification = null;
     await browser.close();
   }
 });
