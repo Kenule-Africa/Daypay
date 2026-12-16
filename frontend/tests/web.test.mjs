@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer, request as httpRequest } from "node:http";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright-core";
@@ -382,7 +384,11 @@ before(async () => {
   const webPort = await listen(probe);
   await new Promise(resolve => probe.close(resolve));
   origin = `http://127.0.0.1:${webPort}`;
-  web = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", String(webPort)], {
+  // DEYPAY_WEB_DIR serves another build (the deployed baseline) against the
+  // same test double, for before-and-after screenshots only.
+  const webDir = process.env.DEYPAY_WEB_DIR ?? process.cwd();
+  web = spawn(process.execPath, [join(webDir, "node_modules/next/dist/bin/next"), "start", "-H", "127.0.0.1", "-p", String(webPort)], {
+    cwd: webDir,
     env: { ...process.env, API_BASE_URL: `http://127.0.0.1:${apiPort}`, NEXT_TELEMETRY_DISABLED: "1" },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -2306,4 +2312,198 @@ test("account screens fit every phone width without horizontal overflow", async 
   } finally {
     await browser.close();
   }
+});
+
+// ---------------------------------------------------------------------------
+// Visual acceptance (DEC-057): screenshots for human review, captured and
+// uploaded by CI for this revision and for the deployed baseline. Fixtures
+// only: no real customer, credential or provider data. DOM assertions above
+// remain the pass/fail evidence; these images are what a reviewer looks at.
+// ---------------------------------------------------------------------------
+const SCREENS = process.env.DEYPAY_SCREENSHOTS;
+// The baseline predates some screens: there a missing step is recorded, not fatal.
+const BASELINE = process.env.DEYPAY_SCREENSHOTS_BASELINE === "1";
+
+test("visual acceptance screenshots", { skip: !SCREENS && "set DEYPAY_SCREENSHOTS to capture" }, async () => {
+  mkdirSync(SCREENS, { recursive: true });
+  const manifest = [];
+  const today = new Date().toISOString();
+  const historyRows = () => [
+    { ...activityItems[2], status: "completed", occurred_at: today },
+    { ...activityItems[2], id: received.id, direction: "in", counterparty: "tolu", amount: "25.000000", status: "completed", occurred_at: today },
+    {
+      id: bankOrder.id, type: "pay_anyone", direction: "out", reference: bankOrder.reference, status: "processing", asset: "USDC",
+      network: "base-fixture", amount: "10.250000", fee: "0.050000", counterparty: "Guaranty Trust Bank ******6789",
+      transaction_hash: null, occurred_at: today, bank_code: "000013",
+      counterparty_name: "CHINEDU EZE", counterparty_relationship: "third_party", fiat_amount: "45000.00", fiat_currency: "NGN",
+    },
+    {
+      id: "2b9d1c7e-0f3a-4c8e-8f61-5a7e9d3b4c21", type: "offramp", direction: "out", reference: "DP-FIXTURE-CASHOUT",
+      status: "completed", asset: "USDT", network: "base-fixture", amount: "20.000000", fee: "0.100000",
+      counterparty: "Moniepoint ******1111", transaction_hash: null, occurred_at: today, bank_code: "50515",
+      counterparty_name: "ADA OKAFOR", counterparty_relationship: "self", fiat_amount: "30000.00", fiat_currency: "NGN",
+    },
+    {
+      id: onrampOrder.id, type: "onramp", direction: "in", reference: onrampOrder.reference, status: "completed", asset: "USDC",
+      network: "base-fixture", amount: "9.950000", fee: "0.050000", counterparty: "NGN bank transfer", transaction_hash: null,
+      occurred_at: today, fiat_amount: "15000.00", fiat_currency: "NGN",
+    },
+    { ...activityItems[0], occurred_at: "2026-12-01T10:00:00Z" },
+    { ...activityItems[1], occurred_at: "2026-11-28T10:00:00Z" },
+  ];
+  const quote = (kind, seconds, extra = {}) => ({
+    ...bankQuote, operation_type: kind, challenge_id: kind === "onramp" ? null : bankQuote.challenge_id,
+    verification_method: kind === "onramp" ? "none" : "confirmation",
+    server_time: new Date().toISOString(), expires_at: new Date(Date.now() + seconds * 1000).toISOString(),
+    terms: kind === "onramp"
+      ? { ...bankQuote.terms, source: onrampOrder.source, destination: onrampOrder.destination, beneficiary: null,
+          execution_cost: "0.000000", total_debit: "0.000000" }
+      : { ...bankQuote.terms, source: { ...bankOrder.source, amount: "125.000000" }, destination: { ...bankOrder.destination, amount: "187500.00" },
+          beneficiary: { ...bankQuote.terms.beneficiary, account_name: "ADA OKAFOR", account_number_masked: "******1234" } },
+    ...extra,
+  });
+  const note = n => ({
+    id: `0000000${n}-1f2d-4d6b-a830-8cf41a1e9ad4`, type: "PAYMENT_RECEIVED", category: "payment_activity", tone: "positive",
+    title: "Money don land!", body: `You received 25.00 USDC from @tolu. It's in your wallet now and ready to send, convert or cash out (${n}).`,
+    link: null, reference: null, required: false, email_status: null, created_at: `2026-12-15T10:00:0${n}Z`, read_at: null,
+  });
+  const kycStatus = {
+    kyc_case_id: null, status: "not_started", financial_access_enabled: false, session_url: null, session_expires_at: null,
+    manual: { eligible: true, document_types: ["NATIONAL_ID_CARD", "INTERNATIONAL_PASSPORT"], reason: null }, can_start: false, updated_at: null,
+  };
+
+  const browser = await chromium.launch();
+  try {
+    for (const [width, height] of [[320, 720], [390, 844], [768, 1024], [1440, 900]]) {
+      const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: width < 768 ? 2 : 1 });
+      await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+      // Browser-side API calls: answered here when a shot needs them, otherwise passed on.
+      let answer = null;
+      await context.route("**/api/v1/**", route => {
+        const path = new URL(route.request().url()).pathname;
+        return answer?.(route, path) ?? route.continue();
+      });
+      const shot = async (name, run, { full = true } = {}) => {
+        const page = await context.newPage();
+        page.setDefaultTimeout(15_000);
+        const file = `${String(width).padStart(4, "0")}-${name}.png`;
+        try {
+          reset();
+          answer = null;
+          await run(page);
+          await revealed(page);
+          await page.evaluate(() => document.fonts.ready);
+          await page.screenshot({ path: join(SCREENS, file), fullPage: full, animations: "disabled" });
+          manifest.push({ width, name, file, ok: true });
+        } catch (error) {
+          manifest.push({ width, name, ok: false, error: String(error?.message ?? error).slice(0, 400) });
+          if (!BASELINE) throw new Error(`${name} at ${width}px: ${error?.message ?? error}`);
+        } finally {
+          await page.close();
+        }
+      };
+      const open = path => async page => {
+        await page.goto(origin + path);
+        await page.locator("main h1, main h2").first().waitFor();
+      };
+
+      await shot("wallet-home", open("/app"));
+      await shot("phone-navigation", open("/app"), { full: false });
+      await shot("payments", open("/app/payments"));
+      await shot("global-payments", open("/app/global"));
+      await shot("naira-deposit", open("/app/add-money"));
+      const onramp = seconds => (route, path) => {
+        if (path === "/api/v1/onramp/quotes") return route.fulfill({ status: 201, json: { data: quote("onramp", seconds) } });
+        if (path === "/api/v1/onramp/orders") return route.fulfill({ status: 201, json: { data: onrampOrder } });
+        return null;
+      };
+      await shot("live-quote-naira", async page => {
+        answer = onramp(240);
+        await open("/app/add-money")(page);
+        await page.getByLabel("You pay", { exact: true }).fill("15000");
+        await page.getByTestId("quote-countdown").waitFor({ timeout: 10_000 });
+      });
+      await shot("quote-expired", async page => {
+        answer = onramp(30);
+        await page.clock.install();
+        await open("/app/add-money")(page);
+        await page.getByLabel("You pay", { exact: true }).fill("15000");
+        await page.clock.runFor(2_000);
+        await page.getByTestId("quote-countdown").waitFor({ timeout: 10_000 });
+        // Past the quote and past the customer's activity window: no refresh.
+        await page.clock.fastForward(150_000);
+        await page.getByText("This rate has expired.").waitFor({ timeout: 10_000 });
+      });
+      await shot("funding-instructions", async page => {
+        answer = onramp(240);
+        await open("/app/add-money")(page);
+        await page.getByLabel("You pay", { exact: true }).fill("15000");
+        await page.getByTestId("quote-countdown").waitFor({ timeout: 10_000 });
+        await page.getByRole("button", { name: "Continue" }).click();
+        await page.getByRole("button", { name: "Get payment details" }).click();
+        await page.waitForURL(`**/app/orders/onramp/${onrampOrder.id}`);
+        await page.getByTestId("pay-account").waitFor();
+      });
+      await shot("cash-out", open("/app/cash-out"));
+      await shot("cash-out-live-quote", async page => {
+        answer = (route, path) =>
+          path === "/api/v1/offramp/quotes" ? route.fulfill({ status: 201, json: { data: quote("offramp", 240) } }) : null;
+        await open("/app/cash-out")(page);
+        await page.getByLabel("You send", { exact: true }).fill("125");
+        await page.getByTestId("quote-countdown").waitFor({ timeout: 10_000 });
+      });
+      await shot("history", async page => {
+        state.activityRows = historyRows();
+        await open("/app/activity")(page);
+      });
+      await shot("history-empty", async page => {
+        state.activityRows = [];
+        await open("/app/activity")(page);
+      });
+      await shot("transaction-details-withdrawal", open(`/app/withdrawals/${processingWithdrawal.id}`));
+      await shot("transaction-details-transfer", open(`/app/payments/${sent.id}`));
+      await shot("notification-banner", async page => {
+        let unread = 1;
+        let summaries = 0;
+        answer = (route, path) => {
+          if (path === "/api/v1/notifications/summary") {
+            summaries += 1;
+            return route.fulfill({ json: { data: { unread } } });
+          }
+          if (path === "/api/v1/notifications") return route.fulfill({ json: { data: [2, 1].map(note) } });
+          return null;
+        };
+        await page.clock.install();
+        await open("/app")(page);
+        await page.clock.runFor(16_000);
+        // The first reading is history; only a later rise pops up.
+        for (let i = 0; i < 100 && summaries === 0; i++) await delay(50);
+        await delay(200);
+        unread = 2;
+        await page.clock.runFor(16_000);
+        await page.getByRole("region", { name: "New notifications" }).getByRole("status").first().waitFor({ timeout: 10_000 });
+      }, { full: false });
+      await shot("notifications", open("/app/notifications"));
+      await shot("manual-kyc", async page => {
+        answer = (route, path) => (path === "/api/v1/kyc/status" ? route.fulfill({ json: { data: kycStatus } }) : null);
+        await page.goto(origin + "/app/verification");
+        await page.getByLabel("Legal name").waitFor({ timeout: 10_000 });
+      });
+      await shot("qr-scanner", async page => {
+        await page.goto(origin + "/app/scan");
+        await page.locator("main").first().waitFor();
+        await page.waitForTimeout(1_000);
+      });
+      await shot("profile", open("/app/profile"));
+      await shot("transaction-pin", open("/app/profile/transaction-pin"));
+      await shot("security-sessions", open("/app/security"));
+      await shot("password-change", open("/app/security/password"));
+      await shot("trade", open("/app/trade"));
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+    writeFileSync(join(SCREENS, "manifest.json"), JSON.stringify({ baseline: BASELINE, shots: manifest }, null, 2));
+  }
+  if (!BASELINE) assert.ok(manifest.every(entry => entry.ok), JSON.stringify(manifest.filter(entry => !entry.ok)));
 });
