@@ -4,6 +4,10 @@
 
 Manual verification is primary. Didit requires separate enablement. Policy, intake keys, legal holds and reviewer authorization follow the linked runbook. Identity submissions stay encrypted, customer status controls spending and authorization is rechecked at execution. Only an enabled version with explicit approval for one reviewer may authorize an ordinary decision directly. Revocation still requires independent confirmation. [Current operating procedure](engineering/ONSWITCH-WALLET-RECOVERY.md)
 
+## DEC-057 amendment · quote diagnostics and activity names
+
+No new credential, secret, process identity or privilege. Core still holds no provider credential; only the Withdrawals process calls OnSwitch, through the one client it already holds. `payments.provider_requests` stays writable only through the Withdrawals owner's functions (`deypay_app` has no INSERT or UPDATE, checked by the upgrade job). Failure diagnostics record a reason code, HTTP status, provider code and timings, never a payload, credential or customer detail. The activity functions recreated in `202612160002` revoke PUBLIC and return the account name already recorded on the customer's own verified beneficiary, only to that customer; a cash out never shows the customer's own name as a payee. Admission limits run under a per-customer advisory lock, so concurrent requests cannot exceed them. The health queries in `infrastructure/production/` are read-only aggregates without customer data.
+
 # SECURITY ARCHITECTURE AND THREAT MODEL
 ## Identity Security, Financial Transaction Protection, Custodial Wallet Controls, Infrastructure Hardening, Fraud Prevention and Incident Response
 

@@ -210,18 +210,18 @@ function PhoneBar({ pathname }: { pathname: string }) {
           {navigation.map(({ href, label, icon: Icon, also }) => {
             const active = isActive(pathname, { href, also });
             return (
-              <li key={href} className={cn("flex min-w-0 justify-center", active ? "flex-1" : "w-[2.625rem] flex-none min-[360px]:flex-1")}>
+              <li key={href} className={cn("flex min-w-0 justify-center", active ? "flex-1 min-[360px]:flex-[2.6]" : "w-[2.625rem] flex-none min-[360px]:flex-1")}>
                 <Link
                   href={href}
                   aria-label={label}
                   aria-current={active ? "page" : undefined}
                   className={cn(
                     "flex h-11 min-w-0 items-center justify-center gap-1 rounded-full transition-[background-color,color] duration-300 ease-out-expo",
-                    active ? "w-full bg-paper-2 px-2.5 text-ink-950" : "w-[2.625rem] text-ink-700 hover:text-ink-950",
+                    active ? "w-full bg-paper-2 px-1.5 text-ink-950 min-[360px]:px-2.5" : "w-[2.625rem] text-ink-700 hover:text-ink-950",
                   )}
                 >
                   <Icon aria-hidden className="size-[1.15rem] shrink-0" strokeWidth={active ? 2.1 : 1.9} />
-                  {active && <span className="truncate text-[0.78rem] font-semibold min-[360px]:text-[0.8125rem]">{label}</span>}
+                  {active && <span className="truncate text-xs font-semibold min-[360px]:text-[0.8125rem]">{label}</span>}
                 </Link>
               </li>
             );

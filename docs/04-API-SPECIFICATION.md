@@ -1890,14 +1890,15 @@ This subsection records the routes §§22–27 describe, as built. Where it diff
   - `execution_cost` is the most the funding transfer's network cost can be; the actual cost is charged (DEC-031).
   - The quote also carries `server_time` (RFC 3339, UTC) so a client counts down to `expires_at` on the server's clock, not the device's (DEC-057).
   - If the provider has not answered within about 12 s, the route returns `504 PROVIDER_TIMEOUT`. The waiting request is kept: repeating the same request within its life shares it instead of asking the provider again (DEC-057).
-  - Admission (DEC-057): at most 3 unanswered quotes per customer (a 4th returns `429 RATE_LIMITED`), and at most 200 unanswered across all customers (`503 TRY_AGAIN`). An identical unanswered request with more than 15 s left is reused. The existing 20 quotes a minute per customer still applies.
+  - Admission (DEC-057), checked atomically per customer: while the provider has asked DEYPAY to wait, new quotes are refused for every customer (`429 RATE_LIMITED` with the remaining seconds); then the existing 20 quotes a minute per customer, at most 3 unanswered quotes per customer (a 4th returns `429 RATE_LIMITED`), and at most 200 unanswered across all customers (`503 TRY_AGAIN`). An identical unanswered request with more than 15 s left is reused before any limit is applied. These are DEYPAY's limits; the provider's own are not published.
   - Each refusal names its cause; none is reported as another:
-    - `429 RATE_LIMITED`, `Retry-After: 10`: the customer's limit, or the provider limited DEYPAY's requests.
+    - `429 RATE_LIMITED`, `Retry-After`: the customer's limit (10 s), or the provider limited DEYPAY's requests (the provider's own delay, 1–3,600 s; 10 s when it gave none).
     - `503 TRY_AGAIN`, `Retry-After: 3`: DEYPAY's shared queue is full.
-    - `503 PROVIDER_NOT_PERMITTED`: the provider refused DEYPAY's credentials or plan. Not retried automatically; an operator must act.
+    - `503 QUOTE_QUEUE_DELAYED`, `Retry-After: 3`: the request expired before DEYPAY's worker reached it; the provider was never asked.
+    - `503 PROVIDER_NOT_PERMITTED`: the provider refused DEYPAY's credentials, or its plan does not include the capability. Not retried automatically; an operator must act.
     - `503 PROVIDER_UNAVAILABLE`: the provider failed or could not be reached.
     - `502 QUOTE_REJECTED`: the provider answered, but the answer did not match the request or DEYPAY's fee and was not used.
-    - `504 PROVIDER_TIMEOUT`: no answer in time, or the request expired before it was answered.
+    - `504 PROVIDER_TIMEOUT`: no answer in time, or the provider was asked and the request expired before it answered.
 - **Confirmation.** A quote with a `challenge_id` is confirmed through `POST /api/v1/withdrawals/authorizations/{challenge_id}/confirm` (Auth), which returns `authorization_token`.
 - **Submission routes.**
   - Required: header `Idempotency-Key` (8–128 of `A–Z a–z 0–9 _ . : -`).
@@ -1977,6 +1978,11 @@ This subsection records the routes §§22–27 describe, as built. Where it diff
 - `type`: `onramp`, `offramp`, `pay_anyone` or `conversion`.
 - `direction`: `in` for an on-ramp, `swap` for a conversion, `out` otherwise.
 - `counterparty`: `NGN bank transfer`, the target stablecoin, or the masked bank account.
+- DEC-057, on every entry (null where it does not apply):
+  - `counterparty_name`: the account name recorded on the verified beneficiary of an `offramp` or `pay_anyone` order;
+  - `counterparty_relationship`: `self` or `third_party` for those orders;
+  - `fiat_amount` (exact decimal text) and `fiat_currency`: the naira leg. For `offramp` and `pay_anyone` the delivered amount when known, otherwise the quoted amount; for `onramp` the amount paid in. Null for conversions and on-chain records.
+  - `q` also matches `counterparty_name`.
 - `status` for an order may also be `finalizing` (provider complete, credit pending), `refund_pending` (a refund is expected and not yet credited) or `refunded` (the refund was credited by the deposit pipeline). `finalizing` and `refund_pending` count as in progress.
 
 # 28. UNIFIED TRANSACTION APIS

@@ -123,6 +123,19 @@ export function historyRow(item: ActivityItem, now: Date): HistoryRow {
   }
 }
 
+/**
+ * The detail line under a bank payment on the wide History table, which has
+ * room for the whole destination: "GTBank ••6789" under a named payee,
+ * "Your account" under a cash out. Null for every other kind of row.
+ */
+export function bankDetail(item: ActivityItem): string | null {
+  if (item.type !== "pay_anyone" && item.type !== "offramp") return null;
+  if (item.type === "offramp" || item.counterparty_relationship === "self") return "Your account";
+  const { bank, account } = bankParts(item.counterparty);
+  const to = [bank, account].filter(Boolean).join(" ");
+  return item.counterparty_name?.trim() && to ? to : "Bank payment";
+}
+
 /** "base-mainnet" → "Base Mainnet": a readable fallback when no name is given. */
 function networkName(network: string): string {
   return network

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bankParts, dayLabel, displayName, historyRow, rowAmount, rowStatus } from "../lib/history.ts";
+import { bankDetail, bankParts, dayLabel, displayName, historyRow, rowAmount, rowStatus } from "../lib/history.ts";
 
 const now = new Date("2026-12-16T12:00:00Z"); // 13:00 in Lagos
 const base = {
@@ -80,4 +80,13 @@ test("only unfinished, failed or reversed entries carry a status on the row", ()
   assert.deepEqual(rowStatus("under_review"), { label: "In review", tone: "caution" });
   assert.deepEqual(rowStatus("processing"), { label: "In progress", tone: "caution" });
   assert.equal(historyRow({ ...base, type: "deposit", direction: "in", status: "confirming" }, now).final, false);
+});
+
+test("the wide table names the bank under a named payee and never under other rows", () => {
+  const base = { type: "pay_anyone", counterparty: "GTBank ******6789", counterparty_name: "ADA OBI", counterparty_relationship: "third_party" };
+  assert.equal(bankDetail(base), "GTBank ••6789");
+  assert.equal(bankDetail({ ...base, counterparty_name: null }), "Bank payment");
+  assert.equal(bankDetail({ ...base, counterparty_relationship: "self" }), "Your account");
+  assert.equal(bankDetail({ ...base, type: "offramp" }), "Your account");
+  assert.equal(bankDetail({ ...base, type: "deposit" }), null);
 });

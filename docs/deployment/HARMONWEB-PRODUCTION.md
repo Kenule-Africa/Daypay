@@ -407,16 +407,42 @@ If health or integrity checks fail, stop promotion, isolate affected workers and
 
 ## Customer experience refinement rollout (DEC-057)
 
-One release from `feat/claude-customer-experience-refinement`, merged after Codex's PR #55 and rebased onto it. It adds migration `202612160002_live_quote_reliability.sql` after PR #55's `202612160001`. No runtime setting, provider credential, payment configuration, grant file or corporate wallet changes.
+**Combined with DEC-056, one maintenance window.** Production runs baseline `d1f5025` (schema ends at `202612150002`). The approved merge of PR #56 carries both DEC-056 (`202612160001`, already on `main`) and DEC-057 (`202612160002`). Deploy them together with the DEC-056 procedure above; do not deploy DEC-056 alone first and then DEC-057 in a second window unless the owner asks for it. No runtime setting, provider credential, payment configuration, pricing, fee or corporate wallet changes. DEC-057 adds no grant file change; the existing grant scripts are reapplied by the deployment as always.
 
-**Before.** Wait for the Phase 1 run of the **push to `main`** for the merged SHA, as for DEC-055. Its `release`, `production`, `upgrade` and `publish` jobs must succeed. `upgrade` checks that the schema ends with the newest migration in the repository.
+**Before.**
+1. Confirm the owner-approved merged SHA and its Phase 1 run of the **push to `main`**: `backend`, `frontend`, `release`, `production`, `upgrade`, both `staging-init-regression` jobs and `publish` succeeded. `upgrade` proves the path from `d1f5025` through `202612160001` and `202612160002`, the executor revocations, the DEC-057 columns and index, that `deypay_app` cannot write `payments.provider_requests`, and both health queries.
+2. Confirm the maintenance window, recovery owner and backup space. Record privately: corporate registration, route count, last observations, open case count, and a ledger balance snapshot.
 
-**Deploy with maintenance,** exactly as for DEC-055 above: take a backup on the host, then run `production-deploy.yml` with `action=deploy` and `maintenance=true` for the approved SHA. The migration replaces three payment functions with the same signatures and adds one nullable column. An old API would read new error states it does not know, which is why maintenance is required.
+**Back up**, as deploy on the host, exactly as in the DEC-056 procedure: `health`, `backup`, `keys-backup` to `$HOME/deypay-key-backups/…`. Store the key backup offline. Stop on any failure.
+
+**Deploy** from the release workstation, once:
+
+```bash
+gh workflow run production-deploy.yml -R Kenule-Africa/Daypay --ref main -f revision="$REVISION" -f action=deploy -f maintenance=true
+```
+
+Follow the run through the environment gate (`gh run watch … --exit-status`). Maintenance stops the API before the migrations, so no old API or worker ever reads the new schema: an old worker would not honour leases (DEC-056) and an old API would not know PY019 or the new failure reasons (DEC-057).
 
 **After,** on the host:
-- `bash scripts/production.sh schema | tail -n 1` prints `202612160002`.
-- `health` and `monitor` pass, and the startup-failure log check prints `no startup failures`.
-- Signed in as a test customer, Add Money shows "You pay / You receive". Typing an amount shows a rate and "Rate expires in …" without pressing any button.
-- If quotes fail, the API log line `payment_provider_read_failed` names the endpoint, the reason and the HTTP status. `NOT_PERMITTED` means the provider refused DEYPAY's credentials or plan, which an operator must resolve with OnSwitch. Never work around it in code.
+- `bash scripts/production.sh schema | tail -n 3` ends with `202612160001` and `202612160002`.
+- `health` passes and the startup-failure log check prints `no startup failures`.
+- `bash scripts/production.sh monitor` prints, after DEC-056's corporate lines, a `quotes last 15 min: …` line and a `notifications last 24 h: …` line. Neither prints `unknown`.
+- Complete the DEC-056 checks (items 1–3 above).
+- Signed in as a test customer, Add Money shows "You pay / You receive"; typing either amount fills the other from a server quote with "Rate expires in …". History shows a bank payment as "Paid <name>" with the naira amount first. Do not submit a payment; no live transaction is authorized by this procedure.
 
-**If it fails.** As for DEC-055: no image rollback across a schema change and no database restore. Keep the API stopped if health fails, read the logs and fix forward.
+**Diagnosing quote failures** (the production failure is not claimed fixed until this shows its cause):
+1. `monitor`'s `quotes` line: counts, p95 queue wait (created → claimed), p95 provider time (claimed → answered), never-claimed requests, failure causes and any current provider pause.
+2. High queue wait or never-claimed requests with low provider time → the worker is behind: check `health`, the withdrawals lane failures and the `provider_requests` lane in the logs. Customers see `QUOTE_QUEUE_DELAYED`.
+3. High provider time or `TIMEOUT` → OnSwitch is slow; `UNAVAILABLE` → it failed or could not be reached.
+4. `RATE_LIMITED` with a pause → OnSwitch throttled DEYPAY; check the `retry_after_seconds` it sent. Do not add a workaround cooldown.
+5. `SUBSCRIPTION` or `NOT_PERMITTED` → the plan or credentials. Only the owner can resolve it with OnSwitch; do not purchase a plan or change credentials from this procedure.
+6. Logs give endpoint, reason, HTTP status, provider code, `retry_after_seconds` and `provider_ms`, with no payload or customer data. Keep sanitized excerpts as evidence:
+
+```bash
+docker compose -p deypay-production --env-file "$DEYPAY_DOCKER_CONFIG/images.env" \
+  -f infrastructure/production/compose.yaml logs --no-color --since 1h api | grep payment_provider_read_failed | tail -n 50
+```
+
+**Notification latency.** `monitor`'s `notifications` line gives p50/p95/max from financial event to in-app notification over 24 h, the projection queue depth and parked events. The browser adds at most 15 s while the app is visible. Record the figures; instant delivery would need push, which is not built.
+
+**If it fails.** No image rollback across a schema change and no database restore without separately authorized coordinated recovery with financial reconciliation. Keep the API stopped if health fails, keep sanitized evidence, and fix forward with a reviewed change.

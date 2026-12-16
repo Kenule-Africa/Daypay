@@ -9,6 +9,7 @@ import {
   clock,
   compareDecimal,
   groupDigits,
+  longClock,
   otherSide,
   quotableAmount,
   quoteDeadline,
@@ -78,6 +79,14 @@ test("the countdown reads as minutes and seconds", () => {
   assert.equal(clock(245), "04:05");
   assert.equal(clock(-3), "00:00");
   assert.equal(clock(9.9), "00:09");
+});
+
+test("a far funding deadline reads in hours or days, never thousands of minutes", () => {
+  assert.equal(longClock(1799), "29:59");
+  assert.equal(longClock(3600), "1h 00m");
+  assert.equal(longClock(2 * 3600 + 5 * 60 + 30), "2h 05m");
+  assert.equal(longClock(3 * 86400 + 4 * 3600), "3d 4h");
+  assert.equal(longClock(-1), "00:00");
 });
 
 test("equal requests share a key whatever the field order", () => {

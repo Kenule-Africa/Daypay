@@ -221,7 +221,9 @@ function BalanceCard({ wallets, hidden, toggle }: { wallets: Wallet[] | null; hi
       <div className="px-5 pb-5 pt-4 sm:px-7 sm:pb-6 sm:pt-5">
         <div className="flex items-center justify-between gap-2">
           <span className="flex min-w-0 items-center gap-0.5 text-[0.8125rem] font-medium tracking-wide text-ink-300">
-            <span className="truncate">Available balance</span>
+            {/* the smallest phones get the short word rather than a cut-off one */}
+            <span className="truncate min-[360px]:hidden">Balance</span>
+            <span className="hidden truncate min-[360px]:inline">Available balance</span>
             <EstimateInfo />
             <button
               type="button"

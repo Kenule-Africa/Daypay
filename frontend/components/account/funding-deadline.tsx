@@ -2,7 +2,7 @@
 
 import { Clock } from "lucide-react";
 import * as React from "react";
-import { clock } from "@/lib/live-quote";
+import { longClock } from "@/lib/live-quote";
 import { cn } from "@/lib/utils";
 
 /**
@@ -26,7 +26,12 @@ export function FundingDeadline({ expiresAt }: { expiresAt: string | null }) {
   const at = expiresAt ? Date.parse(expiresAt) : Number.NaN;
   if (Number.isNaN(at)) return <span className="text-ink-500">No deadline given</span>;
   const left = now === null ? null : Math.max(0, Math.ceil((at - now) / 1000));
-  const time = new Date(at).toLocaleTimeString("en-NG", { timeStyle: "short", timeZone: "Africa/Lagos" });
+  const lagosDay = (ms: number) => new Date(ms).toLocaleDateString("en-CA", { timeZone: "Africa/Lagos" });
+  // the date is shown too whenever the deadline is not today in Lagos
+  const time =
+    now !== null && lagosDay(at) !== lagosDay(now)
+      ? new Date(at).toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short", timeZone: "Africa/Lagos" })
+      : new Date(at).toLocaleTimeString("en-NG", { timeStyle: "short", timeZone: "Africa/Lagos" });
   return (
     <span className="inline-flex flex-wrap items-center gap-2" data-testid="funding-deadline">
       <span className="font-medium text-ink-900">By {time}</span>
@@ -39,7 +44,7 @@ export function FundingDeadline({ expiresAt }: { expiresAt: string | null }) {
           )}
         >
           <Clock aria-hidden className="size-3" />
-          {left === 0 ? "Time passed" : clock(left)}
+          {left === 0 ? "Time passed" : longClock(left)}
         </span>
       )}
     </span>

@@ -76,6 +76,8 @@ Batch 4 adds no process. The `withdrawals` lane also projects customer notificat
 
 Batch 2 payments add no process or setting. The `withdrawals` lane answers Core's queued quote, directory and lookup requests and executes payment orders. The `chain` lane verifies funding transfers and revenue receipts. Core still holds no provider credential.
 
+DEC-057 adds no process, setting or credential. Inside the `withdrawals` process the one worker (one OnSwitch client, shared by clone with DEC-056's read pause) runs three independent loops, each sequential and each reporting to lane health: `withdrawal_execution` (withdrawal executor, payment order polling, history recovery, revenue reads), `provider_requests` (Core's queued quote, directory and lookup requests only) and `notification_projection` (outbox to in-app notifications). A slow provider call in one loop no longer delays the others. All three use the existing `withdrawals` login and pool (2 connections in production): every database call is one short transaction and no connection is held during a provider call, so the loops only queue briefly for a connection.
+
 The custody signer reads its KEK set from the protected file that the supervisor writes. `CUSTODY_KEK` holds comma-separated `reference=hex` records, and the file holds one record per line. Inject the value through the platform's secret store; it is never logged.
 
 ## Corporate read incidents · DEC-056

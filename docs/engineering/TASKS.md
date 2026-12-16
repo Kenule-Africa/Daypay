@@ -2,7 +2,7 @@
 
 ## DEC-057 · Customer experience refinement · 16 December 2026
 
-Claude owns the customer UI/UX and functional corrections on `feat/claude-customer-experience-refinement` (owner assignment, coordinator allocation DEC-057 and migration `202612160002`). Scope: quote failure diagnostics and admission, live quotes and expiry, the on-ramp funding screen, Cash Out layout, navigation, wallet home, History, notification pop-ups, PIN and password screens, manual KYC photos, the QR camera and the icon/border audit. Not in scope: the financial polling loop and provider pacing, which belong to Codex's PR #55 (DEC-056). Status: in progress until the rebase onto PR #55 and the integrated Actions run.
+Claude owns the customer UI/UX and functional corrections on `feat/claude-customer-experience-refinement` (owner assignment, coordinator allocation DEC-057 and migration `202612160002`). Scope: quote failure diagnostics and admission, live quotes and expiry, the on-ramp funding screen, Cash Out layout, navigation, wallet home, History, notification pop-ups, PIN and password screens, manual KYC photos, the QR camera and the icon/border audit. Integration with DEC-056 (merged in PR #55): quotes reuse the shared client and pause, keep the provider deadline, separate subscription refusals, and run in their own worker lane; notification projection also has its own lane. Not in scope: DEC-056's polling loop, leases, revenue monitoring and migration `202612160001`, which are unchanged. Status: rebased onto `eab981d`, ready for owner review in PR #56 once the final revision's Actions run is green. Not deployed.
 
 ## Coordinator allocation · PR #55 and live quotes
 

@@ -220,7 +220,7 @@ export function NotificationList({ items, unread }: { items: AppNotification[]; 
         <div key={group.label} className="grid grid-cols-1 gap-2">
           <h2 className="px-1 text-xs font-semibold uppercase tracking-[0.1em] text-ink-400">{group.label}</h2>
           <ul className="grid grid-cols-1 overflow-hidden rounded-feature bg-surface shadow-soft">
-            {group.items.map((item, index) => {
+            {group.items.map(item => {
               const href = notificationHref(item.link);
               const unseen = !isRead(item);
               const Icon = categoryIcon[item.category] ?? Bell;
@@ -253,7 +253,7 @@ export function NotificationList({ items, unread }: { items: AppNotification[]; 
                 unseen && "bg-brand-50/40",
               );
               return (
-                <li key={item.id} className={cn(index > 0 && "shadow-[0_-1px_0_rgb(18_16_25/0.05)]")}>
+                <li key={item.id}>
                   {href ? (
                     <Link href={href} onClick={() => unseen && markOne(item.id)} className={row}>
                       {content}

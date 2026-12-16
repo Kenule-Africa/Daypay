@@ -10,7 +10,9 @@ Diagnosed the generic "taking longer than usual" quote failure. Provider failure
 - compact cross-tab notification pop-ups, PIN and password screens, KYC photo normalization with field-specific refusals, and the QR camera policy fix;
 - the icon and borderless audit.
 
-Node and browser tests were added for each. The CI evidence for each pushed revision is in the PR; the integrated run follows the rebase onto PR #55.
+Node and browser tests were added for each.
+
+Integration after PR #55 (DEC-056) merged: rebased onto `eab981d` with all conflicts resolved in favour of both decisions. Quotes now reuse the shared OnSwitch client and pause (persisted in `retry_at` for Core), keep the provider's Retry-After, record `SUBSCRIPTION` separately, measure queue wait (`claimed_at`) apart from provider time, serialize admission per customer, and run in their own `provider_requests` lane. Notification projection has its own lane. The activity API names the bank payee and carries the fiat leg, so History reads "Paid Chinedu Eze" with the naira amount first. CI captures before/after screenshots (`visual-acceptance`). Rebased revision `818bab8` passed all seven Actions jobs, including the production-baseline upgrade; later revisions and the final SHA are recorded in PR #56.
 
 ## DEC-056 · PR #55 independent review
 

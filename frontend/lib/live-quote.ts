@@ -103,6 +103,18 @@ export function clock(seconds: number): string {
   return `${String(minutes).padStart(2, "0")}:${String(safe % 60).padStart(2, "0")}`;
 }
 
+/**
+ * A deadline that may be hours or days away: "04:05" under an hour, then
+ * "2h 05m", then "3d 4h". Never an unbounded minute count.
+ */
+export function longClock(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  if (safe < 3600) return clock(safe);
+  const hours = Math.floor(safe / 3600);
+  if (hours < 24) return `${hours}h ${String(Math.floor((safe % 3600) / 60)).padStart(2, "0")}m`;
+  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
+
 /** A canonical key for a quote request: equal keys ask for the same quote. */
 export function requestKey(kind: string, body: Record<string, string>): string {
   return `${kind}|${Object.keys(body)

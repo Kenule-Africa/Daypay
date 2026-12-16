@@ -10,7 +10,7 @@ import { CopyText } from "@/components/ui/copy-value";
 import { NetworkIcon, OverlapIcons, TokenIcon, TokenOnNetwork } from "@/components/ui/token-icon";
 import type { ActivityCursor, ActivityItem, Withdrawal } from "@/lib/contracts";
 import { shortValue } from "@/lib/deposits";
-import { bankParts, historyRow, rowAmount, rowStatus } from "@/lib/history";
+import { bankDetail, bankParts, historyRow, rowAmount, rowStatus } from "@/lib/history";
 import { cn } from "@/lib/utils";
 import { displayAmount, type Tone } from "@/lib/wallets";
 import {
@@ -262,11 +262,14 @@ export function ActivityList({
                 <>
                   <Direction item={item} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[0.9375rem] font-medium text-ink-950">{row.title}</span>
+                    {/* the name may take two lines on a narrow phone rather than be cut */}
+                    <span className="line-clamp-2 block text-[0.9375rem] leading-snug font-medium break-words text-ink-950">
+                      {row.title}
+                    </span>
                     <span className="block truncate text-sm text-ink-500">{row.subtitle}</span>
                   </span>
                   <span className="flex max-w-[45%] shrink-0 flex-col items-end gap-0.5">
-                    <ActivityAmount item={item} className="max-w-full truncate text-[0.9375rem] font-semibold" />
+                    <ActivityAmount item={item} className="max-w-full truncate text-sm font-semibold min-[360px]:text-[0.9375rem]" />
                     {state ? (
                       <span className={cn("text-xs font-medium", statusText[state.tone])}>{state.label}</span>
                     ) : (
@@ -315,14 +318,18 @@ export function ActivityList({
                         <Direction item={item} />
                         <span className="min-w-0">
                           <span className="block font-medium text-ink-900">{historyRow(item, now).title}</span>
-                          <span className="flex items-center gap-1.5 text-xs text-ink-500">
-                            {item.network && <NetworkIcon network={item.network} className="size-3.5" />}
-                            {item.type === "withdrawal" && item.counterparty
-                              ? `To ${shortValue(item.counterparty)}`
-                              : item.network
-                                ? item.network.charAt(0).toUpperCase() + item.network.slice(1)
-                                : "DeyPay transfer"}
-                          </span>
+                          {bankDetail(item) ? (
+                            <span className="block text-xs text-ink-500">{bankDetail(item)}</span>
+                          ) : (
+                            <span className="flex items-center gap-1.5 text-xs text-ink-500">
+                              {item.network && <NetworkIcon network={item.network} className="size-3.5" />}
+                              {item.type === "withdrawal" && item.counterparty
+                                ? `To ${shortValue(item.counterparty)}`
+                                : item.network
+                                  ? item.network.charAt(0).toUpperCase() + item.network.slice(1)
+                                  : "DeyPay transfer"}
+                            </span>
+                          )}
                         </span>
                       </span>
                     </td>

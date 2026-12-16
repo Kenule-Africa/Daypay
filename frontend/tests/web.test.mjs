@@ -2292,7 +2292,7 @@ test("account screens fit every phone width without horizontal overflow", async 
       "/app/receive", "/app/withdraw", "/app/trade", "/app/global", "/app/cash-out", "/app/pay-anyone", "/app/add-money",
       "/app/convert", `/app/orders/bank_payment/${bankOrder.id}`, `/app/orders/onramp/${onrampOrder.id}`, `/app/payments/${sent.id}`,
     ];
-    for (const width of [320, 360, 375, 390, 430]) {
+    for (const width of [320, 360, 375, 390, 414, 430]) {
       const context = await browser.newContext({ viewport: { width, height: 800 } });
       await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
       const page = await context.newPage();
@@ -2306,6 +2306,13 @@ test("account screens fit every phone width without horizontal overflow", async 
             .map(element => `${element.tagName.toLowerCase()}.${String(element.className).slice(0, 60)}`),
         }));
         assert.ok(result.overflow <= 0, `${path} at ${width}px overflows by ${result.overflow}px: ${result.offenders.join(" | ")}`);
+        // The phone bar's active destination shows its whole label (DEC-057).
+        const cut = await page.evaluate(() =>
+          [...document.querySelectorAll('nav[aria-label="Account"] a[aria-current="page"] span')]
+            .filter(label => label.offsetParent !== null && label.scrollWidth > label.clientWidth + 0.5)
+            .map(label => label.textContent),
+        );
+        assert.deepEqual(cut, [], `${path} at ${width}px cuts the active navigation label`);
       }
       await context.close();
     }
@@ -2495,8 +2502,31 @@ test("visual acceptance screenshots", { skip: !SCREENS && "set DEYPAY_SCREENSHOT
         await page.waitForTimeout(1_000);
       });
       await shot("profile", open("/app/profile"));
-      await shot("transaction-pin", open("/app/profile/transaction-pin"));
-      await shot("security-sessions", open("/app/security"));
+      await shot("transaction-pin", async page => {
+        answer = (route, path) =>
+          path === "/api/v1/auth/transaction-pin" ? route.fulfill({ json: { data: { configured: true } } }) : null;
+        await open("/app/profile/transaction-pin")(page);
+        await page.getByText("Change PIN", { exact: false }).first().waitFor();
+      });
+      await shot("security-sessions", async page => {
+        const at = { created_at: "2026-12-15T22:40:00Z", last_active_at: "2026-12-15T22:49:00Z", expires_at: "2026-12-15T23:04:00Z" };
+        answer = (route, path) => {
+          if (path === "/api/v1/auth/sessions") {
+            return route.fulfill({ json: { data: [
+              { session_id: "a", is_current: true, remembered: false, device: "Chrome on Android", ...at },
+              { session_id: "b", is_current: false, remembered: false, device: "Safari on iPhone 15 Pro Max", ...at },
+            ] } });
+          }
+          if (path === "/api/v1/auth/activity") {
+            return route.fulfill({ json: { data: [
+              { occurred_at: "2026-12-15T22:40:00Z", activity: "sign_in", detail: null, device: "Chrome on Android", is_current: true },
+            ] } });
+          }
+          return null;
+        };
+        await open("/app/security")(page);
+        await page.getByText("Safari on iPhone 15 Pro Max").first().waitFor();
+      });
       await shot("password-change", open("/app/security/password"));
       await shot("trade", open("/app/trade"));
       await context.close();

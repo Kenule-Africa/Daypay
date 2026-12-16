@@ -85,14 +85,15 @@
 ### Customer app refinements (DEC-057)
 These rules take precedence over the matching DEC-053/DEC-054 rules above.
 
-- **Phone navigation.** A floating rounded bar holds Wallet, Payments, Global and Profile. Beside it is a separate round purple Trade button with the DeyPay unicorn mark; its active state is a deeper purple, not a ring. The bar sits above the safe area, and content is padded so the bar never covers the last row. Desktop keeps the sidebar with the same five destinations.
+- **Phone navigation.** A floating rounded bar holds Wallet, Payments, Global and Profile. The active destination shows its whole label (it takes a larger share of the bar; never truncated, checked from 320 to 430 px). Beside it is a separate round purple Trade button with the DeyPay unicorn mark; its active state is a deeper purple, not a ring. The bar sits above the safe area, and content is padded so the bar never covers the last row. Desktop keeps the sidebar with the same five destinations.
 - **Header utilities.** The bell and Support sit at the top right of the wallet home and of each destination header.
 - **Wallet home.** The balance card carries a faint DeyPay watermark, a Transactions link and a Deposit button. Five round quick actions follow the card: Deposit, Send, Receive, Convert, Pay. The home screen shows no transaction list; History does.
 - **Live quotes.** Amounts are quoted as the customer types, in either direction, with no "Get a quote" button. The button says Continue or "Review …". Field labels are "You pay", "You send", "You convert", "You receive" and "They receive". The countdown uses the server's clock. An expired or changed quote must be accepted again before the PIN. The quote countdown is never shown as a funding deadline.
-- **History.** Rows read as sentences ("Paid GTBank ••6789", "Received from @ada"), grouped by Lagos day, with overlapping asset and direction icons. Empty, loading and unavailable states each have their own wording. References, addresses and hashes have copy actions.
+- **History.** Rows read as sentences ("Paid Chinedu Eze", "Cash out to GTBank ••6789", "From @ada"), grouped by Lagos day, with overlapping asset and direction icons. A payee's name is title-cased when the bank returned it in capitals and may wrap to two lines on a narrow phone rather than be cut. When a row has a naira leg the naira amount (₦) is the primary figure. On the wide table the line under a bank payment gives the bank and masked account. A cash out never shows the customer's own name as a payee. Empty, loading and unavailable states each have their own wording. References, addresses and hashes have copy actions.
 - **Notifications.** Pop-ups are compact (DeyPay tile, title and at most two lines). Each notification pops up in one tab only.
 - **Icons.** Token and bank artwork fills its circle with no white disc or ring. A screen uses one icon size per row type.
-- **No borders.** Separate items with tint (`bg-paper`, `bg-brand-50`) and spacing. Focus is shown with an outline on keyboard focus only.
+- **No borders.** Separate items with tint (`bg-paper`, `bg-brand-50`) and spacing, not borders, dividers or hairline shadows that stand in for one. Focus is shown with an outline on keyboard focus only.
+- **Deadlines.** A funding deadline more than an hour away reads in hours or days ("2h 05m", "3d 4h") and shows the date when it is not today in Lagos.
 - **No route-level `loading.tsx`.** Pages stream behind `Suspense` with skeletons, so redirects and 404s keep their status codes.
 
 ### Product language

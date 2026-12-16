@@ -254,8 +254,13 @@ Reviewed 2026-12-16 against `docs/providers/Switch-Docs` and the published OnSwi
 | Initiate and quote | Initiate takes no quote id | DEYPAY sends the quoted terms and refuses a mismatched answer (`QUOTE_REJECTED`) |
 | On-ramp funding | `deposit{amount, expires_at, account_number, account_name, bank_code, bank_name}`, "30 minutes expiry window, can only be used once" | Shown exactly as given, with its own deadline; never replaced when a quote expires |
 | Late, partial or excess transfers | Not documented | Never shown as impossible; the customer contacts support with the reference; reconciliation follows the provider's status |
-| Rate limits, 429, Retry-After | Not documented | A provider 429 is recorded as `RATE_LIMITED`; DEYPAY answers `429` with `Retry-After: 10` |
+| Rate limits, 429, Retry-After | Not documented | A provider 429 starts the shared DEC-056 pause (its Retry-After, or 10 s). The quote is recorded as `RATE_LIMITED` with `retry_at`; while it holds, Core refuses new quotes for every customer with `429` and the remaining seconds. No DEYPAY limit is presented as an OnSwitch limit |
 | 401/403/5xx bodies | Not documented (only 400 BadRequest) | 401/403 are recorded as `NOT_PERMITTED` and answered `503 PROVIDER_NOT_PERMITTED`; 5xx and network failures as `UNAVAILABLE` |
+| Plan restriction | Not documented for quotes; the Free-plan denial is recognised on reads (DEC-056) | Recorded as `SUBSCRIPTION`, answered `503 PROVIDER_NOT_PERMITTED`, never retried automatically and never treated as throttling |
 | NGN bank coverage | Example minimum $1, maximum $100,000 | The provider's coverage is not overridden; DEYPAY's own limits apply first |
 
-Questions for OnSwitch: per-key rate limits and the 429 contract; whether a quote is binding until `expiry`; how late, partial or excess on-ramp transfers are settled; error bodies for 401, 403 and 5xx; which plan features (including corporate wallet reads) the current subscription allows.
+DEYPAY's own bounds, which are not provider limits: 20 quotes a minute and 3 unanswered per customer, 200 unanswered overall, one quote request at a time per worker loop, and the shared pause.
+
+Integration (rebased on DEC-056): quote reads use the Withdrawals process's single client through `OnSwitch::clone()`, so the pause above applies to quotes, payments and corporate reads in that process together. Each read passes `read_pause()` first; a paused read is not sent. The deadline crosses processes through `payments.provider_requests.retry_at`. There is no separate quote timer.
+
+Questions for OnSwitch: per-key rate limits and the 429 contract; whether quote reads share a budget with wallet and history reads; whether a quote is binding until `expiry`; how late, partial or excess on-ramp transfers are settled; error bodies for 401, 403 and 5xx; which plan features (including corporate wallet reads) the current subscription allows.

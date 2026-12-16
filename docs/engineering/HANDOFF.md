@@ -2,9 +2,15 @@
 
 ## Customer experience refinement · 16 December 2026 · DEC-057
 
-Branch `feat/claude-customer-experience-refinement` from `main` at d1f5025. Migration `202612160002_live_quote_reliability.sql`.
+Branch `feat/claude-customer-experience-refinement`, rebased onto `main` at `eab981d` (PR #55, DEC-056, merged). PR #56. Migration `202612160002_live_quote_reliability.sql` (DEC-056's `202612160001` untouched).
 
-- **Backend.** Quote failures are recorded with a reason and returned as distinct codes (`PROVIDER_NOT_PERMITTED`, `QUOTE_REJECTED`, `PROVIDER_TIMEOUT` 504, `RATE_LIMITED` and `TRY_AGAIN` with Retry-After). Quotes carry `server_time`. Admission allows 3 unanswered quotes per customer and 200 in all, and identical waiting requests are shared. Manual KYC refusals name their field. Regression: `quote_failures_name_their_cause_and_waiting_quotes_are_shared` in `backend/tests/financial/payments.rs`, plus the `manual.rs` unit tests.
+- **Backend.**
+  - Quote failures are recorded with a reason (`SUBSCRIPTION` separate from `RATE_LIMITED`) and returned as distinct codes (`PROVIDER_NOT_PERMITTED`, `QUOTE_REJECTED`, `PROVIDER_TIMEOUT` 504, `QUOTE_QUEUE_DELAYED` 503, `RATE_LIMITED` with the provider's own Retry-After, `TRY_AGAIN`). Quotes carry `server_time`.
+  - Quotes reuse the DEC-056 client and pause; the pause is persisted in `retry_at` so Core refuses new quotes while it holds. `claimed_at` splits queue wait from provider time. Admission is serialized per customer by an advisory lock.
+  - The Withdrawals worker has three lanes: `withdrawal_execution`, `provider_requests`, `notification_projection`.
+  - Activity API returns `counterparty_name`, `counterparty_relationship`, `fiat_amount`, `fiat_currency`.
+  - Monitoring: `infrastructure/production/quote-health.psql` and `notification-health.psql`, printed by `production.sh monitor` and run by the upgrade job.
+  - Regression in `backend/tests/financial/payments.rs`: `quote_failures_name_their_cause_and_waiting_quotes_are_shared`, `customer_requests_have_their_own_lane`, `concurrent_quote_requests_cannot_exceed_the_customer_limit`; the Pay Anyone activity test; `manual.rs` unit tests.
 - **Frontend.**
   - Live two-way quotes (`lib/live-quote.ts`, `components/account/live-quote.tsx`), with the review and PIN expiry handling in `payment-flows.tsx`.
   - On-ramp funding details with copy actions and a separate deadline.
@@ -15,7 +21,8 @@ Branch `feat/claude-customer-experience-refinement` from `main` at d1f5025. Migr
   - the History rows and their empty and unavailable states;
   - sessions at 320 px, the stepwise password change, and the KYC upload;
   - the scanner document policy.
-- **Next.** After PR #55 merges: rebase, map the quote reasons onto PR #55's provider categories, resolve conflicts in `payments/service.rs`, `backend/tests/financial/payments.rs` and `scripts/production-upgrade-ci.sh`, and run full Actions on the integrated revision. Deploy with `maintenance=true` ([runbook](../deployment/HARMONWEB-PRODUCTION.md#customer-experience-refinement-rollout-dec-057)).
+- **Visual evidence.** The frontend job uploads `visual-acceptance` (25 shots each of this branch and baseline `d1f5025` at 320/390/768/1440 px, with `manifest.json`).
+- **Next.** Owner review of PR #56, then one maintenance deployment of DEC-056 + DEC-057 ([runbook](../deployment/HARMONWEB-PRODUCTION.md#customer-experience-refinement-rollout-dec-057)). After deployment, run `production.sh monitor` and the quote diagnostic procedure to identify the real production quote cause; see BLOCKERS.
 
 ## PR #55 review handoff
 

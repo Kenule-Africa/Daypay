@@ -47,8 +47,8 @@ function SecurityLinks() {
   return (
     <section aria-label="Password and PIN" className="overflow-hidden rounded-feature bg-surface shadow-soft">
       <ul>
-        {rows.map(({ id, href, label, text, icon: Icon }, index) => (
-          <li key={id} id={id} className={cn("scroll-mt-24", index > 0 && "shadow-[0_-1px_0_rgb(18_16_25/0.05)]")}>
+        {rows.map(({ id, href, label, text, icon: Icon }) => (
+          <li key={id} id={id} className="scroll-mt-24">
             <Link href={href} className="group flex min-h-16 items-center gap-3.5 px-4 py-3 transition-colors hover:bg-paper sm:px-5">
               <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-paper-2 text-ink-700">
                 <Icon aria-hidden className="size-[1.1rem]" />

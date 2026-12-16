@@ -2,20 +2,23 @@
 
 ## Customer experience refinement · DEC-057 · 2026-12-16
 
-Owner-directed on `feat/claude-customer-experience-refinement`. Coordinator allocation: DEC-057 and migration `202612160002_live_quote_reliability.sql`. DEC-056 and migration `202612160001` belong to Codex's PR #55 (provider resilience). This change does not restructure the financial polling loop and adds no provider pacing; once PR #55 merges, this branch is rebased and the quote lifecycle mapped onto that foundation.
+Owner-directed on `feat/claude-customer-experience-refinement`. Coordinator allocation: DEC-057 and migration `202612160002_live_quote_reliability.sql`. DEC-056 and migration `202612160001` belong to Codex's PR #55 (provider resilience), merged as `eab981d`. This branch is rebased onto that merge: it reuses the DEC-056 client, read pause and checkpointed revenue loop, leaves `202612160001` and the executor revocations untouched, and adds no second limiter or cooldown.
 
 ### DEC-057 — Named quote failures, live two-way quotes, and customer-flow corrections
 
 1. **Why Naira quotes showed "This is taking longer than usual".** Evidence from the code (production logs were not available):
    - Every provider failure (refusal, rate limit, plan restriction, timeout, an answer that did not match the request) reached the customer as the same code family, and the browser mapped all of them to that one sentence.
-   - Quotes are answered on the withdrawals lane, after the withdrawal executor and the other payment work in the same tick, so slow work ahead of a quote delays it. PR #55 also found an OnSwitch Free-plan refusal that made corporate wallet reads repeat about every 1.6 s. Both belong to Codex's PR #55 and are not changed here.
-   - Recorded as a blocker: confirming the production cause needs the provider read logs that this change now writes.
+   - Quotes were answered in the same sequential withdrawals tick as the withdrawal executor, order polling, history recovery and revenue reads, so one slow provider call delayed every waiting quote. Fixed in item 15 with a separate lane.
+   - PR #55 found an OnSwitch Free-plan refusal that made corporate reads repeat about every 1.6 s; DEC-056 fixed it with a shared pause, which quotes now honour (item 15).
+   - Not claimed fixed in production. Confirming the cause needs the per-request `failure_reason`, timings and log lines this change writes; the procedure is in [HarmonWeb production](../deployment/HARMONWEB-PRODUCTION.md) and BLOCKERS.
 2. **Diagnostics and admission (migration `202612160002`).**
-   - `payments.provider_requests.failure_reason`: `RATE_LIMITED`, `NOT_PERMITTED`, `TIMEOUT`, `UNAVAILABLE`, `INVALID_ANSWER` or `REFUSED`, recorded only on failure.
-   - Each provider read failure is logged as `payment_provider_read_failed` with the endpoint, the reason and the HTTP status. No payload is logged.
-   - The quote result maps each reason to its own code; see API §payments.
-   - Admission: at most 3 unanswered quotes per customer and 200 in all. An identical unanswered request with more than 15 s left is shared, not re-sent.
-   - Grants and function signatures are unchanged (`CREATE OR REPLACE`).
+   - `payments.provider_requests.failure_reason`: `RATE_LIMITED`, `SUBSCRIPTION`, `NOT_PERMITTED`, `TIMEOUT`, `UNAVAILABLE`, `INVALID_ANSWER` or `REFUSED`, recorded only on failure. `SUBSCRIPTION` (the provider's plan does not include the capability) is kept apart from throttling and is never retried automatically.
+   - `claimed_at` is the first time a worker took the request, so queue wait (created → claimed) and provider time (claimed → answered) are measured separately. `retry_at` holds the provider's own Retry-After deadline (1–3,600 s, 10 s when absent) for a rate-limited answer.
+   - Each provider read failure is logged as `payment_provider_read_failed` with the endpoint, reason, HTTP status, provider code, `retry_after_seconds` and `provider_ms`. No payload is logged.
+   - The quote result maps each reason to its own code; see API §payments. A request that expired before any worker claimed it is `503 QUOTE_QUEUE_DELAYED` (PY019), not a provider timeout.
+   - Admission runs under a per-customer advisory transaction lock, so concurrent requests cannot pass the limits together. After the reuse check: an active provider pause refuses with its remaining seconds (PY011 DETAIL → `Retry-After`), then the existing 20 a minute, 3 unanswered per customer, and 200 unanswered overall (PY018). An identical unanswered request with more than 15 s left is shared, not re-sent. These are DEYPAY's own bounds; OnSwitch has published no read limit and none is assumed.
+   - `infrastructure/production/quote-health.psql` prints one read-only line for the last 15 minutes (counts, p95 queue wait, p95 provider time, never-claimed, causes, current pause).
+   - Function signatures and grants are unchanged (`CREATE OR REPLACE`, including `withdrawals.provider_request_work`).
 3. **Live quotes in the browser** (Add Money, Cash Out, Pay Anyone, Convert; `lib/live-quote.ts`).
    - Two fields, "You pay / You receive" or "You send / You receive". The field edited last sets the direction; the other field is filled only from the server's quote, never estimated.
    - Typing waits 600 ms, and requests are at least 1.5 s apart. A newer request cancels an older one, and an older answer is ignored. An identical valid quote is reused.
@@ -35,9 +38,9 @@ Owner-directed on `feat/claude-customer-experience-refinement`. Coordinator allo
    - Global Payments lists only what is live (Nigeria, bank transfer, through Pay Anyone) and says other countries are not available yet.
 8. **Wallet home and History.**
    - Home: the balance card carries the DeyPay mark faintly, a Transactions link and one Deposit button. Five round quick actions sit below it: Deposit, Send, Receive, Convert and Pay. The home loads no transaction list.
-   - History rows read as "To @user", "From @user", "Paid GTBank ••6789" or "Added USDC from naira", with overlapping marks. Final incoming money is green, and unfinished entries show their status.
+   - History rows read as "To @user", "From @user", "Paid Chinedu Eze" (bank and masked account below), "Cash out to GTBank ••6789" or "Added USDC from naira", with overlapping marks. Where a payment has a naira leg the naira amount is the primary figure and the token amount secondary. Final incoming money is green, and unfinished entries show their status.
    - Loading streams behind a skeleton inside the page (no route-level `loading.tsx`, which broke redirect and 404 statuses). Empty ("No transactions yet") and unavailable are distinct states.
-   - A bank payment's activity record holds only the bank and the masked account, so no account holder's name is shown (see BLOCKERS).
+   - The activity API now returns `counterparty_name` (the verified account name recorded on the payment's beneficiary), `counterparty_relationship` (`self` or `third_party`), `fiat_amount` and `fiat_currency`. Fiat is the destination amount (delivered when known) for payments, the source amount for on-ramp, and absent for conversions. Search also matches the name. Both activity functions are recreated in `202612160002` with `REVOKE ALL FROM PUBLIC`; they remain readable only by the roles granted in `infrastructure/postgres`.
 9. **Credentials.**
    - The transaction PIN has its own screen at `/app/profile/transaction-pin` (create, change, forgot, reset). The PIN prompt's "Forgot PIN?" links there, and `/app/security#transaction-pin` still lands on a PIN row.
    - Changing the password takes two steps at `/app/security/password`. The API checks the current password at submission; a wrong one returns to step one with the new password kept.
@@ -52,10 +55,15 @@ Owner-directed on `feat/claude-customer-experience-refinement`. Coordinator allo
     - Permission states and device errors have distinct messages. The rear camera is preferred, and streams stop on completion, on hide and on leaving. Choosing a picture still works.
 12. **Notifications.**
     - There is no push channel. A visible page now asks for the unread count every 15 s instead of 30 s, and at once when shown again, so the worst-case delay before the browser learns of a notification halves.
-    - Server-side delay depends on the notification projection in the worker tick (Codex's PR #55); it was not measured in production.
+    - Server side, projection ran at the end of the provider-bound withdrawals tick, so a slow provider call delayed it. It now has its own `notification_projection` lane (item 15). Stages are measurable: event (`integrations.outbox_events.created_at`) → queued (`notifications.pending_events.queued_at`, at commit) → notification row (`notifications.notifications.created_at`) → browser (≤ 15 s poll while visible). `infrastructure/production/notification-health.psql` reports p50/p95/max event→notification for 24 h, queue depth and parked events. Production latency was not measured here.
     - One arrival makes one pop-up across open tabs (Web Locks plus a stored list of shown ids). Pop-ups are compact: one-line title, two-line message, tap to open.
 13. **Icons and surfaces.** Token, currency and network marks come from one component, with no white disc or outline. Decorative borders and dividers in customer screens are replaced by spacing and tonal surfaces. Focus outlines and the scanner frame stay.
-14. **Activation.** `production.sh deploy` applies the migration with the others; no manual step. Deploy with the workflow's `maintenance` input so no old API serves the new schema.
+14. **Activation.** `production.sh deploy` applies the migration with the others; no manual step. Deploy DEC-056 and DEC-057 together with the workflow's `maintenance` input so no old API serves the new schema. The upgrade job proves the path from production baseline `d1f5025` (through `202612150002`) to `202612160001` and `202612160002`.
+15. **Integration with DEC-056.**
+    - The Withdrawals process uses the one OnSwitch client it already holds (`OnSwitch::clone()`, sharing `paused_until`), so a 429 seen by any read pauses quotes, corporate reads and history alike. Every quote read passes the client's own `read_pause()` check first; a paused read is recorded as `RATE_LIMITED` with the remaining time, without calling the provider. The longer of the provider deadline and the quote expiry wins: the customer is told when to retry, not given a new quote early.
+    - The pause is persisted in `retry_at`, so Core (a separate process) refuses new quotes for every customer while it holds. No other cooldown exists.
+    - The Withdrawals worker runs three lanes: `withdrawal_execution` (executor, orders, history recovery, revenue reads), `provider_requests` (customer quotes only) and `notification_projection`. Each lane is sequential on its own, so quotes never wait behind background work and background work keeps its own steady turn. Cross-process provider volume stays bounded by the admission limits and the shared pause.
+    - Visual acceptance: CI captures 25 screenshots of this branch and of baseline `d1f5025` at 320/390/768/1440 px and uploads them as the `visual-acceptance` artifact.
 
 ## DEC-056 · Independent review corrections
 
