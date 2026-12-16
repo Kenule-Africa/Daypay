@@ -2351,14 +2351,14 @@ test("Deposit offers an external wallet, a DeyPay username and naira, each openi
       ["/app/payments/send", "/app/withdraw"],
     );
     await page.keyboard.press("Escape");
-    // The username can be copied to receive from another DeyPay user.
-    await page.goto(origin + "/app/receive");
-    assert.equal(await page.getByRole("button", { name: "Copy username" }).count(), 1);
     const card = page.getByRole("region", { name: "Available balance" });
     assert.equal(await card.getByRole("navigation").count(), 0, "no quick actions inside the card");
     assert.equal(await card.getByRole("link", { name: "Transactions" }).getAttribute("href"), "/app/activity");
     // Deposit is offered once, in the quick actions, not again on the card.
     assert.equal(await card.getByRole("button", { name: "Deposit" }).count(), 0);
+    // The username can be copied to receive from another DeyPay user.
+    await page.goto(origin + "/app/receive");
+    assert.equal(await page.getByRole("button", { name: "Copy username" }).count(), 1);
   } finally {
     await browser.close();
   }
