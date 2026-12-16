@@ -151,9 +151,11 @@ test "$(sql -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON p.pronames
       AND NOT has_function_privilege('deypay_withdrawal_executor',p.oid,'EXECUTE')")" = 3
 # DEC-057: quote failures carry their reason, open quotes are indexed for
 # admission, and the API role still cannot touch provider requests directly.
-test "$(sql -c "SELECT count(*) FROM information_schema.columns WHERE table_schema='payments' AND table_name='provider_requests' AND column_name='failure_reason'")" = 1
+test "$(sql -c "SELECT count(*) FROM information_schema.columns WHERE table_schema='payments' AND table_name='provider_requests' AND column_name IN ('failure_reason','claimed_at','retry_at')")" = 3
 test "$(sql -c "SELECT count(*) FROM pg_indexes WHERE schemaname='payments' AND indexname='provider_requests_open_quotes'")" = 1
 test "$(sql -c "SELECT NOT has_table_privilege('deypay_app','payments.provider_requests','INSERT') AND NOT has_table_privilege('deypay_app','payments.provider_requests','UPDATE')")" = t
+# The operator's quote health line (production.sh monitor) runs on the upgraded schema.
+sql -f - < "$root/infrastructure/production/quote-health.psql" | grep -q '^last 15 min: [0-9]* quotes, '
 
 # 5. Auth and every worker started on the new release and stay up.
 sleep 20

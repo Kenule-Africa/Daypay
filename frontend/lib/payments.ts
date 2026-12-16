@@ -291,7 +291,9 @@ export function paymentFailure(code: string, status = 0): string {
     case "TRY_AGAIN":
       return "Lots of people are requesting rates right now. Please try again in a few seconds.";
     case "RATE_LIMITED":
-      return "Too many rate requests. Wait a few seconds, then try again.";
+      return "Too many rate requests right now. Wait a moment, then try again.";
+    case "QUOTE_QUEUE_DELAYED":
+      return "Rates are taking a moment to come through. Please try again in a few seconds.";
     case "KYC_REQUIRED":
       return "Identity verification is needed before you can use this service. Verify your identity from Verification in your account.";
     case "ACCOUNT_RESTRICTED":

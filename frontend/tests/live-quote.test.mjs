@@ -115,6 +115,7 @@ test("retries are bounded and honour Retry-After", () => {
   assert.equal(retryDelay("RATE_LIMITED", 0, 9999), 120_000, "a huge Retry-After is capped");
   assert.equal(retryDelay("TRY_AGAIN", 0), 3_000);
   assert.equal(retryDelay("TRY_AGAIN", 1, 5), 5_000);
+  assert.equal(retryDelay("QUOTE_QUEUE_DELAYED", 0), 3_000, "DEYPAY's own queue is retried promptly");
   assert.equal(retryDelay("PROVIDER_TIMEOUT", 0), 2_000);
   assert.equal(retryDelay("PROVIDER_TIMEOUT", 1), null);
   assert.equal(retryDelay("NETWORK_ERROR", 0), 2_000);
@@ -127,6 +128,7 @@ test("retries are bounded and honour Retry-After", () => {
 test("each failure keeps its own cause instead of one generic message", () => {
   assert.equal(quoteProblem("RATE_LIMITED"), "rate_limited");
   assert.equal(quoteProblem("TRY_AGAIN"), "rate_limited");
+  assert.equal(quoteProblem("QUOTE_QUEUE_DELAYED"), "rate_limited");
   assert.equal(quoteProblem("PROVIDER_TIMEOUT"), "timeout");
   assert.equal(quoteProblem("NETWORK_ERROR"), "network");
   assert.equal(quoteProblem("PROVIDER_UNAVAILABLE"), "unavailable");
@@ -138,7 +140,7 @@ test("each failure keeps its own cause instead of one generic message", () => {
   assert.equal(quoteProblem("INSUFFICIENT_FUNDS"), "funds");
   assert.equal(quoteProblem("SOMETHING_NEW"), "other");
 
-  const codes = ["PROVIDER_TIMEOUT", "PROVIDER_UNAVAILABLE", "PROVIDER_NOT_PERMITTED", "QUOTE_REJECTED", "TRY_AGAIN", "RATE_LIMITED"];
+  const codes = ["PROVIDER_TIMEOUT", "PROVIDER_UNAVAILABLE", "PROVIDER_NOT_PERMITTED", "QUOTE_REJECTED", "TRY_AGAIN", "RATE_LIMITED", "QUOTE_QUEUE_DELAYED"];
   const texts = codes.map(code => paymentFailure(code, 503));
   assert.equal(new Set(texts).size, codes.length, "every provider failure reads differently");
   for (const text of texts) {

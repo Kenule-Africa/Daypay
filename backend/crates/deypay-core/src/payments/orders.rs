@@ -159,17 +159,19 @@ fn waiting() -> Response {
 }
 
 /// DEYPAY's per-customer quote limits, or the provider limiting DEYPAY's
-/// key. OnSwitch documents no Retry-After, so DEYPAY asks for 10 seconds.
-fn rate_limited() -> Response {
+/// key. The provider's own Retry-After is passed on when it gave one (DEC-056
+/// keeps it, DEC-057 carries it to Core); otherwise DEYPAY asks for 10 s.
+fn rate_limited(retry_after_seconds: Option<u32>) -> Response {
     let mut response = error(
         StatusCode::TOO_MANY_REQUESTS,
         "RATE_LIMITED",
         "Too many requests; try again shortly",
         json!({}),
     );
+    let seconds = retry_after_seconds.unwrap_or(10).clamp(1, 3600);
     response.headers_mut().insert(
         HeaderName::from_static("retry-after"),
-        HeaderValue::from_static("10"),
+        HeaderValue::from(seconds),
     );
     response
 }
@@ -252,8 +254,22 @@ fn failure(problem: PaymentError) -> Response {
             "PROVIDER_TIMEOUT",
             "This is taking longer than usual; try again shortly",
         ),
-        PaymentError::RateLimited => {
-            return rate_limited();
+        PaymentError::RateLimited(retry_after_seconds) => {
+            return rate_limited(retry_after_seconds);
+        }
+        PaymentError::QueueDelayed => {
+            // DEYPAY's own queue, not the provider: worth one prompt retry.
+            let mut response = error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "QUOTE_QUEUE_DELAYED",
+                "Quotes are busy; try again shortly",
+                json!({}),
+            );
+            response.headers_mut().insert(
+                HeaderName::from_static("retry-after"),
+                HeaderValue::from_static("3"),
+            );
+            return response;
         }
         PaymentError::AccountNotVerified => (
             unprocessable,

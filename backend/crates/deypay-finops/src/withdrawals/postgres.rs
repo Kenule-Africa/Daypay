@@ -1067,9 +1067,11 @@ impl WithdrawalWorker {
                 "Withdrawal provider calls failed"
             );
         }
+        // Customer requests (quotes, bank checks) run on their own lane:
+        // see `requests_tick` (DEC-057).
         let payments = self
             .payments
-            .run_once(self.batch)
+            .run_background(self.batch)
             .await
             .map_err(|_| WithdrawalError::Unavailable)?;
         if payments.initiated + payments.uncertain > 0 {
@@ -1108,6 +1110,26 @@ impl WithdrawalWorker {
             tracing::info!(events = projected, "Customer notifications projected");
         }
         Ok(report.worked() || payments.worked() || projected > 0)
+    }
+
+    /// One pass over customer-facing provider reads only: quotes, the bank
+    /// directory and account checks. Run on its own lane so a customer never
+    /// waits behind withdrawal, order, history or corporate reads, which keep
+    /// their own lane and cannot be starved by it (DEC-057). Both lanes use
+    /// clones of one OnSwitch client, so DEC-056's read cooldown is shared.
+    pub async fn requests_tick(&self) -> Result<bool, WithdrawalError> {
+        let report = self
+            .payments
+            .answer_requests(self.batch)
+            .await
+            .map_err(|_| WithdrawalError::Unavailable)?;
+        if report.provider_errors > 0 {
+            tracing::warn!(
+                errors = report.provider_errors,
+                "Customer provider reads failed"
+            );
+        }
+        Ok(report.worked())
     }
 }
 

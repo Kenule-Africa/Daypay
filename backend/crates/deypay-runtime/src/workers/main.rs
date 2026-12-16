@@ -237,11 +237,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
         });
     }
     if let Some(worker) = withdrawals {
+        // Two lanes on one worker and one provider client: background
+        // financial work, and customer requests that someone is waiting on
+        // (DEC-057). Neither can hold the other up.
+        let worker = Arc::new(worker);
         let stop = stopping.clone();
-        let (gate, failures) = (gate.clone(), health.lane());
+        let (gate_background, failures) = (gate.clone(), health.lane());
+        let background = worker.clone();
         tasks.spawn(async move {
             scheduler::run("withdrawal_execution", stop, idle, failures, || {
-                gate.run(worker.tick())
+                gate_background.run(background.tick())
+            })
+            .await
+        });
+        let stop = stopping.clone();
+        let (gate_requests, failures) = (gate.clone(), health.lane());
+        tasks.spawn(async move {
+            scheduler::run("provider_requests", stop, idle, failures, || {
+                gate_requests.run(worker.requests_tick())
             })
             .await
         });

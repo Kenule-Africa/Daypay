@@ -55,7 +55,11 @@ pub enum PaymentError {
     ProviderAnswerUnusable,
     /// No provider answer arrived in time (DEC-057).
     ProviderTimeout,
-    RateLimited,
+    /// No worker picked the quote up in time: DEYPAY's own queue (DEC-057).
+    QueueDelayed,
+    /// DEYPAY's quote limits, or the provider limiting DEYPAY's key; with the
+    /// provider's Retry-After in seconds when it gave one.
+    RateLimited(Option<u32>),
     AccountNotVerified,
     NotFound,
     IdempotencyConflict,
@@ -87,7 +91,7 @@ impl PaymentError {
             Some("PY008" | "WD017") => Self::QuoteExpired,
             Some("PY009") => Self::ProviderDeclined,
             Some("PY010") => Self::ProviderUnavailable,
-            Some("PY011") => Self::RateLimited,
+            Some("PY011") => Self::RateLimited(None),
             Some("PY012") => Self::AccountNotVerified,
             Some("PY013" | "WD020") => Self::NotFound,
             Some("PY014" | "WD010") => Self::IdempotencyConflict,
@@ -95,6 +99,7 @@ impl PaymentError {
             Some("PY016") => Self::ProviderAnswerUnusable,
             Some("PY017") => Self::ProviderTimeout,
             Some("PY018") => Self::Busy,
+            Some("PY019") => Self::QueueDelayed,
             Some("WD007") => Self::KycRequired,
             Some("WD008" | "LE009" | "LE003") => Self::Restricted,
             Some("WD009") => Self::AuthorizationInvalid,
@@ -943,8 +948,13 @@ pub fn failure_reason(error: &ProviderError) -> &'static str {
     }
 }
 
-fn failure_note(reason: &str) -> Option<Value> {
-    Some(serde_json::json!({ "reason": reason }))
+fn failure_note(reason: &str, retry_after_seconds: Option<u32>) -> Option<Value> {
+    Some(match retry_after_seconds {
+        Some(seconds) if reason == "RATE_LIMITED" => {
+            serde_json::json!({ "reason": reason, "retry_after_seconds": seconds })
+        }
+        _ => serde_json::json!({ "reason": reason }),
+    })
 }
 
 pub struct PaymentExecutor<S, P> {
@@ -962,7 +972,26 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
         }
     }
 
+    /// Everything in one pass: customer requests first, then the background
+    /// work. The worker runs the two halves on separate lanes (DEC-057).
     pub async fn run_once(&self, limit: u32) -> Result<PaymentReport, PaymentError> {
+        let mut report = self.answer_requests(limit).await?;
+        let background = self.run_background(limit).await?;
+        report.initiated += background.initiated;
+        report.uncertain += background.uncertain;
+        report.lookups += background.lookups;
+        report.history_pages += background.history_pages;
+        report.revenue_reads += background.revenue_reads;
+        report.receipts += background.receipts;
+        report.provider_errors += background.provider_errors;
+        Ok(report)
+    }
+
+    /// Customer-facing provider reads only: quotes, bank directory and
+    /// account checks. A customer is waiting on each, so they get their own
+    /// lane and never queue behind order recovery, history or corporate reads
+    /// (DEC-057). Reads share the DEC-056 client and its provider cooldown.
+    pub async fn answer_requests(&self, limit: u32) -> Result<PaymentReport, PaymentError> {
         let mut report = PaymentReport::default();
         for task in self
             .store
@@ -971,6 +1000,12 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
         {
             self.answer(&task, &mut report).await?;
         }
+        Ok(report)
+    }
+
+    /// Order initiation and status, history recovery and corporate reads.
+    pub async fn run_background(&self, limit: u32) -> Result<PaymentReport, PaymentError> {
+        let mut report = PaymentReport::default();
         for task in self.store.order_work(limit, self.lease_seconds).await? {
             match task.action {
                 OrderAction::Initiate => self.initiate(&task, &mut report).await?,
@@ -988,6 +1023,8 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
         report: &mut PaymentReport,
     ) -> Result<(), PaymentError> {
         let endpoint = field(&task.payload, "endpoint").unwrap_or_default();
+        // Provider time only; queue wait is claimed_at - created_at in SQL.
+        let started = std::time::Instant::now();
         let outcome: Result<(Value, [u8; 32]), ProviderError> = match endpoint {
             "institution" => {
                 let country = field(&task.payload, "country").unwrap_or_default();
@@ -1050,7 +1087,7 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
             }
             Ok(_) => {
                 self.store
-                    .record_answer(task, "FAILED", failure_note("INVALID_ANSWER"), None)
+                    .record_answer(task, "FAILED", failure_note("INVALID_ANSWER", None), None)
                     .await?;
             }
             Err(error) => {
@@ -1071,10 +1108,18 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
                     endpoint,
                     reason = cause,
                     http_status = error.http_status,
+                    provider_code = error.code(),
+                    retry_after_seconds = error.retry_after_seconds,
+                    provider_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                     "Provider read failed"
                 );
                 self.store
-                    .record_answer(task, outcome, failure_note(cause), None)
+                    .record_answer(
+                        task,
+                        outcome,
+                        failure_note(cause, error.retry_after_seconds),
+                        None,
+                    )
                     .await?;
             }
         }

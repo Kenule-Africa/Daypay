@@ -3577,17 +3577,45 @@ async fn quote_failures_name_their_cause_and_waiting_quotes_are_shared(pool: PgP
     let second = request("16000").await.unwrap();
     let third = request("17000").await.unwrap();
     assert_ne!(first, second);
-    // At most three unanswered quotes per customer.
-    assert_eq!(request("18000").await, Err(PaymentError::RateLimited));
+    // At most three unanswered quotes per customer; repeating a waiting one
+    // is still shared at the limit, because sharing asks the provider nothing.
+    assert_eq!(request("18000").await, Err(PaymentError::RateLimited(None)));
+    assert_eq!(request("15000").await.unwrap(), first);
 
-    // The provider limits DEYPAY: each read is told so, never "try again".
+    // The provider limits DEYPAY: each read is told so, with the provider's
+    // own deadline, never "try again".
     let limited = failing(ProviderErrorKind::RateLimited, Some(30));
     let sent = limited.quoted.clone();
     executor(&world, limited).run_once(10).await.unwrap();
     assert_eq!(sent.lock().unwrap().len(), 3);
+    let within = |error: Result<(), PaymentError>| matches!(error, Err(PaymentError::RateLimited(Some(seconds))) if (1..=30).contains(&seconds));
     for id in [first, second, third] {
-        assert_eq!(result(id).await, Err(PaymentError::RateLimited));
+        assert!(within(result(id).await), "provider deadline passed on");
     }
+    // Core honours the deadline the worker learned: no new quote is queued,
+    // for this customer or any other, until it passes (DEC-056 keeps the
+    // cooldown in the worker's process; DEC-057 keeps the deadline here).
+    assert!(within(request("19000").await.map(|_| ())));
+    let bob = world.customer(2, 0).await;
+    assert!(within(
+        world
+            .store
+            .request_quote(bob.id, &bob.session, &onramp_input("19000"))
+            .await
+            .map(|_| ())
+    ));
+    // A deadline longer than DEYPAY's own quote lifetime is still honoured.
+    let retry_left: f64 = scalar(
+        &world.pool,
+        "SELECT extract(epoch FROM max(retry_at) - clock_timestamp())::float8 FROM payments.provider_requests",
+    )
+    .await;
+    assert!(retry_left > 20.0 && retry_left <= 30.0, "{retry_left}");
+    // Time passes.
+    sqlx::query("UPDATE payments.provider_requests SET retry_at = clock_timestamp() - interval '1 second' WHERE retry_at IS NOT NULL")
+        .execute(&world.pool)
+        .await
+        .unwrap();
     let reasons: Vec<Option<String>> = sqlx::query_scalar(
         "SELECT failure_reason FROM payments.provider_requests WHERE user_id = $1 ORDER BY created_at",
     )
@@ -3597,8 +3625,14 @@ async fn quote_failures_name_their_cause_and_waiting_quotes_are_shared(pool: PgP
     .unwrap();
     assert_eq!(reasons, vec![Some("RATE_LIMITED".to_owned()); 3]);
 
-    // Each other cause is reported as itself.
+    // Each other cause is reported as itself. A plan restriction (DEC-056's
+    // classification) and refused credentials both tell the customer it is
+    // not theirs to fix, and stay apart for the operator.
     for (kind, expected) in [
+        (
+            ProviderErrorKind::SubscriptionRestricted,
+            PaymentError::ProviderNotPermitted,
+        ),
         (
             ProviderErrorKind::Authorization,
             PaymentError::ProviderNotPermitted,
@@ -3616,6 +3650,14 @@ async fn quote_failures_name_their_cause_and_waiting_quotes_are_shared(pool: PgP
             .unwrap();
         assert_eq!(result(id).await, Err(expected), "{kind:?}");
     }
+    let reasons: Vec<String> = sqlx::query_scalar(
+        "SELECT failure_reason FROM payments.provider_requests
+         WHERE failure_reason IN ('SUBSCRIPTION','NOT_PERMITTED') ORDER BY created_at",
+    )
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(reasons, ["SUBSCRIPTION", "NOT_PERMITTED"]);
     // A refusal is a declined quote, never "try again".
     let id = request("19000").await.unwrap();
     executor(&world, failing(ProviderErrorKind::InvalidRequest, None))
@@ -3638,12 +3680,115 @@ async fn quote_failures_name_their_cause_and_waiting_quotes_are_shared(pool: PgP
     };
     executor(&world, wrong).run_once(10).await.unwrap();
     assert_eq!(result(id).await, Err(PaymentError::ProviderAnswerUnusable));
-    // A request nobody answered in time is a timeout, not "unavailable".
+    // A request no worker picked up in time waited in DEYPAY's queue; one a
+    // worker claimed waited for the provider. Neither is "unavailable".
     let id = request("19000").await.unwrap();
     sqlx::query("UPDATE payments.provider_requests SET expires_at = clock_timestamp() - interval '1 second' WHERE id = $1")
         .bind(id)
         .execute(&world.pool)
         .await
         .unwrap();
+    assert_eq!(result(id).await, Err(PaymentError::QueueDelayed));
+    let id = request("19000").await.unwrap();
+    sqlx::query(
+        "UPDATE payments.provider_requests SET claimed_at = clock_timestamp(),
+         expires_at = clock_timestamp() - interval '1 second' WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&world.pool)
+    .await
+    .unwrap();
     assert_eq!(result(id).await, Err(PaymentError::ProviderTimeout));
+    // Every answered or failed request records when it was first claimed,
+    // so queue wait and provider time can be measured apart.
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM payments.provider_requests
+             WHERE status IN ('ANSWERED','FAILED','REJECTED') AND (claimed_at IS NULL
+                OR claimed_at < created_at OR answered_at < claimed_at)",
+        )
+        .await,
+        0
+    );
+}
+
+/// DEC-057: customer requests have their own lane. Background work never
+/// answers them, and they never wait for it.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn customer_requests_have_their_own_lane(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let alice = world.customer(1, 0).await;
+    let id = world
+        .store
+        .request_quote(alice.id, &alice.session, &onramp_input("15000"))
+        .await
+        .unwrap();
+    let provider = failing(ProviderErrorKind::Unavailable, None);
+    let sent = provider.quoted.clone();
+    let lanes = executor(&world, provider);
+    lanes.run_background(10).await.unwrap();
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "background lane left it alone"
+    );
+    let claimed: Option<String> =
+        sqlx::query_scalar("SELECT claimed_at::text FROM payments.provider_requests WHERE id = $1")
+            .bind(id)
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(claimed, None);
+    lanes.answer_requests(10).await.unwrap();
+    assert_eq!(sent.lock().unwrap().len(), 1);
+    assert_eq!(
+        world
+            .store
+            .quote_result(alice.id, &alice.session, id)
+            .await
+            .map(|_| ()),
+        Err(PaymentError::ProviderUnavailable)
+    );
+}
+
+/// DEC-057: the per-customer limit holds under concurrent requests from
+/// several tabs (one advisory lock per customer, whatever the asset).
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn concurrent_quote_requests_cannot_exceed_the_customer_limit(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let alice = world.customer(1, 0).await;
+    let amounts = ["15000", "15100", "15200", "15300", "15400", "15500"];
+    let attempts = amounts.map(|amount| {
+        let (store, alice) = (&world.store, &alice);
+        async move {
+            store
+                .request_quote(alice.id, &alice.session, &onramp_input(amount))
+                .await
+        }
+    });
+    let [a, b, c, d, e, f] = attempts;
+    let results = tokio::join!(a, b, c, d, e, f);
+    let results = [
+        results.0, results.1, results.2, results.3, results.4, results.5,
+    ];
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 3);
+    assert!(
+        results
+            .iter()
+            .all(|r| r.is_ok() || *r == Err(PaymentError::RateLimited(None)))
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM payments.provider_requests WHERE status = 'PENDING'"
+        )
+        .await,
+        3
+    );
 }

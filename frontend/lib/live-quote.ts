@@ -147,6 +147,7 @@ export function retryDelay(code: string, attempt: number, retryAfterSeconds?: nu
     case "RATE_LIMITED":
       return Math.max(after ?? 10, 10) * 1000;
     case "TRY_AGAIN":
+    case "QUOTE_QUEUE_DELAYED":
       return (after ?? 3) * 1000;
     case "PROVIDER_TIMEOUT":
     case "NETWORK_ERROR":
@@ -175,6 +176,7 @@ export function quoteProblem(code: string): QuoteProblem {
   switch (code) {
     case "RATE_LIMITED":
     case "TRY_AGAIN":
+    case "QUOTE_QUEUE_DELAYED":
       return "rate_limited";
     case "PROVIDER_TIMEOUT":
       return "timeout";

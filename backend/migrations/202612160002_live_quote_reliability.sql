@@ -14,13 +14,29 @@
 --   PY016 the provider answered but its figures cannot be used
 --   PY017 the provider did not answer in time
 --   PY018 the shared quote queue is full
--- PY011 now also covers the provider limiting requests.
+--   PY019 no worker picked the quote up in time (DEYPAY's own queue)
+-- PY011 now also covers the provider limiting requests; its DETAIL, when
+-- present, is the provider's Retry-After in whole seconds.
+--
+-- Integration with DEC-056 (202612160001): the provider read cooldown lives
+-- in one process (OnSwitch clones). Core admits quotes in another, so a
+-- provider Retry-After is also kept here (retry_at) and admission refuses new
+-- quotes until it passes. Queue wait (created_at -> claimed_at) and provider
+-- time (claimed_at -> answered_at) are measured separately.
 
 ALTER TABLE payments.provider_requests ADD COLUMN failure_reason text
-    CHECK (failure_reason IS NULL OR failure_reason IN ('RATE_LIMITED','NOT_PERMITTED','TIMEOUT','UNAVAILABLE',
-                                                        'INVALID_ANSWER','REFUSED'));
+    CHECK (failure_reason IS NULL OR failure_reason IN ('RATE_LIMITED','SUBSCRIPTION','NOT_PERMITTED','TIMEOUT',
+                                                        'UNAVAILABLE','INVALID_ANSWER','REFUSED'));
 ALTER TABLE payments.provider_requests ADD CONSTRAINT provider_request_reason_only_on_failure
     CHECK (failure_reason IS NULL OR status IN ('FAILED','REJECTED'));
+-- First claim by a worker; a reclaim after a lost lease keeps the first.
+ALTER TABLE payments.provider_requests ADD COLUMN claimed_at timestamptz;
+-- The provider's own Retry-After deadline, kept only for a rate limit.
+ALTER TABLE payments.provider_requests ADD COLUMN retry_at timestamptz;
+ALTER TABLE payments.provider_requests ADD CONSTRAINT provider_request_retry_only_when_limited
+    CHECK (retry_at IS NULL OR failure_reason = 'RATE_LIMITED');
+CREATE INDEX provider_requests_provider_pause ON payments.provider_requests(environment, retry_at)
+    WHERE retry_at IS NOT NULL;
 CREATE INDEX provider_requests_open_quotes ON payments.provider_requests(user_id)
     WHERE request_kind = 'QUOTE' AND status IN ('PENDING','CLAIMED');
 
@@ -48,6 +64,7 @@ DECLARE
     v_terms jsonb;
     v_payload jsonb;
     v_request uuid;
+    v_paused_until timestamptz;
 BEGIN
     IF p_kind IS NULL OR p_kind NOT IN ('ONRAMP','OFFRAMP','PAY_ANYONE','CONVERSION')
        OR p_side IS NULL OR p_side NOT IN ('SOURCE','DESTINATION') THEN
@@ -61,22 +78,6 @@ BEGIN
     PERFORM withdrawals.require_eligible(v_state);
     PERFORM withdrawals.payment_ceiling(p_kind, v_route.asset_network_id);
     v_policy := withdrawals.pricing_policy(p_kind);
-    IF EXISTS (SELECT 1 FROM payments.provider_requests r WHERE r.user_id = p_customer
-               AND r.request_kind = 'QUOTE' AND r.created_at > clock_timestamp() - interval '1 minute'
-               HAVING count(*) >= 20) THEN
-        RAISE EXCEPTION 'too many quotes; try again shortly' USING ERRCODE = 'PY011';
-    END IF;
-    -- DEC-057: at most three unanswered quotes per customer, and a bounded
-    -- shared queue so every customer's quotes stay answerable within the
-    -- API's wait while the provider key is shared.
-    IF (SELECT count(*) FROM payments.provider_requests r WHERE r.user_id = p_customer AND r.request_kind = 'QUOTE'
-        AND r.status IN ('PENDING','CLAIMED') AND r.expires_at > clock_timestamp()) >= 3 THEN
-        RAISE EXCEPTION 'too many quotes; try again shortly' USING ERRCODE = 'PY011';
-    END IF;
-    IF (SELECT count(*) FROM payments.provider_requests r WHERE r.request_kind = 'QUOTE'
-        AND r.status IN ('PENDING','CLAIMED') AND r.expires_at > clock_timestamp()) >= 200 THEN
-        RAISE EXCEPTION 'quotes are busy; try again shortly' USING ERRCODE = 'PY018';
-    END IF;
     IF p_kind = 'CONVERSION' THEN
         IF p_to_asset IS NULL OR p_to_asset = p_asset THEN
             RAISE EXCEPTION 'choose two different stablecoins' USING ERRCODE = 'PY003';
@@ -141,15 +142,45 @@ BEGIN
                    'developer_fee', withdrawals.fee_percent(v_policy.developer_fee_bps),
                    'developer_recipient', v_recipient_address) ELSE '{}'::jsonb END;
     END IF;
+    -- One admission at a time per customer, whatever the asset: tabs and
+    -- concurrent requests cannot exceed the limits below together.
+    PERFORM pg_advisory_xact_lock(hashtextextended('deypay.payments.quote_admission|' || p_customer::text, 0));
     -- An identical quote still waiting for the provider is shared, never
-    -- asked twice (a repeated tap or a second tab). An answered one is not:
-    -- each answered request builds its own single-use quote.
+    -- asked twice (a repeated tap or a second tab), and before any limit:
+    -- sharing adds no provider call. An answered one is not shared: each
+    -- answered request builds its own single-use quote.
     SELECT r.id INTO v_request FROM payments.provider_requests r
     WHERE r.user_id = p_customer AND r.request_kind = 'QUOTE' AND r.status IN ('PENDING','CLAIMED')
       AND r.expires_at > clock_timestamp() + interval '15 seconds' AND r.terms = v_terms AND r.payload = v_payload
     ORDER BY r.created_at DESC LIMIT 1;
     IF v_request IS NOT NULL THEN
         RETURN v_request;
+    END IF;
+    -- The provider asked DEYPAY's key to wait (DEC-056 keeps that pause in the
+    -- worker's process; the deadline is kept here for Core). No new quote is
+    -- queued until it passes, whatever the customer's own quote lifetime.
+    SELECT max(r.retry_at) INTO v_paused_until FROM payments.provider_requests r
+    WHERE r.environment = integrations.declared_environment() AND r.retry_at > clock_timestamp();
+    IF v_paused_until IS NOT NULL THEN
+        RAISE EXCEPTION 'the provider is limiting requests; try again shortly' USING ERRCODE = 'PY011',
+            DETAIL = greatest(1, ceil(extract(epoch FROM v_paused_until - clock_timestamp())))::integer::text;
+    END IF;
+    IF EXISTS (SELECT 1 FROM payments.provider_requests r WHERE r.user_id = p_customer
+               AND r.request_kind = 'QUOTE' AND r.created_at > clock_timestamp() - interval '1 minute'
+               HAVING count(*) >= 20) THEN
+        RAISE EXCEPTION 'too many quotes; try again shortly' USING ERRCODE = 'PY011';
+    END IF;
+    -- DEC-057: at most three unanswered quotes per customer (exact, under the
+    -- lock above), and a bounded shared queue so every customer's quotes stay
+    -- answerable within the API's wait while the provider key is shared.
+    -- These are DEYPAY's operational limits, not OnSwitch's (undocumented).
+    IF (SELECT count(*) FROM payments.provider_requests r WHERE r.user_id = p_customer AND r.request_kind = 'QUOTE'
+        AND r.status IN ('PENDING','CLAIMED') AND r.expires_at > clock_timestamp()) >= 3 THEN
+        RAISE EXCEPTION 'too many quotes; try again shortly' USING ERRCODE = 'PY011';
+    END IF;
+    IF (SELECT count(*) FROM payments.provider_requests r WHERE r.request_kind = 'QUOTE'
+        AND r.status IN ('PENDING','CLAIMED') AND r.expires_at > clock_timestamp()) >= 200 THEN
+        RAISE EXCEPTION 'quotes are busy; try again shortly' USING ERRCODE = 'PY018';
     END IF;
     INSERT INTO payments.provider_requests(user_id, provider_id, environment, request_kind, terms, payload, expires_at)
     VALUES (p_customer, v_route.provider_id, integrations.declared_environment(), 'QUOTE', v_terms, v_payload,
@@ -220,14 +251,26 @@ BEGIN
     IF v_request.status = 'REJECTED' THEN
         RAISE EXCEPTION 'the provider cannot quote this payment' USING ERRCODE = 'PY009';
     END IF;
-    -- DEC-057: say why there is no quote, never only "try again".
+    -- DEC-057: say why there is no quote, never only "try again". A request
+    -- no worker ever claimed waited in DEYPAY's queue; one that was claimed
+    -- waited for the provider.
+    IF (v_request.status = 'EXPIRED' OR v_request.status IN ('PENDING','CLAIMED')) AND v_request.claimed_at IS NULL THEN
+        RAISE EXCEPTION 'the quote was not picked up in time' USING ERRCODE = 'PY019';
+    END IF;
     IF v_request.status = 'EXPIRED' OR (v_request.status IN ('PENDING','CLAIMED')) THEN
         RAISE EXCEPTION 'the provider did not answer in time' USING ERRCODE = 'PY017';
+    END IF;
+    -- The provider's deadline is kept even when it outlasts this quote
+    -- request. RAISE options cannot be NULL, hence two branches.
+    IF v_request.status = 'FAILED' AND v_request.failure_reason = 'RATE_LIMITED'
+       AND v_request.retry_at > clock_timestamp() THEN
+        RAISE EXCEPTION 'the provider is limiting requests; try again shortly' USING ERRCODE = 'PY011',
+            DETAIL = greatest(1, ceil(extract(epoch FROM v_request.retry_at - clock_timestamp())))::integer::text;
     END IF;
     IF v_request.status = 'FAILED' AND v_request.failure_reason = 'RATE_LIMITED' THEN
         RAISE EXCEPTION 'the provider is limiting requests; try again shortly' USING ERRCODE = 'PY011';
     END IF;
-    IF v_request.status = 'FAILED' AND v_request.failure_reason = 'NOT_PERMITTED' THEN
+    IF v_request.status = 'FAILED' AND v_request.failure_reason IN ('NOT_PERMITTED','SUBSCRIPTION') THEN
         RAISE EXCEPTION 'the provider refused this account access' USING ERRCODE = 'PY015';
     END IF;
     IF v_request.status = 'FAILED' AND v_request.failure_reason = 'TIMEOUT' THEN
@@ -414,9 +457,16 @@ BEGIN
     UPDATE payments.provider_requests r SET status = p_outcome, lease_token = NULL, locked_until = NULL,
         answer = CASE WHEN p_outcome = 'ANSWERED' THEN p_answer END, evidence_sha256 = p_sha256, answered_at = v_stamp,
         failure_reason = CASE WHEN p_outcome <> 'ANSWERED' AND jsonb_typeof(p_answer) = 'object'
-                                   AND p_answer ->> 'reason' IN ('RATE_LIMITED','NOT_PERMITTED','TIMEOUT',
-                                       'UNAVAILABLE','INVALID_ANSWER','REFUSED')
-                              THEN p_answer ->> 'reason' END
+                                   AND p_answer ->> 'reason' IN ('RATE_LIMITED','SUBSCRIPTION','NOT_PERMITTED',
+                                       'TIMEOUT','UNAVAILABLE','INVALID_ANSWER','REFUSED')
+                              THEN p_answer ->> 'reason' END,
+        -- The provider's Retry-After (1 s to 1 h; 10 s when it gave none).
+        retry_at = CASE WHEN p_outcome = 'FAILED' AND jsonb_typeof(p_answer) = 'object'
+                             AND p_answer ->> 'reason' = 'RATE_LIMITED'
+                        THEN v_stamp + make_interval(secs => CASE
+                            WHEN p_answer ->> 'retry_after_seconds' ~ '^[0-9]{1,7}$'
+                            THEN least(greatest((p_answer ->> 'retry_after_seconds')::integer, 1), 3600)
+                            ELSE 10 END) END
     WHERE r.id = p_request;
     IF v_request.request_kind = 'ACCOUNT_LOOKUP' THEN
         SELECT * INTO v_lookup FROM payments.account_lookups l
@@ -451,5 +501,36 @@ BEGIN
         DO UPDATE SET name = EXCLUDED.name, ambiguous = EXCLUDED.ambiguous, refreshed_at = EXCLUDED.refreshed_at;
     END IF;
     RETURN p_outcome;
+END;
+$$;
+
+-- Same signature and body as 202612090002, and it now records when a worker
+-- first claimed each request, so queue wait and provider time are separate.
+CREATE OR REPLACE FUNCTION withdrawals.provider_request_work(p_limit integer, p_lease_seconds integer)
+RETURNS TABLE(request_id uuid, lease uuid, request_kind text, payload jsonb)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
+DECLARE
+    v_environment text := integrations.declared_environment();
+BEGIN
+    IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 100 OR p_lease_seconds IS NULL
+       OR p_lease_seconds NOT BETWEEN 5 AND 600 THEN
+        RAISE EXCEPTION 'invalid work request' USING ERRCODE = 'PY001';
+    END IF;
+    UPDATE payments.provider_requests r SET status = 'EXPIRED', lease_token = NULL, locked_until = NULL
+    WHERE r.status IN ('PENDING','CLAIMED') AND r.expires_at <= clock_timestamp();
+    -- A read whose worker vanished is simply asked again: it changes nothing.
+    UPDATE payments.provider_requests r SET status = 'PENDING', lease_token = NULL, locked_until = NULL
+    WHERE r.status = 'CLAIMED' AND r.locked_until <= clock_timestamp();
+    RETURN QUERY
+    WITH due AS (
+        SELECT r.id FROM payments.provider_requests r
+        WHERE r.status = 'PENDING' AND r.environment = v_environment
+        ORDER BY r.created_at LIMIT p_limit FOR UPDATE SKIP LOCKED)
+    UPDATE payments.provider_requests r SET status = 'CLAIMED', lease_token = gen_random_uuid(),
+        locked_until = clock_timestamp() + make_interval(secs => p_lease_seconds),
+        claimed_at = coalesce(r.claimed_at, clock_timestamp())
+    FROM due WHERE r.id = due.id
+    RETURNING r.id, r.lease_token, r.request_kind, r.payload;
 END;
 $$;

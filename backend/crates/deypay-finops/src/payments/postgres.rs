@@ -34,6 +34,14 @@ fn retryable(error: &sqlx::Error) -> bool {
         if matches!(db.code().as_deref(), Some("40P01" | "40001")))
 }
 
+/// Whole seconds from 1 to 3600, or nothing.
+fn retry_after_detail(detail: &str) -> Option<u32> {
+    detail
+        .parse::<u32>()
+        .ok()
+        .filter(|seconds| (1..=3600).contains(seconds))
+}
+
 fn corrupt(error: sqlx::Error) -> PaymentError {
     tracing::error!(event = "payment_decode_failure", error = %error, "Payment result could not be decoded");
     PaymentError::Corrupt
@@ -57,7 +65,19 @@ impl Calls {
                         .and_then(|db| db.code())
                         .map(|c| c.into_owned());
                     let mapped = match &error {
-                        sqlx::Error::Database(_) => PaymentError::from_sqlstate(code.as_deref()),
+                        sqlx::Error::Database(db) => {
+                            match PaymentError::from_sqlstate(code.as_deref()) {
+                                // DEC-057: the provider's Retry-After travels in DETAIL
+                                // as whole seconds (written by DEYPAY, never a value
+                                // from the request).
+                                PaymentError::RateLimited(None) => PaymentError::RateLimited(
+                                    db.try_downcast_ref::<sqlx::postgres::PgDatabaseError>()
+                                        .and_then(|pg| pg.detail())
+                                        .and_then(retry_after_detail),
+                                ),
+                                mapped => mapped,
+                            }
+                        }
                         _ => PaymentError::Unavailable,
                     };
                     if matches!(mapped, PaymentError::Unavailable | PaymentError::Busy) {
@@ -880,5 +900,19 @@ impl RevenueChainStore for PgRevenueVerification {
             )
             .await?;
         get(&row, "outcome")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retry_after_detail;
+
+    #[test]
+    fn only_bounded_whole_seconds_become_retry_after() {
+        assert_eq!(retry_after_detail("30"), Some(30));
+        assert_eq!(retry_after_detail("3600"), Some(3600));
+        for refused in ["", "0", "3601", "-1", "1.5", " 30", "soon"] {
+            assert_eq!(retry_after_detail(refused), None, "{refused:?}");
+        }
     }
 }
