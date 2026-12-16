@@ -262,8 +262,8 @@ export function ActivityList({
                 <>
                   <Direction item={item} />
                   <span className="min-w-0 flex-1">
-                    {/* the name may take two lines on a narrow phone rather than be cut */}
-                    <span className="line-clamp-2 block text-[0.9375rem] leading-snug font-medium break-words text-ink-950">
+                    {/* one line per row; the full name is on the details screen */}
+                    <span className="block truncate text-[0.9375rem] font-medium text-ink-950" title={row.title}>
                       {row.title}
                     </span>
                     <span className="block truncate text-sm text-ink-500">{row.subtitle}</span>
@@ -283,12 +283,12 @@ export function ActivityList({
                   {href ? (
                     <Link
                       href={href}
-                      className="flex min-w-0 items-center gap-3.5 rounded-panel px-3 py-3 transition-colors duration-200 hover:bg-paper sm:px-4"
+                      className="flex min-w-0 items-center gap-3 rounded-panel px-2 py-3 transition-colors duration-200 hover:bg-paper min-[360px]:gap-3.5 min-[360px]:px-3 sm:px-4"
                     >
                       {content}
                     </Link>
                   ) : (
-                    <div className="flex min-w-0 items-center gap-3.5 rounded-panel px-3 py-3 sm:px-4">{content}</div>
+                    <div className="flex min-w-0 items-center gap-3 rounded-panel px-2 py-3 min-[360px]:gap-3.5 min-[360px]:px-3 sm:px-4">{content}</div>
                   )}
                 </li>
               );
