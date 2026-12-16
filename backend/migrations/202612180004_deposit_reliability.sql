@@ -1,20 +1,31 @@
 -- DEC-061: external deposit reliability. Forward-only.
 --
--- OnSwitch wallet webhooks have carried the amount in token units
--- ("amount": 1.010247 with "decimals": 6) although webhook.md documents base
--- units. The adapter now converts such amounts exactly; one it cannot read
--- exactly (excess precision, a whole number in decimal notation, missing
--- decimals or a malformed value) is no longer discarded: the event keeps a
--- sanitized amount_issue and a recovery hint (network, transaction,
--- recipient), and this migration queues that transaction for chain
--- inspection. A hint never credits: chain evidence alone binds a deposit, and
--- every credit still needs finality, compliance clearance and the ledger's
--- once-only credit key.
+-- A provider amount is never accounting evidence. OnSwitch wallet webhooks
+-- have carried token units ("amount": 1.010247 with "decimals": 6) although
+-- webhook.md documents base units, and a plain integer cannot say which it
+-- is. The adapter therefore sends every incoming transfer as a recovery hint
+-- (network, transaction, recipient) and this migration queues that
+-- transaction for chain inspection, which records each transfer with the
+-- chain's own amount. A hint never credits: chain evidence alone binds a
+-- deposit, and every credit still needs finality, compliance clearance and
+-- the ledger's once-only credit key.
 
 ALTER TABLE payments.deposit_recovery_hints DROP CONSTRAINT deposit_recovery_hints_source_check;
 ALTER TABLE payments.deposit_recovery_hints ADD CONSTRAINT deposit_recovery_hints_source_check
-    CHECK (source IN ('PROVIDER_HISTORY','INTERNAL_TRANSFER','PAYMENT_ORDER','PROVIDER_WEBHOOK'));
+    CHECK (source IN ('PROVIDER_HISTORY','INTERNAL_TRANSFER','PAYMENT_ORDER','PROVIDER_WEBHOOK','CHAIN_DISCOVERY',
+        'OPERATOR'));
 
+-- Queues one inspection of a transaction for transfers to one address.
+-- Deduplication is per transfer: payments.deposits keeps one row per
+-- (network, transaction, transfer index), and an inspection records every
+-- transfer the chain shows to the address, matching those already known. A
+-- deposit already indexed for one transfer of a transaction therefore never
+-- stops the inspection that finds its other transfers (DEC-061). Returns
+-- QUEUED (new), KNOWN (an inspection is pending or already covered the
+-- transaction), REQUEUED (a resolved inspection is repeated) or INVALID.
+-- A resolved inspection is repeated on new evidence only: an operator's
+-- request, or a webhook or chain scan after an earlier inspection gave up
+-- without finding the transaction.
 CREATE OR REPLACE FUNCTION deposits.request_chain_recovery(p_network uuid, p_tx_hash text, p_recipient text,
     p_source text, p_withdrawal uuid) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -22,8 +33,10 @@ DECLARE
     v_family text;
     v_tx text;
     v_recipient text;
+    v_hint payments.deposit_recovery_hints%ROWTYPE;
 BEGIN
-    IF p_source IS NULL OR p_source NOT IN ('PROVIDER_HISTORY','INTERNAL_TRANSFER','PAYMENT_ORDER','PROVIDER_WEBHOOK') THEN
+    IF p_source IS NULL OR p_source NOT IN ('PROVIDER_HISTORY','INTERNAL_TRANSFER','PAYMENT_ORDER','PROVIDER_WEBHOOK',
+                                            'CHAIN_DISCOVERY','OPERATOR') THEN
         RAISE EXCEPTION 'invalid recovery source' USING ERRCODE = 'DP001';
     END IF;
     SELECT n.chain_family INTO v_family FROM wallets.networks n WHERE n.id = p_network;
@@ -32,17 +45,26 @@ BEGIN
     IF v_family IS NULL OR v_tx IS NULL OR v_recipient IS NULL THEN
         RETURN 'INVALID';
     END IF;
-    IF EXISTS (SELECT 1 FROM payments.deposits d WHERE d.network_id = p_network AND d.blockchain_tx_hash = v_tx
-               AND d.recipient_address = v_recipient AND d.transfer_index IS NOT NULL) THEN
-        RETURN 'KNOWN';
-    END IF;
     INSERT INTO payments.deposit_recovery_hints(network_id, tx_hash, recipient_address, source, withdrawal_id)
     VALUES (p_network, v_tx, v_recipient, p_source, p_withdrawal)
     ON CONFLICT (network_id, tx_hash, recipient_address) DO NOTHING;
-    IF NOT FOUND THEN
+    IF FOUND THEN
+        RETURN 'QUEUED';
+    END IF;
+    SELECT h.* INTO v_hint FROM payments.deposit_recovery_hints h
+    WHERE h.network_id = p_network AND h.tx_hash = v_tx AND h.recipient_address = v_recipient
+    FOR UPDATE;
+    IF v_hint.resolved_at IS NULL THEN
         RETURN 'KNOWN';
     END IF;
-    RETURN 'QUEUED';
+    IF p_source = 'OPERATOR'
+       OR (p_source IN ('PROVIDER_WEBHOOK','CHAIN_DISCOVERY') AND v_hint.outcome = 'NOT_FOUND') THEN
+        UPDATE payments.deposit_recovery_hints h SET outcome = NULL, resolved_at = NULL, attempts = 0,
+            next_attempt_at = clock_timestamp()
+        WHERE h.id = v_hint.id;
+        RETURN 'REQUEUED';
+    END IF;
+    RETURN 'KNOWN';
 END;
 $$;
 
@@ -72,7 +94,7 @@ BEGIN
     IF EXISTS (SELECT FROM payments.deposit_observations o WHERE o.webhook_event_id = p_webhook) THEN
         RETURN 'DEPOSIT_ALREADY_RECORDED';
     END IF;
-    -- DEC-061: the adapter could not read the amount exactly (event_data.amount_issue).
+    -- DEC-061: an incoming transfer the adapter reported as a recovery hint.
     -- The chain supplies it: the transaction is queued for chain inspection,
     -- which records every transfer it finds through the same pipeline.
     v_recovery := v_event.event_data->'recovery';
@@ -175,10 +197,10 @@ BEGIN
         UPDATE integrations.webhook_events w SET
             processing_status = CASE WHEN v_outcome IN ('APPLIED','UNCHANGED','REVIEW','DEPOSIT_RECORDED',
                 'DEPOSIT_MATCHED','DEPOSIT_HELD','DEPOSIT_ALREADY_RECORDED','DEPOSIT_RECOVERY_QUEUED',
-                'DEPOSIT_RECOVERY_KNOWN') THEN 'PROCESSED' ELSE 'UNDER_REVIEW' END,
+                'DEPOSIT_RECOVERY_KNOWN','DEPOSIT_RECOVERY_REQUEUED') THEN 'PROCESSED' ELSE 'UNDER_REVIEW' END,
             processed_at = CASE WHEN v_outcome IN ('APPLIED','UNCHANGED','REVIEW','DEPOSIT_RECORDED',
                 'DEPOSIT_MATCHED','DEPOSIT_HELD','DEPOSIT_ALREADY_RECORDED','DEPOSIT_RECOVERY_QUEUED',
-                'DEPOSIT_RECOVERY_KNOWN') THEN clock_timestamp() END,
+                'DEPOSIT_RECOVERY_KNOWN','DEPOSIT_RECOVERY_REQUEUED') THEN clock_timestamp() END,
             provider_operation_id = v_operation, processing_outcome = v_outcome
         WHERE w.id = v_event.id;
     END IF;

@@ -12,13 +12,17 @@ use deypay_finops::deposits::postgres::{PgDepositCredits, PgDepositEvidence, PgD
 use deypay_finops::deposits::service::*;
 use deypay_finops::execution::provider_jobs::{PgProviderJobs, PgWebhookInbox};
 use deypay_providers::contracts::operations::{
-    ProviderEnvironment, ProviderJobStore, VerifiedWebhook, WebhookEventType, WebhookInbox,
+    HeaderSource, ProviderEnvironment, ProviderJobStore, VerifiedWebhook, WebhookAuthenticator,
+    WebhookEventType, WebhookInbox,
 };
+use deypay_providers::onswitch::{OnSwitchConfig, OnSwitchWebhooks, ServiceKey, webhook_signature};
+use deypay_shared::config::Environment;
 use deypay_shared::database::MIGRATOR;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -841,6 +845,246 @@ async fn unreadable_webhook_amounts_queue_chain_inspection_once_and_never_credit
     .await
     .unwrap();
     assert_eq!(status, "UNDER_REVIEW");
+}
+
+/// The production OnSwitch adapter with a test service key: bodies are signed
+/// and authenticated exactly as a delivery is (DEC-061 end-to-end tests).
+fn onswitch_event(body: &str) -> VerifiedWebhook {
+    struct Signed(String);
+    impl HeaderSource for Signed {
+        fn header(&self, name: &str) -> Option<&str> {
+            (name == "x-switch-signature").then_some(self.0.as_str())
+        }
+    }
+    let values = [
+        ("ONSWITCH_ENABLED", "true"),
+        ("ONSWITCH_ENVIRONMENT", "sandbox"),
+        ("ONSWITCH_SERVICE_KEY", "deposit-test-service-key"),
+    ];
+    let config = OnSwitchConfig::read(Environment::Test, |name| {
+        values
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.to_string())
+    })
+    .unwrap()
+    .unwrap();
+    let key = ServiceKey::new(String::from("deposit-test-service-key")).unwrap();
+    let signed = Signed(webhook_signature(&key, body.as_bytes()));
+    OnSwitchWebhooks::new(config)
+        .authenticate(&signed, body.as_bytes())
+        .unwrap()
+}
+
+fn polygon_receive(tx: &str, amount: &str) -> String {
+    format!(
+        r#"{{"address":"{ALICE_EVM}","wallet":"wallet-alice","token":"{POLYGON_USDC}","decimals":6,"type":"receive","sender":"{STRANGER_EVM}","receiver":"{ALICE_EVM}","hash":"{tx}","amount":{amount},"asset":"polygon:usdc"}}"#
+    )
+}
+
+/// A chain source answering every inspection with one fixed report.
+struct FixedChain(Mutex<ChainReport>);
+
+impl ChainTransferSource for FixedChain {
+    fn serves(&self, network: &str) -> bool {
+        network == "polygon"
+    }
+
+    async fn inspect(&self, _: &VerificationTarget) -> Result<ChainEvidence, SourceError> {
+        Ok(ChainEvidence {
+            report: self.0.lock().unwrap().clone(),
+            evidence_reference: "rpc-fixture:polygon:receipt".into(),
+            sha256: [9; 32],
+            observed_at: now(),
+        })
+    }
+}
+
+async fn deposit_amounts(pool: &PgPool, tx: &str) -> Vec<(Option<String>, String)> {
+    sqlx::query_as(
+        "SELECT transfer_index, amount_base_units::text FROM payments.deposits
+         WHERE blockchain_tx_hash = $1 ORDER BY transfer_index NULLS FIRST",
+    )
+    .bind(tx)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_provider_amount_of_100_meaning_100_usdc_is_settled_by_the_chain(pool: PgPool) {
+    let world = setup(pool).await;
+    let alice = world.customer("alice@customer.test").await;
+    world
+        .address(alice, "USDC", "polygon", ALICE_EVM, "ACTIVE")
+        .await;
+    let tx = evm_tx(100);
+    // OnSwitch reports 100 USDC as the plain integer 100. Read as documented
+    // base units it would be 0.0001 USDC; DEYPAY assumes neither.
+    let event = onswitch_event(&polygon_receive(&tx, "100"));
+    assert_eq!(event.event_type, WebhookEventType::WalletReceive);
+    assert_eq!(event.data["amount_reading"], "UNIT_AMBIGUOUS");
+    assert!(event.data.get("transfer").is_none());
+    assert_eq!(world.deliver(&event).await, "DEPOSIT_RECOVERY_QUEUED");
+    // No provisional deposit, transaction or customer-visible amount exists
+    // before the chain has spoken: nothing misleading can be shown.
+    for table in ["payments.deposits", "payments.deposit_observations"] {
+        assert_eq!(
+            scalar::<i64>(&world.pool, &format!("SELECT count(*) FROM {table}")).await,
+            0,
+            "{table}"
+        );
+    }
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM payments.transactions WHERE transaction_type = 'DEPOSIT'"
+        )
+        .await,
+        0
+    );
+
+    // The chain shows 100 USDC (100000000 base units): exactly that is recorded.
+    let chain = FixedChain(Mutex::new(ChainReport::Included {
+        transfers: vec![chain_transfer(
+            "log:4",
+            POLYGON_USDC,
+            ALICE_EVM,
+            "100000000",
+            "100",
+            1,
+            false,
+        )],
+        transaction_final: true,
+    }));
+    let verifier = DepositVerifier::new(
+        PgDepositEvidence::new(acting_as(&world.pool, "deypay_deposit_observer")),
+        vec![chain],
+        60,
+        3600,
+    );
+    verifier.run_once(10).await.unwrap();
+    let deposit = world.only_deposit(&tx).await;
+    assert_eq!(deposit.amount_minor.as_deref(), Some("100000000"));
+    assert_eq!(deposit.user_id, alice);
+    assert_eq!(deposit.transfer_index.as_deref(), Some("log:4"));
+    assert_ne!(
+        deposit.status, "CREDITED",
+        "finality and screening still gate the credit"
+    );
+    let outcome: Option<String> = sqlx::query_scalar(
+        "SELECT outcome FROM payments.deposit_recovery_hints WHERE tx_hash = $1",
+    )
+    .bind(&tx)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(outcome.as_deref(), Some("RECORDED"));
+
+    // Redeliveries, in either notation, never add a deposit or an inspection.
+    assert_eq!(
+        world
+            .deliver(&onswitch_event(&polygon_receive(&tx, "100")))
+            .await,
+        "DUPLICATE_DELIVERY"
+    );
+    assert_eq!(
+        world
+            .deliver(&onswitch_event(&polygon_receive(&tx, "100.0")))
+            .await,
+        "DEPOSIT_RECOVERY_KNOWN"
+    );
+    assert_eq!(
+        world
+            .deliver(&onswitch_event(&polygon_receive(&tx, "100000000")))
+            .await,
+        "DEPOSIT_RECOVERY_KNOWN"
+    );
+    verifier.run_once(10).await.unwrap();
+    assert_eq!(
+        deposit_amounts(&world.pool, &tx).await,
+        vec![(Some("log:4".to_owned()), "100000000".to_owned())]
+    );
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn every_transfer_of_one_transaction_is_found_and_recorded_once(pool: PgPool) {
+    let world = setup(pool).await;
+    let alice = world.customer("alice@customer.test").await;
+    world
+        .address(alice, "USDC", "polygon", ALICE_EVM, "ACTIVE")
+        .await;
+    let tx = evm_tx(200);
+    // One transfer of the transaction is already known and indexed.
+    world
+        .chain(
+            "polygon",
+            &tx,
+            chain_transfer("log:1", POLYGON_USDC, ALICE_EVM, "5000000", "100", 1, false),
+            1,
+        )
+        .await;
+    // A webhook for the transaction still asks for an inspection: an indexed
+    // deposit for one transfer is not the identity of another.
+    assert_eq!(
+        world
+            .deliver(&onswitch_event(&polygon_receive(&tx, "7")))
+            .await,
+        "DEPOSIT_RECOVERY_QUEUED"
+    );
+    let both = ChainReport::Included {
+        transfers: vec![
+            chain_transfer("log:1", POLYGON_USDC, ALICE_EVM, "5000000", "100", 2, false),
+            chain_transfer("log:2", POLYGON_USDC, ALICE_EVM, "7000000", "100", 2, false),
+        ],
+        transaction_final: true,
+    };
+    let verifier = DepositVerifier::new(
+        PgDepositEvidence::new(acting_as(&world.pool, "deypay_deposit_observer")),
+        vec![FixedChain(Mutex::new(both))],
+        60,
+        3600,
+    );
+    let expected = vec![
+        (Some("log:1".to_owned()), "5000000".to_owned()),
+        (Some("log:2".to_owned()), "7000000".to_owned()),
+    ];
+    verifier.run_once(10).await.unwrap();
+    assert_eq!(deposit_amounts(&world.pool, &tx).await, expected);
+    // Repeated inspections and deliveries record nothing twice.
+    assert_eq!(
+        world
+            .deliver(&onswitch_event(&polygon_receive(&tx, "5")))
+            .await,
+        "DEPOSIT_RECOVERY_KNOWN"
+    );
+    verifier.run_once(10).await.unwrap();
+    verifier.run_once(10).await.unwrap();
+    assert_eq!(deposit_amounts(&world.pool, &tx).await, expected);
+
+    // An inspection that gave up is repeated when a webhook proves the
+    // transaction exists; an operator can always ask again.
+    let late = evm_tx(201);
+    assert_eq!(
+        world
+            .deliver(&onswitch_event(&polygon_receive(&late, "1")))
+            .await,
+        "DEPOSIT_RECOVERY_QUEUED"
+    );
+    sqlx::query(
+        "UPDATE payments.deposit_recovery_hints SET outcome = 'NOT_FOUND', resolved_at = clock_timestamp(),
+             attempts = 20 WHERE tx_hash = $1",
+    )
+    .bind(&late)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        world
+            .deliver(&onswitch_event(&polygon_receive(&late, "1.5")))
+            .await,
+        "DEPOSIT_RECOVERY_REQUEUED"
+    );
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]

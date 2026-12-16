@@ -645,13 +645,17 @@ fn payment_event(data: &Map<String, Value>, payload_sha256: [u8; 32]) -> Option<
 /// Wallet webhooks are flat (`webhook.md`). Identity: wallet, direction,
 /// transaction hash, asset and amount. Wallet, direction and hash contain no
 /// ':' and the amount only digits, '.', 'e', '+', '-' or 'x' followed by hex,
-/// so identities cannot collide. An amount that converts exactly is named in
-/// base units, so the same transfer has one identity in either notation.
+/// so identities cannot collide.
 ///
-/// An amount that cannot be read exactly never discards the event: it is
-/// kept with a sanitized `amount_issue`, and an incoming transfer carries a
-/// `recovery` hint (network, transaction, recipient) instead of a transfer,
-/// so the chain itself supplies the amount (`deposits.request_chain_recovery`).
+/// DEC-061: a provider amount is never accounting evidence. `webhook.md`
+/// documents base-unit integers, yet OnSwitch has sent token units
+/// (`1.010247`); a plain integer such as `100` could mean either 100 base
+/// units or 100 tokens, and nothing in the body can tell. So an incoming
+/// transfer never becomes a deposit observation from the body: it carries
+/// a `recovery` hint (network, transaction, recipient) and the chain supplies
+/// every transfer and its exact amount (`deposits.request_chain_recovery`).
+/// The reported amount is kept as text with how it could be read
+/// (`amount_reading`), for operators only.
 fn wallet_event(
     root: &Map<String, Value>,
     raw_amount: Option<&serde_json::value::RawValue>,
@@ -686,46 +690,34 @@ fn wallet_event(
     };
     let mut kept = Map::new();
     copy_scalars(root, &mut kept, &WALLET_FIELDS);
-    let identity_amount = match &amount {
-        Ok(WalletAmount::Base(base)) => base.clone(),
-        Ok(WalletAmount::Converted { base, exact }) => {
-            kept.insert(String::from("amount"), Value::String(exact.clone()));
-            base.clone()
-        }
-        Err(issue) => {
-            kept.remove("amount");
-            kept.insert(String::from("amount_issue"), Value::from(issue.code()));
-            match raw_amount.and_then(|raw| amount_text(raw.get())) {
-                Some(exact) if *issue != AmountIssue::Malformed => {
-                    kept.insert(String::from("amount"), Value::String(exact.clone()));
-                    exact
-                }
+    kept.remove("amount");
+    let reported = raw_amount.and_then(|raw| amount_text(raw.get()));
+    let (reading, identity_amount) = match &amount {
+        // A plain integer: base units as documented, or whole tokens.
+        Ok(WalletAmount::Base(digits)) => ("UNIT_AMBIGUOUS", digits.clone()),
+        // A fractional value can only be token units.
+        Ok(WalletAmount::Converted { base, .. }) => ("TOKEN_UNITS", base.clone()),
+        Err(issue) => (
+            issue.code(),
+            match &reported {
+                Some(exact) if *issue != AmountIssue::Malformed => exact.clone(),
                 _ => format!("x{}", hex::encode(&payload_sha256[..8])),
-            }
-        }
+            },
+        ),
     };
-    if let Ok(WalletAmount::Base(base) | WalletAmount::Converted { base, .. }) = &amount {
-        kept.insert(
-            String::from("amount_base_units"),
-            Value::String(base.clone()),
-        );
+    let shown = match &amount {
+        Ok(WalletAmount::Converted { exact, .. }) => Some(exact.clone()),
+        Err(AmountIssue::Malformed) => None,
+        _ => reported,
+    };
+    if let Some(exact) = shown {
+        kept.insert(String::from("amount"), Value::String(exact));
     }
+    kept.insert(String::from("amount_reading"), Value::from(reading));
     if event_type == WebhookEventType::WalletReceive
-        && let Some(mut transfer) = incoming_transfer(root, wallet, hash, asset)
+        && let Some(recovery) = recovery_hint(root, hash, asset)
     {
-        match &amount {
-            Ok(WalletAmount::Base(base) | WalletAmount::Converted { base, .. }) => {
-                transfer.insert(String::from("amount"), Value::String(base.clone()));
-                kept.insert(String::from("transfer"), Value::Object(transfer));
-            }
-            Err(_) => {
-                let recovery: Map<String, Value> = ["network", "tx_hash", "recipient"]
-                    .into_iter()
-                    .filter_map(|name| Some((name.to_owned(), transfer.get(name)?.clone())))
-                    .collect();
-                kept.insert(String::from("recovery"), Value::Object(recovery));
-            }
-        }
+        kept.insert(String::from("recovery"), Value::Object(recovery));
     }
     Ok(VerifiedWebhook {
         identity: format!("wallet:{wallet}:{kind}:{hash}:{asset}:{identity_amount}"),
@@ -744,7 +736,8 @@ fn wallet_event(
 /// (`"amount": 1.010247`).
 #[derive(Debug, PartialEq, Eq)]
 enum WalletAmount {
-    /// A plain integer: base units, as documented.
+    /// A plain integer, as reported: base units as documented, or whole
+    /// tokens. Its unit cannot be known from the body.
     Base(String),
     /// A value with a fractional part: token units, scaled exactly by
     /// `decimals`. `exact` is the value as sent, without an exponent.
@@ -870,21 +863,13 @@ fn wallet_amount(raw: &str, decimals: Option<u64>) -> Result<WalletAmount, Amoun
     Ok(WalletAmount::Converted { base, exact })
 }
 
-/// IMP-P9-002: the canonical incoming transfer of a `receive` wallet event
-/// (`webhook.md`): the chain label of `asset` (`polygon` in `polygon:usdc`),
-/// the token contract, the receiving address, the transaction hash, the
-/// decimals when sent, and the OnSwitch wallet; the caller adds the base-unit
-/// amount. DEYPAY maps the chain label to its own network and checks
-/// everything against its registries. OnSwitch sends no log or instruction
-/// index and no finality evidence, so the result is an observation only,
-/// never grounds for a credit. Missing or inconsistent fields leave it out,
+/// The chain inspection an incoming transfer asks for (DEC-061): the chain
+/// label of `asset` (`solana` in `solana:usdc`), the transaction hash and the
+/// receiving address (for Solana, the owner of the receiving token account).
+/// DEYPAY maps the label to its own network and records every transfer the
+/// chain shows to that address. Missing or inconsistent fields leave it out,
 /// and the event is kept for review instead.
-fn incoming_transfer(
-    root: &Map<String, Value>,
-    wallet: &str,
-    hash: &str,
-    asset: &str,
-) -> Option<Map<String, Value>> {
+fn recovery_hint(root: &Map<String, Value>, hash: &str, asset: &str) -> Option<Map<String, Value>> {
     let text = |field: &str| {
         root.get(field)
             .and_then(Value::as_str)
@@ -896,7 +881,6 @@ fn incoming_transfer(
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
         && chain.as_bytes()[0].is_ascii_alphanumeric();
-    let token = text("token")?;
     let receiver = text("receiver")?;
     // `address` is the wallet's own address; it must be the receiver.
     if let Some(address) = text("address") {
@@ -906,27 +890,19 @@ fn incoming_transfer(
             return None;
         }
     }
-    let mut transfer = Map::new();
-    match root.get("decimals") {
-        None | Some(Value::Null) => {}
-        Some(value) => {
-            let decimals = value.as_u64().filter(|d| *d <= 36)?;
-            transfer.insert(String::from("decimals"), Value::from(decimals));
-        }
-    }
     if !chain_valid {
         return None;
     }
-    for (name, value) in [
-        ("network", chain),
-        ("token", token),
-        ("recipient", receiver),
-        ("tx_hash", hash),
-        ("external_wallet", wallet),
-    ] {
-        transfer.insert(String::from(name), Value::String(value.to_owned()));
-    }
-    Some(transfer)
+    Some(
+        [
+            ("network", chain),
+            ("tx_hash", hash),
+            ("recipient", receiver),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), Value::String(value.to_owned())))
+        .collect(),
+    )
 }
 
 /// Copies only scalar values of the listed fields; long or control-character
@@ -1698,40 +1674,35 @@ mod tests {
             (wallet.observation, wallet.operation_reference),
             (None, None)
         );
-        assert_eq!(wallet.data["amount"], 100_000_000);
+        // DEC-061: the documented integer is kept as reported; its unit is
+        // not assumed, and no transfer or amount reaches the deposit pipeline.
+        assert_eq!(wallet.data["amount"], "100000000");
+        assert_eq!(wallet.data["amount_reading"], "UNIT_AMBIGUOUS");
         assert_eq!(wallet.provider_status.as_deref(), Some("receive"));
-        // IMP-P9-002: the canonical transfer for the deposit pipeline.
+        assert!(wallet.data.get("transfer").is_none());
         assert_eq!(
-            wallet.data["transfer"],
+            wallet.data["recovery"],
             serde_json::json!({
                 "network": "base",
-                "token": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
                 "recipient": "0x5c4c0b5e2d3f6a1b8e9d7c6b5a4f3e2d1c0b9a8f",
                 "tx_hash": "0xabc123",
-                "amount": "100000000",
-                "decimals": 6,
-                "external_wallet": "65f1c2a9b8e7d6c5b4a39281",
             })
         );
         // An outgoing movement, or a receive whose receiver is not the wallet's
-        // address, carries no transfer and is kept for review.
+        // address or whose asset names no chain, asks for nothing.
         for body in [
             WALLET.replace(r#""type":"receive""#, r#""type":"send""#),
             WALLET.replace(
                 r#""receiver":"0x5c4c0b5e2d3f6a1b8e9d7c6b5a4f3e2d1c0b9a8f""#,
                 r#""receiver":"0x2222222222222222222222222222222222222222""#,
             ),
-            WALLET.replace(r#""decimals":6"#, r#""decimals":"6""#),
             WALLET.replace(r#""asset":"base:usdc""#, r#""asset":"usdc""#),
-            WALLET.replace(
-                r#","token":"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913""#,
-                "",
-            ),
         ] {
             let event = webhooks
                 .authenticate(&signed(body.as_bytes()), body.as_bytes())
                 .unwrap();
             assert!(event.data.get("transfer").is_none(), "{body}");
+            assert!(event.data.get("recovery").is_none(), "{body}");
         }
 
         let bodies: [&[u8]; 4] = [
@@ -1783,20 +1754,19 @@ mod tests {
             event.identity
         );
         assert_eq!(event.data["amount"], "1.010247");
-        assert_eq!(event.data["amount_base_units"], "1010247");
-        assert_eq!(event.data["transfer"]["amount"], "1010247");
-        assert_eq!(event.data["transfer"]["decimals"], 6);
-        assert_eq!(event.data["transfer"]["network"], "solana");
-        assert!(event.data.get("amount_issue").is_none());
+        assert_eq!(event.data["amount_reading"], "TOKEN_UNITS");
+        assert!(event.data.get("transfer").is_none());
+        assert_eq!(event.data["recovery"]["network"], "solana");
 
-        // The same transfer in base units has the same identity, so a
-        // redelivery in the other notation is a duplicate.
+        // The same transfer as a base-unit integer is the same event (one
+        // identity); either way only the chain supplies the amount.
         let base = SOLANA_RECEIVE.replace(r#""amount":1.010247"#, r#""amount":1010247"#);
         let same = webhooks
             .authenticate(&signed(base.as_bytes()), base.as_bytes())
             .unwrap();
         assert_eq!(same.identity, event.identity);
-        assert_eq!(same.data["transfer"], event.data["transfer"]);
+        assert_eq!(same.data["amount_reading"], "UNIT_AMBIGUOUS");
+        assert_eq!(same.data["recovery"], event.data["recovery"]);
 
         let read = |raw: &str, decimals: Option<u64>| wallet_amount(raw, decimals);
         let converted = |base: &str, exact: &str| {
@@ -1862,9 +1832,8 @@ mod tests {
                 .authenticate(&signed(body.as_bytes()), body.as_bytes())
                 .unwrap();
             assert_eq!(event.event_type, WebhookEventType::WalletReceive, "{body}");
-            assert_eq!(event.data["amount_issue"], issue);
+            assert_eq!(event.data["amount_reading"], issue);
             assert!(event.data.get("transfer").is_none());
-            assert!(event.data.get("amount_base_units").is_none());
             assert_eq!(
                 event.data["recovery"],
                 serde_json::json!({
@@ -1884,13 +1853,13 @@ mod tests {
         let event = webhooks
             .authenticate(&signed(body.as_bytes()), body.as_bytes())
             .unwrap();
-        assert_eq!(event.data["amount_issue"], "AMOUNT_MISSING");
+        assert_eq!(event.data["amount_reading"], "AMOUNT_MISSING");
         assert!(event.data.get("recovery").is_some());
         let body = SOLANA_RECEIVE.replace(r#""decimals":6,"#, "");
         let event = webhooks
             .authenticate(&signed(body.as_bytes()), body.as_bytes())
             .unwrap();
-        assert_eq!(event.data["amount_issue"], "AMOUNT_DECIMALS_MISSING");
+        assert_eq!(event.data["amount_reading"], "AMOUNT_DECIMALS_MISSING");
         // An outgoing movement never asks for deposit recovery.
         let body = SOLANA_RECEIVE
             .replace(r#""type":"receive""#, r#""type":"send""#)
