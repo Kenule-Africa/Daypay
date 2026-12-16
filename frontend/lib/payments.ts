@@ -255,6 +255,16 @@ export function eligibleBeneficiaries(items: Beneficiary[], kind: "offramp" | "b
   return items.filter(item => item.verification_current && (kind === "bank_payment" || item.relationship === "self"));
 }
 
+/** Whether a saved account matches what the customer typed: label, holder name, bank or last digits. */
+export function matchesBeneficiary(item: Beneficiary, query: string): boolean {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const text = [item.display_label ?? "", item.account_name, item.bank_name, item.account_number_masked.replace(/\D/g, "")]
+    .join(" ")
+    .toLowerCase();
+  return words.every(word => text.includes(word));
+}
+
 /** "GTBank ••••1234" or the customer's own label. */
 export function beneficiaryLabel(item: Pick<Beneficiary, "display_label" | "bank_name" | "account_number_masked">): string {
   return item.display_label?.trim() || `${item.bank_name} ${item.account_number_masked}`;

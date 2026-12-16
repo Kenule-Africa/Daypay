@@ -15,7 +15,7 @@ import { PasteButton, usePasteDigits } from "@/components/account/paste-digits";
 import { Spinner } from "@/components/ui/spinner";
 import { request, type ApiFailure } from "@/lib/api";
 import type { Bank, Beneficiary, VerifiedAccount } from "@/lib/contracts";
-import { accountLookupKey, beneficiaryLabel, paymentFailure, validAccountNumber } from "@/lib/payments";
+import { accountLookupKey, beneficiaryLabel, matchesBeneficiary, paymentFailure, validAccountNumber } from "@/lib/payments";
 import { cn } from "@/lib/utils";
 
 const failure = (result: ApiFailure) => paymentFailure(result.code, result.status);
@@ -173,7 +173,19 @@ type Lookup =
  * are limited per customer to prevent account enumeration, so a number already
  * verified in this form is never looked up twice.
  */
-function AddAccount({ onSaved, onCancel, openFirst }: { onSaved: (item: Beneficiary) => void; onCancel?: () => void; openFirst: boolean }) {
+export function AddAccount({
+  onSaved,
+  onCancel,
+  openFirst,
+  offerSave = false,
+}: {
+  /** `keep` is false when the customer chose not to save the account (offered on Pay only). */
+  onSaved: (item: Beneficiary, keep: boolean) => void;
+  onCancel?: () => void;
+  openFirst: boolean;
+  /** Pay offers to use a verified account once, without keeping it in the saved list. */
+  offerSave?: boolean;
+}) {
   const sendBlocking = useBlockingRequest();
   const [banks, setBanks] = React.useState<Bank[] | null>(null);
   const [banksError, setBanksError] = React.useState<string | null>(null);
@@ -188,6 +200,7 @@ function AddAccount({ onSaved, onCancel, openFirst }: { onSaved: (item: Benefici
   const [pending, setPending] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [touched, setTouched] = React.useState(false);
+  const [keep, setKeep] = React.useState(true);
   const verified = React.useRef(new Map<string, VerifiedAccount>());
   const numberInput = React.useRef<HTMLInputElement>(null);
 
@@ -249,7 +262,7 @@ function AddAccount({ onSaved, onCancel, openFirst }: { onSaved: (item: Benefici
     });
     setPending(false);
     if (!result.ok) return setError(failure(result));
-    onSaved(result.data);
+    onSaved(result.data, !offerSave || keep);
   }
 
   return (
@@ -354,12 +367,23 @@ function AddAccount({ onSaved, onCancel, openFirst }: { onSaved: (item: Benefici
               <Input id={id} aria-describedby={describedBy} maxLength={MAX_LABEL} value={label} onChange={e => setLabel(e.target.value)} />
             )}
           </Field>
+          {offerSave && (
+            <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-panel bg-paper px-3.5 py-2.5 text-sm text-ink-800">
+              <input
+                type="checkbox"
+                checked={keep}
+                onChange={e => setKeep(e.target.checked)}
+                className="size-4 shrink-0 accent-[var(--color-brand-600)]"
+              />
+              Save to my bank accounts for next time
+            </label>
+          )}
         </>
       )}
       {error && <Notice tone="error">{error}</Notice>}
       <div className="flex flex-col gap-3 sm:flex-row">
         <Button type="submit" disabled={pending || !account} className="w-full sm:w-auto">
-          Save bank account
+          {offerSave ? "Use this account" : "Save bank account"}
         </Button>
         {onCancel && (
           <Button type="button" variant="quiet" onClick={onCancel} disabled={pending} className="w-full sm:w-auto">
@@ -468,6 +492,24 @@ function AccountRow({ item, onChanged, onRemoved, added }: { item: Beneficiary; 
   );
 }
 
+/** Filters saved accounts by label, holder name, bank or last digits. */
+export function SearchAccounts({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return (
+    <div className="relative">
+      <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-400" />
+      <input
+        type="search"
+        aria-label="Search saved bank accounts"
+        placeholder="Search by name, bank or last digits"
+        autoComplete="off"
+        value={value}
+        onChange={e => onChange(e.target.value)}
+        className={cn(inputClass, "pl-9")}
+      />
+    </div>
+  );
+}
+
 export function BankAccounts({ initial, next }: { initial: Beneficiary[]; next?: string }) {
   const router = useRouter();
   const [items, setItems] = React.useState(initial);
@@ -475,6 +517,8 @@ export function BankAccounts({ initial, next }: { initial: Beneficiary[]; next?:
   // Set when the customer asks to add an account, so the bank list opens straight away.
   const [asked, setAsked] = React.useState(false);
   const [added, setAdded] = React.useState<string | null>(null);
+  const [query, setQuery] = React.useState("");
+  const shown = items.filter(item => matchesBeneficiary(item, query));
 
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,24rem)] lg:items-start">
@@ -497,13 +541,22 @@ export function BankAccounts({ initial, next }: { initial: Beneficiary[]; next?:
             </Button>
           )}
         </div>
+        {items.length > 3 && (
+          <div className="px-3 pt-2 sm:px-4">
+            <SearchAccounts value={query} onChange={setQuery} />
+          </div>
+        )}
         {items.length === 0 ? (
           <p className="px-3 pb-4 pt-2 text-sm leading-relaxed text-ink-600 sm:px-4">
             No bank accounts yet. Add one to cash out or pay someone in naira.
           </p>
+        ) : shown.length === 0 ? (
+          <p className="px-3 pb-4 pt-3 text-sm text-ink-600 sm:px-4" role="status">
+            No saved account matches “{query.trim()}”.
+          </p>
         ) : (
           <ul className="grid grid-cols-1">
-            {items.map(item => (
+            {shown.map(item => (
               <AccountRow
                 key={item.id}
                 item={item}

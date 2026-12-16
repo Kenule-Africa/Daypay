@@ -253,7 +253,7 @@ function reset() {
   state = {
     transferStatus: null, ready: true, me: 200, legal: 200, wallets: 200, transactions: 200, deposits: 200, activity: 200,
     send: false, withdraw: false, setup: null, custody: null, seen: [], beneficiaries: 200, activityRows: null,
-    verification: null, usdcAvailable: null,
+    verification: null, usdcAvailable: null, extraBeneficiaries: [],
   };
 }
 
@@ -355,7 +355,7 @@ before(async () => {
       if (req.headers.cookie !== `${SESSION}=${TOKEN}`) return json(res, 401, { error: { code: "AUTHENTICATION_REQUIRED" } });
       if (req.url === "/api/v1/beneficiaries") {
         if (state.beneficiaries !== 200) return json(res, state.beneficiaries, { error: { code: "SERVICE_UNAVAILABLE" } });
-        return json(res, 200, { data: [ownAccount, otherAccount] });
+        return json(res, 200, { data: [ownAccount, otherAccount, ...state.extraBeneficiaries] });
       }
       if (req.url === `/api/v1/payments/bank/${bankOrder.id}`) return json(res, 200, { data: bankOrder });
       if (req.url === `/api/v1/onramp/orders/${onrampOrder.id}`) {
@@ -1634,6 +1634,112 @@ test("a wrong transaction PIN says how many tries are left and keeps the prompt 
     assert.equal(await page.getByLabel("PIN", { exact: true }).inputValue(), "");
     assert.equal(await page.getByRole("link", { name: "Forgot PIN?" }).getAttribute("href"), "/app/profile/transaction-pin");
     assert.equal(calls.filter(c => c.path === "/api/v1/payments/bank").length, 0);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("Pay is priced in naira by default; a new recipient used once is verified, paid and then removed from saved accounts", async () => {
+  const proof = "e".repeat(64);
+  const lookupId = "d38fb596-ac24-43e5-b671-829304152637";
+  const newAccount = {
+    ...otherAccount, id: "8e3b6a41-5d7f-4e9a-b12c-3d4e5f607182", account_number_masked: "******4321", account_name: "EMEKA NWOSU",
+  };
+  const quote = { ...bankQuote, terms: { ...bankQuote.terms, beneficiary: { ...bankQuote.terms.beneficiary, id: newAccount.id, account_name: "EMEKA NWOSU", account_number_masked: "******4321" } } };
+  const { browser, page, calls } = await paymentBrowser((route, call) => {
+    if (call.path === "/api/v1/banks?country=NG") return route.fulfill({ json: { data: [{ code: "000013", name: "Guaranty Trust Bank" }] } });
+    if (call.path === "/api/v1/banks/resolve-account") {
+      return route.fulfill({ json: { data: { lookup_id: lookupId, bank_code: "000013", bank_name: "Guaranty Trust Bank",
+        account_number_masked: "******4321", account_name: "EMEKA NWOSU", verification_status: "verified" } } });
+    }
+    if (call.path === "/api/v1/beneficiaries" && call.method === "POST") return route.fulfill({ status: 201, json: { data: newAccount } });
+    if (call.path === `/api/v1/beneficiaries/${newAccount.id}` && call.method === "DELETE") return route.fulfill({ status: 204, body: "" });
+    if (call.path === "/api/v1/payments/bank/quotes") return route.fulfill({ status: 201, json: { data: quote } });
+    if (call.path.endsWith("/confirm")) return route.fulfill({ json: { data: { authorization_token: proof, expires_at: "2030-01-01T00:02:00Z" } } });
+    if (call.path === "/api/v1/payments/bank") return route.fulfill({ status: 202, json: { data: bankOrder } });
+    return route.abort();
+  });
+  try {
+    await page.goto(origin + "/app/pay-anyone");
+    // Naira is the default: the amount the recipient gets comes first.
+    const denomination = page.getByRole("radiogroup", { name: "Enter the amount in" });
+    assert.equal(await denomination.getByRole("radio", { name: "Naira (NGN)" }).getAttribute("aria-checked"), "true");
+    const firstLabel = () => page.locator("label").filter({ hasText: /^(They receive|You send)$/ }).first().innerText();
+    assert.equal(await firstLabel(), "They receive");
+    await denomination.getByRole("radio", { name: "USDC" }).click();
+    assert.equal(await firstLabel(), "You send");
+    await denomination.getByRole("radio", { name: "Naira (NGN)" }).click();
+
+    // A new recipient is verified with the bank on the spot and used for this payment only.
+    await page.getByRole("button", { name: "New recipient" }).click();
+    await page.getByRole("radio", { name: "Guaranty Trust Bank", exact: true }).click();
+    await page.getByLabel("Account number").fill("0987654321");
+    assert.equal(await page.getByTestId("verified-name").innerText(), "EMEKA NWOSU");
+    await page.getByLabel("Save to my bank accounts for next time").uncheck();
+    await page.getByRole("button", { name: "Use this account" }).click();
+    const chosen = page.getByRole("radio", { name: /EMEKA NWOSU/ });
+    assert.equal(await chosen.getAttribute("aria-checked"), "true");
+    assert.ok((await chosen.innerText()).includes("This payment only"));
+
+    await page.getByLabel("They receive", { exact: true }).fill("15000");
+    await page.getByRole("button", { name: "Review payment" }).click();
+    await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
+    assert.ok((await page.locator("dl").innerText()).includes("EMEKA NWOSU"));
+    // Nothing is removed before the payment is accepted.
+    assert.equal(calls.filter(c => c.method === "DELETE").length, 0);
+    await page.getByRole("button", { name: "Confirm payment" }).click();
+    await page.getByLabel("PIN", { exact: true }).fill("4829");
+    await page.waitForURL(`**/app/orders/bank_payment/${bankOrder.id}`);
+
+    const quoteCall = calls.find(c => c.path === "/api/v1/payments/bank/quotes");
+    assert.deepEqual(quoteCall.body, {
+      funding_asset: "USDC", network: "base-fixture", beneficiary_id: newAccount.id, destination_currency: "NGN", receive_amount: "15000",
+    });
+    assert.deepEqual(calls.find(c => c.path === "/api/v1/beneficiaries").body, { type: "bank", lookup_id: lookupId, holder_type: "individual" });
+    const order = calls.map(c => `${c.method} ${c.path}`);
+    const submitted = order.indexOf("POST /api/v1/payments/bank");
+    const removed = order.indexOf(`DELETE /api/v1/beneficiaries/${newAccount.id}`);
+    assert.ok(submitted >= 0 && removed > submitted, "the one-time recipient is removed only after the payment is accepted");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a recipient kept for next time is not removed, and saved accounts can be searched on Pay and on the accounts page", async () => {
+  const extra = ["TUNDE BAKARE", "NGOZI EZE", "FOLAKE ADEYEMI"].map((name, i) => ({
+    ...otherAccount, id: `9f4c7152-6e80-4fa1-b23d-4e5f6071829${i}`, account_name: name, account_number_masked: `******55${i}${i}`,
+  }));
+  state.extraBeneficiaries = extra;
+  const { browser, page, calls } = await paymentBrowser((route, call) => {
+    if (call.path === "/api/v1/payments/bank/quotes") return route.fulfill({ status: 201, json: { data: bankQuote } });
+    if (call.path.endsWith("/confirm")) return route.fulfill({ json: { data: { authorization_token: "f".repeat(64), expires_at: "2030-01-01T00:02:00Z" } } });
+    if (call.path === "/api/v1/payments/bank") return route.fulfill({ status: 202, json: { data: bankOrder } });
+    return route.abort();
+  });
+  try {
+    await page.goto(origin + "/app/pay-anyone");
+    const search = page.getByRole("searchbox", { name: "Search saved bank accounts" });
+    await search.fill("ngozi");
+    assert.deepEqual((await page.getByTestId("payee").allInnerTexts()).map(t => t.split("\n")[0]).sort(), ["ADA OKAFOR", "NGOZI EZE"].sort(),
+      "the selected account stays visible while searching");
+    await page.getByRole("radio", { name: /NGOZI EZE/ }).click();
+    await search.fill("5511");
+    await page.getByRole("radio", { name: /FOLAKE ADEYEMI/ }).waitFor({ state: "detached" });
+    await page.getByRole("radio", { name: /NGOZI EZE/ }).waitFor();
+    await page.getByLabel("They receive", { exact: true }).fill("15000");
+    await page.getByRole("button", { name: "Review payment" }).click();
+    await page.getByRole("button", { name: "Confirm payment" }).click();
+    await page.getByLabel("PIN", { exact: true }).fill("4829");
+    await page.waitForURL(`**/app/orders/bank_payment/${bankOrder.id}`);
+    assert.equal(calls.find(c => c.path === "/api/v1/payments/bank/quotes").body.beneficiary_id, extra[1].id);
+    assert.equal(calls.filter(c => c.method === "DELETE").length, 0, "a saved recipient is never removed by paying it");
+
+    await page.goto(origin + "/app/beneficiaries");
+    await page.getByRole("searchbox", { name: "Search saved bank accounts" }).fill("zz-nobody");
+    await page.getByText("No saved account matches").waitFor();
+    await page.getByRole("searchbox", { name: "Search saved bank accounts" }).fill("tunde");
+    await page.getByText("TUNDE BAKARE").waitFor();
+    assert.equal(await page.getByText("CHIDI OBI").count(), 0);
   } finally {
     await browser.close();
   }

@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDown, Clock, RefreshCw } from "lucide-react";
+import { ArrowDown, ArrowUp, Clock, RefreshCw } from "lucide-react";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -70,15 +70,17 @@ export type LiveQuoteOptions = {
   check?: (side: QuoteSide, amount: string) => string | null;
   /** While false (the customer is reviewing), an expired quote isn't refreshed by itself. */
   autoRefresh: boolean;
+  /** The side the customer types in first (Pay defaults to the naira amount). */
+  initialSide?: QuoteSide;
 };
 
 function legAmount(quote: PaymentQuote, side: QuoteSide): string {
   return trimAmount(side === "source" ? quote.terms.source.amount : quote.terms.destination.amount);
 }
 
-export function useLiveQuote({ kind, sides, body, routeKey, check, autoRefresh }: LiveQuoteOptions): LiveQuote {
+export function useLiveQuote({ kind, sides, body, routeKey, check, autoRefresh, initialSide }: LiveQuoteOptions): LiveQuote {
   const [values, setValues] = React.useState<Record<QuoteSide, string>>({ source: "", destination: "" });
-  const [edited, setEdited] = React.useState<QuoteSide>("source");
+  const [edited, setEdited] = React.useState<QuoteSide>(initialSide ?? "source");
   const [status, setStatus] = React.useState<Status>("idle");
   const [quote, setQuote] = React.useState<PaymentQuote | null>(null);
   const [deadline, setDeadline] = React.useState<number | null>(null);
@@ -408,11 +410,14 @@ export function LiveQuotePanel({
   sides,
   hint,
   disabled,
+  primary = "source",
 }: {
   live: LiveQuote;
   sides: LiveQuoteSides;
   hint?: string;
   disabled?: boolean;
+  /** Which amount comes first: Pay puts the naira the recipient gets on top. */
+  primary?: QuoteSide;
 }) {
   const busy = live.status === "loading" || live.status === "waiting";
   const other = otherSide(live.edited);
@@ -421,29 +426,29 @@ export function LiveQuotePanel({
   return (
     <div className="grid grid-cols-1 gap-3">
       <div className="relative grid grid-cols-1 gap-1.5">
-        <AmountBox
-          label={sides.source.label}
-          side="source"
-          live={live}
-          currency={sides.source.currency}
-          computing={busy && other === "source" && !!live.values[live.edited]}
-          disabled={disabled}
-        />
-        <span
-          aria-hidden
-          className="absolute left-1/2 top-1/2 z-10 inline-flex size-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-surface text-ink-500 shadow-soft"
-        >
-          <ArrowDown className="size-4" />
-        </span>
-        <AmountBox
-          label={sides.destination.label}
-          side="destination"
-          live={live}
-          currency={sides.destination.currency}
-          computing={busy && other === "destination" && !!live.values[live.edited]}
-          disabled={disabled}
-          readOnlyHint={hint}
-        />
+        {(primary === "destination" ? (["destination", "source"] as const) : (["source", "destination"] as const)).map(
+          (side, index) => (
+            <React.Fragment key={side}>
+              {index === 1 && (
+                <span
+                  aria-hidden
+                  className="absolute left-1/2 top-1/2 z-10 inline-flex size-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-surface text-ink-500 shadow-soft"
+                >
+                  {primary === "destination" ? <ArrowUp className="size-4" /> : <ArrowDown className="size-4" />}
+                </span>
+              )}
+              <AmountBox
+                label={sides[side].label}
+                side={side}
+                live={live}
+                currency={sides[side].currency}
+                computing={busy && other === side && !!live.values[live.edited]}
+                disabled={disabled}
+                readOnlyHint={side === "destination" ? hint : undefined}
+              />
+            </React.Fragment>
+          ),
+        )}
       </div>
       <div className="flex min-h-7 flex-wrap items-center justify-between gap-x-3 gap-y-2 text-sm" aria-live="polite">
         {quote && !busy ? (

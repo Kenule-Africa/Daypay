@@ -12,6 +12,7 @@ import {
   type LiveQuoteOptions,
   type LiveQuoteSides,
 } from "@/components/account/live-quote";
+import { AddAccount, SearchAccounts } from "@/components/account/bank-accounts";
 import { usePinConfirmation } from "@/components/account/transaction-pin";
 import { BankLogo } from "@/components/ui/bank-logo";
 import { Button } from "@/components/ui/button";
@@ -19,7 +20,7 @@ import { STILL_CONFIRMING, useBlockingRequest } from "@/components/ui/loading-ov
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { NetworkIcon, TokenIcon } from "@/components/ui/token-icon";
-import type { ApiFailure } from "@/lib/api";
+import { request, type ApiFailure } from "@/lib/api";
 import type { Beneficiary, PaymentKind, PaymentLeg, PaymentOrder, PaymentQuote, WalletDetail, WalletNetwork } from "@/lib/contracts";
 import { compareDecimal, CONFIRM_MARGIN_SECONDS, termsChanged, trimAmount, type QuoteSide } from "@/lib/live-quote";
 import {
@@ -27,6 +28,7 @@ import {
   beneficiaryLabel,
   eligibleBeneficiaries,
   feeRate,
+  matchesBeneficiary,
   orderHref,
   otherStablecoin,
   paymentEndpoints,
@@ -179,12 +181,15 @@ function ReviewCard({
   review,
   setReview,
   onEdit,
+  onAccepted,
 }: {
   kind: PaymentKind;
   live: LiveQuote;
   review: Review;
   setReview: (review: Review) => void;
   onEdit: () => void;
+  /** Runs once the payment is accepted, before the order page opens. */
+  onAccepted?: () => Promise<void>;
 }) {
   const sendBlocking = useBlockingRequest();
   const router = useRouter();
@@ -239,6 +244,7 @@ function ReviewCard({
       json: body,
     }, { abortOnTimeout: false, keep: outcome => outcome.ok, onTimeout: () => setError(STILL_CONFIRMING) });
     if (result.ok) {
+      await onAccepted?.();
       router.push(orderHref(kind, result.data.id));
       return;
     }
@@ -621,8 +627,17 @@ export function BankPayoutFlow({
   initialAsset?: string;
 }) {
   const route = useRoute(wallets, initialAsset);
-  const accounts = eligibleBeneficiaries(beneficiaries, kind);
+  const pay = kind === "bank_payment";
+  // Accounts verified here during this visit; `once` holds the ones the customer chose not to keep.
+  const [added, setAdded] = React.useState<Beneficiary[]>([]);
+  const [once, setOnce] = React.useState<ReadonlySet<string>>(() => new Set());
+  const saved = eligibleBeneficiaries(beneficiaries, kind);
+  const accounts = [...added.filter(item => !saved.some(x => x.id === item.id)), ...saved];
   const [beneficiary, setBeneficiary] = React.useState(accounts[0]?.id ?? "");
+  const [query, setQuery] = React.useState("");
+  const [adding, setAdding] = React.useState(false);
+  // Pay is priced in naira by default; the customer can switch to the stablecoin amount.
+  const [denomination, setDenomination] = React.useState<QuoteSide>(pay ? "destination" : "source");
   const addHref = `/app/beneficiaries?next=${kind === "offramp" ? "/app/cash-out" : "/app/pay-anyone"}`;
   const available = route.wallet?.balance?.available ?? null;
   const sides: LiveQuoteSides = {
@@ -632,6 +647,7 @@ export function BankPayoutFlow({
   const flow = useQuoteFlow({
     kind,
     sides,
+    initialSide: denomination,
     routeKey: `${route.asset}:${route.network?.network}:${beneficiary}`,
     body: (side, amount) =>
       route.network && beneficiary
@@ -646,84 +662,182 @@ export function BankPayoutFlow({
     check: (side, amount) => balanceCheck(side, amount, available),
   });
 
+  // A recipient used once is removed from the saved list only after the payment is accepted:
+  // the payment keeps its own record of the verified account.
+  async function forgetUnsaved() {
+    if (!once.has(beneficiary)) return;
+    await request(`/api/v1/beneficiaries/${beneficiary}`, { method: "DELETE" }).catch(() => undefined);
+  }
+
   if (flow.review) {
-    return <ReviewCard kind={kind} live={flow.live} review={flow.review} setReview={flow.setReview} onEdit={() => flow.setReview(null)} />;
+    return (
+      <ReviewCard
+        kind={kind}
+        live={flow.live}
+        review={flow.review}
+        setReview={flow.setReview}
+        onEdit={() => flow.setReview(null)}
+        onAccepted={pay ? forgetUnsaved : undefined}
+      />
+    );
   }
   const short = overBalance(flow.live.quote, available);
+  const shown = accounts.filter(item => item.id === beneficiary || matchesBeneficiary(item, query));
+  const picker = (
+    <>
+      <AssetPicker label="Pay from" assets={route.assets} value={route.asset} onChange={route.chooseAsset} />
+      <NetworkPicker networks={route.networks} value={route.network?.network} onChange={route.chooseNetwork} />
+    </>
+  );
+
+  if (!route.network) {
+    return (
+      <FlowLayout picker={picker}>
+        <Notice tone="info" title={`${route.asset} isn't ready yet`} live={false}>
+          Set up your {route.asset} wallet first. Payments are made from it.
+        </Notice>
+      </FlowLayout>
+    );
+  }
+  if (!pay && accounts.length === 0) {
+    return (
+      <FlowLayout picker={picker}>
+        <Notice tone="info" title="Add your bank account first" live={false}>
+          Cash out goes to a verified account in your own name.{" "}
+          <Link href={addHref} className="font-medium underline">
+            Add a bank account
+          </Link>
+        </Notice>
+      </FlowLayout>
+    );
+  }
+
+  const newRecipient = (
+    <div className="rounded-panel bg-paper p-4 sm:p-5" data-testid="new-recipient">
+      <h3 className="text-sm font-semibold text-ink-800">New recipient</h3>
+      <p className="mt-1 text-sm leading-relaxed text-ink-500">We confirm the account name with the bank before you can pay.</p>
+      <div className="mt-4">
+        <AddAccount
+          openFirst={accounts.length > 0}
+          offerSave
+          onCancel={accounts.length ? () => setAdding(false) : undefined}
+          onSaved={(item, keep) => {
+            const known = saved.some(x => x.id === item.id);
+            setAdded(list => [item, ...list.filter(x => x.id !== item.id)]);
+            setOnce(current => {
+              const next = new Set(current);
+              if (keep || known) next.delete(item.id);
+              else next.add(item.id);
+              return next;
+            });
+            setBeneficiary(item.id);
+            setQuery("");
+            setAdding(false);
+          }}
+        />
+      </div>
+    </div>
+  );
+
   return (
-    <form onSubmit={flow.start} noValidate>
-      <FlowLayout
-        picker={
-          <>
-            <AssetPicker label="Pay from" assets={route.assets} value={route.asset} onChange={route.chooseAsset} />
-            <NetworkPicker networks={route.networks} value={route.network?.network} onChange={route.chooseNetwork} />
-          </>
-        }
-      >
-        {accounts.length === 0 ? (
-          <Notice tone="info" title={kind === "offramp" ? "Add your bank account first" : "Add a bank account first"} live={false}>
-            {kind === "offramp" ? "Cash out goes to a verified account in your own name. " : "Pay naira to a verified Nigerian bank account. "}
-            <Link href={addHref} className="font-medium underline">
-              Add a bank account
-            </Link>
-          </Notice>
-        ) : !route.network ? (
-          <Notice tone="info" title={`${route.asset} isn't ready yet`} live={false}>
-            Set up your {route.asset} wallet first. Payments are made from it.
-          </Notice>
+    <FlowLayout picker={picker}>
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="payee-title" className="text-sm font-semibold text-ink-700">
+            {kind === "offramp" ? "Your bank account" : "Pay to"}
+          </h2>
+          {pay && accounts.length > 0 && !adding && (
+            <Button type="button" size="sm" variant="soft" onClick={() => setAdding(true)}>
+              <Plus aria-hidden /> New recipient
+            </Button>
+          )}
+        </div>
+        {pay && (adding || accounts.length === 0) ? (
+          <div className="mt-2.5">{newRecipient}</div>
         ) : (
           <>
-            <div className="min-w-0">
-              <h2 id="payee-title" className="text-sm font-semibold text-ink-700">
-                {kind === "offramp" ? "Your bank account" : "Pay to"}
-              </h2>
-              <div role="radiogroup" aria-labelledby="payee-title" className="mt-2.5 grid grid-cols-1 gap-1.5">
-                {accounts.map(item => {
-                  const current = item.id === beneficiary;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={current}
-                      aria-label={`${beneficiaryLabel(item)}, ${item.account_name}`}
-                      onClick={() => setBeneficiary(item.id)}
-                      className={cn(
-                        "flex w-full min-w-0 items-center gap-3 rounded-panel px-3 py-2.5 text-left transition-colors",
-                        current ? "bg-brand-50" : "bg-paper hover:bg-paper-2",
-                      )}
-                      data-testid="payee"
-                    >
-                      <BankLogo code={item.bank_code} name={item.bank_name} className="size-9 shrink-0" />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate font-medium text-ink-900">{item.account_name}</span>
-                        <span className="flex min-w-0 gap-1.5 text-sm text-ink-500">
-                          <span className="truncate">{item.display_label?.trim() || item.bank_name}</span>
-                          <span className="shrink-0 tabular-nums">{item.account_number_masked.replace(/^\*+/, "••")}</span>
-                        </span>
-                      </span>
-                      <span className={cn("flex size-5 shrink-0 items-center justify-center", !current && "invisible")}>
-                        <Check aria-hidden className="size-4 text-brand-600" />
-                      </span>
-                    </button>
-                  );
-                })}
+            {accounts.length > 4 && (
+              <div className="mt-2.5">
+                <SearchAccounts value={query} onChange={setQuery} />
               </div>
+            )}
+            <div role="radiogroup" aria-labelledby="payee-title" className="mt-2.5 grid grid-cols-1 gap-1.5">
+              {shown.map(item => {
+                const current = item.id === beneficiary;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={current}
+                    aria-label={`${beneficiaryLabel(item)}, ${item.account_name}`}
+                    onClick={() => setBeneficiary(item.id)}
+                    className={cn(
+                      "flex w-full min-w-0 items-center gap-3 rounded-panel px-3 py-2.5 text-left transition-colors",
+                      current ? "bg-brand-50" : "bg-paper hover:bg-paper-2",
+                    )}
+                    data-testid="payee"
+                  >
+                    <BankLogo code={item.bank_code} name={item.bank_name} className="size-9 shrink-0" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium text-ink-900">{item.account_name}</span>
+                      <span className="flex min-w-0 gap-1.5 text-sm text-ink-500">
+                        <span className="truncate">{once.has(item.id) ? "This payment only" : item.display_label?.trim() || item.bank_name}</span>
+                        <span className="shrink-0 tabular-nums">{item.account_number_masked.replace(/^\*+/, "••")}</span>
+                      </span>
+                    </span>
+                    <span className={cn("flex size-5 shrink-0 items-center justify-center", !current && "invisible")}>
+                      <Check aria-hidden className="size-4 text-brand-600" />
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {shown.length <= 1 && query.trim() && (
+              <p className="mt-2 text-sm text-ink-600" role="status">
+                No other saved account matches “{query.trim()}”.
+              </p>
+            )}
+            {!pay && (
               <Link href={addHref} className="mt-2 inline-flex w-fit items-center gap-1.5 text-sm font-medium text-brand-600 hover:underline">
                 <Plus aria-hidden className="size-4" /> Add another bank account
               </Link>
-            </div>
-            <LiveQuotePanel
-              live={flow.live}
-              sides={sides}
-              hint={available ? `Available ${displayAmount(available) ?? "—"} ${route.asset}` : undefined}
-            />
-            {short && <Notice tone="error">This is more than your available balance, including costs.</Notice>}
-            <ContinueButton live={flow.live} label="Review payment" blocked={short} />
+            )}
           </>
         )}
-      </FlowLayout>
-    </form>
+      </div>
+      {beneficiary && !(pay && adding) && (
+        <form onSubmit={flow.start} noValidate className="grid grid-cols-1 gap-5">
+          {pay && (
+            <div role="radiogroup" aria-label="Enter the amount in" className="grid grid-cols-2 gap-1 rounded-panel bg-paper-2 p-1">
+              {(["destination", "source"] as const).map(side => (
+                <button
+                  key={side}
+                  type="button"
+                  role="radio"
+                  aria-checked={denomination === side}
+                  onClick={() => setDenomination(side)}
+                  className={cn(
+                    "min-h-10 rounded-control text-sm font-semibold transition-colors",
+                    denomination === side ? "bg-surface text-ink-950 shadow-soft" : "text-ink-600 hover:text-ink-900",
+                  )}
+                >
+                  {side === "destination" ? "Naira (NGN)" : route.asset}
+                </button>
+              ))}
+            </div>
+          )}
+          <LiveQuotePanel
+            live={flow.live}
+            sides={sides}
+            primary={denomination}
+            hint={available ? `Available ${displayAmount(available) ?? "—"} ${route.asset}` : undefined}
+          />
+          {short && <Notice tone="error">This is more than your available balance, including costs.</Notice>}
+          <ContinueButton live={flow.live} label="Review payment" blocked={short} />
+        </form>
+      )}
+    </FlowLayout>
   );
 }
 
