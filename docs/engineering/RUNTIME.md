@@ -81,3 +81,7 @@ The custody signer reads its KEK set from the protected file that the supervisor
 ## Corporate read incidents · DEC-056
 
 No new process, secret or toggle. The FinOps payment executor uses PostgreSQL scheduling. `bash scripts/production.sh monitor` prints corporate read state and retry time separately from service health. Inspect failed attempts by provider, operation, classification, HTTP status where available, count, next attempt and correlation ID. Audit events `REVENUE_SYNC_FAILED` and `REVENUE_SYNC_RECOVERED` capture classification changes. A deferred read emits no per-loop warning. Review stale routes and cases even when probes pass. Never collect raw responses or secrets.
+
+### DEC-056 database grants
+
+`withdrawal-grants.psql` explicitly revokes the old `record_revenue_wallet`, `record_revenue_balances` and `record_revenue_receipts` entry points. The owner executes them within `finish_revenue_sync` only after checking the wallet, operation and lease. Startup rejects extra security-definer privileges. The admin owner has read-only access to the route identifiers, partial-read time and checkpoint for monitoring. The existing chain verifier and wallet configuration roles remain separate.

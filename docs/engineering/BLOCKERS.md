@@ -2,7 +2,7 @@
 
 ## DEC-056 · Corporate history access · 16 December 2026
 
-**Open.** Owner evidence confirms verification, USDC and USDT balances on Polygon and Solana, and enabled admin reconciliation. OnSwitch Free plan denies `GET /wallet/{wallet_id}/transactions?page=1&limit=100` (HTTP 400). History success remains unknown. Verify reduced polling after deployment. Only the provider/account owner can restore entitlement. Require a completed scan and reconciliation of the gap. Real receipt matching, chain finality and collection require approved live acceptance.
+**Open.** Owner evidence confirms verification, USDC and USDT balances on Polygon and Solana, and enabled admin reconciliation. OnSwitch Free plan denies `GET /wallet/{wallet_id}/transactions?page=1&limit=100` (HTTP 400). History success remains unknown. Verify reduced polling after deployment. Only the provider/account owner can restore entitlement. Full pages now advance a durable overlapping checkpoint. Unstable ordering, concurrent inserts and growth exceeding scan throughput can still leave gaps. Confirm terminal observations and reconcile independently. Verify all four balance lines together after deployment. Real receipt matching, chain finality and collection require approved live acceptance.
 
 ## Customer UI redesign · 2026-12-15 (`feat/customer-ui-ux-redesign`, DEC-053)
 

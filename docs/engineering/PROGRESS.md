@@ -1,5 +1,9 @@
 # Engineering progress
 
+## DEC-056 · PR #55 independent review
+
+Codex retains `202612160001` and shared provider controls. Claude has DEC-057 and `202612160002` reserved for live quotes after rebase. Removed direct runtime access to three record helpers. Added overlapping durable history recovery, shared read cooldowns, per-route partial balance handling and upgrade ACL checks. [Review revision bbfc6c0](https://github.com/Kenule-Africa/Daypay/actions/runs/49683682710) passed 556 backend tests, with three separate sandbox tests ignored, plus frontend and PostgreSQL 16/18. Its logs confirm the 451-record interrupted traversal, stale lease rejection, four-route recovery, admin freshness and cloned-reader cooldown tests. The subsequent adapter regression covers a malformed sibling alongside explicit zero and decimal observations. See [PR #55](https://github.com/Kenule-Africa/Daypay/pull/55) for final SHA and upgrade evidence. Entitlement, independent gap reconciliation and live collection remain open.
+
 ## DEC-056 · 16 December 2026
 
 Implemented independent leased corporate reads, normalized restrictions, admin monitoring and controlled rechecks. Extended upgrade coverage for four recipients, existing PIN and session, ledger preservation and roles. [Intermediate Actions](https://github.com/Kenule-Africa/Daypay/actions/runs/49674562281) passed backend including adapter and financial regressions on `f719b9bd4150569244e80271a38ee3f7cb015a8a`. [UI revision](https://github.com/Kenule-Africa/Daypay/actions/runs/49676059827) passed frontend and PostgreSQL 16/18 initialization. See PR checks for final SHA evidence. No live change.

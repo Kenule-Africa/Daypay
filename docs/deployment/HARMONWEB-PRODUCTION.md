@@ -390,7 +390,7 @@ read -r -p 'Matching deployment run ID: ' DEPLOY
 gh run watch "$DEPLOY" -R Kenule-Africa/Daypay --exit-status
 ```
 
-The deployment stops the API, migrates and reapplies grants before workers restart. No manual SQL. On the host in the same shell run the following.
+The deployment stops the API, migrates and reapplies grants before workers restart. The grant script revokes legacy direct record permissions from PUBLIC and the withdrawal executor. Its allowlist and worker readiness enforce the lease interface. Upgrade only from accepted main. Discard disposable databases built from earlier PR drafts because the unpublished migration changed. No manual SQL. On the host in the same shell run the following.
 
 ```bash
 bash scripts/production.sh schema | tail -n 3
@@ -400,7 +400,7 @@ bash scripts/production.sh monitor
 
 1. Confirm `202612160001`, healthy workers, existing sessions and PIN enforcement, unchanged corporate registration and four recipients. Compare ledger balances and settings allowing for independently documented activity.
 2. In Treasury & revenue verify four observation ages over a ten-minute cycle and verification on its twelve-hour cadence. Confirm a denied history read gives HTTP 400, subscription restriction, no invented success and a future retry. Repeat monitor after several worker cycles. Check attempt time stays fixed until due and other reads continue. Check the next scheduled attempt after the displayed deadline.
-3. After independently authorized restoration of access, wait for automatic recovery or use the [controlled recheck](../engineering/WALLET-OPERATIONS.md#corporate-reads--dec-056). Check one audit event, full page coverage, reset counters and gap reconciliation. Leave unresolved receipts open.
+3. After independently authorized restoration of access, wait for automatic recovery or use the [controlled recheck](../engineering/WALLET-OPERATIONS.md#corporate-reads--dec-056). Check the recheck audit if requested, failure reset, page progress and independent gap reconciliation. For a long history expect SCANNING, a rising checkpoint with one-page overlap and a fresh page one every five minutes. Confirm the short-page timestamp and subsequent sweep. A stopped checkpoint or sustained churn requires reconciliation. Check that BALANCE_INCOMPLETE preserves usable data, marks omitted routes stale or unavailable and clears only after all four routes return. Leave unresolved receipts open.
 4. Separately approved live acceptance requires a controlled fee-bearing payment, provider reference, one matching receipt, independent finality and a single 1150/1180 collection posting. Reconcile fees, customer liability, treasury and provider evidence. Never repeat uncertain execution. No live payment is authorized by this procedure.
 
 If health or integrity checks fail, stop promotion, isolate affected workers and retain sanitized incident evidence. After schema change do not restart the old worker or force a rollback. Use a reviewed forward fix or separately authorized coordinated recovery with financial reconciliation.

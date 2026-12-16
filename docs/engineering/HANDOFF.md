@@ -1,5 +1,9 @@
 # Engineering handoff
 
+## PR #55 review handoff
+
+The coordinator assigned shared read pacing and corporate resilience to Codex (DEC-056, `202612160001`). Claude must rebase live quotes after #55 merges, take DEC-057 and `202612160002`, and clone the existing authenticated client. Preserve the checkpointed revenue loop and read pause on rebase. Review [provider integration notes](PROVIDER-CAPABILITIES.md#shared-read-controls--dec-056) and the upgrade checks before merging either branch.
+
 ## DEC-056 · 16 December 2026
 
 Base includes merged #52–54. Preserve the verified registration and four routes. Review the [maintenance upgrade](../deployment/HARMONWEB-PRODUCTION.md#corporate-read-resilience--dec-056) and exact PR SHA checks before promotion. Owner evidence supersedes earlier verification and admin reconciliation prerequisites. History remains commercially restricted. Check observation ages and reconcile coverage before accepting real collection. No subscription change, wallet setup or activation.

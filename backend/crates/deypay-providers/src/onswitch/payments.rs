@@ -278,7 +278,7 @@ struct WalletData {
 #[derive(Deserialize)]
 struct BalanceData {
     #[serde(default)]
-    breakdown: Vec<BalanceLine>,
+    breakdown: Vec<Box<RawValue>>,
 }
 
 #[derive(Deserialize)]
@@ -843,6 +843,9 @@ impl PaymentProvider for OnSwitch {
         let balances = data
             .breakdown
             .into_iter()
+            // A malformed sibling cannot erase a usable route. The database
+            // checks the returned set against all active recipients.
+            .filter_map(|line| serde_json::from_str::<BalanceLine>(line.get()).ok())
             .filter(|line| asset_code_ok(&line.id))
             .map(|line| (line.id, line.balance.0))
             .collect();
@@ -1183,6 +1186,28 @@ mod tests {
         );
         assert_eq!(references, vec![REFERENCE.to_string()]);
         assert!(more);
+    }
+
+    #[tokio::test]
+    async fn corporate_balance_preserves_valid_lines_without_filling_gaps() {
+        let body = r#"{"success":true,"data":{"breakdown":[
+            {"id":"polygon:usdc","balance":0},
+            {"id":"solana:usdc","balance":null},
+            {"id":"solana:usdt","balance":"1.235678"}
+        ]}}"#;
+        let (origin, server) = serve_once(Some(answer("200 OK", body)));
+        let result = client(origin)
+            .wallet_balance("aaaaaaaaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(
+            result.value,
+            vec![
+                ("polygon:usdc".into(), "0".into()),
+                ("solana:usdt".into(), "1.235678".into())
+            ]
+        );
     }
 
     /// OnSwitch's actual production answer (2026-12-09): `code` and `name`

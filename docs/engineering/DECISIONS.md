@@ -1,5 +1,13 @@
 # Engineering decisions
 
+## DEC-056 · Independent review corrections
+
+Coordinator allocation reserves DEC-057 and `202612160002` for Claude's subsequent live quote changes. PR #55 retains DEC-056 and its unpublished `202612160001`. Codex owns shared provider controls and corporate monitoring.
+
+- Runtime evidence writes go through `claim_revenue_sync` and `finish_revenue_sync`. Revoke direct execution of the three internal record helpers, including on upgrades. Validate wallet, operation, unexpired token and history page sequence in the database.
+- The [provider contract](../providers/Switch-Docs/api-reference/wallet/get-transactions.md) specifies one-based pages and a limit of 100. It promises no stable ordering, snapshot or cursor. Poll page one, overlap the last full page and advance once. After three full pages commit progress and yield for five minutes. A short page records an observed end only. Repeated sweeps and receipt uniqueness tolerate overlap. Independent reconciliation remains necessary for churn and shifting boundaries.
+- Require every active registered route for a complete balance success. The [breakdown contract](../providers/Switch-Docs/api-reference/wallet/get-balance.md) gives no omitted-as-zero guarantee. Keep usable observations and the last complete success separately. Missing prior values stay unavailable and omitted older observations become stale immediately.
+
 ## DEC-056 · Corporate wallet reads and financial observations · 16 December 2026
 
 The owner confirmed DEC-030 verification and balance retrieval. OnSwitch returned HTTP 400 with `success=false` and “API access is unavailable on the Free plan” for wallet history. The worker used the last success as its only clock. Without a successful read it retried every 1.6 seconds (roughly 54,000 attempts/day if continuous).
