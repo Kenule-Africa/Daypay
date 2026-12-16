@@ -187,6 +187,32 @@ impl PgWallets {
 }
 
 impl WalletStore for PgWallets {
+    async fn capabilities(&self, customer: Uuid) -> Result<Vec<AssetCapabilities>, WalletError> {
+        self.0
+            .call(
+                "SELECT asset, internal_transfer, external_withdrawal, onramp, offramp, pay_anyone, conversion
+                 FROM withdrawals.customer_capabilities($1)",
+                vec![Arg::Id(Some(customer))],
+            )
+            .await?
+            .iter()
+            .map(|row| {
+                let flag = |name: &str| -> Result<bool, WalletError> {
+                    row.try_get(name).map_err(corrupt)
+                };
+                Ok(AssetCapabilities {
+                    asset: row.try_get("asset").map_err(corrupt)?,
+                    internal_transfer: flag("internal_transfer")?,
+                    external_withdrawal: flag("external_withdrawal")?,
+                    onramp: flag("onramp")?,
+                    offramp: flag("offramp")?,
+                    pay_anyone: flag("pay_anyone")?,
+                    conversion: flag("conversion")?,
+                })
+            })
+            .collect()
+    }
+
     async fn initialize(&self, customer: Uuid) -> Result<u32, WalletError> {
         let row = self
             .0

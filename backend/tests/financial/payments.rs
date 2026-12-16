@@ -4611,10 +4611,8 @@ async fn a_confirmation_acknowledgement_never_credits_and_a_reverted_status_is_h
     let report = lane.run_once(10).await.unwrap();
     assert_eq!(report.confirmations, 1);
     assert!(report.lookups >= 1);
-    assert_eq!(
-        *confirmed.lock().unwrap(),
-        vec![world.provider_reference(order).await]
-    );
+    let reference = world.provider_reference(order).await;
+    assert_eq!(*confirmed.lock().unwrap(), vec![reference]);
     assert_eq!(
         world.declaration(order).await,
         ("ACKNOWLEDGED".into(), Some("PROCESSING".into()), 1)
@@ -5153,5 +5151,76 @@ async fn rechecks_are_rate_limited_and_restored_services_notify_customers(pool: 
         .await
         .as_deref(),
         Some("42501")
+    );
+}
+
+/// Capability reporting (DEC-059): each product is offered exactly where its
+/// own activation, route, catalogue and custodial wallet allow it, and an
+/// emergency suspension closes it at once, as the initiations enforce.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn capabilities_follow_activations_and_suspensions(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    let alice = world.customer(1, 0).await;
+    let app = acting_as(&world.pool, "deypay_app");
+    let read = |customer: Uuid| {
+        let app = app.clone();
+        async move {
+            let rows: Vec<(String, bool, bool, bool, bool, bool, bool)> = sqlx::query_as(
+                "SELECT asset, internal_transfer, external_withdrawal, onramp, offramp, pay_anyone, conversion
+                 FROM withdrawals.customer_capabilities($1)",
+            )
+            .bind(customer)
+            .fetch_all(&app)
+            .await
+            .unwrap();
+            rows
+        }
+    };
+    // Payments are activated on Polygon; transfers and withdrawals are not.
+    let usdc = |rows: &[(String, bool, bool, bool, bool, bool, bool)]| {
+        rows.iter().find(|r| r.0 == "USDC").cloned().unwrap()
+    };
+    assert_eq!(
+        usdc(&read(alice.id).await),
+        ("USDC".into(), false, false, true, true, true, true)
+    );
+    // A customer without a custodial wallet can start nothing.
+    let stranger = Uuid::from_u128(0x0BA7_FFFF);
+    assert!(
+        read(stranger)
+            .await
+            .iter()
+            .all(|r| !(r.1 || r.2 || r.3 || r.4 || r.5 || r.6))
+    );
+
+    // Activating internal transfers on Polygon USDC opens "send".
+    sqlx::raw_sql(
+        "INSERT INTO payments.internal_transfer_activations(asset_network_id, approval_reference, max_operation_minor)
+         SELECT m.id, 'TEST-FIXTURE', 100000000 FROM wallets.asset_networks m
+         JOIN wallets.assets a ON a.id = m.asset_id JOIN wallets.networks n ON n.id = m.network_id
+         WHERE a.symbol = 'USDC' AND n.code = 'polygon'",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    assert!(usdc(&read(alice.id).await).1);
+
+    // Emergency suspensions close the product (and only it).
+    let operators = world.operators().await;
+    for scope in ["INTERNAL_TRANSFER", "ONRAMP"] {
+        sqlx::query(
+            "INSERT INTO admin.financial_suspensions(scope, reason, suspended_by)
+             VALUES ($1, 'Provider outage drill for capabilities', $2)",
+        )
+        .bind(scope)
+        .bind(operators.one)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        usdc(&read(alice.id).await),
+        ("USDC".into(), false, false, false, true, true, true)
     );
 }

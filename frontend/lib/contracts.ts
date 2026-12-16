@@ -131,7 +131,16 @@ export type Wallet = {
   balance: WalletBalance | null;
   ngn_rate?: string | null;
   restrictions: WalletRestriction[];
-  capabilities: { deposit: boolean; send: boolean };
+  /** What the customer can start now (DEC-059): eligibility, activations, routes and suspensions. */
+  capabilities: {
+    deposit: boolean;
+    send: boolean;
+    withdraw: boolean;
+    add_money: boolean;
+    cash_out: boolean;
+    pay_anyone: boolean;
+    convert: boolean;
+  };
   created_at: string;
   updated_at: string;
 };
@@ -659,4 +668,29 @@ export type Beneficiary = {
   verified_at: string;
   verification_current: boolean;
   created_at: string;
+};
+
+/** An operator's customer-facing notice about a paused or degraded service (DEC-059). */
+export type ServiceNotice = {
+  id: string;
+  scope: "all" | "external_withdrawal" | "internal_transfer" | "onramp" | "offramp" | "pay_anyone" | "conversion";
+  provider: string | null;
+  severity: "maintenance" | "degraded" | "outage";
+  title: string;
+  message: string;
+  published_at: string;
+};
+
+/** An on-ramp's verification progress (DEC-059). Only the order status is evidence of payment. */
+export type PaymentVerification = {
+  declared_at: string | null;
+  confirmation_status: "queued" | "dispatched" | "acknowledged" | "refused" | "uncertain" | "not_eligible" | null;
+  confirmation_provider_status: string | null;
+  confirmation_answered_at: string | null;
+  reason: string | null;
+  last_checked_at: string | null;
+  delayed: boolean;
+  under_investigation: boolean;
+  watch_until: string | null;
+  issue: { case_reference: string; status: string | null; reported_at: string | null } | null;
 };

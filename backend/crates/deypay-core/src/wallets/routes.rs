@@ -8,8 +8,8 @@
 //! visibility never grants permission to move funds.
 use crate::customers::routes::{error, json_object, json_response};
 use crate::wallets::service::{
-    AddressState, ChainFamily, DepositAddress, Restriction, SupportedNetwork, Wallet, WalletError,
-    WalletNetwork, WalletService, WalletStatus,
+    AddressState, AssetCapabilities, ChainFamily, DepositAddress, SupportedNetwork, Wallet,
+    WalletError, WalletNetwork, WalletService, WalletStatus,
 };
 use axum::{
     Router,
@@ -179,17 +179,52 @@ fn family(value: ChainFamily) -> &'static str {
     }
 }
 
-fn restrictions(wallet: &Wallet, policy_approved: bool) -> Vec<&'static str> {
-    let mut names: Vec<&'static str> = wallet
+/// The database's restrictions only (DEC-059): the ledger-only transfer
+/// gate is no longer reported as a restriction on provider-backed products.
+fn restrictions(wallet: &Wallet) -> Vec<&'static str> {
+    wallet
         .restrictions
         .iter()
         .map(|r| r.public_name())
-        .collect();
-    let policy = Restriction::FinancialActivityNotEnabled.public_name();
-    if !policy_approved && !names.contains(&policy) {
-        names.push(policy);
+        .collect()
+}
+
+/// What the customer can start for this wallet now: the account and wallet
+/// eligibility the database reports, combined with each product's own
+/// routes, activations and suspensions (DEC-059). `send` is a transfer to
+/// another DEYPAY customer, executed by the provider-backed pipeline.
+fn capabilities_json(wallet: &Wallet, caps: Option<&AssetCapabilities>) -> Value {
+    let spend = wallet.eligible();
+    let caps = caps.cloned().unwrap_or_default();
+    json!({
+        "deposit": wallet.deposit_networks > 0,
+        "send": spend && caps.internal_transfer,
+        "withdraw": spend && caps.external_withdrawal,
+        "add_money": spend && caps.onramp,
+        "cash_out": spend && caps.offramp,
+        "pay_anyone": spend && caps.pay_anyone,
+        "convert": spend && caps.conversion,
+    })
+}
+
+/// Fail-closed: when availability cannot be read, nothing is offered as
+/// available (balances and deposits are still shown).
+async fn capabilities(api: &WalletApi, customer: Uuid) -> Vec<AssetCapabilities> {
+    match api.service.capabilities(customer).await {
+        Ok(caps) => caps,
+        Err(problem) => {
+            tracing::warn!(
+                event = "wallet_capabilities_unavailable",
+                error = ?problem,
+                "Product availability could not be read; reporting none"
+            );
+            Vec::new()
+        }
     }
-    names
+}
+
+fn caps_for<'a>(caps: &'a [AssetCapabilities], wallet: &Wallet) -> Option<&'a AssetCapabilities> {
+    caps.iter().find(|c| c.asset == wallet.asset)
 }
 
 fn balance_json(wallet: &Wallet) -> Value {
@@ -202,7 +237,7 @@ fn balance_json(wallet: &Wallet) -> Value {
     })
 }
 
-fn wallet_json(wallet: &Wallet, policy_approved: bool) -> Value {
+fn wallet_json(wallet: &Wallet, caps: Option<&AssetCapabilities>) -> Value {
     json!({
         "id": wallet.id.to_string(),
         "asset": wallet.asset,
@@ -210,11 +245,8 @@ fn wallet_json(wallet: &Wallet, policy_approved: bool) -> Value {
         "status": wallet.effective_status().public_name(),
         "balance": balance_json(wallet),
         "ngn_rate": wallet.ngn_rate,
-        "restrictions": restrictions(wallet, policy_approved),
-        "capabilities": {
-            "deposit": wallet.deposit_networks > 0,
-            "send": wallet.can_send(policy_approved),
-        },
+        "restrictions": restrictions(wallet),
+        "capabilities": capabilities_json(wallet, caps),
         "created_at": wallet.created_at,
         "updated_at": wallet.updated_at,
     })
@@ -263,8 +295,11 @@ async fn setup(State(api): Api, customer: AuthenticatedCustomer) -> Response {
 async fn list(State(api): Api, customer: AuthenticatedCustomer) -> Response {
     match api.service.wallets(customer.id()).await {
         Ok(wallets) => {
-            let approved = api.service.policy_approved();
-            let data: Vec<Value> = wallets.iter().map(|w| wallet_json(w, approved)).collect();
+            let caps = capabilities(&api, customer.id()).await;
+            let data: Vec<Value> = wallets
+                .iter()
+                .map(|w| wallet_json(w, caps_for(&caps, w)))
+                .collect();
             json_response(StatusCode::OK, json!({"data": data}))
         }
         Err(problem) => failure(problem),
@@ -287,7 +322,8 @@ async fn detail(
         Ok(networks) => networks,
         Err(problem) => return failure(problem),
     };
-    let mut body = wallet_json(&wallet, api.service.policy_approved());
+    let caps = capabilities(&api, customer.id()).await;
+    let mut body = wallet_json(&wallet, caps_for(&caps, &wallet));
     body["networks"] = networks.iter().map(network_json).collect();
     json_response(StatusCode::OK, json!({"data": body}))
 }

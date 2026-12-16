@@ -46,7 +46,7 @@ const usdcWallet = {
   status: "active",
   balance: { available: "1234567.500000", reserved: "2.000000", total: "1234569.500000" },
   restrictions: ["kyc_required", "financial_activity_not_enabled"],
-  capabilities: { deposit: false, send: false },
+  capabilities: { deposit: false, send: false, withdraw: true, add_money: true, cash_out: true, pay_anyone: true, convert: true },
   created_at: "2026-11-26T10:00:00.000000Z",
   updated_at: "2026-11-26T10:00:00.000000Z",
 };
@@ -281,14 +281,14 @@ before(async () => {
       if (req.headers.cookie !== `${SESSION}=${TOKEN}`) return json(res, 401, { error: { code: "AUTHENTICATION_REQUIRED" } });
       if (state.wallets !== 200) return json(res, state.wallets, { error: { code: "SERVICE_UNAVAILABLE" } });
       if (req.url === "/api/v1/wallets") {
-        const capabilities = { deposit: false, send: state.send };
+        const capabilities = { deposit: false, send: state.send, withdraw: true, add_money: true, cash_out: true, pay_anyone: true, convert: true };
         return json(res, 200, { data: [usdcWallet, usdtWallet].map(wallet => ({ ...wallet, capabilities })) });
       }
       if (req.url === `/api/v1/wallets/${usdcWallet.id}`) {
         return json(res, 200, {
           data: {
             ...usdcWallet,
-            capabilities: { deposit: false, send: state.send },
+            capabilities: { deposit: false, send: state.send, withdraw: true, add_money: true, cash_out: true, pay_anyone: true, convert: true },
             networks: [
               network("base-fixture", "active", { address: VERIFIED_ADDRESS, memo: null }),
               { ...network("polygon-fixture", "pending", null), withdrawal: { available: state.withdraw } },
@@ -306,7 +306,7 @@ before(async () => {
         return json(res, 200, { data: state.setup });
       }
       if (req.url === `/api/v1/wallets/${usdtWallet.id}`) {
-        return json(res, 200, { data: { ...usdtWallet, capabilities: { deposit: false, send: state.send }, networks: [] } });
+        return json(res, 200, { data: { ...usdtWallet, capabilities: { deposit: false, send: state.send, withdraw: true, add_money: true, cash_out: true, pay_anyone: true, convert: true }, networks: [] } });
       }
       return json(res, 404, { error: { code: "NOT_FOUND", message: "Wallet not found", details: {} } });
     }
@@ -942,7 +942,8 @@ test("an asset opens its actions in place; deposit and sending stay unavailable 
     for (const href of ["/app/deposits?asset=USDC", "/app/payments/send?asset=USDC"]) {
       assert.equal(await sheet.locator(`a[href="${href}"]`).count(), 0, `${href} is not offered while unavailable`);
     }
-    assert.equal(await sheet.getByText("Not available yet").count(), 2);
+    assert.equal(await sheet.getByText("Not available yet").count(), 1);
+    assert.equal(await sheet.getByText("Not available right now").count(), 1);
     assert.ok((await sheet.innerText()).includes("$1,234,567.50 available"));
     state.send = true;
     await page.reload();
@@ -2277,8 +2278,8 @@ test("Deposit offers an external wallet, a DeyPay username and naira, each openi
     const card = page.getByRole("region", { name: "Available balance" });
     assert.equal(await card.getByRole("navigation").count(), 0, "no quick actions inside the card");
     assert.equal(await card.getByRole("link", { name: "Transactions" }).getAttribute("href"), "/app/activity");
-    await card.getByRole("button", { name: "Deposit" }).click();
-    await page.getByRole("dialog", { name: "Deposit" }).waitFor();
+    // Deposit is offered once, in the quick actions, not again on the card.
+    assert.equal(await card.getByRole("button", { name: "Deposit" }).count(), 0);
   } finally {
     await browser.close();
   }

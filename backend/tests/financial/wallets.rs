@@ -923,7 +923,7 @@ async fn customer_wallets_are_created_once_at_zero(pool: PgPool) {
             ],
             "a wallet does not imply KYC approval or financial permission"
         );
-        assert!(!wallet.can_send(world.service.policy_approved()));
+        assert!(!wallet.eligible());
     }
     let ledger: (i64, i64) = sqlx::query_as(
         "SELECT count(*), count(*) FILTER (WHERE b.balance_minor = 0) FROM ledger.accounts a
@@ -1505,10 +1505,11 @@ async fn restrictions_fail_closed_and_never_bypass_the_ledger(pool: PgPool) {
         .unwrap();
     let clear = world.wallet_of(alice, "USDC").await;
     assert!(clear.restrictions.is_empty());
-    assert!(
-        !clear.can_send(world.service.policy_approved()),
-        "the shipped application gate still refuses"
-    );
+    // Eligible for spending; each product still needs its own activated
+    // route (withdrawals.customer_capabilities), and the ledger-only
+    // transfer gate stays closed.
+    assert!(clear.eligible());
+    assert!(!world.service.policy_approved());
     assert_eq!(
         world.wallet_of(alice, "USDT").await.restrictions,
         vec![Restriction::FinancialActivityNotEnabled],

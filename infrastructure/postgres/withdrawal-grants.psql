@@ -231,7 +231,8 @@ GRANT EXECUTE ON FUNCTION
     withdrawals.declare_payment(uuid,text,uuid),
     withdrawals.report_payment_issue(uuid,text,uuid,text,timestamptz,text,text,text,text,text),
     withdrawals.customer_payment_progress(uuid,uuid),
-    withdrawals.current_service_notices()
+    withdrawals.current_service_notices(),
+    withdrawals.customer_capabilities(uuid)
 TO deypay_app;
 -- The shared email worker (Batch 3) claims notification emails and records
 -- the email provider's outcome; the withdrawal executor projects them.
@@ -539,6 +540,7 @@ BEGIN
         ('deypay_app', 'withdrawals.report_payment_issue(uuid,text,uuid,text,timestamptz,text,text,text,text,text)'),
         ('deypay_app', 'withdrawals.customer_payment_progress(uuid,uuid)'),
         ('deypay_app', 'withdrawals.current_service_notices()'),
+        ('deypay_app', 'withdrawals.customer_capabilities(uuid)'),
         ('deypay_withdrawal_verifier', 'withdrawals.revenue_chain_work(integer)'),
         ('deypay_withdrawal_verifier', 'withdrawals.record_revenue_chain_result(uuid,text,text,text,text,bytea)'),
         ('deypay_withdrawal_executor', 'withdrawals.funding_codes(uuid)'),

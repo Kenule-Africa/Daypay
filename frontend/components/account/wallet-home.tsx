@@ -193,8 +193,9 @@ export function WalletHome({
 }
 
 /**
- * The balance card: the spendable balance, a link to every transaction and
- * one Deposit action. The DeyPay mark sits faintly behind the figures.
+ * The balance card: the spendable balance and a link to every transaction.
+ * Deposit lives once, in the quick actions below it. The DeyPay mark sits
+ * faintly behind the figures.
  */
 function BalanceCard({ wallets, hidden, toggle }: { wallets: Wallet[] | null; hidden: boolean; toggle: () => void }) {
   const list = wallets ?? [];
@@ -263,7 +264,7 @@ function BalanceCard({ wallets, hidden, toggle }: { wallets: Wallet[] | null; hi
           </p>
         )}
 
-        <div className="mt-6 flex flex-wrap items-end justify-between gap-3">
+        <div className="mt-5 flex min-h-7 items-end">
           <p className="min-w-0 text-[0.8125rem] tabular-nums text-ink-300">
             {wallets === null ? null : hidden ? (
               "Balance hidden"
@@ -273,14 +274,6 @@ function BalanceCard({ wallets, hidden, toggle }: { wallets: Wallet[] | null; hi
               "Naira estimate unavailable"
             ) : null}
           </p>
-          <DepositChooser>
-            <button
-              type="button"
-              className="ml-auto inline-flex h-11 min-w-[9.5rem] items-center justify-center gap-2 rounded-full bg-white px-5 text-sm font-semibold text-ink-950 transition-[background-color,transform] duration-200 hover:bg-brand-50 active:scale-[0.98]"
-            >
-              <ArrowDownToLine aria-hidden className="size-4" /> Deposit
-            </button>
-          </DepositChooser>
         </div>
       </div>
     </section>
@@ -305,11 +298,29 @@ function AssetRow({ wallet, hidden }: { wallet: Wallet; hidden: boolean }) {
       title: "To DeyPay",
       text: "Send to another DeyPay user",
       icon: AtSign,
-      unavailable: wallet.capabilities.send && wallet.balance ? undefined : "Not available yet",
+      unavailable: wallet.capabilities.send ? (wallet.balance ? undefined : "No balance yet") : "Not available right now",
     },
-    { href: `/app/withdraw?asset=${asset}`, title: "To Crypto Wallet", text: "Send to an external wallet", icon: WalletIcon },
-    { href: `/app/convert?asset=${asset}`, title: "Convert", text: "Swap USDC and USDT", icon: ArrowLeftRight },
-    { href: `/app/cash-out?asset=${asset}`, title: "Cash Out", text: "Receive naira in your bank account", icon: Banknote },
+    {
+      href: `/app/withdraw?asset=${asset}`,
+      title: "To Crypto Wallet",
+      text: "Send to an external wallet",
+      icon: WalletIcon,
+      unavailable: wallet.capabilities.withdraw ? undefined : "Not available right now",
+    },
+    {
+      href: `/app/convert?asset=${asset}`,
+      title: "Convert",
+      text: "Swap USDC and USDT",
+      icon: ArrowLeftRight,
+      unavailable: wallet.capabilities.convert ? undefined : "Not available right now",
+    },
+    {
+      href: `/app/cash-out?asset=${asset}`,
+      title: "Cash Out",
+      text: "Receive naira in your bank account",
+      icon: Banknote,
+      unavailable: wallet.capabilities.cash_out ? undefined : "Not available right now",
+    },
     { href: "/app/activity", title: "Transactions", text: "Everything you've sent and received", icon: History },
   ];
   return (
