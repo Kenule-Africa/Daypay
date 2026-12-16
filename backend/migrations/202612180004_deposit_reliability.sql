@@ -951,3 +951,26 @@ CREATE TRIGGER customer_sync AFTER INSERT OR UPDATE ON payments.internal_transfe
     FOR EACH ROW EXECUTE FUNCTION withdrawals.signal_customer_change();
 CREATE TRIGGER customer_sync AFTER INSERT OR UPDATE ON notifications.notifications
     FOR EACH ROW EXECUTE FUNCTION withdrawals.signal_customer_change();
+
+-- One deposit, one announcement. A deposit is credited once and publishes one
+-- DEPOSIT_CREDITED event in the credit's transaction, and notifications are
+-- unique per event. This guard also keeps a second announcement of the same
+-- deposit (a republished or replayed event) from reaching the customer or
+-- their inbox twice: the insert is skipped, so no email is queued either.
+CREATE FUNCTION withdrawals.one_notice_per_deposit() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF NEW.kind IN ('DEPOSIT_CREDITED','PAYMENT_RECEIVED') AND NEW.link LIKE '/app/deposits/%' THEN
+        PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('deypay_deposit_notice:' || NEW.link));
+        IF EXISTS (SELECT 1 FROM notifications.notifications n
+                   WHERE n.user_id = NEW.user_id AND n.link = NEW.link
+                     AND n.kind IN ('DEPOSIT_CREDITED','PAYMENT_RECEIVED')) THEN
+            RETURN NULL;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION withdrawals.one_notice_per_deposit() FROM PUBLIC;
+CREATE TRIGGER one_notice_per_deposit BEFORE INSERT ON notifications.notifications
+    FOR EACH ROW EXECUTE FUNCTION withdrawals.one_notice_per_deposit();

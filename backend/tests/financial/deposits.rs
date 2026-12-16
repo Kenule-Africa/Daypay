@@ -3052,3 +3052,144 @@ async fn committed_deposit_changes_signal_the_customer_and_rollbacks_do_not(pool
     assert_eq!(next_signal(&mut listener).await, Some(alice.to_string()));
     assert_ne!(next_signal(&mut listener).await, Some(bob.to_string()));
 }
+
+/// Runs the notification projector once (the withdrawal lane's job; its role
+/// grants are covered by the withdrawal tests).
+async fn project_notices(pool: &PgPool) -> i32 {
+    sqlx::query_scalar("SELECT withdrawals.project_notifications(100)")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+type DepositNotice = (String, Option<String>, Option<String>, Option<String>);
+
+/// (kind, link, reference, email status) of a customer's notifications.
+async fn deposit_notices(pool: &PgPool, customer: Uuid) -> Vec<DepositNotice> {
+    sqlx::query_as(
+        "SELECT n.kind, n.link, n.transaction_reference, d.status FROM notifications.notifications n
+         LEFT JOIN notifications.email_deliveries d ON d.notification_id = n.id
+         WHERE n.user_id = $1 ORDER BY n.created_at, n.id",
+    )
+    .bind(customer)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_deposit_is_announced_once_and_only_after_its_credit_commits(pool: PgPool) {
+    let world = setup(pool).await;
+    let alice = world.customer("alice@customer.test").await;
+    world
+        .address(alice, "USDC", "polygon", ALICE_EVM, "ACTIVE")
+        .await;
+    let tx = evm_tx(40);
+    let deposit = world.final_deposit(&tx, "12500000").await;
+
+    // Detected, final and awaiting clearance: nothing is announced yet.
+    project_notices(&world.pool).await;
+    assert!(deposit_notices(&world.pool, alice).await.is_empty());
+
+    assert_eq!(
+        world
+            .decide(COMPLIANCE_LOGIN, world.compliance, deposit, "CLEARED")
+            .await,
+        Ok(String::from("CLEARED"))
+    );
+    world.activate_credit(world.usdc, 1_000 * UNIT).await;
+    world
+        .open_custody("1100", world.usdc, "onswitch.polygon")
+        .await;
+    world.retry_now(deposit).await;
+    project_notices(&world.pool).await;
+    assert!(
+        deposit_notices(&world.pool, alice).await.is_empty(),
+        "clearance alone is not a credit"
+    );
+    assert_eq!(
+        world.credits.credit(deposit).await.unwrap(),
+        CreditOutcome::Credited
+    );
+
+    // The committed credit is announced once, in the app and by email.
+    project_notices(&world.pool).await;
+    project_notices(&world.pool).await;
+    let reference: String = sqlx::query_scalar(
+        "SELECT t.public_reference FROM payments.transactions t
+         JOIN payments.deposits d ON d.transaction_id = t.id WHERE d.id = $1",
+    )
+    .bind(deposit)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    let expected: Vec<DepositNotice> = vec![(
+        "DEPOSIT_CREDITED".to_owned(),
+        Some(format!("/app/deposits/{deposit}")),
+        Some(reference.clone()),
+        Some("PENDING".to_owned()),
+    )];
+    assert_eq!(deposit_notices(&world.pool, alice).await, expected);
+
+    // Retried credits, a repeated chain inspection request and a replayed
+    // announcement of the same deposit add nothing.
+    assert_eq!(
+        world.credits.credit(deposit).await.unwrap(),
+        CreditOutcome::AlreadyCredited
+    );
+    let polygon: Uuid = scalar(
+        &world.pool,
+        "SELECT id FROM wallets.networks WHERE code = 'polygon'",
+    )
+    .await;
+    sqlx::query_scalar::<_, String>(
+        "SELECT deposits.request_chain_recovery($1, $2, $3, 'CHAIN_DISCOVERY', NULL)",
+    )
+    .bind(polygon)
+    .bind(&tx)
+    .bind(ALICE_EVM)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    sqlx::query("SELECT deposits.publish($1, 'DEPOSIT_CREDITED', NULL)")
+        .bind(deposit)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    project_notices(&world.pool).await;
+    assert_eq!(deposit_notices(&world.pool, alice).await, expected);
+    let parked: i64 = scalar(
+        &world.pool,
+        "SELECT count(*) FROM notifications.pending_events WHERE parked_at IS NOT NULL OR attempts > 0",
+    )
+    .await;
+    assert_eq!(parked, 0, "a skipped duplicate is not a projection failure");
+
+    // The branded email states the amount, asset, network and reference and
+    // links to the deposit; it is claimed for sending once.
+    let claimed: Vec<(String, Value)> = sqlx::query_as(
+        "SELECT template_id, template_data FROM withdrawals.claim_notification_emails(10, 60)",
+    )
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(claimed.len(), 1);
+    let origin =
+        deypay_shared::notifications::AppOrigin::parse("https://deypay.app", false).unwrap();
+    let rendered =
+        deypay_shared::notifications::render(&claimed[0].0, &claimed[0].1, &origin).unwrap();
+    for shown in [
+        "12.50 USDC".to_owned(),
+        "Polygon".to_owned(),
+        reference,
+        format!("https://deypay.app/app/deposits/{deposit}"),
+    ] {
+        assert!(rendered.text.contains(&shown), "{shown}: {}", rendered.text);
+    }
+    let again: Vec<(Uuid,)> =
+        sqlx::query_as("SELECT delivery_id FROM withdrawals.claim_notification_emails(10, 60)")
+            .fetch_all(&world.pool)
+            .await
+            .unwrap();
+    assert!(again.is_empty());
+}
