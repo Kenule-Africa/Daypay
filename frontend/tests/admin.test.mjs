@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { adminPath, isUuid } from "../lib/admin-api.ts";
-import { formatMinor, humanize, isAsset, shortId } from "../lib/admin-format.ts";
+import { observedHolding, formatMinor, humanize, isAsset, shortId } from "../lib/admin-format.ts";
 
 const NGN = { symbol: "NGN", precision: 2, type: "FIAT" };
 const USDT = { symbol: "USDT", precision: 6, type: "STABLECOIN" };
@@ -98,4 +98,13 @@ test("invitation tokens travel only in the URL fragment", () => {
   assert.match(forms, /location\.hash/);
   assert.match(forms, /history\.replaceState/);
   assert.doesNotMatch(forms, /searchParams\.get\("token"\)/);
+});
+
+test("corporate holdings preserve zero, stale, unavailable and asset boundaries", () => {
+  const row = { asset: "USDC", precision: 6, reported_balance_minor: "0", freshness: "CURRENT" };
+  assert.equal(observedHolding([row]), "0.00 USDC");
+  assert.equal(observedHolding([row, { ...row, reported_balance_minor: null }]), "Unavailable");
+  assert.equal(observedHolding([row, { ...row, asset: "USDT" }]), "Unavailable");
+  assert.equal(observedHolding([{ ...row, freshness: "STALE", reported_balance_minor: "300001" }]), "Stale · 0.300001 USDC");
+  assert.equal(observedHolding([]), "Unavailable");
 });

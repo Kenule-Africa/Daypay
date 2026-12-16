@@ -375,6 +375,20 @@ async fn only_the_gateway_reaches_the_interface_and_the_operator_comes_from_the_
         .await
         .unwrap();
     assert!(dashboard.is_object());
+    let revenue = acting(&gateway, &admin.session, "SELECT admin.revenue(NULL,NULL)")
+        .await
+        .unwrap();
+    assert!(revenue["sync"].as_array().unwrap().is_empty());
+    assert_eq!(
+        acting(
+            &gateway,
+            &admin.session,
+            "SELECT admin.recheck_revenue('ONSWITCH','HISTORY','Restored access')"
+        )
+        .await
+        .unwrap_err(),
+        "LE013"
+    );
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
@@ -608,4 +622,71 @@ async fn restrictions_and_emergency_suspension_are_controlled_and_audited(pool: 
     assert!(suspended().await.unwrap());
     acting(&gateway, &second.session, &decide).await.unwrap();
     assert!(!suspended().await.unwrap());
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn finance_rechecks_only_failed_reads_after_retry_after(pool: PgPool) {
+    let gateway = setup(&pool).await;
+    let admin = activate(
+        &pool,
+        &gateway,
+        "finance@example.test",
+        &["FINANCE_OPERATIONS"],
+    )
+    .await;
+    sqlx::raw_sql(
+        "INSERT INTO integrations.provider_environment(environment) VALUES('sandbox');
+         INSERT INTO payments.revenue_wallets(provider_id,environment,external_wallet_id,approval_reference)
+         SELECT id,'sandbox','aaaaaaaaaaaaaaaaaaaaaaaa','TEST-FIXTURE'
+         FROM integrations.providers WHERE provider_code='ONSWITCH';
+         INSERT INTO payments.revenue_recipients(revenue_wallet_id,asset_network_id,address,approval_reference)
+         SELECT w.id,m.id,CASE WHEN n.code='polygon' THEN '0x'||repeat('7e',20)
+             ELSE 'So11111111111111111111111111111111111111112' END,'TEST-FIXTURE'
+         FROM payments.revenue_wallets w CROSS JOIN wallets.asset_networks m
+         JOIN wallets.networks n ON n.id=m.network_id JOIN wallets.assets a ON a.id=m.asset_id
+         WHERE a.symbol IN ('USDC','USDT') AND n.code IN ('polygon','solana');
+         INSERT INTO payments.revenue_balance_observations(revenue_wallet_id,asset_network_id,
+             balance_minor,evidence_sha256,observed_at)
+         SELECT r.revenue_wallet_id,m.id,0,decode(repeat('00',32),'hex'),
+             CASE WHEN a.symbol='USDC' THEN now() ELSE now()-interval '2 minutes' END
+         FROM payments.revenue_recipients r JOIN wallets.asset_networks m ON m.id=r.asset_network_id
+         JOIN wallets.networks n ON n.id=m.network_id JOIN wallets.assets a ON a.id=m.asset_id
+         WHERE n.code='polygon';
+         INSERT INTO payments.revenue_sync(wallet_id,operation,attempted_at,partial_at,failures,failure)
+         SELECT id,'BALANCE',now()-interval '1 minute',now()-interval '1 minute',1,'BALANCE_INCOMPLETE'
+         FROM payments.revenue_wallets;
+         INSERT INTO payments.revenue_sync(wallet_id,operation,attempted_at,failures,failure,retry_at,retry_floor)
+         SELECT id,'HISTORY',now()-interval '10 minutes',1,'PROVIDER_SUBSCRIPTION',
+             now()+interval '1 day',now()+interval '5 minutes' FROM payments.revenue_wallets;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let read = "SELECT admin.revenue(NULL,NULL)";
+    let request = "SELECT admin.recheck_revenue('ONSWITCH','HISTORY','Subscription restored')";
+    let view = acting(&gateway, &admin.session, read).await.unwrap();
+    assert_eq!(view["sync"][0]["failure"], "BALANCE_INCOMPLETE");
+    assert!(view["sync"][0]["succeeded_at"].is_null());
+    let routes = view["wallet"].as_array().unwrap();
+    assert_eq!(routes.len(), 4);
+    assert_eq!(routes[0]["freshness"], "CURRENT");
+    assert_eq!(routes[0]["reported_balance_minor"], "0");
+    assert_eq!(routes[1]["freshness"], "UNAVAILABLE");
+    assert_eq!(routes[2]["freshness"], "STALE");
+    assert_eq!(routes[3]["freshness"], "UNAVAILABLE");
+    assert_eq!(view["sync"][1]["availability"], "SUBSCRIPTION_RESTRICTED");
+    assert_eq!(view["sync"][1]["recheck_allowed"], false);
+    assert_eq!(
+        acting(&gateway, &admin.session, request).await.unwrap_err(),
+        "AD409"
+    );
+    sqlx::query("UPDATE payments.revenue_sync SET retry_floor=now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let result = acting(&gateway, &admin.session, request).await.unwrap();
+    assert_eq!(result["status"], "SCHEDULED");
+    let view = acting(&gateway, &admin.session, read).await.unwrap();
+    assert_eq!(view["sync"][1]["recheck_allowed"], false);
+    assert!(view["sync"][1]["succeeded_at"].is_null());
 }

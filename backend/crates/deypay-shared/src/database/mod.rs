@@ -137,10 +137,9 @@ impl WorkloadAccess {
                     "withdrawals.payment_history_target()",
                     "withdrawals.record_payment_history_page(integer,text[],boolean,bytea)",
                     "withdrawals.record_payment_history_failure(integer)",
+                    "withdrawals.claim_revenue_sync(uuid,text)",
+                    "withdrawals.finish_revenue_sync(uuid,text,uuid,jsonb,bytea,text,integer,bigint,boolean)",
                     "withdrawals.revenue_wallet_work()",
-                    "withdrawals.record_revenue_wallet(uuid,text,jsonb,bytea)",
-                    "withdrawals.record_revenue_balances(uuid,jsonb,bytea)",
-                    "withdrawals.record_revenue_receipts(uuid,jsonb,bytea)",
                     // Customer notification projection (Batch 4), run by this worker.
                     "withdrawals.project_notifications(integer)",
                     "integrations.environment_status()",

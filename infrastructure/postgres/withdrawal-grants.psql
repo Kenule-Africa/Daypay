@@ -45,6 +45,7 @@ GRANT SELECT (id, user_id, token_hash, revoked_at, refresh_required, expires_at,
 GRANT SELECT, INSERT, UPDATE ON payments.provider_requests, payments.payment_quotes, payments.payment_orders,
     payments.developer_fees, payments.revenue_receipts, payments.account_lookups, payments.bank_beneficiaries,
     payments.institutions, payments.payment_history_cursors TO deypay_withdrawals_owner;
+GRANT SELECT, INSERT, UPDATE ON payments.revenue_sync TO deypay_withdrawals_owner;
 GRANT SELECT, INSERT ON payments.revenue_balance_observations TO deypay_withdrawals_owner;
 -- Refund cases, late provider records and dual-controlled payment
 -- resolutions; a refund's linked deposits are append-only.
@@ -233,6 +234,12 @@ GRANT EXECUTE ON FUNCTION withdrawals.project_notifications(integer) TO deypay_w
 GRANT USAGE ON SCHEMA withdrawals TO deypay_provider_webhooks;
 GRANT EXECUTE ON FUNCTION withdrawals.record_email_event(text,text,timestamptz) TO deypay_provider_webhooks;
 -- Withdrawal executor: provider submission, lookups and fee estimates.
+-- Existing installations retain explicit function ACLs across replacement.
+REVOKE EXECUTE ON FUNCTION
+    withdrawals.record_revenue_wallet(uuid,text,jsonb,bytea),
+    withdrawals.record_revenue_balances(uuid,jsonb,bytea),
+    withdrawals.record_revenue_receipts(uuid,jsonb,bytea)
+FROM PUBLIC, deypay_withdrawal_executor;
 REVOKE EXECUTE ON FUNCTION withdrawals.record_submission(uuid,uuid,text,text,text,text,text,text,bytea) FROM deypay_withdrawal_executor;
 GRANT EXECUTE ON FUNCTION
     withdrawals.funding_codes(uuid),
@@ -261,10 +268,9 @@ GRANT EXECUTE ON FUNCTION
     withdrawals.payment_history_target(),
     withdrawals.record_payment_history_page(integer,text[],boolean,bytea),
     withdrawals.record_payment_history_failure(integer),
-    withdrawals.revenue_wallet_work(),
-    withdrawals.record_revenue_wallet(uuid,text,jsonb,bytea),
-    withdrawals.record_revenue_balances(uuid,jsonb,bytea),
-    withdrawals.record_revenue_receipts(uuid,jsonb,bytea)
+    withdrawals.claim_revenue_sync(uuid,text),
+    withdrawals.finish_revenue_sync(uuid,text,uuid,jsonb,bytea,text,integer,bigint,boolean),
+    withdrawals.revenue_wallet_work()
 TO deypay_withdrawal_executor;
 -- Missed incoming transfers (202612090001): the executor reads each provider
 -- wallet's recent history and queues receipts for the chain observer.
@@ -316,7 +322,7 @@ DECLARE
         'payments.provider_balance_observations','payments.provider_balance_syncs',
         'payments.custody_shortfalls','payments.pricing_policies','payments.payment_activations',
         'payments.account_lookup_policy','payments.revenue_wallets','payments.revenue_recipients',
-        'payments.revenue_balance_observations','payments.institutions','payments.account_lookups',
+        'payments.revenue_sync','payments.revenue_balance_observations','payments.institutions','payments.account_lookups',
         'payments.bank_beneficiaries','payments.provider_requests','payments.payment_quotes',
         'payments.payment_orders','payments.developer_fees','payments.revenue_receipts',
         'payments.payment_history_cursors','payments.payment_refunds','payments.payment_refund_deposits',
@@ -509,10 +515,9 @@ BEGIN
         ('deypay_withdrawal_executor', 'withdrawals.payment_history_target()'),
         ('deypay_withdrawal_executor', 'withdrawals.record_payment_history_page(integer,text[],boolean,bytea)'),
         ('deypay_withdrawal_executor', 'withdrawals.record_payment_history_failure(integer)'),
+        ('deypay_withdrawal_executor', 'withdrawals.claim_revenue_sync(uuid,text)'),
+        ('deypay_withdrawal_executor', 'withdrawals.finish_revenue_sync(uuid,text,uuid,jsonb,bytea,text,integer,bigint,boolean)'),
         ('deypay_withdrawal_executor', 'withdrawals.revenue_wallet_work()'),
-        ('deypay_withdrawal_executor', 'withdrawals.record_revenue_wallet(uuid,text,jsonb,bytea)'),
-        ('deypay_withdrawal_executor', 'withdrawals.record_revenue_balances(uuid,jsonb,bytea)'),
-        ('deypay_withdrawal_executor', 'withdrawals.record_revenue_receipts(uuid,jsonb,bytea)'),
         ('deypay_withdrawal_verifier', 'withdrawals.revenue_chain_work(integer)'),
         ('deypay_withdrawal_verifier', 'withdrawals.record_revenue_chain_result(uuid,text,text,text,text,bytea)'),
         ('deypay_withdrawal_executor', 'withdrawals.funding_codes(uuid)'),

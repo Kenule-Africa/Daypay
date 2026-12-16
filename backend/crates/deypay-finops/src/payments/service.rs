@@ -599,6 +599,25 @@ pub struct RevenueWalletTask {
     pub history_due: bool,
 }
 
+pub struct RevenueClaim {
+    pub resume_page: u32,
+    pub wallet: Uuid,
+    pub operation: &'static str,
+    pub provider: String,
+    pub token: Uuid,
+}
+
+pub struct RevenuePage {
+    pub data: Value,
+    pub digest: [u8; 32],
+    pub more: bool,
+}
+
+pub enum RevenueRead {
+    Page(RevenuePage),
+    Failed(ProviderError),
+}
+
 /// What the provider answered to an initiation.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Initiation {
@@ -685,25 +704,16 @@ pub trait PaymentWorkStore: Sync {
     fn revenue_wallets(
         &self,
     ) -> impl Future<Output = Result<Vec<RevenueWalletTask>, PaymentError>> + Send;
-    fn record_revenue_wallet(
+    fn claim_sync(
         &self,
         wallet: Uuid,
-        external_wallet: &str,
-        addresses: Value,
-        sha256: [u8; 32],
-    ) -> impl Future<Output = Result<String, PaymentError>> + Send;
-    fn record_revenue_balances(
+        operation: &'static str,
+    ) -> impl Future<Output = Result<Option<RevenueClaim>, PaymentError>> + Send;
+    fn finish_sync(
         &self,
-        wallet: Uuid,
-        balances: Value,
-        sha256: [u8; 32],
-    ) -> impl Future<Output = Result<(), PaymentError>> + Send;
-    fn record_revenue_receipts(
-        &self,
-        wallet: Uuid,
-        receipts: Value,
-        sha256: [u8; 32],
-    ) -> impl Future<Output = Result<u32, PaymentError>> + Send;
+        claim: &RevenueClaim,
+        result: RevenueRead,
+    ) -> impl Future<Output = Result<Option<u32>, PaymentError>> + Send;
 }
 
 fn field<'a>(payload: &'a Value, name: &str) -> Option<&'a str> {
@@ -898,9 +908,6 @@ impl PaymentReport {
             > 0
     }
 }
-
-/// How many pages of the revenue wallet's history one pass reads.
-const REVENUE_HISTORY_PAGES: u32 = 3;
 
 pub struct PaymentExecutor<S, P> {
     store: S,
@@ -1110,72 +1117,87 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
 
     async fn read_revenue_wallets(&self, report: &mut PaymentReport) -> Result<(), PaymentError> {
         for wallet in self.store.revenue_wallets().await? {
-            if wallet.verify_due {
-                match self.provider.wallet(&wallet.external_wallet).await {
-                    Ok(answer) => {
-                        let addresses: Map<String, Value> = answer
-                            .value
-                            .addresses
-                            .iter()
-                            .map(|(network, address)| {
-                                (network.clone(), Value::String(address.clone()))
-                            })
-                            .collect();
-                        self.store
-                            .record_revenue_wallet(
-                                wallet.id,
-                                &answer.value.id,
-                                Value::Object(addresses),
-                                answer.sha256,
-                            )
-                            .await?;
-                        report.revenue_reads += 1;
-                    }
-                    Err(_) => report.provider_errors += 1,
+            for (operation, due) in [
+                ("VERIFY", wallet.verify_due),
+                ("BALANCE", wallet.balance_due),
+                ("HISTORY", wallet.history_due),
+            ] {
+                if !due {
+                    continue;
                 }
-            }
-            if wallet.balance_due {
-                match self.provider.wallet_balance(&wallet.external_wallet).await {
-                    Ok(answer) => {
-                        self.store
-                            .record_revenue_balances(
-                                wallet.id,
-                                pairs_json(&answer.value, "asset", "amount"),
-                                answer.sha256,
-                            )
-                            .await?;
-                        report.revenue_reads += 1;
-                    }
-                    Err(_) => report.provider_errors += 1,
-                }
-            }
-            if wallet.history_due {
-                for page in 1..=REVENUE_HISTORY_PAGES {
-                    match self.provider.history(&wallet.external_wallet, page).await {
-                        Ok(answer) => {
-                            let (transfers, more) = answer.value;
-                            report.receipts += self
-                                .store
-                                .record_revenue_receipts(
-                                    wallet.id,
-                                    revenue_receipts(&transfers),
-                                    answer.sha256,
-                                )
-                                .await?;
+                let Some(claim) = self.store.claim_sync(wallet.id, operation).await? else {
+                    continue;
+                };
+                // Always refresh the head. Revisit the last full page before
+                // advancing one page. PostgreSQL checkpoints each response.
+                for page in [1, claim.resume_page, claim.resume_page + 1] {
+                    let result = self
+                        .read_page(&wallet.external_wallet, operation, page)
+                        .await;
+                    let more = result.as_ref().is_ok_and(|p| p.more);
+                    let outcome = match result {
+                        Ok(data) => {
                             report.revenue_reads += 1;
-                            if !more {
-                                break;
-                            }
+                            RevenueRead::Page(data)
                         }
-                        Err(_) => {
-                            report.provider_errors += 1;
-                            break;
-                        }
+                        Err(error) => RevenueRead::Failed(error),
+                    };
+                    let Some(added) = self.store.finish_sync(&claim, outcome).await? else {
+                        break;
+                    };
+                    report.receipts += added;
+                    if !more {
+                        break;
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    async fn read_page(
+        &self,
+        wallet: &str,
+        operation: &str,
+        page: u32,
+    ) -> Result<RevenuePage, ProviderError> {
+        match operation {
+            "VERIFY" => {
+                let answer = self.provider.wallet(wallet).await?;
+                let addresses: Map<String, Value> = answer
+                    .value
+                    .addresses
+                    .into_iter()
+                    .map(|(network, address)| (network, Value::String(address)))
+                    .collect();
+                Ok(RevenuePage {
+                    data: serde_json::json!({"id":answer.value.id,"addresses":addresses}),
+                    digest: answer.sha256,
+                    more: false,
+                })
+            }
+            "BALANCE" => {
+                let answer = self.provider.wallet_balance(wallet).await?;
+                Ok(RevenuePage {
+                    data: pairs_json(&answer.value, "asset", "amount"),
+                    digest: answer.sha256,
+                    more: false,
+                })
+            }
+            "HISTORY" => {
+                let answer = self.provider.history(wallet, page).await?;
+                let (transfers, more) = answer.value;
+                Ok(RevenuePage {
+                    data: serde_json::json!({"page": page, "receipts": revenue_receipts(&transfers)}),
+                    digest: answer.sha256,
+                    more,
+                })
+            }
+            _ => Err(ProviderError::new(
+                ProviderErrorKind::UnsupportedCapability,
+                Delivery::NotSent,
+            )),
+        }
     }
 }
 

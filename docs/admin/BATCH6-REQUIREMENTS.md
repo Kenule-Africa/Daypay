@@ -56,3 +56,6 @@ Batch 5 builds and tests the administrative platform but does not route or activ
     - Confirm that `Origin: https://deypay.app` is refused on a state-changing admin request.
     - CI runs the same journey with `scripts/admin-journey.mjs` against the release stack.
 
+## DEC-056 · Treasury & revenue acceptance
+
+Inspect the three read cards, incident history, latest route positions and selected order period at phone and desktop widths. Distinguish unavailable, stale and exact zero. A missing route observation makes the aggregate unavailable. Compare per-asset and network amounts with the report, account 1150 treasury, 1180 pending settlement and 1170 uncollected custody. Check matched, ambiguous and unmatched receipts separately from final collection. Verify only eligible Finance sessions can schedule a failed read. Confirm the existing reconciliation link and permissions.

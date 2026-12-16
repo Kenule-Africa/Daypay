@@ -1,5 +1,14 @@
 # Roadmap task register
 
+## Coordinator allocation · PR #55 and live quotes
+
+- Codex owns DEC-056 and `202612160001` in PR #55, including provider errors and shared request pacing, corporate read leases and checkpoints, route completeness, grants, monitoring and upgrade checks.
+- Claude owns DEC-057 and `202612160002` for the live quote lifecycle, expiration, bidirectional amount entry and customer experience. After #55 merges, rebase on accepted main, renumber the unpublished quote migration and decision, preserve the DEC-056 polling loop and use the [shared read controls](PROVIDER-CAPABILITIES.md#shared-read-controls--dec-056). Do not ship the older duplicate identifier or a second limiter.
+
+## DEC-056 · Provider resilience and corporate finance · 16 December 2026
+
+Codex owns `feat/codex-provider-resilience-revenue-monitoring` from accepted main `d1f5025334803eb1d561c574443f41c23cc935ba`. Scope covers read errors, FinOps scheduling, migration 202612160001 and grants, admin revenue API and UI, monitoring, upgrade and regression evidence. Require exact-head Actions including the existing-installation upgrade. Keep real collection acceptance separate.
+
 ## DEC-030 · Corporate revenue wallet verification · 15 December 2026
 
 Codex owns the two revenue verification functions in forward migration 202612150001, financial payment regressions and related tracking on feat/codex-dec-030-revenue-wallet-verification. Preserve the existing registration, evidence, audit, freshness and recipient controls. No activation or corporate withdrawals.

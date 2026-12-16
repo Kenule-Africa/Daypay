@@ -66,3 +66,24 @@ export function shortId(id: string): string {
 export function isAsset(value: unknown): value is AssetRef {
   return !!value && typeof value === "object" && !Array.isArray(value) && "symbol" in value && "precision" in value;
 }
+
+export type RevenueRoute = {
+  asset: string;
+  precision: number;
+  network_code: string;
+  reported_balance_minor: string | null;
+  reported_at: string | null;
+  freshness: "CURRENT" | "STALE" | "UNAVAILABLE";
+  treasury_minor: string;
+  pending_settlement_minor: string;
+  uncollected_in_custody_minor: string;
+};
+
+export function observedHolding(rows: RevenueRoute[]): string {
+  const first = rows[0];
+  if (!first || rows.some(r => r.asset !== first.asset || r.precision !== first.precision ||
+    r.freshness === "UNAVAILABLE" || !/^[0-9]+$/.test(r.reported_balance_minor ?? ""))) return "Unavailable";
+  const total = rows.reduce((sum, row) => sum + BigInt(row.reported_balance_minor!), BigInt(0));
+  const label = formatMinor(String(total), { symbol: first.asset, precision: first.precision });
+  return rows.some(row => row.freshness === "STALE") ? "Stale · " + label : label;
+}

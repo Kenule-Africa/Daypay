@@ -460,10 +460,21 @@ deploy() {
     local before after
     before=$(mktemp); after=$(mktemp)
     schema_versions | tr '\n' ' ' > "$before"
-    if [[ -f $root/infrastructure/production/incompatible-migrations.txt && ${DEYPAY_PENDING_MIGRATIONS:-} ]]; then
-        printf '%s\n' $DEYPAY_PENDING_MIGRATIONS > "$config/pending-migrations.txt"
+    local incompatible="$root/infrastructure/production/incompatible-migrations.txt"
+    if [[ -f $incompatible ]]; then
+        local version
+        local -a maintenance=()
+        if [[ ${DEYPAY_MAINTENANCE:-} = 1 ]]; then maintenance=(--maintenance); fi
+        {
+            printf '%s\n' "${DEYPAY_PENDING_MIGRATIONS:-}"
+            while read -r version; do
+                if [[ $version =~ ^[0-9]+$ ]] && ! grep -qw "$version" "$before"; then
+                    printf '%s\n' "$version"
+                fi
+            done < "$incompatible"
+        } > "$config/pending-migrations.txt"
         node "$root/scripts/production-deploy.mjs" gate --pending "$config/pending-migrations.txt" \
-            --incompatible "$root/infrastructure/production/incompatible-migrations.txt" ${DEYPAY_MAINTENANCE:+--maintenance}
+            --incompatible "$incompatible" "${maintenance[@]}" || fail "Pending incompatible migration requires maintenance"
     fi
     local line
     while IFS= read -r line; do
@@ -552,10 +563,22 @@ monitor() {
 SELECT count(*) FROM admin.auth_events
  WHERE event IN ('ACCOUNT_LOCKED','MFA_REPLAY_REFUSED') AND created_at > clock_timestamp() - interval '15 minutes';
 SELECT count(*) FROM operations.reconciliation_cases WHERE status <> 'RESOLVED';
+SELECT concat(p.provider_code,' ',k.op,' ',coalesce(s.failure,
+    CASE WHEN k.op='HISTORY' AND s.resume_page>2 THEN 'SCANNING' WHEN last_read.at IS NULL THEN 'UNVERIFIED' WHEN last_read.at<now()-k.cadence THEN 'STALE' ELSE 'OK' END),
+    ' retry ',coalesce(s.retry_at::text,'none'))
+FROM payments.revenue_wallets w JOIN integrations.providers p ON p.id=w.provider_id
+CROSS JOIN (VALUES ('VERIFY',interval '12 hours'),('BALANCE',interval '10 minutes'),('HISTORY',interval '5 minutes')) k(op,cadence)
+LEFT JOIN payments.revenue_sync s ON s.wallet_id=w.id AND s.operation=k.op
+CROSS JOIN LATERAL (SELECT coalesce(s.succeeded_at,CASE
+    WHEN k.op='VERIFY' AND w.verification_status='VERIFIED' THEN w.verified_at
+    END) AS at) last_read
+WHERE w.retired_at IS NULL;
 SQL
 ) || fail=1
     [[ ${counts[0]:-1} = 0 ]] || { echo "administrative lock or MFA replay events in the last 15 minutes"; fail=1; }
     echo "open reconciliation cases: ${counts[1]:-unknown}"
+    local observation
+    for observation in "${counts[@]:2}"; do echo "corporate read $observation"; done
     # Read the logs first: grep -q closing the pipe early would fail the pipeline
     # under pipefail and hide the very line it found.
     local recent; recent=$(compose logs --since 15m api 2>/dev/null || true)

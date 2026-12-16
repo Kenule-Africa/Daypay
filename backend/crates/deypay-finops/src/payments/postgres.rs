@@ -21,6 +21,8 @@ enum Arg {
     Text(Option<String>),
     Id(Option<Uuid>),
     Int(i32),
+    Status(Option<i32>),
+    Delay(Option<i64>),
     Bytes(Option<Vec<u8>>),
     Texts(Vec<String>),
     Json(Option<Value>),
@@ -74,6 +76,8 @@ impl Calls {
             query = match arg {
                 Arg::Text(value) => query.bind(value.clone()),
                 Arg::Id(value) => query.bind(*value),
+                Arg::Status(value) => query.bind(*value),
+                Arg::Delay(value) => query.bind(*value),
                 Arg::Int(value) => query.bind(*value),
                 Arg::Bytes(value) => query.bind(value.clone()),
                 Arg::Texts(value) => query.bind(value.clone()),
@@ -726,66 +730,89 @@ impl PaymentWorkStore for PgPaymentExecution {
             .collect()
     }
 
-    async fn record_revenue_wallet(
+    async fn claim_sync(
         &self,
         wallet: Uuid,
-        external_wallet: &str,
-        addresses: Value,
-        sha256: [u8; 32],
-    ) -> Result<String, PaymentError> {
-        let row = self
+        operation: &'static str,
+    ) -> Result<Option<RevenueClaim>, PaymentError> {
+        let rows = self
             .0
-            .one(
-                "SELECT withdrawals.record_revenue_wallet($1, $2, $3, $4) AS outcome",
-                vec![
-                    Arg::Id(Some(wallet)),
-                    text(external_wallet),
-                    Arg::Json(Some(addresses)),
-                    Arg::Bytes(Some(sha256.to_vec())),
-                ],
-            )
-            .await?;
-        get(&row, "outcome")
-    }
-
-    async fn record_revenue_balances(
-        &self,
-        wallet: Uuid,
-        balances: Value,
-        sha256: [u8; 32],
-    ) -> Result<(), PaymentError> {
-        self.0
             .call(
-                "SELECT withdrawals.record_revenue_balances($1, $2, $3)",
-                vec![
-                    Arg::Id(Some(wallet)),
-                    Arg::Json(Some(balances)),
-                    Arg::Bytes(Some(sha256.to_vec())),
-                ],
+                "SELECT * FROM withdrawals.claim_revenue_sync($1,$2)",
+                vec![Arg::Id(Some(wallet)), text(operation)],
             )
             .await?;
-        Ok(())
+        rows.first()
+            .map(|row| {
+                Ok(RevenueClaim {
+                    resume_page: u32::try_from(get::<i32>(row, "resume_page")?)
+                        .map_err(|_| PaymentError::Corrupt)?,
+                    wallet,
+                    operation,
+                    provider: get(row, "provider")?,
+                    token: get(row, "token")?,
+                })
+            })
+            .transpose()
     }
 
-    async fn record_revenue_receipts(
+    async fn finish_sync(
         &self,
-        wallet: Uuid,
-        receipts: Value,
-        sha256: [u8; 32],
-    ) -> Result<u32, PaymentError> {
-        let row = self
+        claim: &RevenueClaim,
+        result: RevenueRead,
+    ) -> Result<Option<u32>, PaymentError> {
+        let mut data = None;
+        let mut digest = None;
+        let mut more = false;
+        let mut http = None;
+        let mut delay = None;
+        let code = match result {
+            RevenueRead::Failed(error) => {
+                http = error.http_status.map(i32::from);
+                delay = error.retry_after_seconds.map(i64::from);
+                Some(error.code())
+            }
+            RevenueRead::Page(page) => {
+                data = Some(page.data);
+                digest = Some(page.digest.to_vec());
+                more = page.more;
+                None
+            }
+        };
+        let rows = self
             .0
-            .one(
-                "SELECT withdrawals.record_revenue_receipts($1, $2, $3) AS added",
+            .call(
+                "SELECT * FROM withdrawals.finish_revenue_sync($1,$2,$3,$4,$5,$6,$7,$8,$9)",
                 vec![
-                    Arg::Id(Some(wallet)),
-                    Arg::Json(Some(receipts)),
-                    Arg::Bytes(Some(sha256.to_vec())),
+                    Arg::Id(Some(claim.wallet)),
+                    text(claim.operation),
+                    Arg::Id(Some(claim.token)),
+                    Arg::Json(data),
+                    Arg::Bytes(digest),
+                    Arg::Text(code.map(str::to_owned)),
+                    Arg::Status(http),
+                    Arg::Delay(delay),
+                    Arg::Bool(more),
                 ],
             )
             .await?;
-        let added: i32 = get(&row, "added")?;
-        u32::try_from(added).map_err(|_| PaymentError::Corrupt)
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        if let Some(failure) = get::<Option<String>>(row, "failure")? {
+            let failures: i32 = get(row, "failures")?;
+            let retry: Option<String> = get(row, "retry_at")?;
+            tracing::warn!(
+                provider = %claim.provider, operation = claim.operation, classification = %failure,
+                http_status = ?http, failures, next_attempt = ?retry, correlation = %claim.token,
+                "Corporate wallet read deferred"
+            );
+            return Ok(None);
+        }
+        let added: i32 = get(row, "added")?;
+        Ok(Some(
+            u32::try_from(added).map_err(|_| PaymentError::Corrupt)?,
+        ))
     }
 }
 

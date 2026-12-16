@@ -155,12 +155,18 @@ impl OnSwitchConfig {
 }
 
 /// The OnSwitch API client.
+#[derive(Clone)]
 pub struct OnSwitch {
     http: ProviderHttp,
     environment: ProviderEnvironment,
 }
 
 impl OnSwitch {
+    /// Shared by read lanes using clones of this authenticated client.
+    pub fn read_pause(&self) -> Option<std::time::Duration> {
+        self.http.read_pause()
+    }
+
     pub fn new(config: &OnSwitchConfig) -> Result<Self, &'static str> {
         Ok(Self {
             http: ProviderHttp::new(ORIGIN, config.timeouts, credentials(&config.key)?)?,
@@ -1077,6 +1083,13 @@ impl TransferProvider for OnSwitch {
         let Payload::Present(records) = parse::<Vec<WalletTransferRecord>>(&response)? else {
             return Err(invalid(&response));
         };
+        if records.len() > 100
+            || records
+                .iter()
+                .any(|r| r.status.is_none() || r.kind.is_none())
+        {
+            return Err(invalid(&response));
+        }
         let more = records.len() == 100;
         Ok(Evidenced {
             value: (
@@ -1599,6 +1612,65 @@ mod tests {
                 (ProviderErrorKind::InvalidResponse, Delivery::Answered),
                 "{body}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn cloned_readers_honor_the_same_provider_deadline() {
+        let reply = answer("429 Slow", "{}").replacen("\r\n", "\r\nRetry-After: 900\r\n", 1);
+        let (origin, server) = serve_once(Some(reply));
+        let reader = OnSwitch::on_loopback(origin, &key());
+        let other = reader.clone();
+        assert!(reader.assets().await.is_err());
+        server.join().unwrap();
+        assert!(other.read_pause().is_some());
+        let Err(error) = other.history("aaaaaaaaaaaaaaaaaaaaaaaa", 1).await else {
+            panic!("paused read reached provider");
+        };
+        assert_eq!(error.kind, ProviderErrorKind::RateLimited);
+        assert_eq!(error.delivery, Delivery::NotSent);
+        assert!(error.retry_after_seconds.unwrap() > 890);
+    }
+
+    #[tokio::test]
+    async fn history_distinguishes_empty_invalid_and_restricted_answers() {
+        let wallet = "aaaaaaaaaaaaaaaaaaaaaaaa";
+        let restricted = r#"{"success":false,"message":"API access is unavailable on the Free plan","data":null}"#;
+        for (status, body, expected) in [
+            ("400 Bad Request", restricted, "PROVIDER_SUBSCRIPTION"),
+            ("400 Bad Request", "{}", "PROVIDER_INVALID_REQUEST"),
+            ("503 Unavailable", "{}", "PROVIDER_UNAVAILABLE"),
+            ("429 Slow", "{}", "PROVIDER_RATE_LIMITED"),
+            (
+                "200 OK",
+                r#"{"success":true,"data":null}"#,
+                "PROVIDER_INVALID_RESPONSE",
+            ),
+            (
+                "200 OK",
+                r#"{"success":true,"data":[{}]}"#,
+                "PROVIDER_INVALID_RESPONSE",
+            ),
+            ("200 OK", r#"{"success":true,"data":[]}"#, "EMPTY"),
+        ] {
+            let reply = answer(status, body).replacen("\r\n", "\r\nRetry-After: 90\r\n", 1);
+            let (origin, server) = serve_once(Some(reply));
+            let result = OnSwitch::on_loopback(origin, &key())
+                .history(wallet, 1)
+                .await;
+            server.join().unwrap();
+            match result {
+                Ok(page) => {
+                    assert_eq!(expected, "EMPTY");
+                    assert!(page.value.0.is_empty() && !page.value.1);
+                }
+                Err(error) => {
+                    assert_eq!(error.code(), expected);
+                    if status.starts_with("429") {
+                        assert_eq!(error.retry_after_seconds, Some(90));
+                    }
+                }
+            }
         }
     }
 

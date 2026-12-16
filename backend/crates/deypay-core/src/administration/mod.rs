@@ -216,6 +216,12 @@ endpoint!(
     [("from", Time), ("to", Time)]
 );
 
+endpoint!(
+    RECHECK_REVENUE,
+    "SELECT admin.recheck_revenue($1, $2, $3)",
+    [("provider", Text), ("operation", Text), ("reason", Text)]
+);
+
 // Ledger corrections (maker-checker, DEC-046).
 endpoint!(
     CORRECTIONS,
@@ -543,6 +549,7 @@ pub fn routes(api: Api) -> Router {
         .route(&p("/ledger/journals/{id}"), read(&JOURNAL))
         .route(&p("/treasury"), read(&TREASURY))
         .route(&p("/revenue"), read(&REVENUE))
+        .route(&p("/revenue/recheck"), write(&RECHECK_REVENUE))
         .route(
             &p("/corrections"),
             read(&CORRECTIONS).merge(write(&CORRECTION_REQUEST)),

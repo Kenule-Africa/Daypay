@@ -1035,7 +1035,7 @@ impl WithdrawalWorker {
             notifications: pool.clone(),
             payments: PaymentExecutor::new(
                 PgPaymentExecution::new(pool.clone()),
-                OnSwitch::new(&config)?,
+                provider.clone(),
                 lease,
             ),
             executor: WithdrawalExecutor::new(PgWithdrawalExecution::new(pool), provider, lease),

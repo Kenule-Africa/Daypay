@@ -232,3 +232,14 @@ Batch 5 adds no provider capability and makes no provider call. The console read
 | Directory anomalies | Open with OnSwitch | `090567` (three institutions) and `100010` (two institutions) are duplicated. Four names appear under two codes each, two of them differing only by a leading zero. DEYPAY fails closed on duplicated codes (DEC-034; [BLOCKERS.md](BLOCKERS.md)). |
 | `POST /institution/lookup` | `DOCUMENTED`; implemented behind the withdrawals lane | Account-name verification. The answer must echo the requested account number. Rate-limited per customer by `payments.account_lookup_policy`. |
 
+## Observed corporate availability · DEC-056
+
+Provider enablement and the registered wallet identify configured infrastructure. Reads report runtime evidence separately from capability approvals. `UNVERIFIED` means no confirmed observation. Pre-upgrade verified wallet evidence and balance timestamps remain visible. Only a four-route production read establishes full balance success. SCANNING denotes a traversal in progress. A short page records an observed end without proving exhaustive coverage. `OPERATIONAL` and `STALE` describe success age. `SUBSCRIPTION_RESTRICTED`, `UNSUPPORTED` and `UNAVAILABLE` describe a failed attempt. Check the failure code for authentication, authorization, invalid request/response, rate limit, network, server, mismatch or incomplete history. Previous observations can remain visible.
+
+Only the OnSwitch adapter recognizes the Free plan denial on reads. A generic 400 remains a request error. Customer deposit and payment history cursors already persist failure delays. Financial execution and delivery rules remain unchanged.
+
+## Shared read controls · DEC-056
+
+Use `OnSwitch::clone()` from the configured FinOps client for concurrent quote, payment and withdrawal readers. Clones share the authenticated transport and a monotonic cooldown. `OnSwitch::read_pause()` reports the remaining duration for queue admission. A 429 extends the deadline using Retry-After or a 10-second fallback. During the pause a read fails locally with `ProviderErrorKind::RateLimited`, `Delivery::NotSent` and remaining `retry_after_seconds` rounded up. No request is automatically replayed. Already dispatched requests and state-changing delivery rules remain unchanged.
+
+This control is scoped to client clones in one process. Corporate operation deadlines also persist in PostgreSQL. Claude's DEC-057 must reuse this interface on rebase, preserve the longer provider deadline even if a quote expires earlier, and map `SubscriptionRestricted` separately from transient throttling. Do not instantiate a new client per quote or retain a separate ProviderPace timer.

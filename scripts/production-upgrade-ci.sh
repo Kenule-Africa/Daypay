@@ -91,10 +91,12 @@ old health
 # 3. Production-like state on the previous release: a corporate revenue wallet
 # under the approved configuration, and a signed-in customer.
 sql -v approval_reference=CI-DISPOSABLE-APPROVAL -v revenue_wallet_id=0123456789abcdef01234567 \
+    -v revenue_polygon_address=0x7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e -v revenue_solana_address=So11111111111111111111111111111111111111112 \
     -f - < "$work/base/infrastructure/postgres/payments-v1-configuration.psql" >/dev/null
 test "$(sql -c "SELECT count(*) FROM payments.revenue_wallets WHERE external_wallet_id='0123456789abcdef01234567' AND retired_at IS NULL")" = 1
 if ! grep -q 'deypay.app' /etc/hosts; then echo '127.0.0.1 deypay.app admin.deypay.app' | sudo tee -a /etc/hosts >/dev/null; fi
 check() { NODE_EXTRA_CA_CERTS="$DEYPAY_DOCKER_CONFIG/ca.crt" node "$root/scripts/production-upgrade-check.mjs" "$1" "$work/customer.json"; }
+test "$(sql -c "SELECT count(*) FROM payments.revenue_recipients WHERE retired_at IS NULL")" = 4
 check register
 # Stand in for the emailed verification link, then approve identity, as an operator would.
 test "$(sql -c "UPDATE identity.users SET email_verified_at=clock_timestamp() WHERE email='ci-upgrade@example.test' RETURNING status")" = CONTACT_VERIFIED
@@ -112,6 +114,9 @@ SELECT 'limits '||md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) F
 SELECT 'revenue-wallets '||md5(coalesce(string_agg(concat_ws(',', id, provider_id, environment, external_wallet_id, approval_reference, configured_by, configured_at, retired_at), '|' ORDER BY id), '')) FROM payments.revenue_wallets;
 SELECT 'revenue-recipients '||md5(coalesce(string_agg(concat_ws(',', id, revenue_wallet_id, asset_network_id, address, approval_reference, retired_at), '|' ORDER BY id), '')) FROM payments.revenue_recipients;
 SELECT 'platform-accounts '||md5(coalesce(string_agg(t::text, '|' ORDER BY t.id), '')) FROM ledger.accounts t WHERE t.owner_type = 'PLATFORM';
+SELECT 'customer-balances '||md5(coalesce(string_agg(b::text, '|' ORDER BY b.account_id), '')) FROM ledger.balances b JOIN ledger.accounts a ON a.id=b.account_id WHERE a.owner_type='CUSTOMER';
+SELECT 'transaction-pins '||md5(coalesce(string_agg(p.pin_hash, '|' ORDER BY p.user_id), '')) FROM identity.transaction_pins p;
+SELECT 'sessions '||md5(coalesce(string_agg(s.id::text, '|' ORDER BY s.id), '')) FROM identity.sessions s;
 SELECT 'platform-balances '||md5(coalesce(string_agg(b::text, '|' ORDER BY b.account_id), '')) FROM ledger.balances b JOIN ledger.accounts a ON a.id = b.account_id WHERE a.owner_type = 'PLATFORM';
 SELECT 'journals '||count(*) FROM ledger.journals;
 SELECT 'provider-environment '||md5(coalesce(string_agg(t::text, '|'), '')) FROM integrations.provider_environment t;
@@ -132,8 +137,13 @@ export DEYPAY_ALLOW_LOCAL_IMAGES=yes
 export DEYPAY_COMPOSE_FILE=$root/infrastructure/production/compose.ci-sink.yaml
 DEYPAY_MAINTENANCE=1 new deploy "$release/images.env"
 grep -qx "REVISION=$(awk -F= '$1=="REVISION"{print $2}' "$release/images.env")" "$DEYPAY_DOCKER_CONFIG/images.env"
-new schema | grep -qx 202612150002
+new schema | grep -qx 202612160001
 new health
+test "$(sql -c "SELECT has_function_privilege('deypay_withdrawal_executor','withdrawals.claim_revenue_sync(uuid,text)','EXECUTE') AND NOT has_table_privilege('deypay_app','payments.revenue_sync','SELECT')")" = t
+
+test "$(sql -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON p.pronamespace=n.oid
+    WHERE n.nspname='withdrawals' AND p.proname IN ('record_revenue_wallet','record_revenue_balances','record_revenue_receipts')
+      AND NOT has_function_privilege('deypay_withdrawal_executor',p.oid,'EXECUTE')")" = 3
 
 # 5. Auth and every worker started on the new release and stay up.
 sleep 20

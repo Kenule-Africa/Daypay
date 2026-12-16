@@ -43,10 +43,17 @@ pub struct ProviderResponse {
 impl ProviderResponse {
     /// The canonical error for a non-success answer.
     pub fn failure(&self, kind: RequestKind) -> Option<ProviderError> {
-        classify(self.status, kind).map(|error| ProviderError {
-            retry_after_seconds: self.retry_after_seconds,
-            ..error
-        })
+        let mut error = classify(self.status, kind)?;
+        if matches!(kind, RequestKind::Read)
+            && self.status == StatusCode::BAD_REQUEST
+            && let Ok(body) = serde_json::from_slice::<serde_json::Value>(&self.body)
+            && body["success"] == false
+            && body["message"] == "API access is unavailable on the Free plan"
+        {
+            error.kind = ProviderErrorKind::SubscriptionRestricted;
+        }
+        error.retry_after_seconds = self.retry_after_seconds;
+        Some(error)
     }
 }
 
@@ -79,7 +86,10 @@ pub fn classify(status: StatusCode, kind: RequestKind) -> Option<ProviderError> 
     Some(ProviderError::new(error, delivery).with_status(code))
 }
 
+#[derive(Clone)]
 pub struct ProviderHttp {
+    // Clones of the same authenticated client share one read cooldown.
+    paused_until: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
     client: Client,
     origin: Url,
 }
@@ -129,7 +139,27 @@ impl ProviderHttp {
             .default_headers(headers)
             .build()
             .map_err(|_| "Cannot configure the provider transport")?;
-        Ok(Self { client, origin })
+        Ok(Self {
+            paused_until: Default::default(),
+            client,
+            origin,
+        })
+    }
+
+    pub fn read_pause(&self) -> Option<Duration> {
+        let until = *self.paused_until.lock().unwrap_or_else(|e| e.into_inner());
+        until
+            .and_then(|deadline| deadline.checked_duration_since(std::time::Instant::now()))
+            .filter(|left| !left.is_zero())
+    }
+
+    fn throttle_reads(&self, seconds: Option<u32>) {
+        let delay = Duration::from_secs(u64::from(seconds.unwrap_or(10).max(1)));
+        let deadline = std::time::Instant::now() + delay;
+        let mut until = self.paused_until.lock().unwrap_or_else(|e| e.into_inner());
+        if until.is_none_or(|current| deadline > current) {
+            *until = Some(deadline);
+        }
     }
 
     pub async fn get(
@@ -168,6 +198,14 @@ impl ProviderHttp {
         kind: RequestKind,
     ) -> Result<ProviderResponse, ProviderError> {
         let url = self.url(path, query)?;
+        if kind == RequestKind::Read
+            && let Some(left) = self.read_pause()
+        {
+            let mut error = ProviderError::new(ProviderErrorKind::RateLimited, Delivery::NotSent);
+            error.retry_after_seconds =
+                Some(u32::try_from(left.as_millis().div_ceil(1000)).unwrap_or(u32::MAX));
+            return Err(error);
+        }
         let mut request = self
             .client
             .request(method, url)
@@ -186,7 +224,17 @@ impl ProviderHttp {
             .headers()
             .get(RETRY_AFTER)
             .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse().ok());
+            .and_then(|value| {
+                let value = value.trim();
+                value.parse().ok().or_else(|| {
+                    let date = httpdate::parse_http_date(value).ok()?;
+                    let delay = date.duration_since(std::time::SystemTime::now()).ok()?;
+                    u32::try_from(delay.as_secs().saturating_add(1)).ok()
+                })
+            });
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            self.throttle_reads(retry_after_seconds);
+        }
         let unread = match kind {
             RequestKind::Read => Delivery::Answered,
             RequestKind::StateChanging => Delivery::Uncertain,

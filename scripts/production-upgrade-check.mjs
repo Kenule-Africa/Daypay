@@ -50,14 +50,11 @@ if (command === "register") {
   assert.ok(login.issued, "login issued a session");
   writeFileSync(statePath, JSON.stringify({ email: customer.email, session: login.issued }));
   ok("the customer signed in on the previous release");
-} else {
-  const { session } = JSON.parse(readFileSync(statePath, "utf8"));
-  assert.ok(session, "the pre-upgrade session was recorded");
-
+  const session = login.issued;
   const status = await call("/api/v1/auth/transaction-pin", { session });
   assert.equal(status.status, 200, JSON.stringify(status.body));
   assert.deepEqual(status.body.data, { configured: false, locked_until: null });
-  ok("the pre-upgrade session still works and the customer has no PIN yet");
+  ok("the new customer has no PIN yet");
 
   // Both debit confirmations, with a challenge that does not exist: the PIN is
   // checked first, so a missing or wrong PIN never reaches the authorization.
@@ -76,6 +73,18 @@ if (command === "register") {
   const created = await call("/api/v1/auth/transaction-pin", { method: "POST", session, json: { pin: PIN } });
   assert.equal(created.status, 200, JSON.stringify(created.body));
   assert.deepEqual(created.body.data, { configured: true });
+} else {
+  const { session } = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.ok(session, "the pre-upgrade session was recorded");
+
+  const status = await call("/api/v1/auth/transaction-pin", { session });
+  assert.equal(status.status, 200);
+  assert.deepEqual(status.body.data, { configured: true, locked_until: null });
+  ok("the previous session and configured PIN survived the upgrade");
+  const routes = [
+    '/api/v1/withdrawals/authorizations/' + randomUUID() + '/confirm',
+    '/api/v1/transaction-authorizations/' + randomUUID() + '/confirm',
+  ];
   const simple = await call("/api/v1/auth/transaction-pin", { method: "POST", session, json: { pin: "1234", current_pin: PIN } });
   assert.deepEqual([simple.status, simple.body?.error?.details?.reason], [422, "pin_too_simple"]);
   ok("the customer created a PIN; a sequence is refused");
