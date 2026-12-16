@@ -11,7 +11,8 @@ Root cause of the missed Solana deposit found (a token-unit decimal amount the a
 - AES-256-GCM webhook evidence with versioned keys isolated to the listener (active key) and admin process (all keys), audited inspection, holds, controlled deletion and retention;
 - asset pages at full precision with the live OnSwitch naira rate, home amounts cut to three decimals, Deposit | Send | Cash Out | Convert | Pay;
 - Pay priced in naira by default with a stablecoin switch, searchable saved recipients, verified one-time recipients removed after acceptance, and an optional save;
-- copyable references and verified explorer links on receipts.
+- copyable references and verified explorer links on receipts;
+- the owner's regulatory disclosure in the website footer (small type) and under Profile → Legal, from one shared source.
 
 Partial: the bank NIP session reference is not yet on bank receipts (BLOCKERS). Evidence: GitHub Actions on the final SHA, recorded in PR #57.
 

@@ -10,6 +10,7 @@ import {
   Landmark,
   LifeBuoy,
   LogOut,
+  Scale,
   ScanFace,
   ShieldCheck,
   SlidersHorizontal,
@@ -26,6 +27,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { fullName } from "@/lib/account";
 import type { AccountStatus } from "@/lib/contracts";
 import { KYC_PATH } from "@/lib/kyc";
+import { REGULATORY_DISCLOSURE_PATH, REGULATORY_DISCLOSURE_TITLE } from "@/lib/regulatory-disclosure";
 import { cn } from "@/lib/utils";
 
 /** A short identity status for the header and the verification row. */
@@ -76,7 +78,13 @@ export function ProfileHub() {
       title: "Help",
       rows: [
         { href: "/app/support", label: "Customer support", icon: LifeBuoy },
+      ],
+    },
+    {
+      title: "Legal",
+      rows: [
         { href: "/legal", label: "Legal documents", icon: FileText },
+        { href: REGULATORY_DISCLOSURE_PATH, label: REGULATORY_DISCLOSURE_TITLE, icon: Scale },
       ],
     },
   ];

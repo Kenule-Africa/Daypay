@@ -547,6 +547,59 @@ test("a valid session renders the customer's own profile and is never cached", a
   for (const lookup of lookups) assert.equal(lookup.cookie, signedIn, "only the session cookie is forwarded");
 });
 
+const DISCLOSURE_OPENING = "DeyPay is a financial technology platform operated by Kenule Africa Limited (RC: 8380017).";
+const DISCLOSURE_CLOSING = "DeyPay does not independently provide any regulated banking or financial service for which it does not hold the required licence or authorisation.";
+
+test("the regulatory disclosure appears in the website footer and under Profile → Legal, and nowhere else", async () => {
+  const home = await (await get("/")).text();
+  for (const text of [DISCLOSURE_OPENING, DISCLOSURE_CLOSING, "other authorised partners, where applicable,"]) {
+    assert.equal(home.split(text).length - 1, 1, `footer shows once: ${text}`);
+  }
+  const hub = await (await get("/app/profile", signedIn)).text();
+  assert.ok(hub.includes("Regulatory Disclosure"));
+  assert.ok(hub.includes('href="/app/profile/regulatory-disclosure"'));
+  assert.ok(!hub.includes(DISCLOSURE_OPENING), "the profile links to the disclosure instead of repeating it");
+  const page = await get("/app/profile/regulatory-disclosure", signedIn);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.ok(html.includes(DISCLOSURE_OPENING) && html.includes(DISCLOSURE_CLOSING));
+  for (const path of ["/app", "/login", "/register"]) {
+    assert.ok(!(await (await get(path, signedIn)).text()).includes(DISCLOSURE_OPENING), `no disclosure on ${path}`);
+  }
+  const signedOut = await get("/app/profile/regulatory-disclosure");
+  assert.ok([302, 303, 307].includes(signedOut.status), "the app page needs a session");
+});
+
+test("the footer disclosure is set smaller than the footer text and fits every width", async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const [width, height] of [[360, 780], [768, 1024], [1440, 900]]) {
+      const page = await browser.newPage({ viewport: { width, height } });
+      await page.goto(origin + "/");
+      const disclosure = page.getByRole("region", { name: "Regulatory Disclosure" });
+      await disclosure.scrollIntoViewIfNeeded();
+      const sizes = await page.evaluate(() => {
+        const size = element => parseFloat(getComputedStyle(element).fontSize);
+        const footer = document.querySelector("footer");
+        const region = footer.querySelector('section[aria-label="Regulatory Disclosure"]');
+        const link = footer.querySelector("nav a");
+        const copyright = [...footer.querySelectorAll("p")].find(p => p.textContent.includes("All rights reserved"));
+        const below = region.compareDocumentPosition(copyright) & Node.DOCUMENT_POSITION_FOLLOWING;
+        const above = footer.querySelector("nav").compareDocumentPosition(region) & Node.DOCUMENT_POSITION_FOLLOWING;
+        return { disclosure: size(region.querySelector("p")), link: size(link), copyright: size(copyright), below: !!below, above: !!above };
+      });
+      assert.ok(sizes.disclosure < sizes.copyright && sizes.disclosure < sizes.link, `smaller than the footer text at ${width}px`);
+      assert.ok(sizes.disclosure >= 11, "still readable");
+      assert.ok(sizes.above && sizes.below, "below the footer navigation and above the copyright");
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 0, `no horizontal overflow at ${width}px`);
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test("an unavailable account service shows a safe error state", async () => {
   state.me = 503;
   const response = await get("/app/profile", signedIn);

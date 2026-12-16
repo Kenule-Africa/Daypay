@@ -21,6 +21,8 @@ Owner assignments "External Deposit Reliability, Real-Time Wallet Experience and
 13. **Encrypted webhook evidence.** See §DEC-061-E below.
 14. **Pay and receipts.** Pay reuses PAY_ANYONE; the amount is entered in naira by default with a switch to the stablecoin. A new recipient is verified through the existing beneficiary API and, unless the customer keeps it, soft-removed after the payment is accepted. Receipts for all seven types show a copyable DEYPAY reference and, where the network has a verified explorer and the hash matches its pattern, an explorer link; only completed records are labelled as proof.
 
+15. **Regulatory disclosure (owner assignment, wording supplied by the owner).** One source, `frontend/lib/regulatory-disclosure.ts`, renders in exactly two places: the public website footer, below the footer navigation and above the copyright, at 11 px (smaller than the footer's 14 px links and 12 px copyright, in the footer's readable ink colour); and the customer app at Profile → Legal → Regulatory Disclosure (`/app/profile/regulatory-disclosure`, signed-in). No other placement, banner, pop-up or registration notice. Terms of Service and the Privacy Notice are unchanged.
+
 ### DEC-061-E — Raw webhook bodies are kept sealed, never in plaintext
 
 1. **What.** For every authenticated webhook the listener seals the exact received bytes with AES-256-GCM (96-bit random nonce, 128-bit tag) under the active key and stores them in `integrations.webhook_evidence` in the same transaction as the webhook record. The associated data binds the format, key version, key reference, provider and the SHA-256 of the plaintext. The signature is verified against the original body before sealing.
