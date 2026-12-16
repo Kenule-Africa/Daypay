@@ -2048,6 +2048,7 @@ This subsection records the routes §§22–27 describe, as built. Where it diff
 ◆ `GET /api/v1/activity` lists the caller's deposits, withdrawals and internal transfers, newest first. It was added beside §28.1–28.6 so the merged internal-transfer contract of `GET /api/v1/transactions` (§28.6) stays unchanged. Whether to keep this route or converge it into `/api/v1/transactions` is an owner decision.
 
 - Query: `limit` (1–100, default 20). For the next page, `before` and `before_id`, given together and taken from `meta.next`.
+- ◆ DEC-061: `asset` (optional), an asset symbol such as `USDC`, returns only that asset's entries; it is applied before the page limit. A malformed symbol or a repeated parameter is a validation error.
 - Each entry has:
   - `id`, `type` (`deposit`, `withdrawal`, `internal_transfer`) and `direction` (`in`, `out`);
   - `reference` and `status`, a customer-facing stage as the deposit and withdrawal routes show it; screening or review reasons never appear;

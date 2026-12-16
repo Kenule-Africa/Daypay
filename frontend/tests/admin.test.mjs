@@ -108,3 +108,23 @@ test("corporate holdings preserve zero, stale, unavailable and asset boundaries"
   assert.equal(observedHolding([{ ...row, freshness: "STALE", reported_balance_minor: "300001" }]), "Stale · 0.300001 USDC");
   assert.equal(observedHolding([]), "Unavailable");
 });
+
+test("base units read exactly as token units and chain values link to the right explorer", async () => {
+  const { tokenUnits, middleTruncate, explorerUrl, isChainValue } = await import("../lib/admin-format.ts");
+  assert.equal(tokenUnits("1010247", 6), "1.010247");
+  assert.equal(tokenUnits("100000000", 6), "100");
+  assert.equal(tokenUnits("1", 6), "0.000001");
+  assert.equal(tokenUnits("1234567000000", 6), "1,234,567");
+  assert.equal(tokenUnits("0", 6), "0");
+  for (const [base, decimals] of [["1.5", 6], ["-1", 6], ["1", 37], ["1", 1.5]]) assert.equal(tokenUnits(base, decimals), null);
+  const sig = "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
+  const evm = "0x" + "ab".repeat(32);
+  assert.ok(isChainValue(sig) && isChainValue(evm) && !isChainValue("DP-1234"));
+  assert.equal(middleTruncate(evm), "0xababab…ababab");
+  assert.equal(explorerUrl("solana", sig, "tx"), `https://solscan.io/tx/${sig}`);
+  assert.equal(explorerUrl("SOLANA", "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", "address"), "https://solscan.io/account/9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin");
+  assert.equal(explorerUrl("polygon", evm, "tx"), `https://polygonscan.com/tx/${evm}`);
+  assert.equal(explorerUrl("polygon", sig, "tx"), null, "a Solana value never links to PolygonScan");
+  assert.equal(explorerUrl("base", evm, "tx"), null);
+  assert.equal(explorerUrl(null, evm, "tx"), null);
+});

@@ -1,5 +1,17 @@
 # Blockers and release gates
 
+## External deposit reliability and unified wallet actions · 2026-12-16 (`feat/claude-dec-059-payment-confirmation`, DEC-061)
+
+Not yet delivered from the DEC-061 assignments (reported as partial delivery):
+
+- **Independent chain discovery.** Scheduled Solana (SPL token accounts, ATAs) and Polygon (ERC-20 `Transfer` log) scanning per custodial address, with checkpoints, backfill and rate limits, is not built. Today a missed webhook is recovered from OnSwitch wallet history (needs a paid plan: history answers 400 "API access is unavailable on the Free plan") or from the webhook's own recovery hint (DEC-061 §3). Chain inspection of a known transaction (`deposits.recovery_work`, `chain_rpc.rs`) is unchanged and is what every hint uses.
+- **Entitlement-aware history backoff.** The history scan still backs off generically (1 to 60 minutes) on that 400; it does not recognise the plan limit.
+- **Real-time wallet sync (SSE).** Balances and history refresh on navigation and on the existing polling only. No server-sent events stream exists yet, and no latency has been measured.
+- **Market charts.** No market-data provider is approved or configured, so asset pages state that charts are unavailable.
+- **Encrypted raw webhook evidence.** Unrecognized webhooks keep a reason, field names and the payload digest, not the raw body. Keeping protected raw evidence needs a provisioned encryption key for the webhook process. That is an infrastructure decision.
+- **Admin recovery action, admin amount display and alert integration**, **deposit-credited email**, **unified receipt and explorer links**, and **the Pay flow's beneficiary management, amount toggle and quote-expiry review** from the follow-up are not yet changed in this branch.
+- **Compliance unchanged.** Deposit screening stays manual. OnSwitch AML answers 403 "Access key not enabled for COMPLIANCE" and is out of scope.
+
 ## Payment confirmation and administrative alerts · 2026-12-16 (`feat/claude-dec-059-payment-confirmation`, DEC-059, DEC-060)
 
 - **Recommended — independent uptime monitor.** DEC-060 alerts run inside the admin process and cannot report a complete outage of the server, the database or that process. The host `production.sh monitor` cron runs on the same server. An external monitor (outside Harmonweb) polling `https://deypay.app` and `https://admin.deypay.app` with its own notification channel is recommended; choosing and paying for one is the owner's decision. Until then, API availability is UNKNOWN in the weekly report.
