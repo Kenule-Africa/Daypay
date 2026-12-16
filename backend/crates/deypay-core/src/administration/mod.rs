@@ -1033,7 +1033,7 @@ async fn open_webhook_evidence(
             .unwrap_or_else(|_| json!({ "hex": hex::encode(plain.as_slice()) }))
     });
     let mut response = respond(json!({
-        "webhook_id": id,
+        "webhook_id": id.to_string(),
         "provider": text("provider"),
         "event_type": text("event_type"),
         "received_at": record.get("received_at"),

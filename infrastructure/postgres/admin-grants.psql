@@ -132,8 +132,7 @@ GRANT SELECT (id, asset_id, detected_at, resolved_at) ON payments.custody_shortf
 GRANT SELECT (id, status, created_at, completed_at) ON payments.internal_transfers TO deypay_admin_owner;
 GRANT SELECT (event_id, parked_at) ON notifications.pending_events TO deypay_admin_owner;
 -- DEC-061: deposit recovery alerts read states, counts and times only.
-GRANT SELECT (restricted_since, next_check_at), UPDATE (next_check_at) ON payments.deposit_history_entitlement
-    TO deypay_admin_owner;
+GRANT SELECT (restricted_since, next_check_at) ON payments.deposit_history_entitlement TO deypay_admin_owner;
 GRANT SELECT (network_id, failures, last_error) ON payments.deposit_discovery_cursors TO deypay_admin_owner;
 GRANT SELECT (outcome, resolved_at, created_at) ON payments.deposit_recovery_hints TO deypay_admin_owner;
 GRANT SELECT (id, manual_policy_id, status, updated_at) ON compliance.kyc_cases TO deypay_admin_owner;
@@ -174,6 +173,8 @@ GRANT EXECUTE ON FUNCTION
     deposits.resolve_review(uuid,text,text,uuid),
     -- DEC-061: an operator-requested chain inspection (admin.request_deposit_recovery).
     deposits.request_chain_recovery(uuid,text,text,text,uuid),
+    -- DEC-061: an operator-requested wallet-history recheck (admin.recheck_deposit_history).
+    deposits.request_history_recheck(),
     withdrawals.review_queue(uuid),
     withdrawals.request_resolution(uuid,text,text,text,bytea,text,uuid),
     withdrawals.decide_resolution(uuid,boolean,uuid),

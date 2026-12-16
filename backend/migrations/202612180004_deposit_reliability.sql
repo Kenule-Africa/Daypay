@@ -538,7 +538,19 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
                ELSE least(greatest(coalesce(p_limit, 1), 1), 50) END;
 $$;
 
-REVOKE ALL ON FUNCTION deposits.record_history_restricted(uuid,integer), deposits.lift_history_restriction()
+-- The operator recheck (admin.recheck_deposit_history) goes through this
+-- routine so the administrative owner never writes a payments table.
+CREATE FUNCTION deposits.request_history_recheck() RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    UPDATE payments.deposit_history_entitlement e SET next_check_at = clock_timestamp()
+    WHERE e.next_check_at > clock_timestamp();
+    RETURN FOUND;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION deposits.record_history_restricted(uuid,integer), deposits.lift_history_restriction(),
+    deposits.request_history_recheck()
     FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------
@@ -584,9 +596,7 @@ DECLARE
     v_actor uuid := admin.sensitive_actor('PROVIDER_OPERATIONS_RECOVER');
 BEGIN
     PERFORM admin.require(admin.text_ok(p_reason, 10, 500), 'AD422', 'a reason of 10–500 characters is required');
-    UPDATE payments.deposit_history_entitlement e SET next_check_at = clock_timestamp()
-    WHERE e.next_check_at > clock_timestamp();
-    PERFORM admin.require(FOUND, 'AD409', 'wallet history is not paused');
+    PERFORM admin.require(deposits.request_history_recheck(), 'AD409', 'wallet history is not paused');
     PERFORM admin.audit(v_actor, 'DEPOSIT_HISTORY_RECHECK_REQUESTED', 'payments.deposit_history_entitlement', NULL,
         btrim(p_reason), '{}'::jsonb);
     RETURN jsonb_build_object('status', 'SCHEDULED');
