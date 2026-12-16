@@ -26,6 +26,18 @@ HTTP liveness is available at `/health/live`; readiness is at `/health/ready`. T
 
 `DEYPAY_TRUSTED_PROXY`, when set, is one IPv4 address or a /24–/32. The gateway then takes `X-Real-IP` only from that peer and uses it for the edge rate limits. Any other value is rejected at startup. Leave it unset on the local stack. Production sets `172.30.10.8`, the ingress address on the edge network. Client-supplied forwarding headers are replaced by the public Nginx with the TCP client.
 
+## DEC-061 settings — deposit discovery and webhook evidence
+
+| Setting | Lane | Meaning |
+|---|---|---|
+| `CHAIN_DEPOSIT_DISCOVERY_ENABLED` | chain | Discovery runs with the chain observer unless `false` |
+| `CHAIN_DEPOSIT_DISCOVERY_INTERVAL_SECONDS` | chain | 15–3600, default 60: spacing of completed scans of one address |
+| `CHAIN_DEPOSIT_DISCOVERY_LOOKBACK_BLOCKS` | chain | 0–1 000 000, default 43 200 (about one day of Polygon): a new address's first scan |
+| `CHAIN_DEPOSIT_DISCOVERY_RANGE_BLOCKS` | chain | 1–10 000, default 2 000: blocks per `eth_getLogs` request |
+| `WEBHOOK_EVIDENCE_KEYS` | webhooks, admin (unprefixed, like `CUSTODY_KEK`) | `vN:<64 hex>[,vM:<64 hex>…]`, newest first. The supervisor writes `/run/deypay/webhooks-DEYPAY_WEBHOOK_EVIDENCE_KEYS_FILE` with only the active key and `/run/deypay/admin-…` with the whole set, mode 0400. An invalid file stops the webhook listener; a missing one leaves evidence off and raises `WEBHOOK_EVIDENCE_MISSING`. Generate and rotate only with `production.sh webhook-evidence-key init|rotate`; never reuse another key |
+
+Discovery also needs the existing `CHAIN_CHAIN_OBSERVER_ENABLED=true` and `CHAIN_POLYGON_RPC_URL` and/or `CHAIN_SOLANA_RPC_URL`. The chain lane's settings take the `CHAIN_` lane prefix, so the observer switch is written `CHAIN_CHAIN_OBSERVER_ENABLED`.
+
 ## Batch 5 settings — administrative API (DEC-044 – DEC-048)
 
 | Setting | Meaning |

@@ -506,3 +506,73 @@ Run with real accounts in production after the deployment; record the reference 
 9. **Weekly report.** After the first scheduled Monday 09:00 (Africa/Lagos), open the report from the email; confirm items without evidence say Unknown.
 
 Stop at the first unexpected result, record it, and do not retry a financial step until it is explained.
+
+## Deposit reliability, real-time sync and webhook evidence (DEC-061)
+
+Ships in the same PR #57 window as DEC-059 and DEC-060. Migrations `202612180001` through `202612180005` are applied together by the maintenance deployment; grant scripts are reapplied as always. No pricing, limit, fee, provider credential, corporate wallet or activation changes. ONRAMP stays deactivated.
+
+### Webhook evidence keys
+
+Run as deploy on the host, from the checkout. The key is generated on the host with `openssl rand` and written only to `runtime.env`; it is never printed.
+
+**Generate (once).**
+
+```bash
+bash scripts/production.sh webhook-evidence-key init
+bash scripts/production.sh keys-backup "$HOME/deypay-key-backups/webhook-evidence-$(date -u +%Y%m%dT%H%M%SZ).enc"
+```
+
+Copy the backup file offline, with the backup key, before deploying. Do not reuse the custody KEK, `KYC_EVIDENCE_KEYS`, `AUTH_SIGNING_KEY` or `ADMIN_MFA_KEY`.
+
+**Provision.** Nothing else to set. The deployment's supervisor gives the webhook listener (uid 10103) only the active key and the admin process (uid 10115) every version, as mode-0400 files under `/run/deypay`. To check without revealing it: `grep -c '^WEBHOOK_EVIDENCE_KEYS=v[1-9][0-9]*:[0-9a-f]\{64\}' /var/lib/deypay/production/runtime.env` prints `1`.
+
+**Rotate.** Keep every earlier version in the set; deleting one makes its evidence unreadable.
+
+```bash
+bash scripts/production.sh webhook-evidence-key rotate
+bash scripts/production.sh keys-backup "$HOME/deypay-key-backups/webhook-evidence-$(date -u +%Y%m%dT%H%M%SZ).enc"
+```
+
+Then redeploy the current revision (workflow `action=deploy`, `maintenance=false`) so both processes load the new set. New evidence uses the new version; older evidence still opens.
+
+**Restore** (host rebuilt or `runtime.env` lost), with the offline backup file and `backup.key` back in `/var/lib/deypay/production/`:
+
+```bash
+umask 077
+openssl cms -decrypt -binary -inform DER -in /path/to/webhook-evidence-….enc \
+  -secretkey "$(tr -d '\r\n' < /var/lib/deypay/production/backup.key)" -secretkeyid 01 \
+  | grep '^WEBHOOK_EVIDENCE_KEYS=' > /var/lib/deypay/production/.evidence.restore
+bash scripts/production.sh set-env "$(cat /var/lib/deypay/production/.evidence.restore)"
+shred -u /var/lib/deypay/production/.evidence.restore
+```
+
+Then deploy or restart as above. The same backup also restores the other protected keys it contains; restore only the line you need.
+
+### Deploy
+
+1. Confirm the owner-approved merged SHA and that its **push to `main`** Phase 1 run succeeded in every job (`backend`, `frontend`, `release`, `production`, `upgrade`, both `staging-init-regression`, `publish`).
+2. On the host: `health`, `backup`, then the key steps above (`init` + `keys-backup`). Stop on any failure.
+3. Optional, recommended: `bash scripts/production.sh set-env CHAIN_DEPOSIT_DISCOVERY_INTERVAL_SECONDS=60` only if the default needs changing; discovery runs whenever `CHAIN_CHAIN_OBSERVER_ENABLED=true`.
+4. From the release workstation, once:
+
+```bash
+gh workflow run production-deploy.yml -R Kenule-Africa/Daypay --ref main -f revision="$REVISION" -f action=deploy -f maintenance=true
+```
+
+### After
+
+- `bash scripts/production.sh schema | tail -n 5` ends with `202612180001` … `202612180005`; `health` passes.
+- The webhooks lane logs `Webhook evidence is kept encrypted` at start, not `No webhook evidence key is installed`, and no `webhook evidence key` error.
+- In the console **Providers → Webhooks → Webhook evidence**, paste the ID of a webhook received after the deploy: Evidence is `STORED` with key `v1`. With a FINANCE_OPERATIONS or SECURITY_OPERATIONS account and a fresh authenticator code, **Open evidence** shows the body with integrity verified; the audit log records `WEBHOOK_EVIDENCE_OPENED`. Webhooks before the deploy show `NONE`.
+- No `WEBHOOK_EVIDENCE_MISSING` or `WEBHOOK_EVIDENCE_FAILED` alert after an hour of traffic.
+- Alerts show no `DEPOSIT_DISCOVERY_FAILING`, `DEPOSIT_RECOVERY_STUCK` or `DEPOSIT_RECOVERY_FAILED`; while OnSwitch history stays on the Free plan, one `PROVIDER_HISTORY_RESTRICTED` item is expected.
+- Signed in as a test customer, the wallet home updates without a refresh when a notification arrives; the Network tab shows one open `/api/v1/events` stream.
+- Owner, when ready: set retention under **Providers → Webhooks → Evidence retention** (30–3650 days, reason required). Until then evidence is kept.
+- No live transaction is authorized by this procedure; acceptance with real funds follows the DEC-059/060 owner procedure above.
+
+### Rollback
+
+The schema changes, so the workflow's `rollback` refuses (migrations differ) and must not be forced; restoring a dump would drop ledger rows. Fix forward with a reviewed change. Operational switches that need no code change, each followed by a redeploy of the same revision (`action=deploy`, `maintenance=false`):
+
+- Stop discovery: `bash scripts/production.sh set-env CHAIN_DEPOSIT_DISCOVERY_ENABLED=false`. Chain inspection of webhook and operator hints continues.
+- Evidence keys stay installed. Evidence never blocks an authenticated webhook except when sealing or storing it fails; that refusal (503, the provider redelivers) is alerted as `WEBHOOK_EVIDENCE_FAILED` and is investigated, not bypassed. There is no plaintext mode.

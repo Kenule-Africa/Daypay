@@ -2,15 +2,15 @@
 
 ## External deposit reliability and unified wallet actions · 2026-12-16 (`feat/claude-dec-059-payment-confirmation`, DEC-061)
 
-Not yet delivered from the DEC-061 assignments (reported as partial delivery):
+Delivered in this branch (DEC-061): exact amount reading with chain-first recording, independent Solana and Polygon discovery, account-wide history pause with operator recheck, operator chain inspection, recovery and evidence alerts, real-time sync, one deposit notice per credit, encrypted webhook evidence, the naira-first Pay flow with recipient management, and receipt references and explorer links. What remains:
 
-- **Independent chain discovery.** Scheduled Solana (SPL token accounts, ATAs) and Polygon (ERC-20 `Transfer` log) scanning per custodial address, with checkpoints, backfill and rate limits, is not built. Today a missed webhook is recovered from OnSwitch wallet history (needs a paid plan: history answers 400 "API access is unavailable on the Free plan") or from the webhook's own recovery hint (DEC-061 §3). Chain inspection of a known transaction (`deposits.recovery_work`, `chain_rpc.rs`) is unchanged and is what every hint uses.
-- **Entitlement-aware history backoff.** The history scan still backs off generically (1 to 60 minutes) on that 400; it does not recognise the plan limit.
-- **Real-time wallet sync (SSE).** Balances and history refresh on navigation and on the existing polling only. No server-sent events stream exists yet, and no latency has been measured.
-- **Market charts.** No market-data provider is approved or configured, so asset pages state that charts are unavailable.
-- **Encrypted raw webhook evidence.** Unrecognized webhooks keep a reason, field names and the payload digest, not the raw body. Keeping protected raw evidence needs a provisioned encryption key for the webhook process. That is an infrastructure decision.
-- **Admin recovery action, admin amount display and alert integration**, **deposit-credited email**, **unified receipt and explorer links**, and **the Pay flow's beneficiary management, amount toggle and quote-expiry review** from the follow-up are not yet changed in this branch.
-- **Compliance unchanged.** Deposit screening stays manual. OnSwitch AML answers 403 "Access key not enabled for COMPLIANCE" and is out of scope.
+- **Partial — bank session reference on Pay and Cash Out receipts.** OnSwitch's NIP session id (`meta.session_id`) is allowlisted in stored webhook event data but is not persisted on `payments.payment_orders` or returned by the order API, so bank receipts show the DEYPAY reference and the provider reference only. Showing it needs a change to the payment-status pipeline and the order contract (a coordinator-owned API change). Not implemented.
+- **Owner — evidence keys and retention.** Encrypted webhook evidence is inactive until the owner runs `production.sh webhook-evidence-key init` and redeploys (until then `WEBHOOK_EVIDENCE_MISSING` alerts and bodies are not kept). Retention is unset (kept indefinitely) until the owner sets it in the console; the permission assignments (`WEBHOOK_EVIDENCE_VIEW` to FINANCE_OPERATIONS and SECURITY_OPERATIONS, `WEBHOOK_EVIDENCE_MANAGE` to SECURITY_OPERATIONS) need owner confirmation.
+- **Unmeasured — sync latency.** Events are delivered after commit through `LISTEN/NOTIFY`; no production latency has been measured.
+- **Configuration — RPC sources.** Discovery runs in the `chain` lane and needs `CHAIN_CHAIN_OBSERVER_ENABLED=true` with authorized `CHAIN_POLYGON_RPC_URL` / `CHAIN_SOLANA_RPC_URL`. Public endpoints may rate-limit `eth_getLogs` and `getSignaturesForAddress`; discovery backs off per cursor but a dedicated provider endpoint is recommended (owner's choice and cost).
+- **Unchanged — OnSwitch wallet history on the Free plan.** History reads answer 400; the scan stays paused (one probe every six hours) until the plan changes. Discovery does not depend on it.
+- **Deferred by the owner — market charts and market data.** No chart, market statistic or market-data dependency; the asset page shows the OnSwitch naira rate only.
+- **Compliance unchanged.** Deposit screening stays manual. OnSwitch AML answers 403 "Access key not enabled for COMPLIANCE" and is out of scope. Customer KYC approval is not deposit AML evidence.
 
 ## Payment confirmation and administrative alerts · 2026-12-16 (`feat/claude-dec-059-payment-confirmation`, DEC-059, DEC-060)
 

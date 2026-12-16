@@ -419,6 +419,8 @@ Provider requests must use authenticated, encrypted communication.
 
 Incoming provider events must be independently authenticated and verified.
 
+**Raw evidence (DEC-061).** After the signature is verified against the original body, the listener seals the exact bytes with AES-256-GCM under a dedicated, versioned key (`WEBHOOK_EVIDENCE_KEYS`) and stores them with the webhook record in one transaction. The associated data binds key version, key reference, provider and the plaintext SHA-256; PostgreSQL checks the sealed fingerprint and length and refuses alteration other than controlled deletion. The listener holds only the active key, the admin process holds all versions, and no database role can read a key. There is no plaintext fallback: a sealing failure refuses the delivery (503, the provider redelivers) and alerts; a missing key alerts. Bodies are never logged. Opening needs `WEBHOOK_EVIDENCE_VIEW` with MFA step-up and is audited; holds, releases, deletion and retention need `WEBHOOK_EVIDENCE_MANAGE` and a reason. These keys are separate from custody, KYC, authentication and administrator MFA keys and are backed up with `production.sh keys-backup`.
+
 ## 6.6 Boundary TB-006 — Administration to Production
 
 Administrative access must use strong authentication and controlled permissions.
