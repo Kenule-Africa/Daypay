@@ -116,6 +116,7 @@ prod set-env DEYPAY_LANES=auth,webhooks,email,provider,deposits,withdrawals,cust
     PROVIDER_WORKER_CONCURRENCY=1 \
     WITHDRAWALS_WITHDRAWAL_EXECUTION_ENABLED=true WITHDRAWALS_ONSWITCH_ENABLED=true \
     WITHDRAWALS_ONSWITCH_ENVIRONMENT=production WITHDRAWALS_ONSWITCH_SERVICE_KEY=ci-disposable-onswitch-key \
+    WITHDRAWALS_ONSWITCH_PAYMENT_CALLBACK_URL=https://deypay.app/api/v1/webhooks/onswitch \
     KYC_DIDIT_API_KEY=ci-disposable-didit-key KYC_DIDIT_WORKFLOW_ID=11111111-1111-4111-8111-111111111111 \
     KYC_DIDIT_ENVIRONMENT=production KYC_DIDIT_CALLBACK_URL=https://deypay.app/app/verification
 prod up

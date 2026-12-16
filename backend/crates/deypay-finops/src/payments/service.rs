@@ -78,6 +78,10 @@ pub enum PaymentError {
     /// An open custody shortfall holds this balance for review.
     CustodyReview,
     SessionInvalid,
+    /// The payment can no longer be reported as sent, or reported (DEC-059).
+    NotDeclarable,
+    /// A payment issue is already open for this payment (DEC-059).
+    IssueAlreadyOpen,
     Busy,
     Unavailable,
     Corrupt,
@@ -87,7 +91,7 @@ impl PaymentError {
     /// The SQLSTATE raised by the payment functions.
     pub fn from_sqlstate(code: Option<&str>) -> Self {
         match code {
-            Some("PY001" | "WD001" | "22P02" | "23514") => Self::InvalidRequest,
+            Some("PY001" | "WD001" | "22P02" | "22007" | "22008" | "23514") => Self::InvalidRequest,
             Some("PY002" | "WD002") => Self::InvalidAmount,
             Some("PY003" | "WD003") => Self::UnsupportedRoute,
             Some("PY004") => Self::BeneficiaryInvalid,
@@ -109,6 +113,8 @@ impl PaymentError {
             Some("PY020") => Self::RateUnavailable,
             Some("PY021") => Self::BelowProviderMinimum(None),
             Some("PY022") => Self::AboveProviderMaximum(None),
+            Some("PY023") => Self::NotDeclarable,
+            Some("PY024") => Self::IssueAlreadyOpen,
             Some("WD007") => Self::KycRequired,
             Some("WD008" | "LE009" | "LE003") => Self::Restricted,
             Some("WD009") => Self::AuthorizationInvalid,
@@ -299,6 +305,145 @@ pub struct Refund {
     pub credited: Option<String>,
 }
 
+/// "I've made the payment" (DEC-059): when DEYPAY recorded the customer's
+/// report and where the provider confirmation request stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentDeclaration {
+    pub replayed: bool,
+    pub declared_at: String,
+    pub confirmation_status: String,
+}
+
+/// A customer's report that their transfer was not recognised (DEC-059).
+/// Never banking passwords, card details, PINs or one-time codes.
+pub struct PaymentIssueInput<'a> {
+    /// RFC 3339 (`2026-12-16T09:30:00Z`).
+    pub transferred_at: &'a str,
+    pub originating_bank: &'a str,
+    /// Naira, at most two decimals.
+    pub amount: &'a str,
+    pub bank_reference: Option<&'a str>,
+    pub nip_session_id: Option<&'a str>,
+    pub note: Option<&'a str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentIssueReport {
+    pub replayed: bool,
+    pub id: Uuid,
+    pub case_reference: String,
+    pub case_status: String,
+    pub reported_at: String,
+}
+
+/// What the customer sees of their on-ramp's verification (DEC-059).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PaymentProgress {
+    pub declared_at: Option<String>,
+    pub confirmation_status: Option<String>,
+    pub confirmation_provider_status: Option<String>,
+    pub confirmation_answered_at: Option<String>,
+    pub status_reason: Option<String>,
+    pub last_checked_at: Option<String>,
+    pub delayed: bool,
+    pub under_investigation: bool,
+    pub watch_until: Option<String>,
+    pub issue_reference: Option<String>,
+    pub issue_status: Option<String>,
+    pub issue_reported_at: Option<String>,
+}
+
+/// An operator's customer-facing service notice (DEC-059).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceNotice {
+    pub id: Uuid,
+    pub scope: String,
+    pub provider: Option<String>,
+    pub severity: String,
+    pub title: String,
+    pub message: String,
+    pub published_at: String,
+}
+
+/// `YYYY-MM-DDTHH:MM[:SS[.ffffff]](Z|±HH:MM)`; the database checks the
+/// calendar.
+pub fn timestamp_ok(text: &str) -> bool {
+    let b = text.as_bytes();
+    let digits = |range: std::ops::Range<usize>| {
+        b.get(range)
+            .is_some_and(|s| s.iter().all(u8::is_ascii_digit))
+    };
+    if b.len() < 17 || b.len() > 35 {
+        return false;
+    }
+    if !(digits(0..4)
+        && b[4] == b'-'
+        && digits(5..7)
+        && b[7] == b'-'
+        && digits(8..10)
+        && b[10] == b'T'
+        && digits(11..13)
+        && b[13] == b':'
+        && digits(14..16))
+    {
+        return false;
+    }
+    let mut i = 16;
+    if b.get(i) == Some(&b':') {
+        if !digits(i + 1..i + 3) {
+            return false;
+        }
+        i += 3;
+        if b.get(i) == Some(&b'.') {
+            let start = i + 1;
+            let mut end = start;
+            while b.get(end).is_some_and(u8::is_ascii_digit) {
+                end += 1;
+            }
+            if !(1..=6).contains(&(end - start)) {
+                return false;
+            }
+            i = end;
+        }
+    }
+    match b.get(i) {
+        Some(b'Z') => i + 1 == b.len(),
+        Some(b'+' | b'-') => {
+            i + 6 == b.len() && digits(i + 1..i + 3) && b[i + 3] == b':' && digits(i + 4..i + 6)
+        }
+        _ => false,
+    }
+}
+
+fn naira_ok(text: &str) -> bool {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    (1..=12).contains(&whole.len())
+        && whole.bytes().all(|b| b.is_ascii_digit())
+        && (!text.contains('.') || (1..=2).contains(&fraction.len()))
+        && fraction.bytes().all(|b| b.is_ascii_digit())
+        && text.bytes().any(|b| (b'1'..=b'9').contains(&b))
+}
+
+fn issue_ok(input: &PaymentIssueInput<'_>) -> bool {
+    let bank = input.originating_bank.trim();
+    timestamp_ok(input.transferred_at)
+        && (2..=80).contains(&bank.chars().count())
+        && !bank.chars().any(char::is_control)
+        && naira_ok(input.amount)
+        && input.bank_reference.is_none_or(|r| {
+            (4..=64).contains(&r.len())
+                && r.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'.' | b':' | b'-')
+                })
+        })
+        && input
+            .nip_session_id
+            .is_none_or(|s| (10..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()))
+        && input.note.is_none_or(|n| {
+            n.chars().count() <= 1000 && !n.chars().any(|c| c.is_control() && c != '\n')
+        })
+}
+
 pub struct QuoteInput<'a> {
     pub kind: PaymentKind,
     pub asset: &'a str,
@@ -379,6 +524,28 @@ pub trait PaymentStore: Sync {
         customer: Uuid,
         order: Uuid,
     ) -> impl Future<Output = Result<Option<PaymentOrder>, PaymentError>> + Send;
+    fn declare_payment(
+        &self,
+        customer: Uuid,
+        session: &str,
+        order: Uuid,
+    ) -> impl Future<Output = Result<PaymentDeclaration, PaymentError>> + Send;
+    fn report_payment_issue(
+        &self,
+        customer: Uuid,
+        session: &str,
+        order: Uuid,
+        idempotency_key: &str,
+        input: &PaymentIssueInput<'_>,
+    ) -> impl Future<Output = Result<PaymentIssueReport, PaymentError>> + Send;
+    fn payment_progress(
+        &self,
+        customer: Uuid,
+        order: Uuid,
+    ) -> impl Future<Output = Result<Option<PaymentProgress>, PaymentError>> + Send;
+    fn service_notices(
+        &self,
+    ) -> impl Future<Output = Result<Vec<ServiceNotice>, PaymentError>> + Send;
 }
 
 /// How long the API waits for a queued provider read before answering
@@ -592,6 +759,50 @@ impl<S: PaymentStore> PaymentService<S> {
             .await?
             .ok_or(PaymentError::NotFound)
     }
+
+    /// "I've made the payment" (DEC-059): idempotent per order. It queues one
+    /// provider confirmation request and an immediate status lookup; it never
+    /// credits anything.
+    pub async fn declare_payment(
+        &self,
+        customer: Uuid,
+        session: &str,
+        order: Uuid,
+    ) -> Result<PaymentDeclaration, PaymentError> {
+        self.store.declare_payment(customer, session, order).await
+    }
+
+    /// Reports an unrecognised transfer to support, linked to the order.
+    pub async fn report_payment_issue(
+        &self,
+        customer: Uuid,
+        session: &str,
+        order: Uuid,
+        idempotency_key: &str,
+        input: &PaymentIssueInput<'_>,
+    ) -> Result<PaymentIssueReport, PaymentError> {
+        if !key_ok(idempotency_key) || !issue_ok(input) {
+            return Err(PaymentError::InvalidRequest);
+        }
+        self.store
+            .report_payment_issue(customer, session, order, idempotency_key, input)
+            .await
+    }
+
+    pub async fn payment_progress(
+        &self,
+        customer: Uuid,
+        order: Uuid,
+    ) -> Result<PaymentProgress, PaymentError> {
+        self.store
+            .payment_progress(customer, order)
+            .await?
+            .ok_or(PaymentError::NotFound)
+    }
+
+    pub async fn service_notices(&self) -> Result<Vec<ServiceNotice>, PaymentError> {
+        self.store.service_notices().await
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -620,6 +831,64 @@ pub struct OrderTask {
     pub lease: Option<Uuid>,
     pub action: OrderAction,
     pub instruction: Value,
+}
+
+/// A customer's reported payment due a provider confirmation request
+/// (`withdrawals.payment_confirmation_work`, DEC-059).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmationTask {
+    pub declaration: Uuid,
+    pub lease: Uuid,
+    pub reference: Uuid,
+}
+
+/// What the provider answered to a confirmation request. Whatever it is,
+/// the order is then looked up: an acknowledgement is never a payment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Confirmation {
+    Acknowledged {
+        status: String,
+        sha256: [u8; 32],
+    },
+    /// An answered, explicit refusal.
+    Refused,
+    /// Never left DEYPAY, or refused by the provider's rate limit: queued
+    /// again after the provider's Retry-After, a few times at most.
+    NotSent {
+        retry_seconds: Option<u32>,
+    },
+    /// No usable answer: never sent again.
+    Uncertain,
+}
+
+impl Confirmation {
+    pub const fn as_db(&self) -> &'static str {
+        match self {
+            Self::Acknowledged { .. } => "ACKNOWLEDGED",
+            Self::Refused => "REFUSED",
+            Self::NotSent { .. } => "NOT_SENT",
+            Self::Uncertain => "UNCERTAIN",
+        }
+    }
+}
+
+/// A confirmation that provably never left, or that the provider's rate
+/// limit turned away, may be sent again; an explicit refusal is final;
+/// anything else may have reached the provider and is never repeated.
+pub fn confirmation_failure(error: &ProviderError) -> Confirmation {
+    match (error.delivery, error.kind) {
+        (Delivery::NotSent, _) | (_, ProviderErrorKind::RateLimited) => Confirmation::NotSent {
+            retry_seconds: error.retry_after_seconds,
+        },
+        (
+            Delivery::Answered,
+            ProviderErrorKind::InvalidRequest
+            | ProviderErrorKind::Authentication
+            | ProviderErrorKind::Authorization
+            | ProviderErrorKind::NotFound,
+        ) => Confirmation::Refused,
+        _ => Confirmation::Uncertain,
+    }
 }
 
 /// The company revenue wallet's due reads (`withdrawals.revenue_wallet_work`).
@@ -721,6 +990,16 @@ pub trait PaymentWorkStore: Sync {
         order: Uuid,
         record: Option<Value>,
         sha256: [u8; 32],
+    ) -> impl Future<Output = Result<String, PaymentError>> + Send;
+    fn confirmation_work(
+        &self,
+        limit: u32,
+        lease_seconds: u32,
+    ) -> impl Future<Output = Result<Vec<ConfirmationTask>, PaymentError>> + Send;
+    fn record_confirmation(
+        &self,
+        task: &ConfirmationTask,
+        result: &Confirmation,
     ) -> impl Future<Output = Result<String, PaymentError>> + Send;
     fn history_target(&self) -> impl Future<Output = Result<Option<u32>, PaymentError>> + Send;
     fn record_history_page(
@@ -923,6 +1202,8 @@ pub struct PaymentReport {
     pub revenue_reads: u32,
     pub receipts: u32,
     pub provider_errors: u32,
+    /// Confirmation requests answered by the provider (DEC-059).
+    pub confirmations: u32,
 }
 
 impl PaymentReport {
@@ -933,6 +1214,7 @@ impl PaymentReport {
             + self.lookups
             + self.history_pages
             + self.revenue_reads
+            + self.confirmations
             > 0
     }
 }
@@ -1003,6 +1285,7 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
         report.revenue_reads += background.revenue_reads;
         report.receipts += background.receipts;
         report.provider_errors += background.provider_errors;
+        report.confirmations += background.confirmations;
         Ok(report)
     }
 
@@ -1022,9 +1305,18 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
         Ok(report)
     }
 
-    /// Order initiation and status, history recovery and corporate reads.
+    /// Customers' payment confirmations first, so the lookup each makes due
+    /// runs in the same pass; then order initiation and status, history
+    /// recovery and corporate reads.
     pub async fn run_background(&self, limit: u32) -> Result<PaymentReport, PaymentError> {
         let mut report = PaymentReport::default();
+        for task in self
+            .store
+            .confirmation_work(limit.min(50), self.lease_seconds)
+            .await?
+        {
+            self.confirm(&task, &mut report).await?;
+        }
         for task in self.store.order_work(limit, self.lease_seconds).await? {
             match task.action {
                 OrderAction::Initiate => self.initiate(&task, &mut report).await?,
@@ -1210,6 +1502,45 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
             // Looked up again on the order's back-off schedule.
             Err(_) => report.provider_errors += 1,
         }
+        Ok(())
+    }
+
+    /// `POST /payment/confirm` for a customer's reported payment (DEC-059).
+    /// Sent once per lease; the recorded answer makes the order due for an
+    /// authoritative lookup at once. Only references are logged.
+    async fn confirm(
+        &self,
+        task: &ConfirmationTask,
+        report: &mut PaymentReport,
+    ) -> Result<(), PaymentError> {
+        let result = match self.provider.confirm_payment(task.reference).await {
+            Ok(answer) => {
+                report.confirmations += 1;
+                Confirmation::Acknowledged {
+                    status: answer.value,
+                    sha256: answer.sha256,
+                }
+            }
+            Err(error) => {
+                report.provider_errors += 1;
+                let result = confirmation_failure(&error);
+                tracing::warn!(
+                    event = "payment_confirmation_failed",
+                    outcome = result.as_db(),
+                    http_status = error.http_status,
+                    provider_code = error.code(),
+                    retry_after_seconds = error.retry_after_seconds,
+                    "Provider payment confirmation was not acknowledged"
+                );
+                result
+            }
+        };
+        let outcome = self.store.record_confirmation(task, &result).await?;
+        tracing::info!(
+            event = "payment_confirmation_recorded",
+            outcome = outcome.as_str(),
+            "Payment confirmation recorded"
+        );
         Ok(())
     }
 

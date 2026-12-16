@@ -141,6 +141,9 @@ impl WorkloadAccess {
                     "withdrawals.claim_revenue_sync(uuid,text)",
                     "withdrawals.finish_revenue_sync(uuid,text,uuid,jsonb,bytea,text,integer,bigint,boolean)",
                     "withdrawals.revenue_wallet_work()",
+                    // DEC-059: provider confirmation of a customer's reported payment.
+                    "withdrawals.payment_confirmation_work(integer,integer)",
+                    "withdrawals.record_payment_confirmation(uuid,uuid,text,text,bytea,integer)",
                     // Customer notification projection (Batch 4), run by this worker.
                     "withdrawals.project_notifications(integer)",
                     "integrations.environment_status()",

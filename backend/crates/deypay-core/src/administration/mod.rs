@@ -284,6 +284,22 @@ endpoint!(
     id,
     [("approve", Bool)]
 );
+// Payment investigation (DEC-059): read-only evidence, indicators, and a
+// rate-limited, audited request for a fresh provider lookup. There is no
+// way to mark a payment completed.
+endpoint!(
+    PAYMENT_INVESTIGATION,
+    "SELECT admin.payment_investigation($1)",
+    id,
+    []
+);
+endpoint!(PAYMENT_INDICATORS, "SELECT admin.payment_indicators()", []);
+endpoint!(
+    PAYMENT_RECHECK,
+    "SELECT admin.request_payment_recheck($1, $2)",
+    id,
+    [("reason", Text)]
+);
 endpoint!(
     PAYMENT_RESOLUTION,
     "SELECT to_jsonb(admin.request_payment_resolution($1, $2, $3, $4, $5, $6, $7, $8, $9))",
@@ -459,6 +475,28 @@ endpoint!(
 
 // Emergency suspension. Lifting one is an EMERGENCY_RESTORE approval request.
 endpoint!(SUSPENSIONS, "SELECT admin.suspensions()", []);
+// Customer-facing service notices (DEC-059). Informational only: a notice
+// never suspends or restores anything; a suspension's notice ends with its
+// approved restoration.
+endpoint!(SERVICE_NOTICES, "SELECT admin.service_notices()", []);
+endpoint!(
+    SERVICE_NOTICE_PUBLISH,
+    "SELECT admin.publish_service_notice($1, $2, $3, $4, $5, $6)",
+    [
+        ("scope", Text),
+        ("provider", Text),
+        ("suspension_id", Id),
+        ("severity", Text),
+        ("title", Text),
+        ("message", Text)
+    ]
+);
+endpoint!(
+    SERVICE_NOTICE_END,
+    "SELECT admin.end_service_notice($1, $2)",
+    id,
+    [("reason", Text)]
+);
 endpoint!(
     SUSPEND,
     "SELECT to_jsonb(admin.suspend_operations($1, $2, $3, $4))",
@@ -574,6 +612,17 @@ pub fn routes(api: Api) -> Router {
             &p("/payment-orders/{id}/resolutions"),
             write(&PAYMENT_RESOLUTION),
         )
+        .route(&p("/payment-indicators"), read(&PAYMENT_INDICATORS))
+        .route(
+            &p("/payment-orders/{id}/investigation"),
+            read(&PAYMENT_INVESTIGATION),
+        )
+        .route(&p("/payment-orders/{id}/rechecks"), write(&PAYMENT_RECHECK))
+        .route(
+            &p("/service-notices"),
+            read(&SERVICE_NOTICES).merge(write(&SERVICE_NOTICE_PUBLISH)),
+        )
+        .route(&p("/service-notices/{id}/end"), write(&SERVICE_NOTICE_END))
         .route(
             &p("/payment-resolutions/{id}/decision"),
             write(&PAYMENT_RESOLUTION_DECISION),

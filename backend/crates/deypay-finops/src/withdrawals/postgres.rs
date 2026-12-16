@@ -1058,6 +1058,14 @@ impl WithdrawalWorker {
         }
         let config = OnSwitchConfig::read(deployment, &get)?
             .ok_or("WITHDRAWAL_EXECUTION_ENABLED requires ONSWITCH_ENABLED=true")?;
+        // DEC-059: without a callback the provider sends no status webhooks
+        // for new payments; lookups stay authoritative, only slower to notice.
+        if deployment == Environment::Production && !config.has_payment_callback() {
+            tracing::warn!(
+                event = "payment_callback_not_configured",
+                "ONSWITCH_PAYMENT_CALLBACK_URL is not set; payment status relies on lookups"
+            );
+        }
         // The lease covers the provider deadline plus time to record the answer.
         let lease = u32::try_from(config.request_timeout().as_secs()).unwrap_or(60) + 30;
         let provider = OnSwitch::new(&config)?;

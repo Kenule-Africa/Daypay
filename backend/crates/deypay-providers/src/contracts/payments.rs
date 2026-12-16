@@ -267,6 +267,14 @@ pub trait PaymentProvider: Sync {
         &self,
         reference: Uuid,
     ) -> impl Future<Output = Result<Evidenced<Option<PaymentRecord>>, ProviderError>> + Send;
+    /// Asks the provider to look for a customer's reported transfer now
+    /// (DEC-059); the answer is the provider's stated status. State-changing:
+    /// sent once, never repeated after an unknown outcome, and never evidence
+    /// that funds arrived. Only a status lookup or webhook-led lookup settles.
+    fn confirm_payment(
+        &self,
+        reference: Uuid,
+    ) -> impl Future<Output = Result<Evidenced<String>, ProviderError>> + Send;
     /// The DEYPAY references on one page of the account's payment history;
     /// true when more pages exist. Each is then looked up by reference.
     fn payment_history(

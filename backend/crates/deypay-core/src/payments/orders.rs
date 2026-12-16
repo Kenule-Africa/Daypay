@@ -23,8 +23,9 @@ use deypay_auth::authorization::browser::AuthenticatedCustomer;
 use deypay_auth::sessions::cookies::request_token;
 use deypay_finops::payments::postgres::PgPayments;
 use deypay_finops::payments::service::{
-    Beneficiary, Institution, Leg, PaymentError, PaymentKind, PaymentOrder, PaymentQuote,
-    PaymentService, Pending, QuoteInput, VerifiedAccount,
+    Beneficiary, Institution, Leg, PaymentError, PaymentIssueInput, PaymentKind, PaymentOrder,
+    PaymentProgress, PaymentQuote, PaymentService, Pending, QuoteInput, ServiceNotice,
+    VerifiedAccount,
 };
 use deypay_shared::database::DatabasePool;
 use serde_json::{Map, Value, json};
@@ -37,6 +38,9 @@ const FX_CONVERSION: &str = "/api/v1/fx/conversions/{order_id}";
 const ONRAMP_QUOTES: &str = "/api/v1/onramp/quotes";
 const ONRAMP_ORDERS: &str = "/api/v1/onramp/orders";
 const ONRAMP_ORDER: &str = "/api/v1/onramp/orders/{order_id}";
+const ONRAMP_DECLARATION: &str = "/api/v1/onramp/orders/{order_id}/payment-declaration";
+const ONRAMP_ISSUES: &str = "/api/v1/onramp/orders/{order_id}/issues";
+const SERVICE_NOTICES: &str = "/api/v1/service-notices";
 const BANKS: &str = "/api/v1/banks";
 const RESOLVE_ACCOUNT: &str = "/api/v1/banks/resolve-account";
 const BENEFICIARIES: &str = "/api/v1/beneficiaries";
@@ -49,13 +53,16 @@ const BANK_PAYMENTS: &str = "/api/v1/payments/bank";
 const BANK_PAYMENT: &str = "/api/v1/payments/bank/{order_id}";
 const IDEMPOTENCY_KEY: &str = "idempotency-key";
 
-const PATHS: [&str; 16] = [
+const PATHS: [&str; 19] = [
     FX_QUOTES,
     FX_CONVERSIONS,
     FX_CONVERSION,
     ONRAMP_QUOTES,
     ONRAMP_ORDERS,
     ONRAMP_ORDER,
+    ONRAMP_DECLARATION,
+    ONRAMP_ISSUES,
+    SERVICE_NOTICES,
     BANKS,
     RESOLVE_ACCOUNT,
     BENEFICIARIES,
@@ -91,6 +98,9 @@ pub fn routes(api: Arc<PaymentApi>) -> Router {
         .route(ONRAMP_QUOTES, post(onramp_quote))
         .route(ONRAMP_ORDERS, post(onramp_order))
         .route(ONRAMP_ORDER, get(onramp_detail))
+        .route(ONRAMP_DECLARATION, post(declare_payment))
+        .route(ONRAMP_ISSUES, post(report_payment_issue))
+        .route(SERVICE_NOTICES, get(service_notices))
         .route(BANKS, get(banks))
         .route(RESOLVE_ACCOUNT, post(resolve_account))
         .route(
@@ -387,6 +397,16 @@ fn failure(problem: PaymentError) -> Response {
             StatusCode::UNAUTHORIZED,
             "SESSION_INVALID",
             "Sign in again to continue",
+        ),
+        PaymentError::NotDeclarable => (
+            StatusCode::CONFLICT,
+            "PAYMENT_NOT_REPORTABLE",
+            "This payment can no longer be reported here; contact support",
+        ),
+        PaymentError::IssueAlreadyOpen => (
+            StatusCode::CONFLICT,
+            "PAYMENT_ISSUE_OPEN",
+            "We're already looking into this payment",
         ),
         PaymentError::Busy => {
             let mut response = error(
@@ -890,12 +910,202 @@ async fn fx_detail(
     detail(&api, customer.id(), &id, "CONVERSION").await
 }
 
+/// An on-ramp with its verification progress (DEC-059): the customer's
+/// report, the provider confirmation request, the latest lookup and any
+/// issue report. Nothing here is evidence of payment; only `status` is.
 async fn onramp_detail(
     State(api): Api,
     customer: AuthenticatedCustomer,
     Path(id): Path<String>,
 ) -> Response {
-    detail(&api, customer.id(), &id, "ONRAMP").await
+    let Ok(id) = Uuid::try_parse(&id) else {
+        return not_found();
+    };
+    let order = match api.service.order(customer.id(), id).await {
+        Ok(order) if order.kind == "ONRAMP" => order,
+        Ok(_) => return not_found(),
+        Err(problem) => return failure(problem),
+    };
+    let progress = match api.service.payment_progress(customer.id(), id).await {
+        Ok(progress) => progress,
+        Err(problem) => return failure(problem),
+    };
+    let mut data = order_json(&order);
+    data["verification"] = progress_json(&progress);
+    json_response(StatusCode::OK, json!({"data": data}))
+}
+
+fn lower(value: Option<&String>) -> Option<String> {
+    value.map(|v| v.to_ascii_lowercase())
+}
+
+fn progress_json(progress: &PaymentProgress) -> Value {
+    json!({
+        "declared_at": progress.declared_at,
+        "confirmation_status": lower(progress.confirmation_status.as_ref()),
+        "confirmation_provider_status": lower(progress.confirmation_provider_status.as_ref()),
+        "confirmation_answered_at": progress.confirmation_answered_at,
+        "reason": lower(progress.status_reason.as_ref()),
+        "last_checked_at": progress.last_checked_at,
+        "delayed": progress.delayed,
+        "under_investigation": progress.under_investigation,
+        "watch_until": progress.watch_until,
+        "issue": progress.issue_reference.as_ref().map(|reference| json!({
+            "case_reference": reference,
+            "status": lower(progress.issue_status.as_ref()),
+            "reported_at": progress.issue_reported_at,
+        })),
+    })
+}
+
+/// `POST /api/v1/onramp/orders/{order_id}/payment-declaration` — "I've made
+/// the payment". No body. Idempotent per order: a repeat answers 200 with
+/// the first report. It asks the provider to look for the transfer and
+/// checks the payment at once; it never credits anything.
+async fn declare_payment(
+    State(api): Api,
+    customer: AuthenticatedCustomer,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(session) = session_digest(&headers) else {
+        return failure(PaymentError::SessionInvalid);
+    };
+    let Ok(id) = Uuid::try_parse(&id) else {
+        return not_found();
+    };
+    match api
+        .service
+        .declare_payment(customer.id(), &session, id)
+        .await
+    {
+        Ok(declaration) => json_response(
+            if declaration.replayed {
+                StatusCode::OK
+            } else {
+                StatusCode::ACCEPTED
+            },
+            json!({"data": {
+                "order_id": id.to_string(),
+                "declared_at": declaration.declared_at,
+                "confirmation_status": declaration.confirmation_status.to_ascii_lowercase(),
+                "replayed": declaration.replayed,
+            }}),
+        ),
+        Err(problem) => failure(problem),
+    }
+}
+
+/// `POST /api/v1/onramp/orders/{order_id}/issues` with an `Idempotency-Key`:
+/// a transfer the customer made but DEYPAY has not recognised, opened as a
+/// support case linked to the payment. Never banking passwords, card
+/// details, PINs or one-time codes: only the fields below are accepted.
+async fn report_payment_issue(
+    State(api): Api,
+    customer: AuthenticatedCustomer,
+    Path(id): Path<String>,
+    req: Request,
+) -> Response {
+    let Some(session) = session_digest(req.headers()) else {
+        return failure(PaymentError::SessionInvalid);
+    };
+    let mut keys = req.headers().get_all(IDEMPOTENCY_KEY).iter();
+    let key = match (keys.next().and_then(|v| v.to_str().ok()), keys.next()) {
+        (Some(key), None) => key.to_owned(),
+        _ => return invalid(),
+    };
+    let Ok(id) = Uuid::try_parse(&id) else {
+        return not_found();
+    };
+    let Some(fields) = json_object(req).await else {
+        return invalid();
+    };
+    if !only_fields(
+        &fields,
+        &[
+            "transferred_at",
+            "originating_bank",
+            "amount",
+            "bank_reference",
+            "nip_session_id",
+            "note",
+        ],
+    ) {
+        return invalid();
+    }
+    let optional = |name: &str| match fields.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) if value.trim().is_empty() => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.as_str())),
+        Some(_) => Err(()),
+    };
+    let (Some(transferred_at), Some(bank), Some(amount)) = (
+        text(&fields, "transferred_at"),
+        text(&fields, "originating_bank"),
+        text(&fields, "amount"),
+    ) else {
+        return invalid();
+    };
+    let (Ok(bank_reference), Ok(nip_session_id), Ok(note)) = (
+        optional("bank_reference"),
+        optional("nip_session_id"),
+        optional("note"),
+    ) else {
+        return invalid();
+    };
+    let input = PaymentIssueInput {
+        transferred_at,
+        originating_bank: bank,
+        amount,
+        bank_reference,
+        nip_session_id,
+        note,
+    };
+    match api
+        .service
+        .report_payment_issue(customer.id(), &session, id, &key, &input)
+        .await
+    {
+        Ok(report) => json_response(
+            if report.replayed {
+                StatusCode::OK
+            } else {
+                StatusCode::CREATED
+            },
+            json!({"data": {
+                "id": report.id.to_string(),
+                "order_id": id.to_string(),
+                "case_reference": report.case_reference,
+                "status": report.case_status.to_ascii_lowercase(),
+                "reported_at": report.reported_at,
+                "replayed": report.replayed,
+            }}),
+        ),
+        Err(problem) => failure(problem),
+    }
+}
+
+fn notice_json(notice: &ServiceNotice) -> Value {
+    json!({
+        "id": notice.id.to_string(),
+        "scope": notice.scope.to_ascii_lowercase(),
+        "provider": notice.provider.as_ref().map(|p| p.to_ascii_lowercase()),
+        "severity": notice.severity.to_ascii_lowercase(),
+        "title": notice.title,
+        "message": notice.message,
+        "published_at": notice.published_at,
+    })
+}
+
+/// `GET /api/v1/service-notices`: operators' notices in force (DEC-059).
+async fn service_notices(State(api): Api, _customer: AuthenticatedCustomer) -> Response {
+    match api.service.service_notices().await {
+        Ok(notices) => {
+            let data: Vec<Value> = notices.iter().map(notice_json).collect();
+            json_response(StatusCode::OK, json!({"data": data}))
+        }
+        Err(problem) => failure(problem),
+    }
 }
 
 async fn offramp_detail(
@@ -1138,7 +1348,7 @@ mod tests {
 
     #[test]
     fn every_route_closes_without_authentication() {
-        assert_eq!(PATHS.len(), 16);
+        assert_eq!(PATHS.len(), 19);
         let unique: std::collections::BTreeSet<_> = PATHS.iter().collect();
         assert_eq!(unique.len(), PATHS.len());
     }

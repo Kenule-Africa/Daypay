@@ -49,6 +49,23 @@ GRANT INSERT (user_id, role_id, assigned_by, approval_request_id),
     UPDATE (revoked_at, revoked_by, revoke_reason) ON audit.admin_assignments TO deypay_admin_owner;
 
 GRANT EXECUTE ON FUNCTION withdrawals.request_revenue_read(uuid,text) TO deypay_admin_owner;
+-- DEC-059: rechecks, service notices and the restoration that ends them
+-- go through the withdrawals interface; the investigation view and the
+-- indicators read declarations, issue reports, rechecks, notices, late
+-- records, the provider's pause and webhook correlation, never payloads.
+GRANT EXECUTE ON FUNCTION
+    withdrawals.request_order_recheck(uuid,uuid,text),
+    withdrawals.publish_service_notice(uuid,text,text,uuid,text,text,text),
+    withdrawals.end_service_notice(uuid,uuid,boolean),
+    withdrawals.end_suspension_notices(uuid,uuid)
+TO deypay_admin_owner;
+GRANT SELECT ON payments.payment_declarations, payments.payment_issue_reports, payments.status_rechecks,
+    payments.service_notices, payments.payment_late_records TO deypay_admin_owner;
+GRANT SELECT (retry_at) ON payments.provider_requests TO deypay_admin_owner;
+GRANT SELECT (operation_reference) ON integrations.webhook_events TO deypay_admin_owner;
+GRANT SELECT (source_currency, source_precision, source_amount_minor, destination_currency, destination_precision,
+    destination_amount_minor, rate, developer_fee_bps, developer_fee_minor, exact_output, expires_at)
+    ON payments.payment_quotes TO deypay_admin_owner;
 GRANT SELECT ON integrations.provider_environment TO deypay_admin_owner;
 GRANT SELECT (id, provider_id, environment, verification_status, verified_at, retired_at)
     ON payments.revenue_wallets TO deypay_admin_owner;
@@ -74,8 +91,11 @@ GRANT SELECT ON payments.transactions, payments.transaction_status_history, paym
 GRANT SELECT ON payments.pricing_policies, payments.fee_schedules, payments.withdrawal_limits
     TO deypay_admin_owner;
 GRANT SELECT ON integrations.provider_corridor_limits TO deypay_admin_owner;
--- The suspension trigger finds an initiation's network from its quote.
-GRANT SELECT (id, source_asset_network_id, destination_asset_network_id) ON payments.payment_quotes
+-- The suspension trigger finds an initiation's operation and networks from
+-- its quote (DEC-059: operation_type was missing, so every payment order was
+-- refused with 42501 once this script had run; production was corrected by
+-- hand with this same column grant, which is idempotent here).
+GRANT SELECT (id, operation_type, source_asset_network_id, destination_asset_network_id) ON payments.payment_quotes
     TO deypay_admin_owner;
 GRANT SELECT (id, provider_id, customer_id, status, environment) ON custody.provider_wallets TO deypay_admin_owner;
 
@@ -231,6 +251,12 @@ GRANT EXECUTE ON FUNCTION
     admin.release_reconciliation(uuid,uuid,text),
     admin.approval_queue(),
     admin.provider_activity(text,text,timestamptz,integer),
+    admin.payment_investigation(uuid),
+    admin.payment_indicators(),
+    admin.request_payment_recheck(uuid,text),
+    admin.service_notices(),
+    admin.publish_service_notice(text,text,uuid,text,text,text),
+    admin.end_service_notice(uuid,text),
     admin.requeue_job(uuid,text),
     admin.email_deliveries(text,timestamptz,integer),
     admin.audit_log(uuid,text,text,uuid,timestamptz,timestamptz,timestamptz,uuid,integer),

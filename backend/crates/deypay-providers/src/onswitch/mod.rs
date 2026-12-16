@@ -82,6 +82,40 @@ pub struct OnSwitchConfig {
     environment: ProviderEnvironment,
     key: ServiceKey,
     timeouts: Timeouts,
+    /// DEYPAY's verified webhook endpoint, sent as `callback_url` with every
+    /// initiation (DEC-059). Optional: lookups stay authoritative without it.
+    payment_callback: Option<reqwest::Url>,
+}
+
+/// `ONSWITCH_PAYMENT_CALLBACK_URL` (DEC-059): HTTPS to a real host, with no
+/// credentials, query or fragment; plain HTTP only to this machine outside
+/// production. The webhook it reaches is authenticated by its signature, so
+/// the URL itself is not a secret.
+pub fn payment_callback(
+    value: &str,
+    deployment: Environment,
+) -> Result<reqwest::Url, &'static str> {
+    const INVALID: &str = "Invalid ONSWITCH_PAYMENT_CALLBACK_URL";
+    if value.len() > 512 {
+        return Err(INVALID);
+    }
+    let url = reqwest::Url::parse(value).map_err(|_| INVALID)?;
+    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    let scheme_ok = match url.scheme() {
+        "https" => deployment != Environment::Production || !local,
+        "http" => deployment != Environment::Production && local,
+        _ => false,
+    };
+    if !scheme_ok
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(INVALID);
+    }
+    Ok(url)
 }
 
 impl OnSwitchConfig {
@@ -126,6 +160,10 @@ impl OnSwitchConfig {
                 .map(Duration::from_secs)
                 .ok_or("Invalid ONSWITCH_TIMEOUT_SECONDS")?,
         };
+        let payment_callback = get("ONSWITCH_PAYMENT_CALLBACK_URL")
+            .filter(|value| !value.is_empty())
+            .map(|value| payment_callback(&value, deployment))
+            .transpose()?;
         Ok(Some(Self {
             environment,
             key,
@@ -133,6 +171,7 @@ impl OnSwitchConfig {
                 connect: DEFAULT_TIMEOUTS.connect,
                 total,
             },
+            payment_callback,
         }))
     }
 
@@ -142,7 +181,13 @@ impl OnSwitchConfig {
             environment: ProviderEnvironment::Sandbox,
             key,
             timeouts: DEFAULT_TIMEOUTS,
+            payment_callback: None,
         }
+    }
+
+    /// Whether initiations carry DEYPAY's webhook address (DEC-059).
+    pub fn has_payment_callback(&self) -> bool {
+        self.payment_callback.is_some()
     }
 
     pub fn request_timeout(&self) -> Duration {
@@ -159,6 +204,7 @@ impl OnSwitchConfig {
 pub struct OnSwitch {
     http: ProviderHttp,
     environment: ProviderEnvironment,
+    payment_callback: Option<reqwest::Url>,
 }
 
 impl OnSwitch {
@@ -171,6 +217,7 @@ impl OnSwitch {
         Ok(Self {
             http: ProviderHttp::new(ORIGIN, config.timeouts, credentials(&config.key)?)?,
             environment: config.environment,
+            payment_callback: config.payment_callback.clone(),
         })
     }
 
@@ -179,7 +226,14 @@ impl OnSwitch {
         Self {
             http: ProviderHttp::loopback(origin, DEFAULT_TIMEOUTS, credentials(key).unwrap()),
             environment: ProviderEnvironment::Sandbox,
+            payment_callback: None,
         }
+    }
+
+    #[cfg(test)]
+    fn with_payment_callback(mut self, url: &str) -> Self {
+        self.payment_callback = Some(reqwest::Url::parse(url).unwrap());
+        self
     }
 
     /// DEYPAY holds one OnSwitch account per environment; it is the account
@@ -1198,6 +1252,47 @@ mod tests {
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| value.to_string())
         })
+    }
+
+    #[test]
+    fn the_payment_callback_is_optional_and_strictly_validated() {
+        let live = |callback: &'static str| {
+            config(
+                &[
+                    ("ONSWITCH_ENABLED", "true"),
+                    ("ONSWITCH_ENVIRONMENT", "production"),
+                    ("ONSWITCH_SERVICE_KEY", "sk_live_value"),
+                    ("ONSWITCH_PAYMENT_CALLBACK_URL", callback),
+                ],
+                Environment::Production,
+            )
+        };
+        assert!(!live("").unwrap().unwrap().has_payment_callback());
+        assert!(
+            live("https://deypay.app/api/v1/webhooks/onswitch")
+                .unwrap()
+                .unwrap()
+                .has_payment_callback()
+        );
+        for bad in [
+            "http://deypay.app/api/v1/webhooks/onswitch",
+            "https://localhost/api/v1/webhooks/onswitch",
+            "https://user:pass@deypay.app/hook",
+            "https://deypay.app/hook?token=1",
+            "https://deypay.app/hook#x",
+            "ftp://deypay.app/hook",
+            "not a url",
+        ] {
+            assert_eq!(
+                live(bad).err(),
+                Some("Invalid ONSWITCH_PAYMENT_CALLBACK_URL"),
+                "{bad}"
+            );
+        }
+        // Plain HTTP only to this machine, and never in production.
+        assert!(payment_callback("http://localhost:8080/hook", Environment::Local).is_ok());
+        assert!(payment_callback("http://example.com/hook", Environment::Local).is_err());
+        assert!(payment_callback("http://localhost:8080/hook", Environment::Production).is_err());
     }
 
     #[test]

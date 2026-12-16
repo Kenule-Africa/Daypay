@@ -148,6 +148,8 @@ pub const LANES: &[Lane] = &[
             "ONSWITCH_ENVIRONMENT",
             "ONSWITCH_SERVICE_KEY",
             "ONSWITCH_TIMEOUT_SECONDS",
+            // DEC-059: DEYPAY's verified webhook, sent with each initiation.
+            "ONSWITCH_PAYMENT_CALLBACK_URL",
             "WORKER_POLL_MS",
         ],
         pool: 2,
