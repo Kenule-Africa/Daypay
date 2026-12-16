@@ -29,7 +29,7 @@ export default async function WithdrawPage({ searchParams }: { searchParams: Pro
         </Notice>
       ) : funded.length === 0 ? (
         <Notice tone="info" title="Withdrawals aren't available right now" live={false}>
-          Withdrawals to an external wallet aren't available for your account at the moment. Your balance stays safe,
+          Withdrawals to an external wallet aren&apos;t available for your account at the moment. Your balance stays safe,
           and you can still deposit and view your activity.
         </Notice>
       ) : open ? (
