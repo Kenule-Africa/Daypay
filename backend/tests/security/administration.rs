@@ -789,6 +789,12 @@ async fn finish(
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn alerts_reach_the_right_roles_once_and_announce_recovery(pool: PgPool) {
     let gateway = setup(&pool).await;
+    // Scheduled reports are covered by their own test; here they would
+    // depend on the time of day the suite runs.
+    sqlx::raw_sql("UPDATE admin.alert_settings SET weekly_enabled = false, daily_enabled = false")
+        .execute(&pool)
+        .await
+        .unwrap();
     let platform = activate(
         &pool,
         &gateway,
@@ -1061,6 +1067,12 @@ async fn alerts_reach_the_right_roles_once_and_announce_recovery(pool: PgPool) {
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn approvals_never_alert_their_requester_and_lost_leases_are_not_resent(pool: PgPool) {
     let gateway = setup(&pool).await;
+    // Scheduled reports are covered by their own test; here they would
+    // depend on the time of day the suite runs.
+    sqlx::raw_sql("UPDATE admin.alert_settings SET weekly_enabled = false, daily_enabled = false")
+        .execute(&pool)
+        .await
+        .unwrap();
     let maker = activate(
         &pool,
         &gateway,
