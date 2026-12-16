@@ -1527,3 +1527,213 @@ async fn operators_request_audited_deposit_inspections_that_credit_nothing(pool:
     .unwrap();
     assert!(due);
 }
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn webhook_evidence_is_opened_held_and_deleted_only_with_permission_and_audit(pool: PgPool) {
+    use deypay_finops::webhooks::evidence::EvidenceKeyring;
+    use deypay_providers::contracts::operations::EvidenceSealer;
+
+    let gateway = setup(&pool).await;
+    let security = activate(
+        &pool,
+        &gateway,
+        "security@example.test",
+        &["SECURITY_OPERATIONS"],
+    )
+    .await;
+    let finance = activate(
+        &pool,
+        &gateway,
+        "finance@example.test",
+        &["FINANCE_OPERATIONS"],
+    )
+    .await;
+    let support = activate(
+        &pool,
+        &gateway,
+        "support@example.test",
+        &["CUSTOMER_SUPPORT"],
+    )
+    .await;
+
+    // A verified webhook and its evidence, sealed as the listener seals it
+    // (non-production test key).
+    let body = br#"{"type":"receive","hash":"0xabc","amount":100}"#;
+    let hash: [u8; 32] = Sha256::digest(body).into();
+    let keys = EvidenceKeyring::parse(
+        "v1:3333333333333333333333333333333333333333333333333333333333333333",
+    )
+    .unwrap();
+    let sealed = keys.seal("ONSWITCH", &hash, body).unwrap();
+    let webhook: Uuid = sqlx::query_scalar(
+        "INSERT INTO integrations.webhook_events(provider_id, provider_account_scope, external_event_id, event_type,
+             payload_hash, signature_verified, processing_status)
+         SELECT p.id, 'test-scope', 'evidence-1', 'wallet.receive', $1, true, 'RECEIVED'
+         FROM integrations.providers p WHERE p.provider_code = 'ONSWITCH' RETURNING id",
+    )
+    .bind(hex::encode(hash))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let stored: String =
+        sqlx::query_scalar("SELECT integrations.record_webhook_evidence($1, $2, $3, $4, $5, $6)")
+            .bind(webhook)
+            .bind(&sealed.key_version)
+            .bind(&sealed.key_reference)
+            .bind(&sealed.sealed)
+            .bind(hash.as_slice())
+            .bind(sealed.byte_length)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, "STORED");
+
+    // State is visible with provider operations; it shows no bytes.
+    let status = acting(
+        &gateway,
+        &finance.session,
+        &format!("SELECT admin.webhook_evidence_status('{webhook}')"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status["evidence"], "STORED");
+    assert_eq!(status["key_version"], "v1");
+    assert_eq!(status["can_open"], true);
+    assert_eq!(status["can_manage"], false);
+    assert!(status.get("sealed").is_none());
+
+    // Opening needs WEBHOOK_EVIDENCE_VIEW; each opening is audited first.
+    let open = format!("SELECT admin.open_webhook_evidence('{webhook}')");
+    assert!(acting(&gateway, &support.session, &open).await.is_err());
+    let record = acting(&gateway, &finance.session, &open).await.unwrap();
+    let bytes = hex::decode(record["sealed"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        keys.open(
+            record["key_version"].as_str().unwrap(),
+            record["key_reference"].as_str().unwrap(),
+            record["provider"].as_str().unwrap(),
+            &hash,
+            &bytes
+        )
+        .unwrap()
+        .as_slice(),
+        body
+    );
+    let opened: Vec<Option<Uuid>> = sqlx::query_scalar(
+        "SELECT actor_id FROM audit.audit_events WHERE action = 'WEBHOOK_EVIDENCE_OPENED' AND resource_id = $1",
+    )
+    .bind(webhook)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(opened, [Some(finance.id)]);
+
+    // Holds, release and deletion need WEBHOOK_EVIDENCE_MANAGE and a reason.
+    let reason = "Provider dispute investigation";
+    let manage = |action: &str, why: &str| {
+        format!("SELECT admin.{action}_webhook_evidence('{webhook}', '{why}')")
+    };
+    assert!(
+        acting(&gateway, &finance.session, &manage("hold", reason))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        acting(&gateway, &security.session, &manage("hold", "short"))
+            .await
+            .unwrap_err(),
+        "AD422"
+    );
+    acting(&gateway, &security.session, &manage("hold", reason))
+        .await
+        .unwrap();
+    // Held evidence is neither deleted nor expired.
+    assert_eq!(
+        acting(&gateway, &security.session, &manage("delete", reason))
+            .await
+            .unwrap_err(),
+        "AD409"
+    );
+    sqlx::query("UPDATE integrations.webhook_evidence_policy SET retention_days = 30")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE integrations.webhook_evidence DISABLE TRIGGER guard_webhook_evidence")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE integrations.webhook_evidence SET stored_at = now() - interval '40 days'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE integrations.webhook_evidence ENABLE TRIGGER guard_webhook_evidence")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let expire = || {
+        sqlx::query_scalar::<_, i32>("SELECT admin.expire_webhook_evidence(100)")
+            .fetch_one(&gateway)
+    };
+    assert_eq!(expire().await.unwrap(), 0, "held evidence never expires");
+    acting(&gateway, &security.session, &manage("release", reason))
+        .await
+        .unwrap();
+    assert_eq!(expire().await.unwrap(), 1);
+    assert_eq!(expire().await.unwrap(), 0);
+
+    // Expired: the bytes are gone, the fingerprints stay, it cannot be opened.
+    let (sealed_gone, payload): (bool, Vec<u8>) = sqlx::query_as(
+        "SELECT sealed IS NULL AND deleted_at IS NOT NULL, payload_sha256 FROM integrations.webhook_evidence
+         WHERE webhook_event_id = $1",
+    )
+    .bind(webhook)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(sealed_gone);
+    assert_eq!(payload, hash);
+    assert_eq!(
+        acting(&gateway, &finance.session, &open).await.unwrap_err(),
+        "AD410"
+    );
+    assert_eq!(
+        acting(&gateway, &security.session, &manage("delete", reason))
+            .await
+            .unwrap_err(),
+        "AD404"
+    );
+
+    // Retention changes are bounded and audited.
+    let retention =
+        |days: &str| format!("SELECT admin.set_webhook_evidence_retention({days}, '{reason}')");
+    assert!(
+        acting(&gateway, &finance.session, &retention("400"))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        acting(&gateway, &security.session, &retention("5"))
+            .await
+            .unwrap_err(),
+        "AD422"
+    );
+    acting(&gateway, &security.session, &retention("NULL"))
+        .await
+        .unwrap();
+    let audited: Vec<String> = sqlx::query_scalar(
+        "SELECT action FROM audit.audit_events WHERE action LIKE 'WEBHOOK_EVIDENCE_%' ORDER BY created_at, action",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        audited,
+        [
+            "WEBHOOK_EVIDENCE_OPENED",
+            "WEBHOOK_EVIDENCE_HELD",
+            "WEBHOOK_EVIDENCE_RELEASED",
+            "WEBHOOK_EVIDENCE_EXPIRED",
+            "WEBHOOK_EVIDENCE_RETENTION_SET",
+        ]
+    );
+}

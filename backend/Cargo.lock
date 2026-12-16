@@ -563,6 +563,7 @@ dependencies = [
 name = "deypay-finops"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "axum",
  "deypay-providers",
  "deypay-shared",

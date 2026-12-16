@@ -520,14 +520,16 @@ SQL
 # sealing key (generated once, kept only in the private runtime.env).
 admin_console() {
     [[ $(env_get APP_ENV) = local ]] || fail "admin-console is for APP_ENV=local; hosted environments use the deployment secret store"
-    local port=${HTTPS_PORT:-8443} lanes key
+    local port=${HTTPS_PORT:-8443} lanes key evidence
     [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || fail "HTTPS_PORT is invalid"
     migrate
     lane_db admin >/dev/null
     key=$(env_get ADMIN_MFA_KEY); [[ $key ]] || key=$(new_password)
+    # DEC-061: a local, non-production webhook evidence key (generated once).
+    evidence=$(env_get WEBHOOK_EVIDENCE_KEYS); [[ $evidence ]] || evidence=v1:$(new_password)
     lanes=$(env_get DEYPAY_LANES)
     [[ ,$lanes, = *,admin,* ]] || lanes=${lanes:+$lanes,}admin
-    env_set "DEYPAY_LANES=$lanes" "ADMIN_MFA_KEY=$key" "ADMIN_ADMIN_ORIGIN=https://localhost:$port"
+    env_set "DEYPAY_LANES=$lanes" "ADMIN_MFA_KEY=$key" "WEBHOOK_EVIDENCE_KEYS=$evidence" "ADMIN_ADMIN_ORIGIN=https://localhost:$port"
     start
     echo "Administrative API enabled at https://localhost:$port/admin. Create the first administrator with: dp admin-invite EMAIL 'NAME' ROLE[,ROLE] APPROVAL_REFERENCE"
 }

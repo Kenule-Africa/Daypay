@@ -379,7 +379,12 @@ pub fn command(
         };
         let review_file = (lane.name == "admin" && env::var_os("KYC_EVIDENCE_KEYS").is_some())
             .then_some(("KYC_EVIDENCE_KEYS", "DEYPAY_KYC_EVIDENCE_KEYS_FILE"));
-        for (source, key) in file.into_iter().chain(review_file) {
+        // DEC-061: the webhook listener seals with the active evidence key;
+        // only the administrative process can open older evidence.
+        let evidence_file = (matches!(lane.name, "webhooks" | "admin")
+            && env::var_os("WEBHOOK_EVIDENCE_KEYS").is_some())
+        .then_some(("WEBHOOK_EVIDENCE_KEYS", "DEYPAY_WEBHOOK_EVIDENCE_KEYS_FILE"));
+        for (source, key) in file.into_iter().chain(review_file).chain(evidence_file) {
             use std::io::Write;
             use std::os::unix::fs::OpenOptionsExt;
             let value = env::var(source).map_err(|_| "Missing protected workload secret")?;
@@ -388,6 +393,8 @@ pub fn command(
             // contains a comma).
             let value = if key == "CUSTODY_KEK_FILE" {
                 kek_lines(&value)
+            } else if key == "DEYPAY_WEBHOOK_EVIDENCE_KEYS_FILE" {
+                evidence_keys_for(lane.name, &value)
             } else {
                 value
             };
@@ -413,6 +420,21 @@ pub fn command(
 /// One KEK version per line, from a newline- or comma-separated set.
 pub fn kek_lines(value: &str) -> String {
     value.replace(',', "\n")
+}
+
+/// The webhook evidence keys a lane receives, one per line: the whole set for
+/// the administrative process, the active (first) key alone for the webhook
+/// listener, which only seals.
+pub fn evidence_keys_for(lane: &str, value: &str) -> String {
+    let mut keys = value
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|k| !k.is_empty());
+    if lane == "admin" {
+        keys.collect::<Vec<_>>().join("\n")
+    } else {
+        keys.next().unwrap_or_default().to_owned()
+    }
 }
 
 /// The private outbox serves only the email workload on a workstation or in tests.
@@ -524,6 +546,14 @@ mod tests {
     fn a_comma_separated_kek_set_becomes_one_version_per_line() {
         assert_eq!(kek_lines("kek-1=aa,kek-2=bb"), "kek-1=aa\nkek-2=bb");
         assert_eq!(kek_lines("kek-1=aa\nkek-2=bb"), "kek-1=aa\nkek-2=bb");
+    }
+
+    #[test]
+    fn the_webhook_listener_receives_only_the_active_evidence_key() {
+        let set = "v2:bb, v1:aa\n";
+        assert_eq!(evidence_keys_for("admin", set), "v2:bb\nv1:aa");
+        assert_eq!(evidence_keys_for("webhooks", set), "v2:bb");
+        assert_eq!(evidence_keys_for("webhooks", "v3:cc\nv2:bb"), "v3:cc");
     }
 
     #[test]

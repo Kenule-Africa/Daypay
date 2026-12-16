@@ -296,6 +296,31 @@ admin_key_rotate() {
     admin -c "UPDATE admin.sessions SET revoked_at = clock_timestamp(), revoke_reason = 'MFA_KEY_ROTATED' WHERE revoked_at IS NULL"
     echo "Replaced ADMIN_MFA_KEY. Existing authenticators cannot be decrypted, so every administrator must enroll again. No bypass was left in place. Back up the new key before the next restart."
 }
+# DEC-061: versioned AES-256-GCM keys for encrypted webhook evidence. The set is
+# "vN:<64 hex>,...", newest first. The webhook listener receives the first
+# (active) key; the admin process receives the whole set to open older evidence.
+# These keys are independent of custody, KYC, authentication and MFA keys.
+webhook_evidence_key() {
+    require_config
+    local action=${1:?Expected webhook-evidence-key init or rotate} set version next key
+    set=$(env_get WEBHOOK_EVIDENCE_KEYS)
+    case $action in
+        init) [[ -z $set ]] || fail "WEBHOOK_EVIDENCE_KEYS is already set. Use rotate. Nothing was changed."
+              next=1;;
+        rotate) [[ $set =~ ^v[1-9][0-9]*:[0-9a-f]{64}(,v[1-9][0-9]*:[0-9a-f]{64})*$ ]] \
+                    || fail "WEBHOOK_EVIDENCE_KEYS is missing or invalid. Nothing was changed."
+                next=0
+                for version in $(printf '%s' "$set" | tr ',' '\n' | cut -d: -f1 | tr -d v); do
+                    (( version > next )) && next=$version
+                done
+                next=$((next + 1));;
+        *) fail "Expected webhook-evidence-key init or rotate";;
+    esac
+    key=$(new_password)
+    [[ $key =~ ^[0-9a-f]{64}$ && $key != $(printf '0%.0s' {1..64}) ]] || fail "Could not generate a key. Nothing was changed."
+    env_set "WEBHOOK_EVIDENCE_KEYS=v$next:$key${set:+,$set}"
+    echo "Webhook evidence key v$next is now active; earlier versions stay readable. Run keys-backup to a new offline file, then deploy or restart so the webhook listener and admin process load it."
+}
 registration() {
     require_config
     local terms=${1:?Expected the terms file} privacy=${2:?Expected the privacy file} wording=${3:?Expected the wording file}
@@ -455,9 +480,9 @@ keys_backup() {
     [[ $dest != "$config/backups/"* ]] || fail "Keep key backups separate from database dumps."
     [[ ! -e $dest ]] || fail "Refusing to overwrite $dest"
     ( set -C; umask 077
-      awk -F= '$1=="CUSTODY_KEK" || $1=="KYC_EVIDENCE_KEYS" || $1=="ADMIN_MFA_KEY" || $1=="AUTH_SIGNING_KEY"' "$config/runtime.env" \
+      awk -F= '$1=="CUSTODY_KEK" || $1=="KYC_EVIDENCE_KEYS" || $1=="WEBHOOK_EVIDENCE_KEYS" || $1=="ADMIN_MFA_KEY" || $1=="AUTH_SIGNING_KEY"' "$config/runtime.env" \
         | openssl cms -encrypt -aes-256-gcm -binary -outform DER -out "$dest" -secretkey "$(backup_key)" -secretkeyid 01 )
-    echo "Wrote an encrypted key backup. Store it offline. Losing it makes sealed custody keys and administrator authenticators unreadable."
+    echo "Wrote an encrypted key backup. Store it offline. Losing it makes sealed custody keys, encrypted webhook evidence and administrator authenticators unreadable."
 }
 hold_lock() {
     require_config
@@ -615,6 +640,7 @@ case "$cmd" in
     screening) require_config; screening "$@";;
     auth-release) auth_release "$@";;
     admin-key) case ${1:-} in rotate) shift; admin_key_rotate;; *) admin_key;; esac;;
+    webhook-evidence-key) webhook_evidence_key "$@";;
     registration) registration "$@";;
     custody-kek) case ${1:-} in init) shift; custody_init "$@";; *) fail "Expected custody-kek init APPROVAL";; esac;;
     admin-bootstrap)

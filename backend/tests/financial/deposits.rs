@@ -14,9 +14,11 @@ use deypay_finops::deposits::postgres::{
 };
 use deypay_finops::deposits::service::*;
 use deypay_finops::execution::provider_jobs::{PgProviderJobs, PgWebhookInbox};
+use deypay_finops::webhooks::evidence::EvidenceKeyring;
 use deypay_providers::contracts::operations::{
-    HeaderSource, ProviderEnvironment, ProviderJobStore, VerifiedWebhook, WebhookAuthenticator,
-    WebhookEventType, WebhookInbox,
+    EvidenceFailure, HeaderSource, IntakeOutcome, ProviderEnvironment, ProviderJobStore,
+    RecordedWebhook, VerifiedWebhook, WebhookAuthenticator, WebhookEventType, WebhookInbox,
+    WebhookIntake,
 };
 use deypay_providers::onswitch::{OnSwitchConfig, OnSwitchWebhooks, ServiceKey, webhook_signature};
 use deypay_shared::config::Environment;
@@ -25,7 +27,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -852,13 +854,25 @@ async fn unreadable_webhook_amounts_queue_chain_inspection_once_and_never_credit
 
 /// The production OnSwitch adapter with a test service key: bodies are signed
 /// and authenticated exactly as a delivery is (DEC-061 end-to-end tests).
-fn onswitch_event(body: &str) -> VerifiedWebhook {
-    struct Signed(String);
-    impl HeaderSource for Signed {
-        fn header(&self, name: &str) -> Option<&str> {
-            (name == "x-switch-signature").then_some(self.0.as_str())
-        }
+struct Signed(String);
+impl HeaderSource for Signed {
+    fn header(&self, name: &str) -> Option<&str> {
+        (name == "x-switch-signature").then_some(self.0.as_str())
     }
+}
+
+fn signed(body: &str) -> Signed {
+    let key = ServiceKey::new(String::from("deposit-test-service-key")).unwrap();
+    Signed(webhook_signature(&key, body.as_bytes()))
+}
+
+fn onswitch_event(body: &str) -> VerifiedWebhook {
+    onswitch_webhooks()
+        .authenticate(&signed(body), body.as_bytes())
+        .unwrap()
+}
+
+fn onswitch_webhooks() -> OnSwitchWebhooks {
     let values = [
         ("ONSWITCH_ENABLED", "true"),
         ("ONSWITCH_ENVIRONMENT", "sandbox"),
@@ -872,11 +886,7 @@ fn onswitch_event(body: &str) -> VerifiedWebhook {
     })
     .unwrap()
     .unwrap();
-    let key = ServiceKey::new(String::from("deposit-test-service-key")).unwrap();
-    let signed = Signed(webhook_signature(&key, body.as_bytes()));
     OnSwitchWebhooks::new(config)
-        .authenticate(&signed, body.as_bytes())
-        .unwrap()
 }
 
 fn polygon_receive(tx: &str, amount: &str) -> String {
@@ -3192,4 +3202,173 @@ async fn a_deposit_is_announced_once_and_only_after_its_credit_commits(pool: PgP
             .await
             .unwrap();
     assert!(again.is_empty());
+}
+
+// Non-production test keys for webhook evidence.
+const EVIDENCE_V1: &str = "v1:1111111111111111111111111111111111111111111111111111111111111111";
+const EVIDENCE_V2: &str = "v2:2222222222222222222222222222222222222222222222222222222222222222";
+
+type EvidenceRow = (String, String, Vec<u8>, Vec<u8>, Vec<u8>, i32);
+
+async fn evidence_row(pool: &PgPool, webhook: Uuid) -> EvidenceRow {
+    sqlx::query_as(
+        "SELECT key_version, key_reference, sealed, sealed_sha256, payload_sha256, byte_length
+         FROM integrations.webhook_evidence WHERE webhook_event_id = $1",
+    )
+    .bind(webhook)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Delivers a signed OnSwitch body through the real intake.
+async fn deliver(intake: &WebhookIntake<PgWebhookInbox>, body: &str) -> RecordedWebhook {
+    match intake
+        .receive("onswitch", &signed(body), body.as_bytes())
+        .await
+    {
+        IntakeOutcome::Accepted(recorded) => recorded,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn alert_kinds(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT kind FROM admin.alert_sources() WHERE kind LIKE 'WEBHOOK_EVIDENCE%' ORDER BY kind",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn webhook_bodies_are_kept_encrypted_with_their_record_and_never_in_plaintext(pool: PgPool) {
+    let world = setup(pool).await;
+    let alice = world.customer("alice@customer.test").await;
+    world
+        .address(alice, "USDC", "polygon", ALICE_EVM, "ACTIVE")
+        .await;
+    let intake = |keys: &str| {
+        WebhookIntake::new(
+            vec![Arc::new(onswitch_webhooks()) as Arc<dyn WebhookAuthenticator>],
+            world.inbox.clone(),
+        )
+        .with_evidence(Arc::new(EvidenceKeyring::parse(keys).unwrap()))
+    };
+    let tx = evm_tx(50);
+    let body = polygon_receive(&tx, "100");
+    let first = intake(EVIDENCE_V1);
+    let recorded = deliver(&first, &body).await;
+    assert!(!recorded.duplicate);
+
+    // Stored sealed under v1, bound to the record's payload hash.
+    let (version, reference, sealed, sealed_sha, payload_sha, length) =
+        evidence_row(&world.pool, recorded.id).await;
+    assert_eq!(version, "v1");
+    assert_eq!(length as usize, body.len());
+    assert_eq!(payload_sha, Sha256::digest(body.as_bytes()).to_vec());
+    assert_eq!(sealed_sha, Sha256::digest(&sealed).to_vec());
+    assert!(
+        !sealed.windows(tx.len()).any(|w| w == tx.as_bytes()),
+        "the transaction hash is not readable in storage"
+    );
+    let recorded_hash: String =
+        sqlx::query_scalar("SELECT payload_hash FROM integrations.webhook_events WHERE id = $1")
+            .bind(recorded.id)
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(recorded_hash, hex::encode(&payload_sha));
+    let digest: [u8; 32] = payload_sha.clone().try_into().unwrap();
+    let admin_keys = EvidenceKeyring::parse(&format!("{EVIDENCE_V2},{EVIDENCE_V1}")).unwrap();
+    assert_eq!(
+        admin_keys
+            .open(&version, &reference, "ONSWITCH", &digest, &sealed)
+            .unwrap()
+            .as_slice(),
+        body.as_bytes()
+    );
+
+    // A redelivery keeps the evidence already stored.
+    assert!(deliver(&first, &body).await.duplicate);
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM integrations.webhook_evidence"
+        )
+        .await,
+        1
+    );
+
+    // After rotation new evidence uses v2; the admin key set opens both.
+    let rotated = intake(&format!("{EVIDENCE_V2}\n{EVIDENCE_V1}"));
+    let later_body = polygon_receive(&evm_tx(51), "250");
+    let later = deliver(&rotated, &later_body).await;
+    let (version, reference, sealed, _, payload_sha, _) = evidence_row(&world.pool, later.id).await;
+    assert_eq!(version, "v2");
+    let digest: [u8; 32] = payload_sha.try_into().unwrap();
+    assert_eq!(
+        admin_keys
+            .open(&version, &reference, "ONSWITCH", &digest, &sealed)
+            .unwrap()
+            .as_slice(),
+        later_body.as_bytes()
+    );
+
+    // Evidence is immutable: no rewrite, no removal, no other bytes.
+    for sql in [
+        format!("UPDATE integrations.webhook_evidence SET sealed = sealed || '\\x00'::bytea WHERE webhook_event_id = '{}'", recorded.id),
+        format!("UPDATE integrations.webhook_evidence SET key_version = 'v9' WHERE webhook_event_id = '{}'", recorded.id),
+        format!("DELETE FROM integrations.webhook_evidence WHERE webhook_event_id = '{}'", recorded.id),
+        format!(
+            "INSERT INTO integrations.webhook_evidence(webhook_event_id, key_version, key_reference, sealed, sealed_sha256, payload_sha256, byte_length)
+             VALUES ('{}', 'v1', 'aes256gcm:0000000000000000', '\\x00', sha256('\\x01'::bytea), sha256('\\x01'::bytea), 0)",
+            Uuid::from_u128(77)
+        ),
+    ] {
+        assert!(sqlstate(&world.pool, &sql).await.is_some(), "{sql}");
+    }
+    // The listener writes through its function alone and reads nothing back.
+    assert_eq!(
+        sqlstate_as(
+            &world.pool,
+            "deypay_provider_webhooks",
+            "SELECT count(*) FROM integrations.webhook_evidence"
+        )
+        .await
+        .as_deref(),
+        Some("42501")
+    );
+    assert!(alert_kinds(&world.pool).await.is_empty());
+
+    // Without a key the webhook is still recorded, never in plaintext, and the
+    // missing evidence is raised to operators.
+    let unkeyed = WebhookIntake::new(
+        vec![Arc::new(onswitch_webhooks()) as Arc<dyn WebhookAuthenticator>],
+        world.inbox.clone(),
+    );
+    let plain_body = polygon_receive(&evm_tx(52), "7");
+    let outcome = unkeyed
+        .receive("onswitch", &signed(&plain_body), plain_body.as_bytes())
+        .await;
+    assert!(matches!(outcome, IntakeOutcome::Accepted(_)));
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM integrations.webhook_evidence"
+        )
+        .await,
+        2
+    );
+    assert_eq!(alert_kinds(&world.pool).await, ["WEBHOOK_EVIDENCE_MISSING"]);
+
+    // A delivery refused for its evidence is counted and raised.
+    world
+        .inbox
+        .record_evidence_failure("ONSWITCH", EvidenceFailure::SealFailed)
+        .await;
+    assert_eq!(
+        alert_kinds(&world.pool).await,
+        ["WEBHOOK_EVIDENCE_FAILED", "WEBHOOK_EVIDENCE_MISSING"]
+    );
 }

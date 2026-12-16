@@ -86,6 +86,8 @@ impl WorkloadAccess {
                 vec!["deypay_provider_webhooks"],
                 vec![
                     "integrations.record_provider_webhook(text,text,text,text,text,text,text,text,jsonb)",
+                    "integrations.record_webhook_evidence(uuid,text,text,bytea,bytea,integer)",
+                    "integrations.record_webhook_evidence_failure(text,text)",
                     "withdrawals.record_email_event(text,text,timestamptz)",
                     "kyc.record_webhook(uuid,text,text)",
                     "integrations.environment_status()",

@@ -133,6 +133,25 @@ async fn alert_worker(pool: PgPool, poll: Duration, revision: Option<String>) {
                 tracing::warn!(sqlstate = %code, "admin alert run failed")
             }
         }
+        // DEC-061: webhook evidence past the retention policy (none while the
+        // policy is unset; held evidence never expires).
+        match sqlx::query_scalar::<_, i32>("SELECT admin.expire_webhook_evidence(500)")
+            .fetch_one(&pool)
+            .await
+        {
+            Ok(0) => {}
+            Ok(expired) => tracing::info!(
+                expired,
+                "webhook evidence expired under the retention policy"
+            ),
+            Err(e) => {
+                let code = e
+                    .as_database_error()
+                    .and_then(|d| d.code().map(|c| c.into_owned()))
+                    .unwrap_or_else(|| "UNAVAILABLE".into());
+                tracing::warn!(sqlstate = %code, "webhook evidence expiry failed")
+            }
+        }
         tokio::time::sleep(poll).await;
     }
 }

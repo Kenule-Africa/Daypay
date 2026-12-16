@@ -75,6 +75,19 @@ test("credentials and secrets are never stored in browser storage", () => {
   for (const file of console_) assert.doesNotMatch(read(file), /localStorage|sessionStorage|document\.cookie/, file);
 });
 
+test("webhook evidence opens only through its audited endpoint and is never replayed", () => {
+  const screen = read("components/admin/screens-platform.tsx");
+  // Opening is a POST to its own endpoint (step-up and audit happen server-side).
+  assert.match(screen, /\/api\/v1\/admin\/webhooks\/\$\{id\}\/evidence\/open`, \{ method: "POST"/);
+  // State, holds and deletion are separate, reasoned actions; there is no replay.
+  for (const action of ["hold", "release", "delete"]) {
+    assert.match(screen, new RegExp(`/evidence/${action}\``));
+  }
+  assert.doesNotMatch(screen, /evidence\/replay|reprocess/i);
+  // Recovery is the existing deposit inspection, not a second execution path.
+  assert.match(screen, /\/api\/v1\/admin\/deposits\/recoveries/);
+});
+
 test("the console is gated, uncached and not indexed", () => {
   const middleware = read("middleware.ts");
   assert.match(middleware, /__Host-deypay_admin/);

@@ -60,7 +60,7 @@ export function Providers() {
   const summary = useAdminResource<Dict>(section === "SUMMARY" ? "/api/v1/admin/providers?section=SUMMARY" : null);
   const [job, setJob] = React.useState("");
   return (
-    <AdminPage title="Providers & jobs" description="Provider operations, received webhooks and background jobs. Credentials and raw payloads are never shown.">
+    <AdminPage title="Providers & jobs" description="Provider operations, received webhooks and background jobs. Credentials are never shown; raw webhook bodies are opened only from their encrypted evidence.">
       <Tabs value={section} onChange={setSection} items={[...SECTIONS]} />
       {section === "SUMMARY" ? (
         <ResourceState resource={summary.resource} reload={summary.reload}>
@@ -121,6 +121,7 @@ export function Providers() {
           </Panel>
         </>
       )}
+      {section === "WEBHOOKS" && <WebhookEvidencePanel />}
       {section === "JOBS" && canRecover && (
         <Panel
           title="Requeue a status check"
@@ -137,6 +138,200 @@ export function Providers() {
         </Panel>
       )}
     </AdminPage>
+  );
+}
+
+/* ------------------------------------------------------------ webhook evidence */
+
+type EvidenceStatus = {
+  evidence: "NONE" | "STORED" | "HELD" | "DELETED";
+  provider: string;
+  event_type: string;
+  received_at: string;
+  key_version: string | null;
+  byte_length: number | null;
+  payload_sha256: string | null;
+  hold_reason: string | null;
+  expires_at: string | null;
+  retention_days: number | null;
+  can_open: boolean;
+  can_manage: boolean;
+};
+
+/**
+ * DEC-061: the encrypted raw body of one verified webhook. State is shown to
+ * anyone who sees provider operations; opening it needs its own permission and
+ * the authenticator, and is audited before anything is shown. Recovery goes
+ * through the deposit inspection on the Summary tab, never by replaying the
+ * webhook.
+ */
+function WebhookEvidencePanel() {
+  const [webhook, setWebhook] = React.useState("");
+  const canManage = useCan("WEBHOOK_EVIDENCE_MANAGE");
+  return (
+    <>
+      <Panel
+        title="Webhook evidence"
+        description="Each verified webhook body is kept encrypted with a versioned key that the database never holds. Paste a webhook ID from the list to see what is kept."
+      >
+        <Field label="Webhook ID">
+          {({ id }) => (
+            <input id={id} className={inputClass} value={webhook} onChange={e => setWebhook(e.target.value.trim())} autoComplete="off" />
+          )}
+        </Field>
+        {isUuid(webhook) && <WebhookEvidence key={webhook} id={webhook} />}
+      </Panel>
+      {canManage && (
+        <Panel
+          title="Evidence retention"
+          description="Unheld evidence is deleted this many days after it was stored (30 to 3650). Leave empty to keep evidence until someone deletes it. Your authenticator is required."
+        >
+          <ActionForm
+            path="/api/v1/admin/webhook-evidence/retention"
+            fields={[
+              { name: "retention_days", label: "Retention in days", kind: "text", placeholder: "e.g. 365" },
+              { name: "reason", label: "Reason", kind: "reason" },
+            ]}
+            transform={body => ({ ...body, retention_days: retentionDays(body.retention_days) })}
+            submit="Save retention"
+          />
+        </Panel>
+      )}
+    </>
+  );
+}
+
+/** Empty clears the period; anything that isn't a whole number is sent as typed and refused by the server. */
+function retentionDays(value: unknown): unknown {
+  if (value === undefined || value === "") return null;
+  const days = Number(value);
+  return Number.isInteger(days) ? days : value;
+}
+
+function WebhookEvidence({ id }: { id: string }) {
+  const { resource, reload } = useAdminResource<EvidenceStatus>(`/api/v1/admin/webhooks/${id}/evidence`);
+  const [opened, setOpened] = React.useState<Dict | null>(null);
+  const [opening, setOpening] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  async function open() {
+    setOpening(true);
+    setError(null);
+    const result = await adminRequest<Dict>(`/api/v1/admin/webhooks/${id}/evidence/open`, { method: "POST", json: {} });
+    setOpening(false);
+    if (result.ok) setOpened(result.data);
+    else setError(result.message);
+  }
+
+  return (
+    <div className="mt-4 grid grid-cols-1 gap-4">
+      <ResourceState resource={resource} reload={reload}>
+        {status => (
+          <>
+            <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2" data-testid="evidence-status">
+              <div className="flex flex-wrap gap-2">
+                <dt className="text-ink-500">Evidence</dt>
+                <dd>
+                  <StatusTag value={status.evidence} />
+                </dd>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <dt className="text-ink-500">Webhook</dt>
+                <dd className="text-ink-900">
+                  {status.provider} · {status.event_type}
+                </dd>
+              </div>
+              {status.key_version && (
+                <div className="flex flex-wrap gap-2">
+                  <dt className="text-ink-500">Key version</dt>
+                  <dd className="tabular-nums text-ink-900">{status.key_version}</dd>
+                </div>
+              )}
+              {status.byte_length !== null && (
+                <div className="flex flex-wrap gap-2">
+                  <dt className="text-ink-500">Size</dt>
+                  <dd className="tabular-nums text-ink-900">{status.byte_length} bytes</dd>
+                </div>
+              )}
+              {status.payload_sha256 && (
+                <div className="flex min-w-0 flex-wrap gap-2 sm:col-span-2">
+                  <dt className="text-ink-500">Body SHA-256</dt>
+                  <dd className="min-w-0 break-all font-mono text-xs text-ink-900">{status.payload_sha256}</dd>
+                </div>
+              )}
+              {status.hold_reason && (
+                <div className="flex min-w-0 flex-wrap gap-2 sm:col-span-2">
+                  <dt className="text-ink-500">Held because</dt>
+                  <dd className="min-w-0 break-words text-ink-900">{status.hold_reason}</dd>
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2 sm:col-span-2">
+                <dt className="text-ink-500">Retention</dt>
+                <dd className="text-ink-900">
+                  {status.evidence === "HELD"
+                    ? "Kept while held"
+                    : status.expires_at
+                      ? `Deleted after ${new Date(status.expires_at).toLocaleDateString()}`
+                      : status.evidence === "STORED"
+                        ? "Kept until deleted (no retention period is set)"
+                        : "—"}
+                </dd>
+              </div>
+            </dl>
+            {status.evidence === "NONE" && (
+              <Notice tone="info" live={false}>
+                No evidence is kept for this webhook. It was received before the evidence key was installed, or while it was missing.
+              </Notice>
+            )}
+            {(status.evidence === "STORED" || status.evidence === "HELD") && status.can_open && !opened && (
+              <div>
+                <Button type="button" variant="soft" onClick={() => void open()} disabled={opening}>
+                  Open evidence
+                </Button>
+                <p className="mt-2 text-xs text-ink-500">Opening is recorded in the audit log with your name.</p>
+              </div>
+            )}
+            {error && <Notice tone="error">{error}</Notice>}
+            {opened && (
+              <div className="grid min-w-0 grid-cols-1 gap-2">
+                <p className="text-sm text-ink-600">
+                  Integrity verified against the recorded body digest. Recover a missing deposit with a deposit inspection on the
+                  Summary tab.
+                </p>
+                <pre className="max-h-96 min-w-0 overflow-auto rounded-panel bg-paper p-4 text-xs leading-relaxed text-ink-900" data-testid="evidence-body">
+                  {JSON.stringify(opened.body, null, 2)}
+                </pre>
+              </div>
+            )}
+            {status.can_manage && status.evidence === "STORED" && (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <ActionForm
+                  path={`/api/v1/admin/webhooks/${id}/evidence/hold`}
+                  fields={[{ name: "reason", label: "Hold reason", kind: "reason" }]}
+                  submit="Place on hold"
+                  onDone={reload}
+                />
+                <ActionForm
+                  path={`/api/v1/admin/webhooks/${id}/evidence/delete`}
+                  fields={[{ name: "reason", label: "Deletion reason", kind: "reason" }]}
+                  submit="Delete evidence"
+                  tone="danger"
+                  onDone={reload}
+                />
+              </div>
+            )}
+            {status.can_manage && status.evidence === "HELD" && (
+              <ActionForm
+                path={`/api/v1/admin/webhooks/${id}/evidence/release`}
+                fields={[{ name: "reason", label: "Release reason", kind: "reason" }]}
+                submit="Release hold"
+                onDone={reload}
+              />
+            )}
+          </>
+        )}
+      </ResourceState>
+    </div>
   );
 }
 

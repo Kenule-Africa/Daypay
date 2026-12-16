@@ -425,6 +425,37 @@ endpoint!(
     id,
     [("reason", Text)]
 );
+// DEC-061: encrypted webhook evidence. Its state is readable with provider
+// operations; opening it (POST, audited, step-up) is a separate handler.
+endpoint!(
+    WEBHOOK_EVIDENCE,
+    "SELECT admin.webhook_evidence_status($1)",
+    id,
+    []
+);
+endpoint!(
+    WEBHOOK_EVIDENCE_HOLD,
+    "SELECT admin.hold_webhook_evidence($1, $2)",
+    id,
+    [("reason", Text)]
+);
+endpoint!(
+    WEBHOOK_EVIDENCE_RELEASE,
+    "SELECT admin.release_webhook_evidence($1, $2)",
+    id,
+    [("reason", Text)]
+);
+endpoint!(
+    WEBHOOK_EVIDENCE_DELETE,
+    "SELECT admin.delete_webhook_evidence($1, $2)",
+    id,
+    [("reason", Text)]
+);
+endpoint!(
+    WEBHOOK_EVIDENCE_RETENTION,
+    "SELECT admin.set_webhook_evidence_retention($1, $2)",
+    [("retention_days", Int), ("reason", Text)]
+);
 // DEC-061: an operator-requested chain inspection of one transaction, and
 // an immediate wallet-history entitlement check after a plan change.
 endpoint!(
@@ -729,6 +760,27 @@ pub fn routes(api: Api) -> Router {
         .route(&p("/providers"), read(&PROVIDERS))
         .route(&p("/jobs/{id}/requeue"), write(&JOB_REQUEUE))
         .route(&p("/deposits/recoveries"), write(&DEPOSIT_RECOVERY))
+        .route(&p("/webhooks/{id}/evidence"), read(&WEBHOOK_EVIDENCE))
+        .route(
+            &p("/webhooks/{id}/evidence/open"),
+            post(open_webhook_evidence),
+        )
+        .route(
+            &p("/webhooks/{id}/evidence/hold"),
+            write(&WEBHOOK_EVIDENCE_HOLD),
+        )
+        .route(
+            &p("/webhooks/{id}/evidence/release"),
+            write(&WEBHOOK_EVIDENCE_RELEASE),
+        )
+        .route(
+            &p("/webhooks/{id}/evidence/delete"),
+            write(&WEBHOOK_EVIDENCE_DELETE),
+        )
+        .route(
+            &p("/webhook-evidence/retention"),
+            write(&WEBHOOK_EVIDENCE_RETENTION),
+        )
         .route(
             &p("/deposits/history/recheck"),
             write(&DEPOSIT_HISTORY_RECHECK),
@@ -908,6 +960,89 @@ async fn manual_evidence(
         return unavailable();
     };
     let mut response = respond(data);
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("private, no-store"),
+    );
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+/// DEC-061: opens one webhook's sealed evidence with this process's key set.
+/// The database audits the request before returning the sealed record; the
+/// plaintext exists only in this response, which is never cached.
+async fn open_webhook_evidence(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    use deypay_finops::webhooks::evidence::EvidenceKeyring;
+    let Ok(id) = Uuid::parse_str(&id) else {
+        return invalid_request();
+    };
+    let Some(digest) = request_digest(&headers) else {
+        return unauthenticated();
+    };
+    let Ok(Some(keys)) = EvidenceKeyring::from_env() else {
+        return unavailable();
+    };
+    let record = match call(
+        api.pool(),
+        &digest,
+        false,
+        "SELECT admin.open_webhook_evidence($1)",
+        vec![Arg::Uuid(Some(id))],
+    )
+    .await
+    {
+        Ok(record) => record,
+        Err(e) => return failure(&e),
+    };
+    let text = |name: &str| record.get(name).and_then(Value::as_str).unwrap_or("");
+    let mut payload_sha256 = [0u8; 32];
+    let sealed = hex::decode(text("sealed")).ok();
+    let opened = match (
+        hex::decode_to_slice(text("payload_sha256"), &mut payload_sha256),
+        sealed,
+    ) {
+        (Ok(()), Some(sealed)) => keys.open(
+            text("key_version"),
+            text("key_reference"),
+            text("provider"),
+            &payload_sha256,
+            &sealed,
+        ),
+        _ => None,
+    };
+    let Some(plain) = opened else {
+        // Wrong or missing key version, or an altered record: never guessed at.
+        tracing::error!(webhook = %id, "Webhook evidence could not be opened or failed its integrity check");
+        return deypay_shared::errors::error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "EVIDENCE_UNREADABLE",
+            "This evidence cannot be opened with the installed keys or failed its integrity check.",
+            json!({}),
+        );
+    };
+    let body = serde_json::from_slice::<Value>(&plain).unwrap_or_else(|_| {
+        String::from_utf8(plain.to_vec())
+            .map(Value::String)
+            .unwrap_or_else(|_| json!({ "hex": hex::encode(plain.as_slice()) }))
+    });
+    let mut response = respond(json!({
+        "webhook_id": id,
+        "provider": text("provider"),
+        "event_type": text("event_type"),
+        "received_at": record.get("received_at"),
+        "key_version": text("key_version"),
+        "payload_sha256": text("payload_sha256"),
+        "byte_length": record.get("byte_length"),
+        "integrity": "VERIFIED",
+        "body": body,
+    }));
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("private, no-store"),

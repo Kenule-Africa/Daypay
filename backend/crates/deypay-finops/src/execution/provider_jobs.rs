@@ -4,9 +4,9 @@
 //! deypay_provider_webhooks and the worker's only deypay_provider_worker.
 //! Neither reaches the ledger.
 use deypay_providers::contracts::operations::{
-    ClaimedJob, JobKind, OperationReferences, ProviderEnvironment, ProviderJobRunner,
-    ProviderJobStore, ProviderStoreError, RecordedWebhook, StatusCheck, VerifiedWebhook,
-    WebhookInbox,
+    ClaimedJob, EvidenceFailure, JobKind, OperationReferences, ProviderEnvironment,
+    ProviderJobRunner, ProviderJobStore, ProviderStoreError, RecordedWebhook, SealedEvidence,
+    StatusCheck, VerifiedWebhook, WebhookInbox,
 };
 use deypay_providers::onswitch::{OnSwitch, OnSwitchConfig};
 use deypay_shared::config::Environment;
@@ -43,9 +43,10 @@ impl PgWebhookInbox {
     }
 }
 
-impl WebhookInbox for PgWebhookInbox {
-    async fn record(
+impl PgWebhookInbox {
+    async fn insert<'c, E: sqlx::PgExecutor<'c>>(
         &self,
+        executor: E,
         provider_code: &str,
         event: &VerifiedWebhook,
     ) -> Result<RecordedWebhook, ProviderStoreError> {
@@ -61,10 +62,72 @@ impl WebhookInbox for PgWebhookInbox {
         .bind(event.provider_status.as_deref())
         .bind(event.observation.map(|observation| observation.as_str()))
         .bind(&event.data)
-        .fetch_one(&self.pool)
+        .fetch_one(executor)
         .await
         .map_err(store_error)?;
         Ok(RecordedWebhook { id, duplicate })
+    }
+}
+
+impl WebhookInbox for PgWebhookInbox {
+    async fn record(
+        &self,
+        provider_code: &str,
+        event: &VerifiedWebhook,
+    ) -> Result<RecordedWebhook, ProviderStoreError> {
+        self.insert(&self.pool, provider_code, event).await
+    }
+
+    /// DEC-061: the record and its sealed evidence commit together. A
+    /// redelivery keeps the evidence already stored; a body that differs from
+    /// the recorded one is not stored, and the record stands.
+    async fn record_with_evidence(
+        &self,
+        provider_code: &str,
+        event: &VerifiedWebhook,
+        evidence: &SealedEvidence,
+    ) -> Result<RecordedWebhook, ProviderStoreError> {
+        let mut tx = self.pool.begin().await.map_err(store_error)?;
+        let recorded = self.insert(&mut *tx, provider_code, event).await?;
+        let outcome: String = sqlx::query_scalar(
+            "SELECT integrations.record_webhook_evidence($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(recorded.id)
+        .bind(&evidence.key_version)
+        .bind(&evidence.key_reference)
+        .bind(&evidence.sealed)
+        .bind(evidence.payload_sha256.as_slice())
+        .bind(evidence.byte_length)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(store_error)?;
+        tx.commit().await.map_err(store_error)?;
+        if outcome == "MISMATCH" {
+            tracing::warn!(
+                provider = provider_code,
+                webhook = %recorded.id,
+                "A redelivered webhook body differs from the recorded one; its evidence was not stored"
+            );
+        }
+        Ok(recorded)
+    }
+
+    async fn record_evidence_failure(&self, provider_code: &str, failure: EvidenceFailure) {
+        tracing::error!(
+            provider = provider_code,
+            failure = failure.as_str(),
+            "Webhook evidence could not be kept; the delivery was refused"
+        );
+        if let Err(error) =
+            sqlx::query("SELECT integrations.record_webhook_evidence_failure($1, $2)")
+                .bind(provider_code)
+                .bind(failure.as_str())
+                .execute(&self.pool)
+                .await
+        {
+            // Logged by store_error; the refusal itself stands either way.
+            let _ = store_error(error);
+        }
     }
 }
 
