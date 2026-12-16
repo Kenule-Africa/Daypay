@@ -107,7 +107,12 @@ check login
 # authentication release, keys, customers, balances and every credential file.
 fingerprint() {
     sql <<'SQL'
-SELECT 'fees '||md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) FROM payments.fee_schedules t;
+-- Fee schedules by their baseline columns, so a column a migration adds
+-- (DEC-058 network_fee_max_minor, NULL on every recorded row) is not a change.
+SELECT 'fees '||md5(coalesce(string_agg(r::text, '|' ORDER BY r::text), '')) FROM payments.fee_schedules t,
+    LATERAL (SELECT t.id, t.operation_type, t.asset_id, t.network_id, t.service_flat_minor, t.service_rate_bps,
+        t.service_min_minor, t.service_max_minor, t.network_fee_mode, t.network_fee_fixed_minor, t.network_fee_buffer_bps,
+        t.valid_from, t.valid_until, t.approval_reference, t.created_by, t.created_at, t.retired_at) r;
 SELECT 'pricing '||md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) FROM payments.pricing_policies t;
 SELECT 'lookup '||md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) FROM payments.account_lookup_policy t;
 SELECT 'limits '||md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) FROM payments.withdrawal_limits t;
