@@ -297,6 +297,8 @@ export function quoteMessage(result: ApiFailure): string {
       return "We couldn't reach DeyPay. Check your connection.";
     case "unavailable":
       return "Our payment partner isn't available right now. Try again in a few minutes.";
+    case "no_rate":
+      return "Rates aren't available for this payment right now. We'll try again in a minute.";
     case "not_permitted":
       return "This service is paused right now. Your balance is safe.";
     case "declined":

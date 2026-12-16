@@ -78,11 +78,19 @@ function legText(leg: PaymentLeg) {
 export function QuoteTerms({ quote }: { quote: PaymentQuote }) {
   const { terms } = quote;
   const kind = quote.operation_type;
+  // DEC-058: the fee is already inside the amounts above; an estimate says so.
   const fee =
     terms.fee.rate_bps > 0 && terms.fee.amount ? (
-      <>
-        <Money value={terms.fee.amount} currency={terms.fee.currency} /> ({feeRate(terms.fee.rate_bps)})
-      </>
+      <span className="block">
+        <span>
+          {terms.fee.estimated ? "About " : ""}
+          <Money value={terms.fee.amount} currency={terms.fee.currency} /> ({feeRate(terms.fee.rate_bps)})
+        </span>
+        <span className="mt-0.5 block text-xs font-normal text-ink-500" data-testid="quote-fee-note">
+          {terms.fee.included === false ? "Added to the total" : "Included in the amounts above"}
+          {terms.fee.estimated ? ". Confirmed by our partner before anything moves." : ""}
+        </span>
+      </span>
     ) : (
       "None"
     );

@@ -15,6 +15,8 @@
 --   PY017 the provider did not answer in time
 --   PY018 the shared quote queue is full
 --   PY019 no worker picked the quote up in time (DEYPAY's own queue)
+--   PY020 the provider has no rate for this route right now (its 404
+--         "No onramp rate found", observed in production 2026-12-16)
 -- PY011 now also covers the provider limiting requests; its DETAIL, when
 -- present, is the provider's Retry-After in whole seconds.
 --
@@ -23,10 +25,24 @@
 -- provider Retry-After is also kept here (retry_at) and admission refuses new
 -- quotes until it passes. Queue wait (created_at -> claimed_at) and provider
 -- time (claimed_at -> answered_at) are measured separately.
+--
+-- DEC-058 (amended here because this migration is not yet deployed):
+-- OnSwitch fiat quotes requested with a developer fee price the fee into
+-- the rate and amounts but return no fee field (production, 2026-12-16:
+-- keys expiry, settlement, channel, rate, source, destination). Such a quote
+-- is accepted with the policy's expected fee, marked POLICY_ESTIMATE; a fee
+-- the provider does state is checked as before (PROVIDER_QUOTED). The
+-- binding check of the actual fee, asset and recipient is at initiation
+-- (202612170001), before anything is funded or any instruction is shown.
+-- A conversion quote cannot carry the fee (the swap quote contract has no
+-- developer fee field), so its receivable amount, or the amount to pay for
+-- an exact output, is adjusted here by the expected fee at its ceiling and
+-- the initiation answer must be at least as good.
 
 ALTER TABLE payments.provider_requests ADD COLUMN failure_reason text
     CHECK (failure_reason IS NULL OR failure_reason IN ('RATE_LIMITED','SUBSCRIPTION','NOT_PERMITTED','TIMEOUT',
-                                                        'UNAVAILABLE','INVALID_ANSWER','REFUSED'));
+                                                        'UNAVAILABLE','INVALID_ANSWER','REFUSED',
+                                                        'RATE_UNAVAILABLE'));
 ALTER TABLE payments.provider_requests ADD CONSTRAINT provider_request_reason_only_on_failure
     CHECK (failure_reason IS NULL OR status IN ('FAILED','REJECTED'));
 -- First claim by a worker; a reclaim after a lost lease keeps the first.
@@ -39,6 +55,35 @@ CREATE INDEX provider_requests_provider_pause ON payments.provider_requests(envi
     WHERE retry_at IS NOT NULL;
 CREATE INDEX provider_requests_open_quotes ON payments.provider_requests(user_id)
     WHERE request_kind = 'QUOTE' AND status IN ('PENDING','CLAIMED');
+
+-- How a quote's developer fee is known (DEC-058). NULL on quotes made before
+-- this column, which were accepted only with a provider-stated fee.
+ALTER TABLE payments.payment_quotes ADD COLUMN developer_fee_evidence text
+    CHECK (developer_fee_evidence IS NULL OR developer_fee_evidence IN ('NONE','PROVIDER_QUOTED','POLICY_ESTIMATE'));
+ALTER TABLE payments.payment_quotes ADD CONSTRAINT payment_quote_fee_evidence
+    CHECK (developer_fee_evidence IS NULL OR (developer_fee_bps = 0) = (developer_fee_evidence = 'NONE'));
+
+-- The most a provider may take for an expected fee of p_expected minor units:
+-- 2% over it for the provider's rounding, plus one unit. Used to bound a
+-- policy estimate at initiation and to adjust a conversion quote.
+CREATE FUNCTION withdrawals.developer_fee_ceiling(p_expected numeric) RETURNS numeric
+LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
+    SELECT ceil(p_expected * 1.02) + 1;
+$$;
+REVOKE ALL ON FUNCTION withdrawals.developer_fee_ceiling(numeric) FROM PUBLIC;
+
+-- The developer fee the policy expects, in minor units of the fee asset (the
+-- stablecoin side). An on-ramp fee comes out of the gross stablecoins, so
+-- for d delivered it is d·r/(1-r); every other fee is a share of the
+-- stablecoins paid, s·r. Rounded down: an estimate, never the binding figure.
+CREATE FUNCTION withdrawals.expected_developer_fee(p_kind text, p_bps integer, p_source numeric,
+    p_destination numeric) RETURNS numeric
+LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
+    SELECT CASE WHEN p_bps <= 0 THEN 0
+                WHEN p_kind = 'ONRAMP' THEN floor(p_destination * p_bps / (10000 - p_bps)::numeric)
+                ELSE floor(p_source * p_bps / 10000::numeric) END;
+$$;
+REVOKE ALL ON FUNCTION withdrawals.expected_developer_fee(text, integer, numeric, numeric) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION withdrawals.request_payment_quote(p_customer uuid, p_session_digest text, p_kind text,
     p_asset text, p_network text, p_to_asset text, p_amount text, p_side text, p_beneficiary uuid)
@@ -190,14 +235,51 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION withdrawals.payment_quote_result(p_customer uuid, p_session_digest text, p_request uuid)
+-- One more column (developer_fee_evidence), so both are recreated; the grant
+-- scripts, reapplied on every deploy, grant the result function again.
+DROP FUNCTION withdrawals.payment_quote_result(uuid, text, uuid);
+DROP FUNCTION withdrawals.quote_view(uuid);
+
+CREATE FUNCTION withdrawals.quote_view(p_quote uuid)
 RETURNS TABLE(state text, quote_id uuid, challenge_id uuid, expires_at text, operation_type text,
     source_currency text, source_network text, source_precision smallint, source_amount_minor text,
     destination_currency text, destination_network text, destination_precision smallint,
     destination_amount_minor text, exact_output boolean, rate text, developer_fee_bps integer,
     developer_fee_minor text, developer_fee_currency text, provider_fee_minor text, execution_cost_minor text,
     total_debit_minor text, beneficiary_id uuid, bank_name text, account_number_masked text, account_name text,
-    verification_method text, bank_code text)
+    verification_method text, bank_code text, developer_fee_evidence text)
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT 'READY'::text, q.id, q.challenge_id, withdrawals.utc(q.expires_at), q.operation_type,
+           q.source_currency, sn.code, q.source_precision, q.source_amount_minor::text,
+           q.destination_currency, dn.code, q.destination_precision, q.destination_amount_minor::text,
+           q.exact_output, q.rate, q.developer_fee_bps,
+           CASE WHEN q.developer_fee_bps > 0 THEN q.developer_fee_minor::text END,
+           CASE WHEN q.developer_fee_asset_network_id IS NOT NULL
+                THEN (SELECT a.symbol FROM wallets.asset_networks an JOIN wallets.assets a ON a.id = an.asset_id
+                      WHERE an.id = q.developer_fee_asset_network_id) END,
+           q.provider_fee_minor::text, q.execution_cost_minor::text, q.total_debit_minor::text, q.beneficiary_id,
+           b.bank_name, CASE WHEN b.id IS NOT NULL THEN withdrawals.masked_account(b.account_number) END,
+           b.account_name,
+           CASE WHEN q.challenge_id IS NOT NULL THEN 'CONFIRMATION' ELSE 'NONE' END, b.bank_code,
+           coalesce(q.developer_fee_evidence, CASE WHEN q.developer_fee_bps > 0 THEN 'PROVIDER_QUOTED' ELSE 'NONE' END)
+    FROM payments.payment_quotes q
+    LEFT JOIN wallets.asset_networks san ON san.id = q.source_asset_network_id
+    LEFT JOIN wallets.networks sn ON sn.id = san.network_id
+    LEFT JOIN wallets.asset_networks dan ON dan.id = q.destination_asset_network_id
+    LEFT JOIN wallets.networks dn ON dn.id = dan.network_id
+    LEFT JOIN payments.bank_beneficiaries b ON b.id = q.beneficiary_id
+    WHERE q.id = p_quote;
+$$;
+REVOKE ALL ON FUNCTION withdrawals.quote_view(uuid) FROM PUBLIC;
+
+CREATE FUNCTION withdrawals.payment_quote_result(p_customer uuid, p_session_digest text, p_request uuid)
+RETURNS TABLE(state text, quote_id uuid, challenge_id uuid, expires_at text, operation_type text,
+    source_currency text, source_network text, source_precision smallint, source_amount_minor text,
+    destination_currency text, destination_network text, destination_precision smallint,
+    destination_amount_minor text, exact_output boolean, rate text, developer_fee_bps integer,
+    developer_fee_minor text, developer_fee_currency text, provider_fee_minor text, execution_cost_minor text,
+    total_debit_minor text, beneficiary_id uuid, bank_name text, account_number_masked text, account_name text,
+    verification_method text, bank_code text, developer_fee_evidence text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '10s' AS $$
 #variable_conflict use_column
 DECLARE
@@ -221,6 +303,8 @@ DECLARE
     v_fee_symbol text;
     v_fee_recipient text;
     v_fee_ceiling numeric;
+    v_fee_evidence text := 'NONE';
+    v_platform numeric := 0;
     v_provider_fee numeric := 0;
     v_cost record;
     v_total numeric;
@@ -245,7 +329,7 @@ BEGIN
         RETURN QUERY SELECT 'PENDING'::text, NULL::uuid, NULL::uuid, NULL::text, v_request.terms ->> 'kind',
             NULL::text, NULL::text, NULL::smallint, NULL::text, NULL::text, NULL::text, NULL::smallint, NULL::text,
             NULL::boolean, NULL::text, NULL::integer, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text,
-            NULL::uuid, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text;
+            NULL::uuid, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text;
         RETURN;
     END IF;
     IF v_request.status = 'REJECTED' THEN
@@ -275,6 +359,9 @@ BEGIN
     END IF;
     IF v_request.status = 'FAILED' AND v_request.failure_reason = 'TIMEOUT' THEN
         RAISE EXCEPTION 'the provider did not answer in time' USING ERRCODE = 'PY017';
+    END IF;
+    IF v_request.status = 'FAILED' AND v_request.failure_reason = 'RATE_UNAVAILABLE' THEN
+        RAISE EXCEPTION 'the provider has no rate for this route right now' USING ERRCODE = 'PY020';
     END IF;
     IF v_request.status = 'FAILED' AND v_request.failure_reason = 'INVALID_ANSWER' THEN
         RAISE EXCEPTION 'the provider answer is unusable' USING ERRCODE = 'PY016';
@@ -321,7 +408,8 @@ BEGIN
                        IS DISTINCT FROM v_requested) THEN
         RAISE EXCEPTION 'the provider quote does not match the request' USING ERRCODE = 'PY016';
     END IF;
-    IF v_policy.developer_fee_bps > 0 THEN
+    IF v_policy.developer_fee_bps > 0 AND (v_a #>> '{developer_fee,amount}') IS NOT NULL THEN
+        -- The provider states a fee: it must be the authorized one.
         v_fee_text := v_a #>> '{developer_fee,amount}';
         v_fee_symbol := upper(v_a #>> '{developer_fee,currency}');
         v_fee_recipient := v_a #>> '{developer_fee,recipient}';
@@ -337,7 +425,7 @@ BEGIN
             v_fee_symbol := v_route.symbol;
         END IF;
         -- At most the policy's share of the gross fee-asset amount (on-ramp:
-        -- the stablecoins delivered plus the fee; off-ramp: the stablecoins
+        -- the stablecoins delivered plus the fee; otherwise the stablecoins
         -- paid), with 2% tolerance for the provider's rounding.
         v_fee_ceiling := ceil((CASE WHEN v_kind = 'ONRAMP' THEN v_dst + coalesce(v_fee, 0) ELSE v_src END)
             * v_policy.developer_fee_bps / 10000.0 * 1.02) + 1;
@@ -349,13 +437,53 @@ BEGIN
                AND lower(v_fee_recipient) IS DISTINCT FROM
                (SELECT lower(r.address) FROM payments.revenue_recipients r
                 WHERE r.id = (v_t ->> 'revenue_recipient_id')::uuid)) THEN
-            RAISE EXCEPTION 'the provider quote does not disclose the authorized developer fee' USING ERRCODE = 'PY016';
+            RAISE EXCEPTION 'the provider quote states a developer fee DEYPAY did not authorize' USING ERRCODE = 'PY016';
         END IF;
+        v_fee_evidence := 'PROVIDER_QUOTED';
+    ELSIF v_policy.developer_fee_bps > 0 THEN
+        -- No fee field (the observed fiat contract; and every swap quote,
+        -- which cannot carry one). The expected fee is shown and authorized
+        -- as an estimate; initiation confirms the actual fee before funding.
+        IF v_kind = 'CONVERSION' THEN
+            -- The swap was quoted without the fee: the platform fee is the
+            -- whole stated fee when it is in the source asset.
+            IF upper(v_a #>> '{fee,currency}') IN (v_route.symbol, v_route.symbol || '0') THEN
+                v_platform := coalesce(withdrawals.decimal_minor(v_a #>> '{fee,total}', v_route.accounting_precision,
+                    'CEIL'), 0);
+            END IF;
+            IF v_exact THEN
+                -- The output is fixed; the fee is paid on top of the source,
+                -- reserved at its ceiling and the unused part released.
+                v_fee := ceil(v_src * v_policy.developer_fee_bps / (10000 - v_policy.developer_fee_bps)::numeric);
+                v_src := v_src + withdrawals.developer_fee_ceiling(v_fee);
+            ELSE
+                -- The source is fixed; the fee comes out of it, so the
+                -- receivable amount falls by the fee at the swap's own rate.
+                v_fee := withdrawals.expected_developer_fee(v_kind, v_policy.developer_fee_bps, v_src, v_dst);
+                v_dst := floor(v_dst - withdrawals.developer_fee_ceiling(v_fee) * v_dst
+                               / greatest(v_src - v_platform, 1));
+            END IF;
+            IF v_dst <= 0 THEN
+                RAISE EXCEPTION 'the amount is too small to convert after fees' USING ERRCODE = 'PY009';
+            END IF;
+        ELSE
+            -- Fiat quotes were requested with the fee: their figures already
+            -- include it, so nothing is added or deducted again.
+            v_fee := withdrawals.expected_developer_fee(v_kind, v_policy.developer_fee_bps, v_src, v_dst);
+        END IF;
+        IF v_fee <= 0 THEN
+            RAISE EXCEPTION 'the amount is too small for the authorized developer fee' USING ERRCODE = 'PY009';
+        END IF;
+        v_fee_evidence := 'POLICY_ESTIMATE';
+    END IF;
+    IF v_policy.developer_fee_bps > 0 THEN
         PERFORM withdrawals.revenue_recipient(v_route.asset_network_id, v_request.provider_id, true);
     END IF;
     IF v_kind = 'CONVERSION' AND (v_a #>> '{fee,total}') IS NOT NULL THEN
-        v_provider_fee := coalesce(withdrawals.decimal_minor(v_a #>> '{fee,total}', v_route.accounting_precision,
-            'CEIL'), 0);
+        -- The provider's own fee, without a developer fee it stated.
+        v_provider_fee := greatest(coalesce(withdrawals.decimal_minor(v_a #>> '{fee,total}',
+            v_route.accounting_precision, 'CEIL'), 0) - CASE WHEN v_fee_evidence = 'PROVIDER_QUOTED' THEN v_fee ELSE 0 END,
+            0);
     END IF;
     IF (v_a ->> 'expires_at') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9:]+)$' THEN
         BEGIN
@@ -417,7 +545,7 @@ BEGIN
         destination_amount_minor, exact_output, rate, pricing_policy_id, developer_fee_bps, developer_fee_minor,
         developer_fee_asset_network_id, revenue_recipient_id, provider_fee_minor, execution_cost_minor,
         fee_schedule_id, network_fee_estimate_id, total_debit_minor, beneficiary_id, provider_quote,
-        evidence_sha256, challenge_id, expires_at)
+        evidence_sha256, challenge_id, expires_at, developer_fee_evidence)
     VALUES (v_quote.id, p_request, p_customer, v_session, v_kind, v_request.provider_id, v_request.environment,
         v_state.wallet_id,
         CASE WHEN v_kind <> 'ONRAMP' THEN v_route.asset_network_id END,
@@ -428,11 +556,12 @@ BEGIN
         CASE WHEN v_policy.developer_fee_bps > 0 THEN v_route.asset_network_id END,
         (v_t ->> 'revenue_recipient_id')::uuid, v_provider_fee, coalesce(v_cost.fee_minor, 0), v_cost.fee_schedule_id,
         v_cost.estimate_id, v_total, (v_t ->> 'beneficiary_id')::uuid, v_a, v_request.evidence_sha256, v_challenge,
-        v_expiry)
+        v_expiry, v_fee_evidence)
     RETURNING * INTO v_quote;
     RETURN QUERY SELECT v.* FROM withdrawals.quote_view(v_quote.id) v;
 END;
 $$;
+REVOKE ALL ON FUNCTION withdrawals.payment_quote_result(uuid, text, uuid) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION withdrawals.record_provider_answer(p_request uuid, p_lease uuid, p_outcome text, p_answer jsonb,
     p_sha256 bytea) RETURNS text
@@ -458,7 +587,7 @@ BEGIN
         answer = CASE WHEN p_outcome = 'ANSWERED' THEN p_answer END, evidence_sha256 = p_sha256, answered_at = v_stamp,
         failure_reason = CASE WHEN p_outcome <> 'ANSWERED' AND jsonb_typeof(p_answer) = 'object'
                                    AND p_answer ->> 'reason' IN ('RATE_LIMITED','SUBSCRIPTION','NOT_PERMITTED',
-                                       'TIMEOUT','UNAVAILABLE','INVALID_ANSWER','REFUSED')
+                                       'TIMEOUT','UNAVAILABLE','INVALID_ANSWER','REFUSED','RATE_UNAVAILABLE')
                               THEN p_answer ->> 'reason' END,
         -- The provider's Retry-After (1 s to 1 h; 10 s when it gave none).
         retry_at = CASE WHEN p_outcome = 'FAILED' AND jsonb_typeof(p_answer) = 'object'

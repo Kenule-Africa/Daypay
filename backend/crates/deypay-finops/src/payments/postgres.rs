@@ -189,6 +189,7 @@ fn quote(row: &PgRow) -> Result<PaymentQuote, PaymentError> {
         fee_bps: get(row, "developer_fee_bps")?,
         fee: amount(row, "developer_fee_minor", fee_precision)?,
         fee_currency: get(row, "developer_fee_currency")?,
+        fee_evidence: get(row, "developer_fee_evidence")?,
         provider_fee: amount(row, "provider_fee_minor", fee_precision)?.unwrap_or_default(),
         execution_cost: amount(row, "execution_cost_minor", source_precision)?.unwrap_or_default(),
         total_debit: amount(row, "total_debit_minor", source_precision)?.unwrap_or_default(),

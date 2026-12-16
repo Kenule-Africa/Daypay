@@ -257,6 +257,20 @@ fn failure(problem: PaymentError) -> Response {
         PaymentError::RateLimited(retry_after_seconds) => {
             return rate_limited(retry_after_seconds);
         }
+        PaymentError::RateUnavailable => {
+            // The provider's own rate outage: one retry a minute is enough.
+            let mut response = error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "RATE_UNAVAILABLE",
+                "Rates are unavailable for this payment right now; try again in a minute",
+                json!({}),
+            );
+            response.headers_mut().insert(
+                HeaderName::from_static("retry-after"),
+                HeaderValue::from_static("60"),
+            );
+            return response;
+        }
         PaymentError::QueueDelayed => {
             // DEYPAY's own queue, not the provider: worth one prompt retry.
             let mut response = error(
@@ -427,6 +441,12 @@ fn quote_json(quote: &PaymentQuote) -> Value {
                 "rate_bps": quote.fee_bps,
                 "amount": quote.fee,
                 "currency": quote.fee_currency,
+                // DEC-058: the DEYPAY fee is always inside the quoted amounts,
+                // never added to the total. `estimated` says the amount is
+                // the policy's expectation; the provider confirms it at
+                // initiation, before anything moves.
+                "included": true,
+                "estimated": quote.fee_evidence == "POLICY_ESTIMATE",
             },
             "provider_fee": quote.provider_fee,
             "execution_cost": quote.execution_cost,

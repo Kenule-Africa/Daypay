@@ -127,6 +127,10 @@ test("retries are bounded and honour Retry-After", () => {
   assert.equal(retryDelay("QUOTE_QUEUE_DELAYED", 0), 3_000, "DEYPAY's own queue is retried promptly");
   assert.equal(retryDelay("PROVIDER_TIMEOUT", 0), 2_000);
   assert.equal(retryDelay("PROVIDER_TIMEOUT", 1), null);
+  // DEC-058: a provider rate outage retries once, after its Retry-After (at most a minute).
+  assert.equal(retryDelay("RATE_UNAVAILABLE", 0, 60), 60_000);
+  assert.equal(retryDelay("RATE_UNAVAILABLE", 0, 5), 5_000);
+  assert.equal(retryDelay("RATE_UNAVAILABLE", 1, 60), null);
   assert.equal(retryDelay("NETWORK_ERROR", 0), 2_000);
   assert.equal(retryDelay("RATE_LIMITED", RETRY_LIMIT), null);
   for (const code of ["PROVIDER_NOT_PERMITTED", "PROVIDER_UNAVAILABLE", "QUOTE_REJECTED", "INVALID_AMOUNT", "LIMIT_EXCEEDED"]) {
@@ -136,6 +140,7 @@ test("retries are bounded and honour Retry-After", () => {
 
 test("each failure keeps its own cause instead of one generic message", () => {
   assert.equal(quoteProblem("RATE_LIMITED"), "rate_limited");
+  assert.equal(quoteProblem("RATE_UNAVAILABLE"), "no_rate");
   assert.equal(quoteProblem("TRY_AGAIN"), "rate_limited");
   assert.equal(quoteProblem("QUOTE_QUEUE_DELAYED"), "rate_limited");
   assert.equal(quoteProblem("PROVIDER_TIMEOUT"), "timeout");

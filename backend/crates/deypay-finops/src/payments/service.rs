@@ -55,6 +55,8 @@ pub enum PaymentError {
     ProviderAnswerUnusable,
     /// No provider answer arrived in time (DEC-057).
     ProviderTimeout,
+    /// The provider has no rate for this route right now (its quote 404).
+    RateUnavailable,
     /// No worker picked the quote up in time: DEYPAY's own queue (DEC-057).
     QueueDelayed,
     /// DEYPAY's quote limits, or the provider limiting DEYPAY's key; with the
@@ -100,6 +102,7 @@ impl PaymentError {
             Some("PY017") => Self::ProviderTimeout,
             Some("PY018") => Self::Busy,
             Some("PY019") => Self::QueueDelayed,
+            Some("PY020") => Self::RateUnavailable,
             Some("WD007") => Self::KycRequired,
             Some("WD008" | "LE009" | "LE003") => Self::Restricted,
             Some("WD009") => Self::AuthorizationInvalid,
@@ -182,6 +185,9 @@ pub struct PaymentQuote {
     pub fee_bps: i32,
     pub fee: Option<String>,
     pub fee_currency: Option<String>,
+    /// How the fee is known (DEC-058): `NONE`, `PROVIDER_QUOTED`, or
+    /// `POLICY_ESTIMATE` (expected from the policy; confirmed at initiation).
+    pub fee_evidence: String,
     pub provider_fee: String,
     pub execution_cost: String,
     pub total_debit: String,
@@ -762,8 +768,9 @@ fn developer_fee(payload: &Value) -> Option<Option<DeveloperFee>> {
     }
 }
 
-/// The quote the database queued. A conversion never carries a developer
-/// fee: a payload that does is refused, not stripped.
+/// The quote the database queued. A conversion quote never carries a
+/// developer fee (the swap quote contract has none): a payload that does is
+/// refused, not stripped. The swap initiation carries it (DEC-058).
 pub fn quote_request(payload: &Value) -> Option<QuoteRequest> {
     let amount = field(payload, "amount")
         .filter(|a| is_decimal(a))?
@@ -844,22 +851,16 @@ pub fn initiate_request(instruction: &Value) -> Option<InitiateRequest> {
             refund_address: field(instruction, "refund_address")?.to_owned(),
             developer_fee: developer_fee(instruction)?,
         }),
-        "swap/initiate" => {
-            if instruction.get("developer_fee").is_some()
-                || instruction.get("developer_recipient").is_some()
-            {
-                return None;
-            }
-            Some(InitiateRequest::Swap {
-                reference,
-                from_asset: field(instruction, "from_asset")?.to_owned(),
-                to_asset: field(instruction, "to_asset")?.to_owned(),
-                amount,
-                exact_output,
-                wallet_address: field(beneficiary, "wallet_address")?.to_owned(),
-                refund_address: field(instruction, "refund_address")?.to_owned(),
-            })
-        }
+        "swap/initiate" => Some(InitiateRequest::Swap {
+            reference,
+            from_asset: field(instruction, "from_asset")?.to_owned(),
+            to_asset: field(instruction, "to_asset")?.to_owned(),
+            amount,
+            exact_output,
+            wallet_address: field(beneficiary, "wallet_address")?.to_owned(),
+            refund_address: field(instruction, "refund_address")?.to_owned(),
+            developer_fee: developer_fee(instruction)?,
+        }),
         _ => None,
     }
 }
@@ -930,6 +931,9 @@ impl PaymentReport {
 /// scheduling, retries and pacing belong to the provider resilience layer.
 pub fn failure_reason(error: &ProviderError) -> &'static str {
     match error.kind {
+        // A quote endpoint answering 404 has no rate for the route (observed
+        // "No onramp rate found", 2026-12-16): a temporary outage, not a refusal.
+        ProviderErrorKind::NotFound if error.delivery == Delivery::Answered => "RATE_UNAVAILABLE",
         ProviderErrorKind::RateLimited => "RATE_LIMITED",
         // A plan restriction is DEC-056's own classification: kept apart from
         // credentials so the operator knows which one to fix.
@@ -946,6 +950,10 @@ pub fn failure_reason(error: &ProviderError) -> &'static str {
         }
         _ => "UNAVAILABLE",
     }
+}
+
+fn is_quote_endpoint(endpoint: &str) -> bool {
+    matches!(endpoint, "onramp/quote" | "offramp/quote" | "swap/quote")
 }
 
 fn failure_note(reason: &str, retry_after_seconds: Option<u32>) -> Option<Value> {
@@ -1092,13 +1100,15 @@ impl<S: PaymentWorkStore, P: PaymentProvider + TransferProvider> PaymentExecutor
             }
             Err(error) => {
                 report.provider_errors += 1;
+                // Only quotes are answered here (lookups and directory reads
+                // above return early or never 404): a 404 is a missing rate,
+                // kept as a failure so the customer can retry, not a refusal.
                 let refused = error.delivery == Delivery::Answered
-                    && matches!(
-                        error.kind,
-                        ProviderErrorKind::InvalidRequest
-                            | ProviderErrorKind::NotFound
-                            | ProviderErrorKind::Rejected
-                    );
+                    && match error.kind {
+                        ProviderErrorKind::InvalidRequest | ProviderErrorKind::Rejected => true,
+                        ProviderErrorKind::NotFound => !is_quote_endpoint(endpoint),
+                        _ => false,
+                    };
                 let outcome = if refused { "REJECTED" } else { "FAILED" };
                 // DEC-057: the cause is kept so the customer is told it; the
                 // endpoint and cause only are logged, never amounts.
@@ -1490,10 +1500,49 @@ mod tests {
                           "exact_output": false, "from_asset": "usdc_polygon", "to_asset": "usdt_polygon",
                           "beneficiary": {"wallet_address": "0x01"}, "refund_address": "0x02",
                           "developer_fee": "0.5", "developer_recipient": "0x03"});
-        assert_eq!(initiate_request(&swap), None);
+        // DEC-058: the swap initiation carries the approved fee, both fields or none.
+        let Some(InitiateRequest::Swap {
+            developer_fee: Some(fee),
+            ..
+        }) = initiate_request(&swap)
+        else {
+            panic!("swap fee");
+        };
+        assert_eq!(
+            (fee.percent.as_str(), fee.recipient.as_str()),
+            ("0.5", "0x03")
+        );
+        let mut partial = swap.clone();
+        partial
+            .as_object_mut()
+            .unwrap()
+            .remove("developer_recipient");
+        assert_eq!(initiate_request(&partial), None);
+        partial.as_object_mut().unwrap().remove("developer_fee");
+        assert!(matches!(
+            initiate_request(&partial),
+            Some(InitiateRequest::Swap {
+                developer_fee: None,
+                ..
+            })
+        ));
         let mut missing = instruction.clone();
         missing.as_object_mut().unwrap().remove("reference");
         assert_eq!(initiate_request(&missing), None);
+    }
+
+    #[test]
+    fn a_missing_rate_is_its_own_retryable_reason() {
+        let answered = ProviderError::new(ProviderErrorKind::NotFound, Delivery::Answered);
+        assert_eq!(failure_reason(&answered), "RATE_UNAVAILABLE");
+        assert!(is_quote_endpoint("onramp/quote") && is_quote_endpoint("swap/quote"));
+        assert!(!is_quote_endpoint("institution/lookup"));
+        assert!(matches!(
+            PaymentError::from_sqlstate(Some("PY020")),
+            PaymentError::RateUnavailable
+        ));
+        let refused = ProviderError::new(ProviderErrorKind::InvalidRequest, Delivery::Answered);
+        assert_eq!(failure_reason(&refused), "REFUSED");
     }
 
     #[test]

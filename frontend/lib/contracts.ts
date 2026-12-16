@@ -512,7 +512,15 @@ export type PaymentKind = "conversion" | "onramp" | "offramp" | "bank_payment";
 /** One side of a payment: a stablecoin on a network, or NGN (network null). */
 export type PaymentLeg = { currency: string; network: string | null; amount: string };
 
-export type PaymentFee = { rate_bps: number; amount: string | null; currency: string | null };
+export type PaymentFee = {
+  rate_bps: number;
+  amount: string | null;
+  currency: string | null;
+  /** DEC-058: the DeyPay fee is inside the quoted amounts, never added to the total. Quotes only. */
+  included?: boolean;
+  /** DEC-058: the amount is the policy's expectation; the provider confirms it before anything moves. */
+  estimated?: boolean;
+};
 
 export type PaymentQuote = {
   quote_id: string;

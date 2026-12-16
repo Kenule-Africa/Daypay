@@ -2745,7 +2745,7 @@ test("visual acceptance screenshots", { skip: !SCREENS && "set DEYPAY_SCREENSHOT
         await page.getByRole("button", { name: "Sign in" }).click();
         if (slow) await page.clock.runFor(8_500);
         await page.locator('[data-loading-overlay="visible"]').waitFor();
-        if (slow) await page.getByText("Taking longer than expected…").waitFor();
+        if (slow) await page.locator('[data-loading-overlay="visible"]').getByText("Taking longer than expected…").waitFor();
       };
       await shot("auth-login-loading", page => signIn(page, false));
       await shot("auth-login-loading-slow", page => signIn(page, true));

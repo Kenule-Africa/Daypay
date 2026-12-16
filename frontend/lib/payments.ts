@@ -292,6 +292,8 @@ export function paymentFailure(code: string, status = 0): string {
       return "Lots of people are requesting rates right now. Please try again in a few seconds.";
     case "RATE_LIMITED":
       return "Too many rate requests right now. Wait a moment, then try again.";
+    case "RATE_UNAVAILABLE":
+      return "Rates for this payment aren't available right now. Nothing was charged; please try again in a minute.";
     case "QUOTE_QUEUE_DELAYED":
       return "Rates are taking a moment to come through. Please try again in a few seconds.";
     case "KYC_REQUIRED":

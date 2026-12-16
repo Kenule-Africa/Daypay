@@ -161,6 +161,9 @@ export function retryDelay(code: string, attempt: number, retryAfterSeconds?: nu
     case "TRY_AGAIN":
     case "QUOTE_QUEUE_DELAYED":
       return (after ?? 3) * 1000;
+    case "RATE_UNAVAILABLE":
+      // The provider has no rate right now: one quiet retry after its Retry-After.
+      return attempt === 0 ? Math.min(after ?? 60, 60) * 1000 : null;
     case "PROVIDER_TIMEOUT":
     case "NETWORK_ERROR":
       // The server keeps a waiting request and shares it with a retry.
@@ -176,6 +179,7 @@ export type QuoteProblem =
   | "timeout"
   | "network"
   | "unavailable"
+  | "no_rate"
   | "not_permitted"
   | "amount"
   | "declined"
@@ -197,6 +201,8 @@ export function quoteProblem(code: string): QuoteProblem {
     case "PROVIDER_UNAVAILABLE":
     case "SERVICE_UNAVAILABLE":
       return "unavailable";
+    case "RATE_UNAVAILABLE":
+      return "no_rate";
     case "PROVIDER_NOT_PERMITTED":
       return "not_permitted";
     case "INVALID_AMOUNT":

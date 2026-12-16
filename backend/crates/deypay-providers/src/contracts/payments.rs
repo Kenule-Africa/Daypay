@@ -62,7 +62,9 @@ pub enum QuoteRequest {
         exact_output: bool,
         developer_fee: Option<DeveloperFee>,
     },
-    /// Stablecoin to stablecoin. Carries no developer fee by contract.
+    /// Stablecoin to stablecoin. The swap quote contract has no developer
+    /// fee field, so none is sent; DEYPAY adjusts the quote for its expected
+    /// fee and the initiation (which takes one) is the binding check.
     Swap {
         from_asset: String,
         to_asset: String,
@@ -112,6 +114,8 @@ pub enum InitiateRequest {
         exact_output: bool,
         wallet_address: String,
         refund_address: String,
+        /// The approved conversion fee (DEC-058), sent as on- and off-ramp.
+        developer_fee: Option<DeveloperFee>,
     },
 }
 
