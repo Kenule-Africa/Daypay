@@ -2396,8 +2396,7 @@ async fn a_plan_refusal_pauses_every_wallets_history_until_the_next_check(pool: 
             let asked = provider.asked.clone();
             let executor = WithdrawalExecutor::new(world.execution.clone(), provider, 60);
             executor.run_once(10).await.unwrap();
-            let asked = asked.lock().unwrap().clone();
-            asked
+            asked.lock().unwrap().clone()
         }
     };
     let paused = || async {

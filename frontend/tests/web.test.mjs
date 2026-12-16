@@ -789,6 +789,8 @@ test("the browser confirms the quoted route and fees and retries an uncertain pa
     await page.route("**/api/v1/**", async route => {
       const req = route.request();
       const url = new URL(req.url());
+      // The live sync stream (DEC-061) is not part of the flow under test.
+      if (url.pathname === "/api/v1/events") return route.abort();
       const path = url.pathname + url.search;
       const key = await req.headerValue("idempotency-key");
       calls.push({ path, method: req.method(), key, body: req.postDataJSON() });
@@ -1072,6 +1074,8 @@ test("the browser validates the address, confirms the quoted terms and retries a
     await page.route("**/api/v1/**", async route => {
       const req = route.request();
       const url = new URL(req.url());
+      // The live sync stream (DEC-061) is not part of the flow under test.
+      if (url.pathname === "/api/v1/events") return route.abort();
       const path = url.pathname + url.search;
       calls.push({ path, method: req.method(), key: await req.headerValue("idempotency-key"), body: req.postDataJSON() });
       if (path === "/api/v1/withdrawals/quotes") return route.fulfill({ status: 201, json: { data: quote } });
@@ -1490,6 +1494,8 @@ async function paymentBrowser(answer) {
   await page.route("**/api/v1/**", async route => {
     const req = route.request();
     const url = new URL(req.url());
+    // The live sync stream (DEC-061) is not part of the flow under test.
+    if (url.pathname === "/api/v1/events") return route.abort();
     const path = url.pathname + url.search;
     const call = { path, method: req.method(), key: await req.headerValue("idempotency-key"), body: req.postDataJSON() };
     calls.push(call);
