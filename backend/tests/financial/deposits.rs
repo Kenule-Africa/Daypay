@@ -755,6 +755,95 @@ async fn provider_webhooks_record_and_attribute_deposits_but_never_credit(pool: 
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn unreadable_webhook_amounts_queue_chain_inspection_once_and_never_credit(pool: PgPool) {
+    let world = setup(pool).await;
+    let alice = world.customer("alice@customer.test").await;
+    world
+        .address(alice, "USDC", "polygon", ALICE_EVM, "ACTIVE")
+        .await;
+    let tx = evm_tx(61);
+    // The adapter could not read the amount exactly (onswitch.rs `wallet_event`):
+    // it sends a recovery hint instead of a transfer.
+    let unreadable = |identity: &str, network: &str| VerifiedWebhook {
+        identity: identity.to_owned(),
+        event_type: WebhookEventType::WalletReceive,
+        operation_reference: None,
+        observation: None,
+        provider_status: Some(String::from("receive")),
+        data: json!({"type": "receive", "amount": "1.0102471",
+                     "amount_issue": "AMOUNT_PRECISION_EXCEEDED",
+                     "recovery": {"network": network, "tx_hash": tx, "recipient": ALICE_EVM}}),
+        payload_sha256: Sha256::digest(identity.as_bytes()).into(),
+    };
+    let hints = |pool: PgPool, tx: String| async move {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT source, recipient_address FROM payments.deposit_recovery_hints WHERE tx_hash = $1",
+        )
+        .bind(tx)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let first = unreadable("wallet:a:receive:61:1.0102471", "polygon");
+    assert_eq!(world.deliver(&first).await, "DEPOSIT_RECOVERY_QUEUED");
+    assert_eq!(
+        hints(world.pool.clone(), tx.clone()).await,
+        vec![(String::from("PROVIDER_WEBHOOK"), ALICE_EVM.to_owned())]
+    );
+    // A hint is not a deposit and never a credit.
+    assert_eq!(
+        scalar::<i64>(&world.pool, "SELECT count(*) FROM payments.deposits").await,
+        0
+    );
+    let status: String = sqlx::query_scalar(
+        "SELECT processing_status::text FROM integrations.webhook_events WHERE approved_fallback_key = $1",
+    )
+    .bind(&first.identity)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "PROCESSED");
+
+    // Replays and other deliveries of the same transaction queue nothing more.
+    assert_eq!(world.deliver(&first).await, "DUPLICATE_DELIVERY");
+    let other = unreadable("wallet:a:receive:61:x0011223344556677", "polygon");
+    assert_eq!(world.deliver(&other).await, "DEPOSIT_RECOVERY_KNOWN");
+    assert_eq!(hints(world.pool.clone(), tx.clone()).await.len(), 1);
+
+    // The chain supplies the amount and binds one deposit; a later unreadable
+    // delivery for that transfer is already known and changes nothing.
+    world
+        .chain(
+            "polygon",
+            &tx,
+            chain_transfer("log:2", POLYGON_USDC, ALICE_EVM, "1010247", "100", 1, false),
+            1,
+        )
+        .await;
+    let deposit = world.only_deposit(&tx).await;
+    assert_eq!(deposit.amount_minor.as_deref(), Some("1010247"));
+    let late = unreadable("wallet:a:receive:61:late", "polygon");
+    assert_eq!(world.deliver(&late).await, "DEPOSIT_RECOVERY_KNOWN");
+    assert_eq!(
+        scalar::<i64>(&world.pool, "SELECT count(*) FROM payments.deposits").await,
+        1
+    );
+    assert_eq!(hints(world.pool.clone(), tx.clone()).await.len(), 1);
+
+    // A network the provider mapping does not know is kept for review.
+    let unmapped = unreadable("wallet:a:receive:61:unmapped", "tron");
+    assert_eq!(world.deliver(&unmapped).await, "DEPOSIT_RECOVERY_UNMAPPED");
+    let status: String = sqlx::query_scalar(
+        "SELECT processing_status::text FROM integrations.webhook_events WHERE approved_fallback_key = $1",
+    )
+    .bind(&unmapped.identity)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "UNDER_REVIEW");
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn chain_evidence_binds_transfers_and_tracks_configured_finality(pool: PgPool) {
     let world = setup(pool).await;
     let alice = world.customer("alice@customer.test").await;

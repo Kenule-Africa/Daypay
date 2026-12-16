@@ -1,0 +1,189 @@
+-- DEC-061: external deposit reliability. Forward-only.
+--
+-- OnSwitch wallet webhooks have carried the amount in token units
+-- ("amount": 1.010247 with "decimals": 6) although webhook.md documents base
+-- units. The adapter now converts such amounts exactly; one it cannot read
+-- exactly (excess precision, a whole number in decimal notation, missing
+-- decimals or a malformed value) is no longer discarded: the event keeps a
+-- sanitized amount_issue and a recovery hint (network, transaction,
+-- recipient), and this migration queues that transaction for chain
+-- inspection. A hint never credits: chain evidence alone binds a deposit, and
+-- every credit still needs finality, compliance clearance and the ledger's
+-- once-only credit key.
+
+ALTER TABLE payments.deposit_recovery_hints DROP CONSTRAINT deposit_recovery_hints_source_check;
+ALTER TABLE payments.deposit_recovery_hints ADD CONSTRAINT deposit_recovery_hints_source_check
+    CHECK (source IN ('PROVIDER_HISTORY','INTERNAL_TRANSFER','PAYMENT_ORDER','PROVIDER_WEBHOOK'));
+
+CREATE OR REPLACE FUNCTION deposits.request_chain_recovery(p_network uuid, p_tx_hash text, p_recipient text,
+    p_source text, p_withdrawal uuid) RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_family text;
+    v_tx text;
+    v_recipient text;
+BEGIN
+    IF p_source IS NULL OR p_source NOT IN ('PROVIDER_HISTORY','INTERNAL_TRANSFER','PAYMENT_ORDER','PROVIDER_WEBHOOK') THEN
+        RAISE EXCEPTION 'invalid recovery source' USING ERRCODE = 'DP001';
+    END IF;
+    SELECT n.chain_family INTO v_family FROM wallets.networks n WHERE n.id = p_network;
+    v_tx := deposits.canonical_tx_hash(v_family, p_tx_hash);
+    v_recipient := wallets.canonical_address(v_family, p_recipient);
+    IF v_family IS NULL OR v_tx IS NULL OR v_recipient IS NULL THEN
+        RETURN 'INVALID';
+    END IF;
+    IF EXISTS (SELECT 1 FROM payments.deposits d WHERE d.network_id = p_network AND d.blockchain_tx_hash = v_tx
+               AND d.recipient_address = v_recipient AND d.transfer_index IS NOT NULL) THEN
+        RETURN 'KNOWN';
+    END IF;
+    INSERT INTO payments.deposit_recovery_hints(network_id, tx_hash, recipient_address, source, withdrawal_id)
+    VALUES (p_network, v_tx, v_recipient, p_source, p_withdrawal)
+    ON CONFLICT (network_id, tx_hash, recipient_address) DO NOTHING;
+    IF NOT FOUND THEN
+        RETURN 'KNOWN';
+    END IF;
+    RETURN 'QUEUED';
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION deposits.record_provider_observation(p_webhook uuid) RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '10s' AS $$
+DECLARE
+    v_event record;
+    v_transfer jsonb;
+    v_label text;
+    v_network uuid;
+    v_family text;
+    v_decimals integer;
+    v_external text;
+    v_amount numeric;
+    v_memo text;
+    v_result record;
+    v_recovery jsonb;
+BEGIN
+    SELECT w.id, w.provider_id, w.event_type, w.event_data, w.payload_hash, w.received_at, w.signature_verified
+    INTO v_event FROM integrations.webhook_events w WHERE w.id = p_webhook;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'unknown webhook' USING ERRCODE = 'DP001';
+    END IF;
+    IF NOT v_event.signature_verified OR v_event.event_type <> 'WALLET_RECEIVE' THEN
+        RAISE EXCEPTION 'not a verified incoming wallet transfer' USING ERRCODE = 'DP001';
+    END IF;
+    IF EXISTS (SELECT FROM payments.deposit_observations o WHERE o.webhook_event_id = p_webhook) THEN
+        RETURN 'DEPOSIT_ALREADY_RECORDED';
+    END IF;
+    -- DEC-061: the adapter could not read the amount exactly (event_data.amount_issue).
+    -- The chain supplies it: the transaction is queued for chain inspection,
+    -- which records every transfer it finds through the same pipeline.
+    v_recovery := v_event.event_data->'recovery';
+    IF coalesce(jsonb_typeof(v_event.event_data->'transfer'), 'null') <> 'object'
+       AND jsonb_typeof(v_recovery) = 'object' THEN
+        v_label := CASE WHEN (v_recovery->>'network') ~ '^[a-z0-9][a-z0-9_-]{0,31}$' THEN v_recovery->>'network' END;
+        SELECT pn.network_id INTO v_network
+        FROM integrations.provider_networks pn
+        WHERE pn.provider_id = v_event.provider_id AND pn.provider_network_code = v_label AND pn.retired_at IS NULL;
+        IF v_network IS NULL THEN
+            RETURN 'DEPOSIT_RECOVERY_UNMAPPED';
+        END IF;
+        RETURN 'DEPOSIT_RECOVERY_' || deposits.request_chain_recovery(v_network, v_recovery->>'tx_hash',
+            v_recovery->>'recipient', 'PROVIDER_WEBHOOK', NULL);
+    END IF;
+    v_transfer := v_event.event_data->'transfer';
+    IF jsonb_typeof(v_transfer) = 'object' THEN
+        v_label := CASE WHEN (v_transfer->>'network') ~ '^[a-z0-9][a-z0-9_-]{0,31}$' THEN v_transfer->>'network' END;
+        SELECT pn.network_id, n.chain_family INTO v_network, v_family
+        FROM integrations.provider_networks pn JOIN wallets.networks n ON n.id = pn.network_id
+        WHERE pn.provider_id = v_event.provider_id AND pn.provider_network_code = v_label AND pn.retired_at IS NULL;
+        v_amount := CASE WHEN jsonb_typeof(v_transfer->'amount') = 'string'
+                          AND (v_transfer->>'amount') ~ '^[1-9][0-9]{0,77}$' THEN (v_transfer->>'amount')::numeric END;
+        v_decimals := CASE WHEN jsonb_typeof(v_transfer->'decimals') = 'number'
+                            AND (v_transfer->>'decimals') ~ '^[0-9]{1,2}$' THEN (v_transfer->>'decimals')::integer END;
+        -- PostgreSQL regular expressions allow at most 255 repetitions.
+        v_external := CASE WHEN (v_transfer->>'external_wallet') ~ '^[!-~]+$'
+                                AND length(v_transfer->>'external_wallet') <= 512
+                           THEN v_transfer->>'external_wallet' END;
+        v_memo := CASE WHEN jsonb_typeof(v_transfer->'memo') = 'string' AND deposits.printable(v_transfer->>'memo', 128)
+                       THEN v_transfer->>'memo' END;
+    END IF;
+    SELECT * INTO v_result FROM deposits.observe_transfer('PROVIDER_WEBHOOK', v_event.provider_id, v_event.id,
+        coalesce(v_label, CASE WHEN (v_transfer->>'network') ~ '^[!-~]{1,64}$' THEN v_transfer->>'network' END),
+        v_network,
+        deposits.canonical_tx_hash(v_family, v_transfer->>'tx_hash'), NULL,
+        wallets.canonical_address(v_family, v_transfer->>'token'),
+        wallets.canonical_address(v_family, v_transfer->>'recipient'), v_memo, v_amount, v_decimals, v_external,
+        NULL, NULL, NULL, 'webhook:' || v_event.id::text, decode(v_event.payload_hash, 'hex'), v_event.received_at);
+    RETURN CASE v_result.disposition WHEN 'NEW_DEPOSIT' THEN 'DEPOSIT_RECORDED' WHEN 'MATCHED_DEPOSIT' THEN 'DEPOSIT_MATCHED'
+                                     WHEN 'INVALID' THEN 'DEPOSIT_INVALID' ELSE 'DEPOSIT_HELD' END;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION integrations.process_provider_webhook(p_job uuid, p_lease uuid) RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_job integrations.jobs%ROWTYPE;
+    v_event integrations.webhook_events%ROWTYPE;
+    v_candidates uuid[];
+    v_operation uuid;
+    v_outcome text;
+BEGIN
+    SELECT j.* INTO v_job FROM integrations.jobs j
+    WHERE j.id = p_job AND j.job_type = 'PROVIDER_WEBHOOK' AND j.status = 'RUNNING' AND j.lease_token = p_lease
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN 'LEASE_LOST';
+    END IF;
+    SELECT w.* INTO STRICT v_event FROM integrations.webhook_events w
+    WHERE w.id = (v_job.payload->>'subject')::uuid FOR UPDATE;
+    IF v_event.processing_status <> 'PENDING' THEN
+        v_outcome := 'ALREADY_PROCESSED';
+    ELSIF v_event.event_type = 'PAYMENT_STATUS' THEN
+        SELECT array_agg(o.id) INTO v_candidates FROM integrations.provider_operations o
+        WHERE o.provider_id = v_event.provider_id AND o.provider_account_scope = v_event.provider_account_scope
+          AND (o.provider_request_reference = v_event.operation_reference
+               OR o.external_reference = v_event.operation_reference);
+        IF coalesce(cardinality(v_candidates), 0) = 0 THEN
+            v_outcome := 'UNMATCHED';
+        ELSIF cardinality(v_candidates) > 1 THEN
+            v_outcome := 'AMBIGUOUS';
+        ELSE
+            v_operation := v_candidates[1];
+            v_outcome := integrations.observe_provider_operation(v_operation, v_event.observation,
+                v_event.observed_status, NULL, decode(v_event.payload_hash, 'hex'), 'WEBHOOK');
+        END IF;
+    ELSIF v_event.event_type = 'WALLET_RECEIVE' AND (jsonb_typeof(v_event.event_data->'transfer') = 'object'
+                                                    OR jsonb_typeof(v_event.event_data->'recovery') = 'object') THEN
+        v_outcome := deposits.record_provider_observation(v_event.id);
+    ELSIF v_event.event_type = 'WALLET_RECEIVE' THEN
+        v_outcome := 'DEPOSIT_TRANSFER_MISSING';
+    ELSIF v_event.event_type = 'WALLET_SEND' THEN
+        v_outcome := 'NO_AUTOMATED_HANDLER';
+    ELSE
+        v_outcome := 'UNRECOGNIZED_EVENT';
+    END IF;
+
+    IF v_outcome = 'DEFERRED' AND v_job.attempts < v_job.max_attempts THEN
+        UPDATE integrations.jobs j SET status = 'PENDING', lease_token = NULL, locked_until = NULL,
+            available_at = clock_timestamp() + interval '60 seconds', last_error = 'DEFERRED'
+        WHERE j.id = p_job;
+        RETURN 'DEFERRED';
+    END IF;
+    IF v_outcome = 'DEFERRED' THEN
+        v_outcome := 'DEFERRAL_EXHAUSTED';
+    END IF;
+    IF v_outcome <> 'ALREADY_PROCESSED' THEN
+        -- The deposit pipeline keeps its own review queue for held observations.
+        UPDATE integrations.webhook_events w SET
+            processing_status = CASE WHEN v_outcome IN ('APPLIED','UNCHANGED','REVIEW','DEPOSIT_RECORDED',
+                'DEPOSIT_MATCHED','DEPOSIT_HELD','DEPOSIT_ALREADY_RECORDED','DEPOSIT_RECOVERY_QUEUED',
+                'DEPOSIT_RECOVERY_KNOWN') THEN 'PROCESSED' ELSE 'UNDER_REVIEW' END,
+            processed_at = CASE WHEN v_outcome IN ('APPLIED','UNCHANGED','REVIEW','DEPOSIT_RECORDED',
+                'DEPOSIT_MATCHED','DEPOSIT_HELD','DEPOSIT_ALREADY_RECORDED','DEPOSIT_RECOVERY_QUEUED',
+                'DEPOSIT_RECOVERY_KNOWN') THEN clock_timestamp() END,
+            provider_operation_id = v_operation, processing_outcome = v_outcome
+        WHERE w.id = v_event.id;
+    END IF;
+    UPDATE integrations.jobs j SET status = 'SUCCEEDED', lease_token = NULL, locked_until = NULL, last_error = NULL
+    WHERE j.id = p_job;
+    RETURN v_outcome;
+END;
+$$;
