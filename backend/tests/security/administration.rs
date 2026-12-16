@@ -984,7 +984,7 @@ async fn alerts_reach_the_right_roles_once_and_announce_recovery(pool: PgPool) {
         finish(
             &pool,
             first,
-            Uuid::new_v4(),
+            Uuid::from_u128(0x0123_4567_89ab_4cde_8f01_2345_6789_abcd),
             "ACCEPTED",
             Some("msg-1"),
             None
