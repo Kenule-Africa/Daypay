@@ -864,3 +864,58 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
       AND a.opened_at < clock_timestamp() - make_interval(mins => s.escalation_minutes)
     GROUP BY s.escalation_minutes;
 $$;
+
+-- ---------------------------------------------------------------------------
+-- Operator-requested recovery (DEC-061)
+-- ---------------------------------------------------------------------------
+-- An administrator holding PROVIDER_OPERATIONS_RECOVER, confirmed with their
+-- authenticator, can ask the chain observer to inspect one transaction for
+-- transfers to one DEYPAY deposit address (a customer's transaction hash
+-- from a support case, for example). It only queues an inspection: the
+-- observer records each transfer with the chain's own amount, matching any
+-- already recorded, and crediting keeps every finality, screening and
+-- once-only rule. The request and its reason are audited.
+CREATE FUNCTION admin.request_deposit_recovery(p_network text, p_tx_hash text, p_recipient text, p_reason text)
+RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_actor uuid := admin.sensitive_actor('PROVIDER_OPERATIONS_RECOVER');
+    v_network uuid;
+    v_family text;
+    v_recipient text;
+    v_outcome text;
+BEGIN
+    PERFORM admin.require(admin.text_ok(p_reason, 10, 500), 'AD422', 'a reason of 10–500 characters is required');
+    SELECT n.id, n.chain_family INTO v_network, v_family FROM wallets.networks n WHERE n.code = p_network;
+    PERFORM admin.require(v_network IS NOT NULL, 'AD404', 'unknown network');
+    v_recipient := CASE WHEN v_family = 'EVM' THEN lower(btrim(p_recipient)) ELSE btrim(p_recipient) END;
+    PERFORM admin.require(EXISTS (SELECT 1 FROM wallets.wallet_addresses a
+                                  WHERE a.network_id = v_network AND a.address = v_recipient),
+        'AD404', 'not a DEYPAY deposit address on this network');
+    v_outcome := deposits.request_chain_recovery(v_network, btrim(p_tx_hash), v_recipient, 'OPERATOR', NULL);
+    PERFORM admin.require(v_outcome <> 'INVALID', 'AD422', 'not a transaction hash on this network');
+    PERFORM admin.audit(v_actor, 'DEPOSIT_RECOVERY_REQUESTED', 'wallets.network', v_network, btrim(p_reason),
+        jsonb_build_object('tx_hash', btrim(p_tx_hash), 'outcome', v_outcome));
+    RETURN jsonb_build_object('outcome', v_outcome, 'network', p_network);
+END;
+$$;
+
+-- After a provider plan change: check wallet-history access now instead of
+-- at the next six-hourly check.
+CREATE FUNCTION admin.recheck_deposit_history(p_reason text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_actor uuid := admin.sensitive_actor('PROVIDER_OPERATIONS_RECOVER');
+BEGIN
+    PERFORM admin.require(admin.text_ok(p_reason, 10, 500), 'AD422', 'a reason of 10–500 characters is required');
+    UPDATE payments.deposit_history_entitlement e SET next_check_at = clock_timestamp()
+    WHERE e.next_check_at > clock_timestamp();
+    PERFORM admin.require(FOUND, 'AD409', 'wallet history is not paused');
+    PERFORM admin.audit(v_actor, 'DEPOSIT_HISTORY_RECHECK_REQUESTED', 'payments.deposit_history_entitlement', NULL,
+        btrim(p_reason), '{}'::jsonb);
+    RETURN jsonb_build_object('status', 'SCHEDULED');
+END;
+$$;
+
+REVOKE ALL ON FUNCTION admin.request_deposit_recovery(text,text,text,text), admin.recheck_deposit_history(text)
+    FROM PUBLIC;

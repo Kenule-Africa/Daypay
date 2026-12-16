@@ -87,6 +87,40 @@ export function Providers() {
           empty="Nothing recorded."
         />
       )}
+      {section === "SUMMARY" && canRecover && (
+        <>
+          <Panel
+            title="Request a deposit inspection"
+            description="Asks the chain observer to read one transaction for transfers to a DeyPay deposit address. It records only what the chain shows and credits nothing by itself: finality, screening and once-only crediting still apply. Your authenticator is required."
+          >
+            <ActionForm
+              path="/api/v1/admin/deposits/recoveries"
+              fields={[
+                {
+                  name: "network",
+                  label: "Network",
+                  kind: "select",
+                  required: true,
+                  options: [
+                    { value: "polygon", label: "Polygon" },
+                    { value: "solana", label: "Solana" },
+                  ],
+                },
+                { name: "tx_hash", label: "Transaction hash", kind: "text", required: true },
+                { name: "recipient", label: "DeyPay deposit address", kind: "text", required: true },
+                { name: "reason", label: "Reason", kind: "reason" },
+              ]}
+              submit="Request inspection"
+            />
+          </Panel>
+          <Panel
+            title="Check wallet-history access now"
+            description="While the provider refuses wallet-history reads on the current plan, recovery from history is paused and re-checked every six hours. After a plan change, check now."
+          >
+            <ActionForm path="/api/v1/admin/deposits/history/recheck" fields={[{ name: "reason", label: "Reason", kind: "reason" }]} submit="Check now" />
+          </Panel>
+        </>
+      )}
       {section === "JOBS" && canRecover && (
         <Panel
           title="Requeue a status check"

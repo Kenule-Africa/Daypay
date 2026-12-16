@@ -425,6 +425,23 @@ endpoint!(
     id,
     [("reason", Text)]
 );
+// DEC-061: an operator-requested chain inspection of one transaction, and
+// an immediate wallet-history entitlement check after a plan change.
+endpoint!(
+    DEPOSIT_RECOVERY,
+    "SELECT admin.request_deposit_recovery($1, $2, $3, $4)",
+    [
+        ("network", Text),
+        ("tx_hash", Text),
+        ("recipient", Text),
+        ("reason", Text)
+    ]
+);
+endpoint!(
+    DEPOSIT_HISTORY_RECHECK,
+    "SELECT admin.recheck_deposit_history($1)",
+    [("reason", Text)]
+);
 endpoint!(
     EMAILS,
     "SELECT admin.email_deliveries($1, $2::timestamptz, $3)",
@@ -711,6 +728,11 @@ pub fn routes(api: Api) -> Router {
         .route(&p("/approvals/{id}/decision"), post(decide_approval))
         .route(&p("/providers"), read(&PROVIDERS))
         .route(&p("/jobs/{id}/requeue"), write(&JOB_REQUEUE))
+        .route(&p("/deposits/recoveries"), write(&DEPOSIT_RECOVERY))
+        .route(
+            &p("/deposits/history/recheck"),
+            write(&DEPOSIT_HISTORY_RECHECK),
+        )
         .route(&p("/notifications/emails"), read(&EMAILS))
         .route(&p("/inbox"), read(&ADMIN_NOTIFICATIONS))
         .route(&p("/inbox/summary"), read(&ADMIN_NOTIFICATION_SUMMARY))

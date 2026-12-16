@@ -1381,3 +1381,149 @@ async fn settings_are_restricted_and_audited_and_reports_are_sent_once(pool: PgP
     .unwrap();
     assert_eq!(runs, 3);
 }
+
+// ---------------------------------------------------------------- DEC-061
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn operators_request_audited_deposit_inspections_that_credit_nothing(pool: PgPool) {
+    let gateway = setup(&pool).await;
+    let finance = activate(
+        &pool,
+        &gateway,
+        "finance@example.test",
+        &["FINANCE_OPERATIONS"],
+    )
+    .await;
+    let support = activate(
+        &pool,
+        &gateway,
+        "support@example.test",
+        &["CUSTOMER_SUPPORT"],
+    )
+    .await;
+    let address = "0x5c4c0b5e2d3f6a1b8e9d7c6b5a4f3e2d1c0b9a8f";
+    sqlx::raw_sql(&format!(
+        "INSERT INTO identity.users(email, status, email_verified_at)
+             VALUES ('alice@customer.test', 'KYC_APPROVED', now());
+         SELECT wallets.initialize_customer_wallets(id) FROM identity.users WHERE email = 'alice@customer.test';
+         INSERT INTO wallets.wallet_addresses(wallet_profile_id, asset_id, asset_network_id, network_id, provider_id,
+             address, external_wallet_reference, status)
+         SELECT w.id, w.asset_id, an.id, an.network_id, p.id, '{address}', 'wallet-alice', 'PENDING_VERIFICATION'
+         FROM wallets.wallet_profiles w JOIN identity.users u ON u.id = w.user_id
+         JOIN wallets.asset_networks an ON an.asset_id = w.asset_id
+         JOIN wallets.networks n ON n.id = an.network_id
+         CROSS JOIN integrations.providers p
+         WHERE u.email = 'alice@customer.test' AND w.asset_symbol = 'USDC' AND n.code = 'polygon'
+           AND p.provider_code = 'ONSWITCH';"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let tx = format!("0x{}", "ab".repeat(32));
+    let ask = |network: &str, hash: &str, to: &str, reason: &str| {
+        format!("SELECT admin.request_deposit_recovery('{network}', '{hash}', '{to}', '{reason}')")
+    };
+    let reason = "Customer reported a missing deposit";
+
+    // Only an administrator holding PROVIDER_OPERATIONS_RECOVER may ask.
+    assert!(
+        acting(
+            &gateway,
+            &support.session,
+            &ask("polygon", &tx, address, reason)
+        )
+        .await
+        .is_err()
+    );
+    // The address is matched whatever its letter case; asking again while the
+    // inspection is pending changes nothing.
+    let mixed = address.replace('c', "C");
+    let first = acting(
+        &gateway,
+        &finance.session,
+        &ask("polygon", &tx, &mixed, reason),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (first["outcome"].as_str(), first["network"].as_str()),
+        (Some("QUEUED"), Some("polygon"))
+    );
+    let again = acting(
+        &gateway,
+        &finance.session,
+        &ask("polygon", &tx, address, reason),
+    )
+    .await
+    .unwrap();
+    assert_eq!(again["outcome"], "KNOWN");
+    // Never for an address DEYPAY does not hold, a malformed hash, an unknown
+    // network or without a reason.
+    let stranger = "0x7777777777777777777777777777777777777777";
+    for (sql, code) in [
+        (ask("polygon", &tx, stranger, reason), "AD404"),
+        (ask("polygon", "0x1234", address, reason), "AD422"),
+        (ask("testnet", &tx, address, reason), "AD404"),
+        (ask("polygon", &tx, address, "short"), "AD422"),
+    ] {
+        assert_eq!(
+            acting(&gateway, &finance.session, &sql).await.unwrap_err(),
+            code,
+            "{sql}"
+        );
+    }
+    let hints: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT tx_hash, recipient_address, source FROM payments.deposit_recovery_hints",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        hints,
+        [(tx.clone(), address.to_owned(), "OPERATOR".to_owned())]
+    );
+    let audited: Vec<(Option<Uuid>, Option<String>, Value)> = sqlx::query_as(
+        "SELECT actor_id, reason, metadata FROM audit.audit_events
+         WHERE action = 'DEPOSIT_RECOVERY_REQUESTED' ORDER BY created_at",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audited.len(), 2);
+    assert!(
+        audited
+            .iter()
+            .all(|(actor, why, _)| *actor == Some(finance.id) && why.as_deref() == Some(reason))
+    );
+    assert_eq!(audited[0].2["outcome"], "QUEUED");
+    let deposits: i64 = sqlx::query_scalar("SELECT count(*) FROM payments.deposits")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(deposits, 0);
+
+    // A history recheck is only for a paused account, and moves the check to now.
+    let recheck = "SELECT admin.recheck_deposit_history('Provider plan upgraded today')";
+    assert_eq!(
+        acting(&gateway, &finance.session, recheck)
+            .await
+            .unwrap_err(),
+        "AD409"
+    );
+    sqlx::query(
+        "INSERT INTO payments.deposit_history_entitlement(restricted_since, last_checked_at, next_check_at)
+         VALUES (now(), now(), now() + interval '6 hours')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let scheduled = acting(&gateway, &finance.session, recheck).await.unwrap();
+    assert_eq!(scheduled["status"], "SCHEDULED");
+    let due: bool = sqlx::query_scalar(
+        "SELECT next_check_at <= clock_timestamp() FROM payments.deposit_history_entitlement",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(due);
+}

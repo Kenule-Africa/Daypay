@@ -132,7 +132,8 @@ GRANT SELECT (id, asset_id, detected_at, resolved_at) ON payments.custody_shortf
 GRANT SELECT (id, status, created_at, completed_at) ON payments.internal_transfers TO deypay_admin_owner;
 GRANT SELECT (event_id, parked_at) ON notifications.pending_events TO deypay_admin_owner;
 -- DEC-061: deposit recovery alerts read states, counts and times only.
-GRANT SELECT (restricted_since) ON payments.deposit_history_entitlement TO deypay_admin_owner;
+GRANT SELECT (restricted_since, next_check_at), UPDATE (next_check_at) ON payments.deposit_history_entitlement
+    TO deypay_admin_owner;
 GRANT SELECT (network_id, failures, last_error) ON payments.deposit_discovery_cursors TO deypay_admin_owner;
 GRANT SELECT (outcome, resolved_at, created_at) ON payments.deposit_recovery_hints TO deypay_admin_owner;
 GRANT SELECT (id, manual_policy_id, status, updated_at) ON compliance.kyc_cases TO deypay_admin_owner;
@@ -164,6 +165,8 @@ GRANT EXECUTE ON FUNCTION
     kyc.review_verification(uuid,uuid,text,text),
     deposits.decide_screening(uuid,text,text,uuid),
     deposits.resolve_review(uuid,text,text,uuid),
+    -- DEC-061: an operator-requested chain inspection (admin.request_deposit_recovery).
+    deposits.request_chain_recovery(uuid,text,text,text,uuid),
     withdrawals.review_queue(uuid),
     withdrawals.request_resolution(uuid,text,text,text,bytea,text,uuid),
     withdrawals.decide_resolution(uuid,boolean,uuid),
@@ -283,6 +286,8 @@ GRANT EXECUTE ON FUNCTION
     admin.publish_service_notice(text,text,uuid,text,text,text),
     admin.end_service_notice(uuid,text),
     admin.requeue_job(uuid,text),
+    admin.request_deposit_recovery(text,text,text,text),
+    admin.recheck_deposit_history(text),
     admin.email_deliveries(text,timestamptz,integer),
     admin.run_alerts(text),
     admin.my_notifications(boolean,text,text,timestamptz,uuid,integer),

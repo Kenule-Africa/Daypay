@@ -2273,6 +2273,7 @@ Served by the separate admin process. JSON bodies (≤ 64 KiB, credential steps 
 - **Treasury and reconciliation (§33):** `GET treasury`, `GET revenue`, `GET reconciliation`, `GET reconciliation/runs/{id}`, `POST reconciliation/cases/{id}`, `POST reconciliation/requests`.
 - **Approvals (32.7):** `GET|POST approvals`, `POST approvals/{id}/decision` (`approve: bool`), `POST approvals/{id}/cancel`. One decision route replaces `approve` and `reject`.
 - **Providers (32.5):** `GET providers?section=SUMMARY|OPERATIONS|WEBHOOKS|JOBS`, `POST jobs/{id}/requeue`, `GET notifications/emails`.
+- **Deposit recovery (DEC-061):** `POST deposits/recoveries` `{network, tx_hash, recipient, reason}` (PROVIDER_OPERATIONS_RECOVER with step-up; `recipient` must be a DEYPAY deposit address on `network`) queues one chain inspection and returns `{outcome: QUEUED|KNOWN|REQUEUED, network}`; it records nothing and credits nothing by itself (404 unknown network or address, 422 malformed hash or reason). `POST deposits/history/recheck` `{reason}` moves a paused wallet-history entitlement check to now (409 when history is not paused). Both are audited.
 - **Support, audit, administrators, emergency:** `GET support`, `GET support/{id}`, `POST support/{id}/responses`; `GET audit`; `GET administrators`, `GET administrators/{id}`, `POST administrators/{id}/suspend|sessions/end|roles/remove`; `GET|POST emergency`.
 - **Not built:** 32.4 risk cases (no risk-case model exists yet).
 
