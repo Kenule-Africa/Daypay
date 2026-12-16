@@ -2998,3 +2998,57 @@ async fn chain_discovery_finds_deposits_without_the_provider(pool: PgPool) {
         Some("42501")
     );
 }
+
+/// The next customer-sync payload within half a second.
+async fn next_signal(listener: &mut sqlx::postgres::PgListener) -> Option<String> {
+    tokio::time::timeout(Duration::from_millis(500), listener.recv())
+        .await
+        .ok()
+        .map(|n| n.unwrap().payload().to_owned())
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn committed_deposit_changes_signal_the_customer_and_rollbacks_do_not(pool: PgPool) {
+    let world = setup(pool).await;
+    let alice = world.customer("alice@customer.test").await;
+    let bob = world.customer("bob@customer.test").await;
+    world
+        .address(alice, "USDC", "polygon", ALICE_EVM, "ACTIVE")
+        .await;
+    let mut listener = sqlx::postgres::PgListener::connect_with(&world.pool)
+        .await
+        .unwrap();
+    listener.listen("deypay_customer_sync").await.unwrap();
+
+    // Chain evidence records the deposit: alice's app is told once it commits.
+    world
+        .chain(
+            "polygon",
+            &evm_tx(400),
+            chain_transfer("log:0", POLYGON_USDC, ALICE_EVM, "2500000", "100", 1, false),
+            1,
+        )
+        .await;
+    assert_eq!(next_signal(&mut listener).await, Some(alice.to_string()));
+    while next_signal(&mut listener).await.is_some() {}
+
+    // A change that rolls back is never announced.
+    let mut tx = world.pool.begin().await.unwrap();
+    sqlx::query("UPDATE payments.transactions SET updated_at = now() WHERE user_id = $1")
+        .bind(alice)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(next_signal(&mut listener).await, None, "not before commit");
+    tx.rollback().await.unwrap();
+    assert_eq!(next_signal(&mut listener).await, None);
+
+    // The same change committed is announced, to alice only.
+    sqlx::query("UPDATE payments.transactions SET updated_at = now() WHERE user_id = $1")
+        .bind(alice)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(next_signal(&mut listener).await, Some(alice.to_string()));
+    assert_ne!(next_signal(&mut listener).await, Some(bob.to_string()));
+}

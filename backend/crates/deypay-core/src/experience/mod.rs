@@ -8,6 +8,8 @@
 //! payment request is paid by an ordinary internal transfer (quote, Auth
 //! confirmation, `POST /api/v1/withdrawals`), and a support case never
 //! changes a balance, a reservation or the ledger.
+pub mod sync;
+
 use crate::customers::routes::{error, json_object, json_response};
 use crate::payments::withdrawals::{
     failure as withdrawal_failure, internal_quote_json, session_digest,

@@ -253,7 +253,7 @@ function reset() {
   state = {
     transferStatus: null, ready: true, me: 200, legal: 200, wallets: 200, transactions: 200, deposits: 200, activity: 200,
     send: false, withdraw: false, setup: null, custody: null, seen: [], beneficiaries: 200, activityRows: null,
-    verification: null,
+    verification: null, usdcAvailable: null,
   };
 }
 
@@ -283,7 +283,8 @@ before(async () => {
       if (state.wallets !== 200) return json(res, state.wallets, { error: { code: "SERVICE_UNAVAILABLE" } });
       if (req.url === "/api/v1/wallets") {
         const capabilities = { deposit: false, send: state.send, withdraw: true, add_money: true, cash_out: true, pay_anyone: true, convert: true };
-        return json(res, 200, { data: [usdcWallet, usdtWallet].map(wallet => ({ ...wallet, capabilities })) });
+        const usdc = state.usdcAvailable ? { ...usdcWallet, balance: { ...usdcWallet.balance, available: state.usdcAvailable } } : usdcWallet;
+        return json(res, 200, { data: [usdc, usdtWallet].map(wallet => ({ ...wallet, capabilities })) });
       }
       if (req.url === `/api/v1/wallets/${usdcWallet.id}`) {
         return json(res, 200, {
@@ -625,6 +626,40 @@ test("the wallet home shows only the spendable ledger balance", async () => {
   const reads = state.seen.filter(entry => entry.url === "/api/v1/wallets");
   assert.ok(reads.length >= 1);
   for (const read of reads) assert.equal(read.cookie, signedIn, "only the session cookie is forwarded");
+});
+
+test("a committed change reaches the open wallet through the live stream, with no page reload", async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext();
+    await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+    const page = await context.newPage();
+    const streams = [];
+    let release;
+    const opened = new Promise(resolve => { release = resolve; });
+    await page.route("**/api/v1/events", route => {
+      streams.push(route);
+      release();
+    });
+    await page.goto(origin + "/app");
+    await page.getByText("1,234,567.50").first().waitFor();
+    await page.evaluate(() => { window.__sameDocument = true; });
+    await opened;
+    assert.equal(streams[0].request().method(), "GET");
+    // The deposit is credited and committed: the API now reports the new
+    // balance and the stream says only that something changed.
+    state.usdcAvailable = "1234667.500000";
+    await streams[0].fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream", "cache-control": "no-store" },
+      body: "retry: 60000\nid: 1\nevent: ready\ndata: {}\n\nid: 2\nevent: change\ndata: {}\n\n",
+    });
+    await page.getByText("1,234,667.50").first().waitFor({ timeout: 10_000 });
+    assert.equal(await page.evaluate(() => window.__sameDocument), true, "updated in place, not reloaded");
+    assert.equal(await page.getByText("1,234,567.50").count(), 0);
+  } finally {
+    await browser.close();
+  }
 });
 
 test("an unavailable wallet service never shows a substitute balance", async () => {

@@ -14,6 +14,8 @@ crypto_box = { version = "0.9.1", features = ["seal"] }
 deypay-auth = { path = "../deypay-auth" }
 deypay-finops = { path = "../deypay-finops" }
 deypay-shared = { path = "../deypay-shared" }
+# DEC-061: the server-sent event stream (already in the lockfile through sqlx).
+futures-util = { version = "0.3", default-features = false }
 getrandom.workspace = true
 hex.workspace = true
 image.workspace = true

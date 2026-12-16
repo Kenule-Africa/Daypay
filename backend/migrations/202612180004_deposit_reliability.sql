@@ -919,3 +919,35 @@ $$;
 
 REVOKE ALL ON FUNCTION admin.request_deposit_recovery(text,text,text,text), admin.recheck_deposit_history(text)
     FROM PUBLIC;
+
+-- ---------------------------------------------------------------------------
+-- Real-time wallet sync (DEC-061)
+-- ---------------------------------------------------------------------------
+-- Signals "this customer's committed state changed" on the
+-- deypay_customer_sync channel: a transaction (deposit, withdrawal, transfer,
+-- payment, conversion) or an in-app notification was recorded or changed, or
+-- an internal transfer reached its recipient. PostgreSQL delivers a
+-- notification only when the writing transaction commits, and once per
+-- distinct payload per transaction, so a balance is never shown before the
+-- ledger posting that changes it is durable. The payload is the customer's id
+-- only; the API sends that customer an empty "change" event and the app
+-- re-reads everything through its authenticated endpoints.
+CREATE FUNCTION withdrawals.signal_customer_change() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF TG_TABLE_NAME = 'internal_transfers' THEN
+        PERFORM pg_catalog.pg_notify('deypay_customer_sync', NEW.sender_user_id::text);
+        PERFORM pg_catalog.pg_notify('deypay_customer_sync', NEW.recipient_user_id::text);
+    ELSE
+        PERFORM pg_catalog.pg_notify('deypay_customer_sync', NEW.user_id::text);
+    END IF;
+    RETURN NULL;
+END;
+$$;
+REVOKE ALL ON FUNCTION withdrawals.signal_customer_change() FROM PUBLIC;
+CREATE TRIGGER customer_sync AFTER INSERT OR UPDATE ON payments.transactions
+    FOR EACH ROW EXECUTE FUNCTION withdrawals.signal_customer_change();
+CREATE TRIGGER customer_sync AFTER INSERT OR UPDATE ON payments.internal_transfers
+    FOR EACH ROW EXECUTE FUNCTION withdrawals.signal_customer_change();
+CREATE TRIGGER customer_sync AFTER INSERT OR UPDATE ON notifications.notifications
+    FOR EACH ROW EXECUTE FUNCTION withdrawals.signal_customer_change();
