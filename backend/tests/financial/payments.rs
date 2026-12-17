@@ -580,6 +580,43 @@ impl World {
             .token
     }
 
+    /// GTBank 0123456789 verified for `customer` now, kept as a saved
+    /// account or for one payment only.
+    async fn verified_recipient(&self, customer: &Customer, save: bool) -> Beneficiary {
+        if self
+            .service
+            .institutions(customer.id)
+            .await
+            .unwrap()
+            .is_empty()
+        {
+            executor(self, Onswitch::default())
+                .run_once(10)
+                .await
+                .unwrap();
+        }
+        let lookup = self
+            .store
+            .request_lookup(customer.id, &customer.session, GTBANK, "0123456789")
+            .await
+            .unwrap();
+        executor(self, Onswitch::default())
+            .run_once(10)
+            .await
+            .unwrap();
+        self.service
+            .create_beneficiary(
+                customer.id,
+                &customer.session,
+                lookup,
+                None,
+                "INDIVIDUAL",
+                save,
+            )
+            .await
+            .unwrap()
+    }
+
     /// A verified Pay Anyone beneficiary for `customer` (GTBank 000013, 0123456789).
     async fn beneficiary(&self, customer: &Customer) -> Uuid {
         // The bank directory is refreshed through the provider lane.
@@ -620,6 +657,7 @@ impl World {
                 lookup,
                 Some("Ada"),
                 "INDIVIDUAL",
+                true,
             )
             .await
             .unwrap()
@@ -1073,6 +1111,7 @@ fn onramp_record(status: &str, hash: Option<String>) -> PaymentRecord {
         }),
         hash,
         explorer_url: None,
+        session_id: None,
     }
 }
 
@@ -1459,6 +1498,7 @@ fn offramp_record(status: &str) -> PaymentRecord {
         }),
         hash: None,
         explorer_url: None,
+        session_id: None,
     }
 }
 
@@ -1477,6 +1517,71 @@ fn pay_anyone(beneficiary: Uuid) -> QuoteInput<'static> {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_recipient_verified_for_one_payment_is_never_listed_as_saved(pool: PgPool) {
+    let world = setup(pool).await;
+    let alice = world.customer(1, 100_000_000).await;
+
+    // Not kept: verified and usable for its payment, never a saved account,
+    // whatever happens to the payment afterwards. Nothing depends on the
+    // browser removing it later.
+    let once = world.verified_recipient(&alice, false).await;
+    assert!(!once.saved);
+    assert!(
+        world
+            .service
+            .beneficiaries(alice.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        world.service.beneficiary(alice.id, once.id).await,
+        Err(PaymentError::NotFound)
+    );
+    let (removed, saved): (bool, bool) = sqlx::query_as(
+        "SELECT removed_at IS NOT NULL, saved FROM payments.bank_beneficiaries WHERE id = $1",
+    )
+    .bind(once.id)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (removed, saved),
+        (false, false),
+        "kept, unlisted, for the payment's record"
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM audit.audit_events WHERE action = 'BENEFICIARY_VERIFIED_FOR_PAYMENT'"
+        )
+        .await,
+        1
+    );
+
+    // Asked to keep the same account later: it becomes saved and listed.
+    let kept = world.verified_recipient(&alice, true).await;
+    assert_eq!((kept.id, kept.saved), (once.id, true));
+    let listed: Vec<Uuid> = world
+        .service
+        .beneficiaries(alice.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|b| b.id)
+        .collect();
+    assert_eq!(listed, vec![once.id]);
+
+    // Paying a saved account once more without "keep" never unsaves it.
+    let again = world.verified_recipient(&alice, false).await;
+    assert_eq!((again.id, again.saved), (once.id, true));
+    assert_eq!(
+        world.service.beneficiaries(alice.id).await.unwrap().len(),
+        1
+    );
+}
 
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn fee_bearing_payments_need_a_verified_recipient_and_conversions_carry_no_fee(pool: PgPool) {
@@ -2483,6 +2588,7 @@ async fn a_bank_payment_funds_the_provider_once_and_earns_then_collects_its_fee(
     let provider = Onswitch {
         status: Mutex::new(Some(PaymentRecord {
             hash: Some(hash(0xa1)),
+            session_id: Some(NIP_SESSION.into()),
             ..offramp_record("COMPLETED")
         })),
         ..Onswitch::default()
@@ -2555,8 +2661,38 @@ async fn a_bank_payment_funds_the_provider_once_and_earns_then_collects_its_fee(
     assert_eq!(receipt.stage, "completed");
     assert_eq!(receipt.fee.as_deref(), Some("0.050000"));
     assert_eq!(receipt.account_number_masked.as_deref(), Some("******6789"));
+    // The bank's NIP session reference, exactly as the provider stated it.
+    assert_eq!(receipt.bank_session_id.as_deref(), Some(NIP_SESSION));
+    // Recorded once: a later, different value is audited and never replaces it.
+    let again: String = sqlx::query_scalar(
+        "SELECT withdrawals.record_bank_session($1, $2, '999999999999999999999999999999', $3)",
+    )
+    .bind(order.id)
+    .bind(reference.to_string())
+    .bind(vec![7u8; 32])
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(again, "MISMATCH");
+    let receipt = world.service.order(alice.id, order.id).await.unwrap();
+    assert_eq!(receipt.bank_session_id.as_deref(), Some(NIP_SESSION));
+    assert_eq!(
+        sqlstate(
+            &world.pool,
+            &format!(
+                "UPDATE payments.payment_orders SET bank_session_id = NULL, \
+                 bank_session_evidence_sha256 = NULL, bank_session_recorded_at = NULL WHERE id = '{}'",
+                order.id
+            )
+        )
+        .await
+        .as_deref(),
+        Some("55000")
+    );
     assert_eq!(world.violations().await, 0);
 }
+
+const NIP_SESSION: &str = "184729305611082934715600428391";
 
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn an_onramp_completes_only_once_the_deposit_pipeline_credits_its_delivery(pool: PgPool) {

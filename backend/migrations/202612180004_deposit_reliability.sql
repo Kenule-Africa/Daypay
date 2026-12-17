@@ -315,9 +315,14 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       AND an.status = 'ENABLED' AND an.verification_status = 'VERIFIED';
 $$;
 
--- Registers every DEYPAY address on a deposit-enabled network (EVM addresses
--- get their cursor directly) and returns the Solana owners whose token
--- accounts are due a refresh (hourly by default), with the mints to ask for.
+-- Registers every DEYPAY address on a deposit-enabled network and returns the
+-- Solana owners whose token accounts are due a refresh, with the mints to ask
+-- for. Every address gets a cursor of its own: an EVM address because token
+-- transfers name it, a Solana owner because creating its token account (a
+-- first deposit) names the owner. Later transfers name only the token
+-- account, which gets its cursor from the refresh. A refresh is due every
+-- p_refresh_seconds (60–86 400) and at once after the owner's own cursor
+-- found a transaction (deposits.record_discovery_page).
 CREATE FUNCTION deposits.discovery_owners(p_limit integer, p_refresh_seconds integer)
 RETURNS TABLE(network_code text, owner_address text, mints text[])
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -335,12 +340,15 @@ BEGIN
     WHERE n.chain_family = 'SOLANA' AND n.enabled AND n.deposits_enabled AND a.status IN ('ACTIVE','SUSPENDED')
       AND a.address ~ '^[1-9A-HJ-NP-Za-km-z]{32,44}$'
     ON CONFLICT (network_id, owner_address) DO NOTHING;
+    INSERT INTO payments.deposit_discovery_cursors(network_id, scan_address, owner_address)
+    SELECT o.network_id, o.owner_address, o.owner_address FROM payments.deposit_discovery_owners o
+    ON CONFLICT (network_id, scan_address) DO NOTHING;
     RETURN QUERY
     SELECT n.code, o.owner_address, deposits.discovery_tokens(n.id)
     FROM payments.deposit_discovery_owners o JOIN wallets.networks n ON n.id = o.network_id
     WHERE o.next_attempt_at <= clock_timestamp()
-      AND (o.refreshed_at IS NULL OR o.refreshed_at < clock_timestamp() - make_interval(secs => greatest(300,
-          least(coalesce(p_refresh_seconds, 3600), 86400))))
+      AND (o.refreshed_at IS NULL OR o.refreshed_at < clock_timestamp() - make_interval(secs => greatest(60,
+          least(coalesce(p_refresh_seconds, 900), 86400))))
       AND cardinality(deposits.discovery_tokens(n.id)) > 0
     ORDER BY o.refreshed_at NULLS FIRST, o.owner_address
     LIMIT least(greatest(coalesce(p_limit, 1), 1), 50);
@@ -438,6 +446,12 @@ BEGIN
             THEN clock_timestamp() + make_interval(secs => greatest(15, least(coalesce(p_interval_seconds, 60), 3600)))
             ELSE clock_timestamp() END
     WHERE c.id = p_cursor;
+    -- A new transaction on a Solana owner's own cursor may have created a
+    -- token account: list the owner's accounts again on the next pass.
+    IF v_new > 0 AND v.scan_address = v.owner_address THEN
+        UPDATE payments.deposit_discovery_owners o SET refreshed_at = NULL
+        WHERE o.network_id = v.network_id AND o.owner_address = v.owner_address;
+    END IF;
     RETURN CASE WHEN p_complete THEN 'COMPLETE' ELSE 'CONTINUE' END;
 END;
 $$;

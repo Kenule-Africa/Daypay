@@ -21,6 +21,12 @@ const REOPEN_MS = 60_000;
  * everything from the server, so balances, statuses and history update
  * without a refresh and never show anything the API has not confirmed.
  *
+ * The page was rendered before its stream was subscribed, so anything
+ * committed in between would be missed. The server sends `ready` only after
+ * the subscription exists, and the page re-reads on it: every change is then
+ * either in that re-read or announced afterwards. A reconnect is answered
+ * with `change`, and leaving fallback polling re-reads once as well.
+ *
  * Only a visible tab holds a stream: a hidden tab closes it and re-reads once
  * when shown again. The browser reconnects on its own after a dropped
  * connection and the server answers a reconnect with a change. If the stream
@@ -69,8 +75,11 @@ export function LiveSync() {
       source = stream;
       stream.onopen = () => {
         failures = 0;
+        if (fallback !== undefined) reread();
         stopFallback();
       };
+      // Subscribed: catch up on whatever committed since the page was rendered.
+      stream.addEventListener("ready", reread);
       stream.addEventListener("change", reread);
       stream.onerror = () => {
         failures += 1;

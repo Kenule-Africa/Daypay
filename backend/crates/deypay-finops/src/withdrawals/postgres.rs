@@ -1353,7 +1353,10 @@ impl ChainWorker {
 /// scans of one address, `DEPOSIT_DISCOVERY_LOOKBACK_BLOCKS` (0–1 000 000,
 /// default 43 200 ≈ one day of Polygon) bounds a new address's first scan and
 /// `DEPOSIT_DISCOVERY_RANGE_BLOCKS` (1–10 000, default 2 000) bounds one
-/// `eth_getLogs` request.
+/// `eth_getLogs` request. `DEPOSIT_DISCOVERY_ACCOUNT_REFRESH_SECONDS`
+/// (60–86 400, default 900) spaces the safety-net refresh of each Solana
+/// owner's token-account list; a first deposit to a new token account is
+/// found sooner, by the scan of the owner address itself.
 fn discovery_settings(
     get: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<DiscoverySettings>, &'static str> {
@@ -1394,7 +1397,16 @@ fn discovery_settings(
             defaults.range_blocks,
         )
         .map_err(|_| "Invalid DEPOSIT_DISCOVERY_RANGE_BLOCKS")?,
-        refresh_seconds: defaults.refresh_seconds,
+        refresh_seconds: u32::try_from(
+            number(
+                "DEPOSIT_DISCOVERY_ACCOUNT_REFRESH_SECONDS",
+                60,
+                86_400,
+                u64::from(defaults.refresh_seconds),
+            )
+            .map_err(|_| "Invalid DEPOSIT_DISCOVERY_ACCOUNT_REFRESH_SECONDS")?,
+        )
+        .unwrap_or(defaults.refresh_seconds),
     }))
 }
 
@@ -1421,6 +1433,12 @@ mod tests {
         assert!(read(&[("DEPOSIT_DISCOVERY_INTERVAL_SECONDS", "5")]).is_err());
         assert!(read(&[("DEPOSIT_DISCOVERY_RANGE_BLOCKS", "0")]).is_err());
         assert!(read(&[("DEPOSIT_DISCOVERY_LOOKBACK_BLOCKS", "2000000")]).is_err());
+        assert!(read(&[("DEPOSIT_DISCOVERY_ACCOUNT_REFRESH_SECONDS", "30")]).is_err());
+        assert!(read(&[("DEPOSIT_DISCOVERY_ACCOUNT_REFRESH_SECONDS", "90000")]).is_err());
+        let refresh = read(&[("DEPOSIT_DISCOVERY_ACCOUNT_REFRESH_SECONDS", "300")])
+            .unwrap()
+            .unwrap();
+        assert_eq!(refresh.refresh_seconds, 300);
         let custom = read(&[
             ("DEPOSIT_DISCOVERY_INTERVAL_SECONDS", "120"),
             ("DEPOSIT_DISCOVERY_RANGE_BLOCKS", "500"),

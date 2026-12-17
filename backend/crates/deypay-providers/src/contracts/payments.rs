@@ -211,6 +211,10 @@ pub struct PaymentRecord {
     pub hash: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explorer_url: Option<String>,
+    /// `meta.session_id`: the NIP session reference of a bank payout, once
+    /// the provider states it (digits only; anything else is dropped).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

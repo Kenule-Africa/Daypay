@@ -716,6 +716,34 @@ test("a committed change reaches the open wallet through the live stream, with n
   }
 });
 
+test("a deposit credited after the page rendered but before the stream subscribed is shown once the stream is ready", async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext();
+    await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+    const page = await context.newPage();
+    let release;
+    const opened = new Promise(resolve => { release = resolve; });
+    await page.route("**/api/v1/events", route => release(route));
+    await page.goto(origin + "/app");
+    await page.getByText("1,234,567.50").first().waitFor();
+    await page.evaluate(() => { window.__sameDocument = true; });
+    const stream = await opened;
+    // Committed in the gap: the change notification went out before this
+    // stream existed, so the stream says only that it is ready.
+    state.usdcAvailable = "1234667.500000";
+    await stream.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream", "cache-control": "no-store" },
+      body: "retry: 60000\nid: 1\nevent: ready\ndata: {}\n\n",
+    });
+    await page.getByText("1,234,667.50").first().waitFor({ timeout: 10_000 });
+    assert.equal(await page.evaluate(() => window.__sameDocument), true, "updated in place, not reloaded");
+  } finally {
+    await browser.close();
+  }
+});
+
 test("an unavailable wallet service never shows a substitute balance", async () => {
   state.wallets = 503;
   const response = await get("/app", signedIn);

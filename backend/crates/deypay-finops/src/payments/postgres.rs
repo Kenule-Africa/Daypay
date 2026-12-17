@@ -311,6 +311,7 @@ fn order(row: &PgRow, replayed: bool) -> Result<PaymentOrder, PaymentError> {
         provider_status: get(row, "provider_status")?,
         settlement_status: get(row, "settlement_status")?,
         refund: refund(row, source_precision)?,
+        bank_session_id: None,
         created_at: get(row, "created_at")?,
         completed_at: get(row, "completed_at")?,
         updated_at: get(row, "updated_at")?,
@@ -334,6 +335,8 @@ fn beneficiary(row: &PgRow) -> Result<Beneficiary, PaymentError> {
         verified_at: get(row, "verified_at")?,
         verification_current: get(row, "verification_current")?,
         created_at: get(row, "created_at")?,
+        // Only saved accounts are listed; a creation states it explicitly.
+        saved: true,
     })
 }
 
@@ -423,12 +426,13 @@ impl PaymentStore for PgPayments {
         lookup: Uuid,
         label: Option<&str>,
         holder_type: &str,
+        save: bool,
     ) -> Result<Beneficiary, PaymentError> {
         let row = self
             .0
             .one(
                 &format!(
-                    "SELECT {BENEFICIARY_COLUMNS} FROM withdrawals.create_beneficiary($1, $2, $3, $4, $5)"
+                    "SELECT {BENEFICIARY_COLUMNS}, saved FROM withdrawals.create_beneficiary($1, $2, $3, $4, $5, $6)"
                 ),
                 vec![
                     Arg::Id(Some(customer)),
@@ -436,10 +440,14 @@ impl PaymentStore for PgPayments {
                     Arg::Id(Some(lookup)),
                     Arg::Text(label.map(str::to_owned)),
                     text(holder_type),
+                    Arg::Bool(save),
                 ],
             )
             .await?;
-        beneficiary(&row)
+        Ok(Beneficiary {
+            saved: get(&row, "saved")?,
+            ..beneficiary(&row)?
+        })
     }
 
     async fn beneficiaries(&self, customer: Uuid) -> Result<Vec<Beneficiary>, PaymentError> {
@@ -593,7 +601,20 @@ impl PaymentStore for PgPayments {
                 vec![Arg::Id(Some(customer)), Arg::Id(Some(id))],
             )
             .await?;
-        rows.first().map(|row| order(row, false)).transpose()
+        let Some(mut found) = rows.first().map(|row| order(row, false)).transpose()? else {
+            return Ok(None);
+        };
+        if matches!(found.kind.as_str(), "OFFRAMP" | "PAY_ANYONE") {
+            let row = self
+                .0
+                .one(
+                    "SELECT withdrawals.customer_order_bank_session($1, $2) AS bank_session_id",
+                    vec![Arg::Id(Some(customer)), Arg::Id(Some(id))],
+                )
+                .await?;
+            found.bank_session_id = get(&row, "bank_session_id")?;
+        }
+        Ok(Some(found))
     }
 
     async fn declare_payment(
@@ -846,6 +867,12 @@ impl PaymentWorkStore for PgPaymentExecution {
         } else {
             "NOT_FOUND"
         };
+        let session = record.as_ref().and_then(|record| {
+            Some((
+                record.get("reference")?.as_str()?.to_owned(),
+                record.get("session_id")?.as_str()?.to_owned(),
+            ))
+        });
         let row = self
             .0
             .one(
@@ -858,7 +885,34 @@ impl PaymentWorkStore for PgPaymentExecution {
                 ],
             )
             .await?;
-        get(&row, "outcome")
+        let outcome = get(&row, "outcome")?;
+        // The bank's session reference, from the same provider answer. It
+        // never decides the payment's outcome, so a failure here is logged
+        // and retried on the next lookup.
+        if let Some((reference, session)) = session {
+            match self
+                .0
+                .one(
+                    "SELECT withdrawals.record_bank_session($1, $2, $3, $4) AS outcome",
+                    vec![
+                        Arg::Id(Some(order)),
+                        text(&reference),
+                        text(&session),
+                        Arg::Bytes(Some(sha256.to_vec())),
+                    ],
+                )
+                .await
+            {
+                Ok(row) if matches!(get::<String>(&row, "outcome").as_deref(), Ok("MISMATCH")) => {
+                    tracing::warn!(event = "payment_bank_session_mismatch", order = %order);
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    tracing::warn!(event = "payment_bank_session_not_recorded", order = %order);
+                }
+            }
+        }
+        Ok(outcome)
     }
 
     async fn confirmation_work(

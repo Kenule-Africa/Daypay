@@ -2890,7 +2890,8 @@ async fn chain_discovery_finds_deposits_without_the_provider(pool: PgPool) {
         DiscoverySettings::default(),
     );
     let report = discovery.run_once(10).await.unwrap();
-    assert_eq!((report.accounts, report.pages, report.failures), (1, 2, 0));
+    // The EVM address, the token account and the Solana owner's own cursor.
+    assert_eq!((report.accounts, report.pages, report.failures), (1, 3, 0));
 
     // Each discovered transaction is one inspection for the owner; an
     // unusable one is skipped. Nothing is a deposit until the chain is read.
@@ -2930,6 +2931,7 @@ async fn chain_discovery_finds_deposits_without_the_provider(pool: PgPool) {
         vec![
             (ALICE_EVM.to_owned(), Some("1000".to_owned())),
             (token_account.clone(), Some(signature.clone())),
+            (ALICE_SOLANA.to_owned(), Some(signature.clone())),
         ]
     );
 
@@ -3006,6 +3008,128 @@ async fn chain_discovery_finds_deposits_without_the_provider(pool: PgPool) {
         .await
         .as_deref(),
         Some("42501")
+    );
+}
+
+/// A Solana node where the owner has no token account until its first
+/// deposit creates one; only the owner address shows that transaction.
+struct FirstSolanaDeposit {
+    owner: String,
+    signature: String,
+    accounts: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl DiscoverySource for FirstSolanaDeposit {
+    fn discovers(&self, network: &str) -> bool {
+        network == "solana"
+    }
+    async fn token_accounts(&self, _: &str, _: &[String]) -> Result<Vec<String>, DiscoveryError> {
+        Ok(self.accounts.lock().unwrap().clone())
+    }
+    async fn evm_range(
+        &self,
+        _: &str,
+        _: &[String],
+        _: Option<u64>,
+        _: u64,
+        _: u64,
+    ) -> Result<EvmRange, DiscoveryError> {
+        Err(DiscoveryError::Invalid)
+    }
+    async fn signatures(
+        &self,
+        address: &str,
+        until: Option<&str>,
+        _: Option<&str>,
+        _: u32,
+    ) -> Result<Vec<Signature>, DiscoveryError> {
+        Ok(if address == self.owner && until.is_none() {
+            vec![Signature {
+                signature: self.signature.clone(),
+                succeeded: true,
+            }]
+        } else {
+            Vec::new()
+        })
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_first_solana_deposit_to_a_new_token_account_is_found_without_the_provider(pool: PgPool) {
+    let world = setup(pool).await;
+    let alice = world.customer("alice@customer.test").await;
+    world
+        .address(alice, "USDC", "solana", ALICE_SOLANA, "ACTIVE")
+        .await;
+    let observer = acting_as(&world.pool, "deypay_deposit_observer");
+    let signature = solana_tx('5');
+    let token_account = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU".to_owned();
+    let accounts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let source = FirstSolanaDeposit {
+        owner: ALICE_SOLANA.to_owned(),
+        signature: signature.clone(),
+        accounts: accounts.clone(),
+    };
+    let discovery = DepositDiscovery::new(
+        PgDepositDiscovery::new(observer),
+        vec![source],
+        DiscoverySettings::default(),
+    );
+
+    // No token account yet and no webhook: the owner's own cursor sees the
+    // transaction that created the account and asks the chain about it.
+    let report = discovery.run_once(10).await.unwrap();
+    assert_eq!((report.accounts, report.pages, report.failures), (0, 1, 0));
+    let hints: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT tx_hash, recipient_address, source FROM payments.deposit_recovery_hints",
+    )
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        hints,
+        vec![(
+            signature.clone(),
+            ALICE_SOLANA.to_owned(),
+            "CHAIN_DISCOVERY".to_owned()
+        )]
+    );
+    assert_eq!(
+        scalar::<i64>(&world.pool, "SELECT count(*) FROM payments.deposits").await,
+        0,
+        "nothing is a deposit until the chain inspection records it"
+    );
+    // The owner's account list is due again at once, not at the next refresh.
+    assert!(
+        scalar::<bool>(
+            &world.pool,
+            "SELECT refreshed_at IS NULL FROM payments.deposit_discovery_owners"
+        )
+        .await
+    );
+
+    // The node now lists the new account: it gets its own cursor.
+    accounts.lock().unwrap().push(token_account.clone());
+    let report = discovery.run_once(10).await.unwrap();
+    assert_eq!(report.accounts, 1);
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            &format!(
+                "SELECT count(*) FROM payments.deposit_discovery_cursors WHERE scan_address = '{token_account}'"
+            )
+        )
+        .await,
+        1
+    );
+    // Rediscovering the same transaction asks for nothing new.
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM payments.deposit_recovery_hints"
+        )
+        .await,
+        1
     );
 }
 

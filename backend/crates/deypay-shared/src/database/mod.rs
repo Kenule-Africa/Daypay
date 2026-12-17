@@ -139,6 +139,7 @@ impl WorkloadAccess {
                     "withdrawals.payment_order_work(integer,integer)",
                     "withdrawals.record_payment_initiation(uuid,uuid,text,jsonb,bytea)",
                     "withdrawals.record_payment_status(uuid,text,jsonb,bytea)",
+                    "withdrawals.record_bank_session(uuid,text,text,bytea)",
                     "withdrawals.payment_history_target()",
                     "withdrawals.record_payment_history_page(integer,text[],boolean,bytea)",
                     "withdrawals.record_payment_history_failure(integer)",

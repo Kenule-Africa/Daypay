@@ -252,6 +252,9 @@ pub struct Beneficiary {
     pub verified_at: String,
     pub verification_current: bool,
     pub created_at: String,
+    /// Listed among the customer's saved accounts. False for a recipient
+    /// verified for one payment only (DEC-061), which is never listed.
+    pub saved: bool,
 }
 
 /// A payment order as the customer sees it.
@@ -290,6 +293,9 @@ pub struct PaymentOrder {
     /// `delayed` or `credited` (by the deposit pipeline).
     pub settlement_status: Option<String>,
     pub refund: Option<Refund>,
+    /// Cash Out and Pay: the NIP session reference the provider stated for
+    /// the bank transfer, read with the order's detail only.
+    pub bank_session_id: Option<String>,
     pub created_at: String,
     pub completed_at: Option<String>,
     pub updated_at: String,
@@ -479,6 +485,7 @@ pub trait PaymentStore: Sync {
         lookup: Uuid,
         label: Option<&str>,
         holder_type: &str,
+        save: bool,
     ) -> impl Future<Output = Result<Beneficiary, PaymentError>> + Send;
     fn beneficiaries(
         &self,
@@ -638,12 +645,13 @@ impl<S: PaymentStore> PaymentService<S> {
         lookup: Uuid,
         label: Option<&str>,
         holder_type: &str,
+        save: bool,
     ) -> Result<Beneficiary, PaymentError> {
         if !label_ok(label) || !matches!(holder_type, "INDIVIDUAL" | "BUSINESS") {
             return Err(PaymentError::InvalidRequest);
         }
         self.store
-            .create_beneficiary(customer, session, lookup, label, holder_type)
+            .create_beneficiary(customer, session, lookup, label, holder_type, save)
             .await
     }
 

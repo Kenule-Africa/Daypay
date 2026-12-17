@@ -162,7 +162,9 @@ pub struct DiscoverySettings {
     pub lookback_blocks: u64,
     /// Polygon blocks per `eth_getLogs` request.
     pub range_blocks: u64,
-    /// Seconds between Solana token-account refreshes.
+    /// Seconds between safety-net refreshes of a Solana owner's token
+    /// accounts (60–86 400). New accounts are found sooner: the owner address
+    /// has its own cursor, and a transaction found there refreshes at once.
     pub refresh_seconds: u32,
 }
 
@@ -173,7 +175,7 @@ impl Default for DiscoverySettings {
             // About a day of Polygon PoS blocks.
             lookback_blocks: 43_200,
             range_blocks: 2_000,
-            refresh_seconds: 3_600,
+            refresh_seconds: 900,
         }
     }
 }

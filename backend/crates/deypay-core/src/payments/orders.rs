@@ -571,6 +571,7 @@ fn order_json(order: &PaymentOrder) -> Value {
         "instructions_expire_at": order.instructions_expire_at,
         "transaction_hash": order.transaction_hash,
         "explorer_url": order.explorer_url,
+        "bank_session_id": order.bank_session_id,
         "credited": order.credited,
         "provider_status": order.provider_status,
         "settlement_status": order.settlement_status,
@@ -600,6 +601,7 @@ fn beneficiary_json(item: &Beneficiary) -> Value {
         "verified_at": item.verified_at,
         "verification_current": item.verification_current,
         "created_at": item.created_at,
+        "saved": item.saved,
     })
 }
 
@@ -1191,7 +1193,9 @@ async fn list_beneficiaries(State(api): Api, customer: AuthenticatedCustomer) ->
 
 /// `POST /api/v1/beneficiaries`: `type` (`bank`), `lookup_id` (a verified
 /// account from `/api/v1/banks/resolve-account` in this session), optional
-/// `holder_type` (`individual` or `business`) and `display_label`.
+/// `holder_type` (`individual` or `business`), `display_label` and `save`
+/// (default true; false verifies the account for one payment without adding
+/// it to the saved accounts, enforced by the database).
 async fn create_beneficiary(
     State(api): Api,
     customer: AuthenticatedCustomer,
@@ -1205,7 +1209,7 @@ async fn create_beneficiary(
     };
     if !only_fields(
         &fields,
-        &["type", "lookup_id", "holder_type", "display_label"],
+        &["type", "lookup_id", "holder_type", "display_label", "save"],
     ) || text(&fields, "type") != Some("bank")
     {
         return invalid();
@@ -1224,9 +1228,14 @@ async fn create_beneficiary(
         Some(Value::String(label)) => Some(label.as_str()),
         Some(_) => return invalid(),
     };
+    let save = match fields.get("save") {
+        None => true,
+        Some(Value::Bool(save)) => *save,
+        Some(_) => return invalid(),
+    };
     match api
         .service
-        .create_beneficiary(customer.id(), &session, lookup, label, holder_type)
+        .create_beneficiary(customer.id(), &session, lookup, label, holder_type, save)
         .await
     {
         Ok(item) => json_response(

@@ -181,6 +181,8 @@ struct MetaData {
     hash: Option<String>,
     #[serde(default)]
     explorer_url: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -261,8 +263,15 @@ impl PaymentData {
             explorer_url: meta
                 .explorer_url
                 .filter(|url| graphic(url, 512) && url.starts_with("https://")),
+            session_id: meta.session_id.filter(|session| nip_session(session)),
         })
     }
+}
+
+/// A NIP session reference: digits only (30 in the documented example),
+/// so nothing else from `meta` can reach a receipt.
+fn nip_session(text: &str) -> bool {
+    (12..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 #[derive(Deserialize)]
@@ -1210,6 +1219,31 @@ mod tests {
         ))
         .unwrap();
         assert!(data.into_record().unwrap().developer_fee.is_none());
+    }
+
+    #[test]
+    fn a_bank_payout_keeps_only_a_well_formed_nip_session_reference() {
+        let read = |meta: &str| {
+            let data: PaymentData = serde_json::from_str(&format!(
+                r#"{{"status":"COMPLETED","type":"OFFRAMP","reference":"{REFERENCE}","meta":{meta}}}"#
+            ))
+            .unwrap();
+            data.into_record().unwrap().session_id
+        };
+        assert_eq!(
+            read(r#"{"session_id":"184729305611082934715600428391"}"#).as_deref(),
+            Some("184729305611082934715600428391")
+        );
+        // Not yet available, or not a session reference: nothing is kept.
+        for meta in [
+            "{}",
+            r#"{"session_id":null}"#,
+            r#"{"session_id":"S1"}"#,
+            r#"{"session_id":"1847 2930 5611"}"#,
+            r#"{"session_id":"<script>1234567890123</script>"}"#,
+        ] {
+            assert_eq!(read(meta), None, "{meta}");
+        }
     }
 
     #[test]
