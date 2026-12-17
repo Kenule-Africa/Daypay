@@ -131,7 +131,16 @@ export type Wallet = {
   balance: WalletBalance | null;
   ngn_rate?: string | null;
   restrictions: WalletRestriction[];
-  capabilities: { deposit: boolean; send: boolean };
+  /** What the customer can start now (DEC-059): eligibility, activations, routes and suspensions. */
+  capabilities: {
+    deposit: boolean;
+    send: boolean;
+    withdraw: boolean;
+    add_money: boolean;
+    cash_out: boolean;
+    pay_anyone: boolean;
+    convert: boolean;
+  };
   created_at: string;
   updated_at: string;
 };
@@ -602,6 +611,8 @@ export type PaymentOrder = {
   instructions_expire_at: string | null;
   transaction_hash: string | null;
   explorer_url: string | null;
+  /** Cash Out and Pay: the bank's NIP session reference, once the payment partner states it (detail only). */
+  bank_session_id?: string | null;
   credited: boolean | null;
   /** The payment partner's own status, kept apart from DeyPay's `status`. */
   provider_status: string | null;
@@ -612,6 +623,8 @@ export type PaymentOrder = {
   created_at: string;
   completed_at: string | null;
   updated_at: string;
+  /** On-ramps only (DEC-059): the customer's report and DeyPay's checks. Never evidence of payment. */
+  verification?: PaymentVerification | null;
 };
 
 /** Whether delivered stablecoins have been credited by the deposit pipeline. */
@@ -659,4 +672,31 @@ export type Beneficiary = {
   verified_at: string;
   verification_current: boolean;
   created_at: string;
+  /** False for a recipient verified for one payment only: never listed among saved accounts (DEC-061). */
+  saved?: boolean;
+};
+
+/** An operator's customer-facing notice about a paused or degraded service (DEC-059). */
+export type ServiceNotice = {
+  id: string;
+  scope: "all" | "external_withdrawal" | "internal_transfer" | "onramp" | "offramp" | "pay_anyone" | "conversion";
+  provider: string | null;
+  severity: "maintenance" | "degraded" | "outage";
+  title: string;
+  message: string;
+  published_at: string;
+};
+
+/** An on-ramp's verification progress (DEC-059). Only the order status is evidence of payment. */
+export type PaymentVerification = {
+  declared_at: string | null;
+  confirmation_status: "queued" | "dispatched" | "acknowledged" | "refused" | "uncertain" | "not_eligible" | null;
+  confirmation_provider_status: string | null;
+  confirmation_answered_at: string | null;
+  reason: string | null;
+  last_checked_at: string | null;
+  delayed: boolean;
+  under_investigation: boolean;
+  watch_until: string | null;
+  issue: { case_reference: string; status: string | null; reported_at: string | null } | null;
 };

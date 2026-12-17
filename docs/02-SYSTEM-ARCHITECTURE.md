@@ -1215,6 +1215,8 @@ Ledger Credit
 Customer Notification
 ```
 
+**As implemented (DEC-061).** Detection has three independent sources, and none of them records an amount: an authenticated provider `receive` webhook, the `chain` lane's own discovery scan of every custodial address (Polygon ERC-20 `Transfer` logs; Solana token accounts and signatures, both at finality), and an operator's audited request. Each becomes a recovery hint for one transaction. The chain observer inspects that transaction at finality and records every transfer to a DEYPAY address with the chain's own amount; that record is the only one that can be credited, after compliance clearance, through the ledger's once-only credit key. The committed credit publishes `DEPOSIT_CREDITED`, from which one in-app notice and one email are projected, and a commit-time signal refreshes the customer's open app.
+
 ## 16.2 Deposit Uniqueness
 
 The system must prevent duplicate credits.
@@ -1605,6 +1607,8 @@ The webhook endpoint must:
 7. Acknowledge receipt according to the provider's protocol.
 8. Process the event asynchronously.
 9. Update the relevant workflow after verification.
+
+As implemented (DEC-061), step 5 also seals the exact received body with AES-256-GCM under a dedicated webhook-evidence key, in the same transaction as the event record. If that cannot be done the delivery is refused so the provider redelivers; without a configured key the event is processed and an alert is raised. No plaintext body is stored or logged.
 
 ## 23.3 Security
 

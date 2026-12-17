@@ -16,6 +16,10 @@ GRANT SELECT (id, provider_code, enabled, lifecycle_status) ON integrations.prov
 GRANT SELECT, INSERT, UPDATE ON integrations.provider_operations, integrations.webhook_events, integrations.jobs
     TO deypay_provider_owner;
 GRANT SELECT, INSERT ON integrations.provider_operation_transitions TO deypay_provider_owner;
+-- DEC-061: encrypted webhook evidence is appended with its webhook record;
+-- refused deliveries are counted without any payload.
+GRANT SELECT, INSERT ON integrations.webhook_evidence TO deypay_provider_owner;
+GRANT INSERT ON integrations.webhook_evidence_failures TO deypay_provider_owner;
 -- Catalog reconciliation records only the verdict on each DEYPAY provider
 -- asset mapping; the DBA writes the mappings themselves.
 GRANT SELECT, INSERT, UPDATE ON integrations.wallet_display_rates TO deypay_provider_owner;
@@ -66,10 +70,15 @@ ALTER FUNCTION integrations.guard_provider_corridor_limit() OWNER TO deypay_prov
 ALTER FUNCTION integrations.coverage_usd(text) OWNER TO deypay_provider_owner;
 ALTER FUNCTION integrations.record_provider_coverage(text,text,jsonb,bytea) OWNER TO deypay_provider_owner;
 ALTER FUNCTION integrations.environment_status() OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.record_webhook_evidence(uuid,text,text,bytea,bytea,integer) OWNER TO deypay_provider_owner;
+ALTER FUNCTION integrations.record_webhook_evidence_failure(text,text) OWNER TO deypay_provider_owner;
 REVOKE CREATE ON SCHEMA integrations FROM deypay_provider_owner;
 
 GRANT USAGE ON SCHEMA integrations TO deypay_provider_webhooks, deypay_provider_worker;
 GRANT EXECUTE ON FUNCTION integrations.record_provider_webhook(text,text,text,text,text,text,text,text,jsonb)
+    TO deypay_provider_webhooks;
+GRANT EXECUTE ON FUNCTION integrations.record_webhook_evidence(uuid,text,text,bytea,bytea,integer),
+    integrations.record_webhook_evidence_failure(text,text)
     TO deypay_provider_webhooks;
 GRANT EXECUTE ON FUNCTION
     integrations.claim_provider_job(text,text[],integer),
@@ -120,7 +129,9 @@ DECLARE
         'integrations.guard_provider_corridor_limit()',
         'integrations.coverage_usd(text)',
         'integrations.record_provider_coverage(text,text,jsonb,bytea)',
-        'integrations.environment_status()']::regprocedure[];
+        'integrations.environment_status()',
+        'integrations.record_webhook_evidence(uuid,text,text,bytea,bytea,integer)',
+        'integrations.record_webhook_evidence_failure(text,text)']::regprocedure[];
     v_routine_oids oid[];
     v_runtime text[];
     v_offending text;
@@ -144,7 +155,9 @@ BEGIN
     WHERE c.oid IN ('integrations.provider_operations'::regclass, 'integrations.provider_operation_transitions'::regclass,
                     'integrations.webhook_events'::regclass, 'integrations.jobs'::regclass,
                     'integrations.provider_environment'::regclass, 'integrations.providers'::regclass,
-                    'integrations.provider_capabilities'::regclass, 'integrations.provider_assets'::regclass)
+                    'integrations.provider_capabilities'::regclass, 'integrations.provider_assets'::regclass,
+                    'integrations.webhook_evidence'::regclass, 'integrations.webhook_evidence_failures'::regclass,
+                    'integrations.webhook_evidence_policy'::regclass)
       AND (has_table_privilege(r.name, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE')
            OR has_any_column_privilege(r.name, c.oid, 'INSERT,UPDATE'));
     IF v_offending IS NOT NULL THEN
@@ -234,6 +247,9 @@ BEGIN
         ('deypay_provider_worker', 'integrations.expire_provider_submissions(integer)'::regprocedure),
         ('deypay_provider_worker', 'integrations.environment_status()'::regprocedure),
         ('deypay_provider_webhooks', 'integrations.environment_status()'::regprocedure),
+        ('deypay_provider_webhooks',
+         'integrations.record_webhook_evidence(uuid,text,text,bytea,bytea,integer)'::regprocedure),
+        ('deypay_provider_webhooks', 'integrations.record_webhook_evidence_failure(text,text)'::regprocedure),
         ('deypay_deposit_processor', 'integrations.environment_status()'::regprocedure),
         ('deypay_deposit_observer', 'integrations.environment_status()'::regprocedure),
         ('deypay_withdrawal_executor', 'integrations.environment_status()'::regprocedure),

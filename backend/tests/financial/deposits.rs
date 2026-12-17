@@ -8,17 +8,26 @@
 //! CUSTOMER_CREDIT activation and the chain evidence are test fixtures: no
 //! provider, network or chain source is contacted, and none of this is
 //! sandbox or production evidence.
-use deypay_finops::deposits::postgres::{PgDepositCredits, PgDepositEvidence, PgDeposits};
+use deypay_finops::deposits::discovery::*;
+use deypay_finops::deposits::postgres::{
+    PgDepositCredits, PgDepositDiscovery, PgDepositEvidence, PgDeposits,
+};
 use deypay_finops::deposits::service::*;
 use deypay_finops::execution::provider_jobs::{PgProviderJobs, PgWebhookInbox};
+use deypay_finops::webhooks::evidence::EvidenceKeyring;
 use deypay_providers::contracts::operations::{
-    ProviderEnvironment, ProviderJobStore, VerifiedWebhook, WebhookEventType, WebhookInbox,
+    EvidenceFailure, HeaderSource, IntakeOutcome, ProviderEnvironment, ProviderJobStore,
+    RecordedWebhook, VerifiedWebhook, WebhookAuthenticator, WebhookEventType, WebhookInbox,
+    WebhookIntake,
 };
+use deypay_providers::onswitch::{OnSwitchConfig, OnSwitchWebhooks, ServiceKey, webhook_signature};
+use deypay_shared::config::Environment;
 use deypay_shared::database::MIGRATOR;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -751,6 +760,343 @@ async fn provider_webhooks_record_and_attribute_deposits_but_never_credit(pool: 
     assert_eq!(
         scalar::<i64>(&world.pool, "SELECT count(*) FROM payments.deposits").await,
         1
+    );
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn unreadable_webhook_amounts_queue_chain_inspection_once_and_never_credit(pool: PgPool) {
+    let world = setup(pool).await;
+    let alice = world.customer("alice@customer.test").await;
+    world
+        .address(alice, "USDC", "polygon", ALICE_EVM, "ACTIVE")
+        .await;
+    let tx = evm_tx(61);
+    // The adapter could not read the amount exactly (onswitch.rs `wallet_event`):
+    // it sends a recovery hint instead of a transfer.
+    let unreadable = |identity: &str, network: &str| VerifiedWebhook {
+        identity: identity.to_owned(),
+        event_type: WebhookEventType::WalletReceive,
+        operation_reference: None,
+        observation: None,
+        provider_status: Some(String::from("receive")),
+        data: json!({"type": "receive", "amount": "1.0102471",
+                     "amount_issue": "AMOUNT_PRECISION_EXCEEDED",
+                     "recovery": {"network": network, "tx_hash": tx, "recipient": ALICE_EVM}}),
+        payload_sha256: Sha256::digest(identity.as_bytes()).into(),
+    };
+    let hints = |pool: PgPool, tx: String| async move {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT source, recipient_address FROM payments.deposit_recovery_hints WHERE tx_hash = $1",
+        )
+        .bind(tx)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let first = unreadable("wallet:a:receive:61:1.0102471", "polygon");
+    assert_eq!(world.deliver(&first).await, "DEPOSIT_RECOVERY_QUEUED");
+    assert_eq!(
+        hints(world.pool.clone(), tx.clone()).await,
+        vec![(String::from("PROVIDER_WEBHOOK"), ALICE_EVM.to_owned())]
+    );
+    // A hint is not a deposit and never a credit.
+    assert_eq!(
+        scalar::<i64>(&world.pool, "SELECT count(*) FROM payments.deposits").await,
+        0
+    );
+    let status: String = sqlx::query_scalar(
+        "SELECT processing_status::text FROM integrations.webhook_events WHERE approved_fallback_key = $1",
+    )
+    .bind(&first.identity)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "PROCESSED");
+
+    // Replays and other deliveries of the same transaction queue nothing more.
+    assert_eq!(world.deliver(&first).await, "DUPLICATE_DELIVERY");
+    let other = unreadable("wallet:a:receive:61:x0011223344556677", "polygon");
+    assert_eq!(world.deliver(&other).await, "DEPOSIT_RECOVERY_KNOWN");
+    assert_eq!(hints(world.pool.clone(), tx.clone()).await.len(), 1);
+
+    // The chain supplies the amount and binds one deposit; a later unreadable
+    // delivery for that transfer is already known and changes nothing.
+    world
+        .chain(
+            "polygon",
+            &tx,
+            chain_transfer("log:2", POLYGON_USDC, ALICE_EVM, "1010247", "100", 1, false),
+            1,
+        )
+        .await;
+    let deposit = world.only_deposit(&tx).await;
+    assert_eq!(deposit.amount_minor.as_deref(), Some("1010247"));
+    let late = unreadable("wallet:a:receive:61:late", "polygon");
+    assert_eq!(world.deliver(&late).await, "DEPOSIT_RECOVERY_KNOWN");
+    assert_eq!(
+        scalar::<i64>(&world.pool, "SELECT count(*) FROM payments.deposits").await,
+        1
+    );
+    assert_eq!(hints(world.pool.clone(), tx.clone()).await.len(), 1);
+
+    // A network the provider mapping does not know is kept for review.
+    let unmapped = unreadable("wallet:a:receive:61:unmapped", "tron");
+    assert_eq!(world.deliver(&unmapped).await, "DEPOSIT_RECOVERY_UNMAPPED");
+    let status: String = sqlx::query_scalar(
+        "SELECT processing_status::text FROM integrations.webhook_events WHERE approved_fallback_key = $1",
+    )
+    .bind(&unmapped.identity)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "UNDER_REVIEW");
+}
+
+/// The production OnSwitch adapter with a test service key: bodies are signed
+/// and authenticated exactly as a delivery is (DEC-061 end-to-end tests).
+struct Signed(String);
+impl HeaderSource for Signed {
+    fn header(&self, name: &str) -> Option<&str> {
+        (name == "x-switch-signature").then_some(self.0.as_str())
+    }
+}
+
+fn signed(body: &str) -> Signed {
+    let key = ServiceKey::new(String::from("deposit-test-service-key")).unwrap();
+    Signed(webhook_signature(&key, body.as_bytes()))
+}
+
+fn onswitch_event(body: &str) -> VerifiedWebhook {
+    onswitch_webhooks()
+        .authenticate(&signed(body), body.as_bytes())
+        .unwrap()
+}
+
+fn onswitch_webhooks() -> OnSwitchWebhooks {
+    let values = [
+        ("ONSWITCH_ENABLED", "true"),
+        ("ONSWITCH_ENVIRONMENT", "sandbox"),
+        ("ONSWITCH_SERVICE_KEY", "deposit-test-service-key"),
+    ];
+    let config = OnSwitchConfig::read(Environment::Test, |name| {
+        values
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.to_string())
+    })
+    .unwrap()
+    .unwrap();
+    OnSwitchWebhooks::new(config)
+}
+
+fn polygon_receive(tx: &str, amount: &str) -> String {
+    format!(
+        r#"{{"address":"{ALICE_EVM}","wallet":"wallet-alice","token":"{POLYGON_USDC}","decimals":6,"type":"receive","sender":"{STRANGER_EVM}","receiver":"{ALICE_EVM}","hash":"{tx}","amount":{amount},"asset":"polygon:usdc"}}"#
+    )
+}
+
+/// A chain source answering every inspection with one fixed report.
+struct FixedChain(Mutex<ChainReport>);
+
+impl ChainTransferSource for FixedChain {
+    fn serves(&self, network: &str) -> bool {
+        network == "polygon"
+    }
+
+    async fn inspect(&self, _: &VerificationTarget) -> Result<ChainEvidence, SourceError> {
+        Ok(ChainEvidence {
+            report: self.0.lock().unwrap().clone(),
+            evidence_reference: "rpc-fixture:polygon:receipt".into(),
+            sha256: [9; 32],
+            observed_at: now(),
+        })
+    }
+}
+
+async fn deposit_amounts(pool: &PgPool, tx: &str) -> Vec<(Option<String>, String)> {
+    sqlx::query_as(
+        "SELECT transfer_index, amount_base_units::text FROM payments.deposits
+         WHERE blockchain_tx_hash = $1 ORDER BY transfer_index NULLS FIRST",
+    )
+    .bind(tx)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_provider_amount_of_100_meaning_100_usdc_is_settled_by_the_chain(pool: PgPool) {
+    let world = setup(pool).await;
+    let alice = world.customer("alice@customer.test").await;
+    world
+        .address(alice, "USDC", "polygon", ALICE_EVM, "ACTIVE")
+        .await;
+    let tx = evm_tx(100);
+    // OnSwitch reports 100 USDC as the plain integer 100. Read as documented
+    // base units it would be 0.0001 USDC; DEYPAY assumes neither.
+    let event = onswitch_event(&polygon_receive(&tx, "100"));
+    assert_eq!(event.event_type, WebhookEventType::WalletReceive);
+    assert_eq!(event.data["amount_reading"], "UNIT_AMBIGUOUS");
+    assert!(event.data.get("transfer").is_none());
+    assert_eq!(world.deliver(&event).await, "DEPOSIT_RECOVERY_QUEUED");
+    // No provisional deposit, transaction or customer-visible amount exists
+    // before the chain has spoken: nothing misleading can be shown.
+    for table in ["payments.deposits", "payments.deposit_observations"] {
+        assert_eq!(
+            scalar::<i64>(&world.pool, &format!("SELECT count(*) FROM {table}")).await,
+            0,
+            "{table}"
+        );
+    }
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM payments.transactions WHERE transaction_type = 'DEPOSIT'"
+        )
+        .await,
+        0
+    );
+
+    // The chain shows 100 USDC (100000000 base units): exactly that is recorded.
+    let chain = FixedChain(Mutex::new(ChainReport::Included {
+        transfers: vec![chain_transfer(
+            "log:4",
+            POLYGON_USDC,
+            ALICE_EVM,
+            "100000000",
+            "100",
+            1,
+            false,
+        )],
+        transaction_final: true,
+    }));
+    let verifier = DepositVerifier::new(
+        PgDepositEvidence::new(acting_as(&world.pool, "deypay_deposit_observer")),
+        vec![chain],
+        60,
+        3600,
+    );
+    verifier.run_once(10).await.unwrap();
+    let deposit = world.only_deposit(&tx).await;
+    assert_eq!(deposit.amount_minor.as_deref(), Some("100000000"));
+    assert_eq!(deposit.user_id, alice);
+    assert_eq!(deposit.transfer_index.as_deref(), Some("log:4"));
+    assert_ne!(
+        deposit.status, "CREDITED",
+        "finality and screening still gate the credit"
+    );
+    let outcome: Option<String> = sqlx::query_scalar(
+        "SELECT outcome FROM payments.deposit_recovery_hints WHERE tx_hash = $1",
+    )
+    .bind(&tx)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(outcome.as_deref(), Some("RECORDED"));
+
+    // Redeliveries, in either notation, never add a deposit or an inspection.
+    assert_eq!(
+        world
+            .deliver(&onswitch_event(&polygon_receive(&tx, "100")))
+            .await,
+        "DUPLICATE_DELIVERY"
+    );
+    assert_eq!(
+        world
+            .deliver(&onswitch_event(&polygon_receive(&tx, "100.0")))
+            .await,
+        "DEPOSIT_RECOVERY_KNOWN"
+    );
+    assert_eq!(
+        world
+            .deliver(&onswitch_event(&polygon_receive(&tx, "100000000")))
+            .await,
+        "DEPOSIT_RECOVERY_KNOWN"
+    );
+    verifier.run_once(10).await.unwrap();
+    assert_eq!(
+        deposit_amounts(&world.pool, &tx).await,
+        vec![(Some("log:4".to_owned()), "100000000".to_owned())]
+    );
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn every_transfer_of_one_transaction_is_found_and_recorded_once(pool: PgPool) {
+    let world = setup(pool).await;
+    let alice = world.customer("alice@customer.test").await;
+    world
+        .address(alice, "USDC", "polygon", ALICE_EVM, "ACTIVE")
+        .await;
+    let tx = evm_tx(200);
+    // One transfer of the transaction is already known and indexed.
+    world
+        .chain(
+            "polygon",
+            &tx,
+            chain_transfer("log:1", POLYGON_USDC, ALICE_EVM, "5000000", "100", 1, false),
+            1,
+        )
+        .await;
+    // A webhook for the transaction still asks for an inspection: an indexed
+    // deposit for one transfer is not the identity of another.
+    assert_eq!(
+        world
+            .deliver(&onswitch_event(&polygon_receive(&tx, "7")))
+            .await,
+        "DEPOSIT_RECOVERY_QUEUED"
+    );
+    let both = ChainReport::Included {
+        transfers: vec![
+            chain_transfer("log:1", POLYGON_USDC, ALICE_EVM, "5000000", "100", 2, false),
+            chain_transfer("log:2", POLYGON_USDC, ALICE_EVM, "7000000", "100", 2, false),
+        ],
+        transaction_final: true,
+    };
+    let verifier = DepositVerifier::new(
+        PgDepositEvidence::new(acting_as(&world.pool, "deypay_deposit_observer")),
+        vec![FixedChain(Mutex::new(both))],
+        60,
+        3600,
+    );
+    let expected = vec![
+        (Some("log:1".to_owned()), "5000000".to_owned()),
+        (Some("log:2".to_owned()), "7000000".to_owned()),
+    ];
+    verifier.run_once(10).await.unwrap();
+    assert_eq!(deposit_amounts(&world.pool, &tx).await, expected);
+    // Repeated inspections and deliveries record nothing twice.
+    assert_eq!(
+        world
+            .deliver(&onswitch_event(&polygon_receive(&tx, "5")))
+            .await,
+        "DEPOSIT_RECOVERY_KNOWN"
+    );
+    verifier.run_once(10).await.unwrap();
+    verifier.run_once(10).await.unwrap();
+    assert_eq!(deposit_amounts(&world.pool, &tx).await, expected);
+
+    // An inspection that gave up is repeated when a webhook proves the
+    // transaction exists; an operator can always ask again.
+    let late = evm_tx(201);
+    assert_eq!(
+        world
+            .deliver(&onswitch_event(&polygon_receive(&late, "1")))
+            .await,
+        "DEPOSIT_RECOVERY_QUEUED"
+    );
+    sqlx::query(
+        "UPDATE payments.deposit_recovery_hints SET outcome = 'NOT_FOUND', resolved_at = clock_timestamp(),
+             attempts = 20 WHERE tx_hash = $1",
+    )
+    .bind(&late)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        world
+            .deliver(&onswitch_event(&polygon_receive(&late, "1.5")))
+            .await,
+        "DEPOSIT_RECOVERY_REQUEUED"
     );
 }
 
@@ -2463,4 +2809,691 @@ async fn credits_stay_exactly_once_and_leave_nothing_when_rolled_back(pool: PgPo
     assert_eq!(world.credit_journals().await, 1);
     assert_eq!(world.available(alice, world.usdc).await, 2_500_000);
     assert!(world.violations().await.is_empty());
+}
+
+/// A node with fixed answers for discovery.
+struct ScriptedDiscovery {
+    evm: Vec<String>,
+    solana: Vec<String>,
+    accounts: Vec<String>,
+}
+
+impl DiscoverySource for ScriptedDiscovery {
+    fn discovers(&self, network: &str) -> bool {
+        matches!(network, "polygon" | "solana")
+    }
+    async fn token_accounts(&self, _: &str, _: &[String]) -> Result<Vec<String>, DiscoveryError> {
+        Ok(self.accounts.clone())
+    }
+    async fn evm_range(
+        &self,
+        _: &str,
+        contracts: &[String],
+        checkpoint: Option<u64>,
+        _: u64,
+        _: u64,
+    ) -> Result<EvmRange, DiscoveryError> {
+        assert_eq!(contracts, [POLYGON_USDC, POLYGON_USDT]);
+        Ok(EvmRange {
+            transactions: if checkpoint.is_none() {
+                self.evm.clone()
+            } else {
+                Vec::new()
+            },
+            scanned_to: 1000,
+            more: false,
+        })
+    }
+    async fn signatures(
+        &self,
+        _: &str,
+        until: Option<&str>,
+        _: Option<&str>,
+        _: u32,
+    ) -> Result<Vec<Signature>, DiscoveryError> {
+        Ok(if until.is_none() {
+            self.solana
+                .iter()
+                .map(|s| Signature {
+                    signature: s.clone(),
+                    succeeded: true,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        })
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn chain_discovery_finds_deposits_without_the_provider(pool: PgPool) {
+    let world = setup(pool).await;
+    let alice = world.customer("alice@customer.test").await;
+    world
+        .address(alice, "USDC", "polygon", ALICE_EVM, "ACTIVE")
+        .await;
+    world
+        .address(alice, "USDC", "solana", ALICE_SOLANA, "ACTIVE")
+        .await;
+    let observer = acting_as(&world.pool, "deypay_deposit_observer");
+    let store = PgDepositDiscovery::new(observer.clone());
+    let evm = evm_tx(300);
+    let signature = solana_tx('3');
+    let token_account = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU".to_owned();
+    let discovery = DepositDiscovery::new(
+        store.clone(),
+        vec![ScriptedDiscovery {
+            evm: vec![evm.clone(), "not a hash".to_owned()],
+            solana: vec![signature.clone()],
+            accounts: vec![token_account.clone()],
+        }],
+        DiscoverySettings::default(),
+    );
+    let report = discovery.run_once(10).await.unwrap();
+    // The EVM address, the token account and the Solana owner's own cursor.
+    assert_eq!((report.accounts, report.pages, report.failures), (1, 3, 0));
+
+    // Each discovered transaction is one inspection for the owner; an
+    // unusable one is skipped. Nothing is a deposit until the chain is read.
+    let hints: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT tx_hash, recipient_address, source FROM payments.deposit_recovery_hints ORDER BY tx_hash",
+    )
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        hints,
+        vec![
+            (
+                evm.clone(),
+                ALICE_EVM.to_owned(),
+                "CHAIN_DISCOVERY".to_owned()
+            ),
+            (
+                signature.clone(),
+                ALICE_SOLANA.to_owned(),
+                "CHAIN_DISCOVERY".to_owned()
+            ),
+        ]
+    );
+    assert_eq!(
+        scalar::<i64>(&world.pool, "SELECT count(*) FROM payments.deposits").await,
+        0
+    );
+    let checkpoints: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT scan_address, checkpoint FROM payments.deposit_discovery_cursors ORDER BY scan_address",
+    )
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        checkpoints,
+        vec![
+            (ALICE_EVM.to_owned(), Some("1000".to_owned())),
+            (token_account.clone(), Some(signature.clone())),
+            (ALICE_SOLANA.to_owned(), Some(signature.clone())),
+        ]
+    );
+
+    // A completed scan waits for its interval; a cursor read before another
+    // worker moved it records nothing.
+    assert_eq!(discovery.run_once(10).await.unwrap().pages, 0);
+    let mut stale = DiscoveryCursor {
+        id: scalar::<Uuid>(
+            &world.pool,
+            "SELECT id FROM payments.deposit_discovery_cursors WHERE checkpoint = '1000'",
+        )
+        .await,
+        network: "polygon".into(),
+        chain_family: ChainFamily::Evm,
+        scan_address: ALICE_EVM.into(),
+        owner: ALICE_EVM.into(),
+        tokens: vec![],
+        checkpoint: None,
+        pass_head: None,
+        pass_before: None,
+    };
+    let page = DiscoveryPage {
+        transactions: vec![evm_tx(301)],
+        checkpoint: Some("2000".into()),
+        pass_head: None,
+        pass_before: None,
+        complete: true,
+    };
+    assert_eq!(store.record_page(&stale, &page, 60).await.unwrap(), "STALE");
+    // Rediscovering a transaction under inspection asks for nothing new.
+    stale.checkpoint = Some("1000".into());
+    let again = DiscoveryPage {
+        transactions: vec![evm.clone()],
+        ..page
+    };
+    assert_eq!(
+        store.record_page(&stale, &again, 60).await.unwrap(),
+        "COMPLETE"
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM payments.deposit_recovery_hints"
+        )
+        .await,
+        2
+    );
+
+    // A node that rate-limits backs the cursor off without moving it.
+    store
+        .record_failure(stale.id, DiscoveryError::RateLimited)
+        .await
+        .unwrap();
+    let (error, failures, checkpoint, waits): (Option<String>, i32, Option<String>, bool) =
+        sqlx::query_as(
+            "SELECT last_error, failures, checkpoint, next_attempt_at > clock_timestamp() + interval '50 seconds'
+             FROM payments.deposit_discovery_cursors WHERE id = $1",
+        )
+        .bind(stale.id)
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        (error.as_deref(), failures, checkpoint.as_deref(), waits),
+        (Some("RATE_LIMITED"), 1, Some("2000"), true)
+    );
+    // Discovery's interface is the observer's alone.
+    assert_eq!(
+        sqlstate_as(
+            &world.pool,
+            "deypay_deposit_processor",
+            "SELECT * FROM deposits.discovery_work(10)"
+        )
+        .await
+        .as_deref(),
+        Some("42501")
+    );
+}
+
+/// A Solana node where the owner has no token account until its first
+/// deposit creates one; only the owner address shows that transaction.
+struct FirstSolanaDeposit {
+    owner: String,
+    signature: String,
+    accounts: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl DiscoverySource for FirstSolanaDeposit {
+    fn discovers(&self, network: &str) -> bool {
+        network == "solana"
+    }
+    async fn token_accounts(&self, _: &str, _: &[String]) -> Result<Vec<String>, DiscoveryError> {
+        Ok(self.accounts.lock().unwrap().clone())
+    }
+    async fn evm_range(
+        &self,
+        _: &str,
+        _: &[String],
+        _: Option<u64>,
+        _: u64,
+        _: u64,
+    ) -> Result<EvmRange, DiscoveryError> {
+        Err(DiscoveryError::Invalid)
+    }
+    async fn signatures(
+        &self,
+        address: &str,
+        until: Option<&str>,
+        _: Option<&str>,
+        _: u32,
+    ) -> Result<Vec<Signature>, DiscoveryError> {
+        Ok(if address == self.owner && until.is_none() {
+            vec![Signature {
+                signature: self.signature.clone(),
+                succeeded: true,
+            }]
+        } else {
+            Vec::new()
+        })
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_first_solana_deposit_to_a_new_token_account_is_found_without_the_provider(pool: PgPool) {
+    let world = setup(pool).await;
+    let alice = world.customer("alice@customer.test").await;
+    world
+        .address(alice, "USDC", "solana", ALICE_SOLANA, "ACTIVE")
+        .await;
+    let observer = acting_as(&world.pool, "deypay_deposit_observer");
+    let signature = solana_tx('5');
+    let token_account = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU".to_owned();
+    let accounts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let source = FirstSolanaDeposit {
+        owner: ALICE_SOLANA.to_owned(),
+        signature: signature.clone(),
+        accounts: accounts.clone(),
+    };
+    let discovery = DepositDiscovery::new(
+        PgDepositDiscovery::new(observer),
+        vec![source],
+        DiscoverySettings::default(),
+    );
+
+    // No token account yet and no webhook: the owner's own cursor sees the
+    // transaction that created the account and asks the chain about it.
+    let report = discovery.run_once(10).await.unwrap();
+    assert_eq!((report.accounts, report.pages, report.failures), (0, 1, 0));
+    let hints: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT tx_hash, recipient_address, source FROM payments.deposit_recovery_hints",
+    )
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        hints,
+        vec![(
+            signature.clone(),
+            ALICE_SOLANA.to_owned(),
+            "CHAIN_DISCOVERY".to_owned()
+        )]
+    );
+    assert_eq!(
+        scalar::<i64>(&world.pool, "SELECT count(*) FROM payments.deposits").await,
+        0,
+        "nothing is a deposit until the chain inspection records it"
+    );
+    // The owner's account list is due again at once, not at the next refresh.
+    assert!(
+        scalar::<bool>(
+            &world.pool,
+            "SELECT refreshed_at IS NULL FROM payments.deposit_discovery_owners"
+        )
+        .await
+    );
+
+    // The node now lists the new account: it gets its own cursor.
+    accounts.lock().unwrap().push(token_account.clone());
+    let report = discovery.run_once(10).await.unwrap();
+    assert_eq!(report.accounts, 1);
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            &format!(
+                "SELECT count(*) FROM payments.deposit_discovery_cursors WHERE scan_address = '{token_account}'"
+            )
+        )
+        .await,
+        1
+    );
+    // Rediscovering the same transaction asks for nothing new.
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM payments.deposit_recovery_hints"
+        )
+        .await,
+        1
+    );
+}
+
+/// The next customer-sync payload within half a second.
+async fn next_signal(listener: &mut sqlx::postgres::PgListener) -> Option<String> {
+    tokio::time::timeout(Duration::from_millis(500), listener.recv())
+        .await
+        .ok()
+        .map(|n| n.unwrap().payload().to_owned())
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn committed_deposit_changes_signal_the_customer_and_rollbacks_do_not(pool: PgPool) {
+    let world = setup(pool).await;
+    let alice = world.customer("alice@customer.test").await;
+    let bob = world.customer("bob@customer.test").await;
+    world
+        .address(alice, "USDC", "polygon", ALICE_EVM, "ACTIVE")
+        .await;
+    let mut listener = sqlx::postgres::PgListener::connect_with(&world.pool)
+        .await
+        .unwrap();
+    listener.listen("deypay_customer_sync").await.unwrap();
+
+    // Chain evidence records the deposit: alice's app is told once it commits.
+    world
+        .chain(
+            "polygon",
+            &evm_tx(400),
+            chain_transfer("log:0", POLYGON_USDC, ALICE_EVM, "2500000", "100", 1, false),
+            1,
+        )
+        .await;
+    assert_eq!(next_signal(&mut listener).await, Some(alice.to_string()));
+    while next_signal(&mut listener).await.is_some() {}
+
+    // A change that rolls back is never announced.
+    let mut tx = world.pool.begin().await.unwrap();
+    sqlx::query("UPDATE payments.transactions SET updated_at = now() WHERE user_id = $1")
+        .bind(alice)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(next_signal(&mut listener).await, None, "not before commit");
+    tx.rollback().await.unwrap();
+    assert_eq!(next_signal(&mut listener).await, None);
+
+    // The same change committed is announced, to alice only.
+    sqlx::query("UPDATE payments.transactions SET updated_at = now() WHERE user_id = $1")
+        .bind(alice)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(next_signal(&mut listener).await, Some(alice.to_string()));
+    assert_ne!(next_signal(&mut listener).await, Some(bob.to_string()));
+}
+
+/// Runs the notification projector once (the withdrawal lane's job; its role
+/// grants are covered by the withdrawal tests).
+async fn project_notices(pool: &PgPool) -> i32 {
+    sqlx::query_scalar("SELECT withdrawals.project_notifications(100)")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+type DepositNotice = (String, Option<String>, Option<String>, Option<String>);
+
+/// (kind, link, reference, email status) of a customer's notifications.
+async fn deposit_notices(pool: &PgPool, customer: Uuid) -> Vec<DepositNotice> {
+    sqlx::query_as(
+        "SELECT n.kind, n.link, n.transaction_reference, d.status FROM notifications.notifications n
+         LEFT JOIN notifications.email_deliveries d ON d.notification_id = n.id
+         WHERE n.user_id = $1 ORDER BY n.created_at, n.id",
+    )
+    .bind(customer)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_deposit_is_announced_once_and_only_after_its_credit_commits(pool: PgPool) {
+    let world = setup(pool).await;
+    let alice = world.customer("alice@customer.test").await;
+    world
+        .address(alice, "USDC", "polygon", ALICE_EVM, "ACTIVE")
+        .await;
+    let tx = evm_tx(40);
+    let deposit = world.final_deposit(&tx, "12500000").await;
+
+    // Detected, final and awaiting clearance: nothing is announced yet.
+    project_notices(&world.pool).await;
+    assert!(deposit_notices(&world.pool, alice).await.is_empty());
+
+    assert_eq!(
+        world
+            .decide(COMPLIANCE_LOGIN, world.compliance, deposit, "CLEARED")
+            .await,
+        Ok(String::from("CLEARED"))
+    );
+    world.activate_credit(world.usdc, 1_000 * UNIT).await;
+    world
+        .open_custody("1100", world.usdc, "onswitch.polygon")
+        .await;
+    world.retry_now(deposit).await;
+    project_notices(&world.pool).await;
+    assert!(
+        deposit_notices(&world.pool, alice).await.is_empty(),
+        "clearance alone is not a credit"
+    );
+    assert_eq!(
+        world.credits.credit(deposit).await.unwrap(),
+        CreditOutcome::Credited
+    );
+
+    // The committed credit is announced once, in the app and by email.
+    project_notices(&world.pool).await;
+    project_notices(&world.pool).await;
+    let reference: String = sqlx::query_scalar(
+        "SELECT t.public_reference FROM payments.transactions t
+         JOIN payments.deposits d ON d.transaction_id = t.id WHERE d.id = $1",
+    )
+    .bind(deposit)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    let expected: Vec<DepositNotice> = vec![(
+        "DEPOSIT_CREDITED".to_owned(),
+        Some(format!("/app/deposits/{deposit}")),
+        Some(reference.clone()),
+        Some("PENDING".to_owned()),
+    )];
+    assert_eq!(deposit_notices(&world.pool, alice).await, expected);
+
+    // Retried credits, a repeated chain inspection request and a replayed
+    // announcement of the same deposit add nothing.
+    assert_eq!(
+        world.credits.credit(deposit).await.unwrap(),
+        CreditOutcome::AlreadyCredited
+    );
+    let polygon: Uuid = scalar(
+        &world.pool,
+        "SELECT id FROM wallets.networks WHERE code = 'polygon'",
+    )
+    .await;
+    sqlx::query_scalar::<_, String>(
+        "SELECT deposits.request_chain_recovery($1, $2, $3, 'CHAIN_DISCOVERY', NULL)",
+    )
+    .bind(polygon)
+    .bind(&tx)
+    .bind(ALICE_EVM)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    sqlx::query("SELECT deposits.publish($1, 'DEPOSIT_CREDITED', NULL)")
+        .bind(deposit)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    project_notices(&world.pool).await;
+    assert_eq!(deposit_notices(&world.pool, alice).await, expected);
+    let parked: i64 = scalar(
+        &world.pool,
+        "SELECT count(*) FROM notifications.pending_events WHERE parked_at IS NOT NULL OR attempts > 0",
+    )
+    .await;
+    assert_eq!(parked, 0, "a skipped duplicate is not a projection failure");
+
+    // The branded email states the amount, asset, network and reference and
+    // links to the deposit; it is claimed for sending once.
+    let claimed: Vec<(String, Value)> = sqlx::query_as(
+        "SELECT template_id, template_data FROM withdrawals.claim_notification_emails(10, 60)",
+    )
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(claimed.len(), 1);
+    let origin =
+        deypay_shared::notifications::AppOrigin::parse("https://deypay.app", false).unwrap();
+    let rendered =
+        deypay_shared::notifications::render(&claimed[0].0, &claimed[0].1, &origin).unwrap();
+    for shown in [
+        "12.50 USDC".to_owned(),
+        "Polygon".to_owned(),
+        reference,
+        format!("https://deypay.app/app/deposits/{deposit}"),
+    ] {
+        assert!(rendered.text.contains(&shown), "{shown}: {}", rendered.text);
+    }
+    let again: Vec<(Uuid,)> =
+        sqlx::query_as("SELECT delivery_id FROM withdrawals.claim_notification_emails(10, 60)")
+            .fetch_all(&world.pool)
+            .await
+            .unwrap();
+    assert!(again.is_empty());
+}
+
+// Non-production test keys for webhook evidence.
+const EVIDENCE_V1: &str = "v1:1111111111111111111111111111111111111111111111111111111111111111";
+const EVIDENCE_V2: &str = "v2:2222222222222222222222222222222222222222222222222222222222222222";
+
+type EvidenceRow = (String, String, Vec<u8>, Vec<u8>, Vec<u8>, i32);
+
+async fn evidence_row(pool: &PgPool, webhook: Uuid) -> EvidenceRow {
+    sqlx::query_as(
+        "SELECT key_version, key_reference, sealed, sealed_sha256, payload_sha256, byte_length
+         FROM integrations.webhook_evidence WHERE webhook_event_id = $1",
+    )
+    .bind(webhook)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Delivers a signed OnSwitch body through the real intake.
+async fn deliver(intake: &WebhookIntake<PgWebhookInbox>, body: &str) -> RecordedWebhook {
+    match intake
+        .receive("onswitch", &signed(body), body.as_bytes())
+        .await
+    {
+        IntakeOutcome::Accepted(recorded) => recorded,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn alert_kinds(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT kind FROM admin.alert_sources() WHERE kind LIKE 'WEBHOOK_EVIDENCE%' ORDER BY kind",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn webhook_bodies_are_kept_encrypted_with_their_record_and_never_in_plaintext(pool: PgPool) {
+    let world = setup(pool).await;
+    let alice = world.customer("alice@customer.test").await;
+    world
+        .address(alice, "USDC", "polygon", ALICE_EVM, "ACTIVE")
+        .await;
+    let intake = |keys: &str| {
+        WebhookIntake::new(
+            vec![Arc::new(onswitch_webhooks()) as Arc<dyn WebhookAuthenticator>],
+            world.inbox.clone(),
+        )
+        .with_evidence(Arc::new(EvidenceKeyring::parse("test", keys).unwrap()))
+    };
+    let tx = evm_tx(50);
+    let body = polygon_receive(&tx, "100");
+    let first = intake(EVIDENCE_V1);
+    let recorded = deliver(&first, &body).await;
+    assert!(!recorded.duplicate);
+
+    // Stored sealed under v1, bound to the record's payload hash.
+    let (version, reference, sealed, sealed_sha, payload_sha, length) =
+        evidence_row(&world.pool, recorded.id).await;
+    assert_eq!(version, "v1");
+    assert_eq!(length as usize, body.len());
+    assert_eq!(payload_sha, Sha256::digest(body.as_bytes()).to_vec());
+    assert_eq!(sealed_sha, Sha256::digest(&sealed).to_vec());
+    assert!(
+        !sealed.windows(tx.len()).any(|w| w == tx.as_bytes()),
+        "the transaction hash is not readable in storage"
+    );
+    let recorded_hash: String =
+        sqlx::query_scalar("SELECT payload_hash FROM integrations.webhook_events WHERE id = $1")
+            .bind(recorded.id)
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(recorded_hash, hex::encode(&payload_sha));
+    let digest: [u8; 32] = payload_sha.clone().try_into().unwrap();
+    let admin_keys =
+        EvidenceKeyring::parse("test", &format!("{EVIDENCE_V2},{EVIDENCE_V1}")).unwrap();
+    assert_eq!(
+        admin_keys
+            .open(&version, &reference, "ONSWITCH", &digest, &sealed)
+            .unwrap()
+            .as_slice(),
+        body.as_bytes()
+    );
+
+    // A redelivery keeps the evidence already stored.
+    assert!(deliver(&first, &body).await.duplicate);
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM integrations.webhook_evidence"
+        )
+        .await,
+        1
+    );
+
+    // After rotation new evidence uses v2; the admin key set opens both.
+    let rotated = intake(&format!("{EVIDENCE_V2}\n{EVIDENCE_V1}"));
+    let later_body = polygon_receive(&evm_tx(51), "250");
+    let later = deliver(&rotated, &later_body).await;
+    let (version, reference, sealed, _, payload_sha, _) = evidence_row(&world.pool, later.id).await;
+    assert_eq!(version, "v2");
+    let digest: [u8; 32] = payload_sha.try_into().unwrap();
+    assert_eq!(
+        admin_keys
+            .open(&version, &reference, "ONSWITCH", &digest, &sealed)
+            .unwrap()
+            .as_slice(),
+        later_body.as_bytes()
+    );
+
+    // Evidence is immutable: no rewrite, no removal, no other bytes.
+    for sql in [
+        format!("UPDATE integrations.webhook_evidence SET sealed = sealed || '\\x00'::bytea WHERE webhook_event_id = '{}'", recorded.id),
+        format!("UPDATE integrations.webhook_evidence SET key_version = 'v9' WHERE webhook_event_id = '{}'", recorded.id),
+        format!("DELETE FROM integrations.webhook_evidence WHERE webhook_event_id = '{}'", recorded.id),
+        format!(
+            "INSERT INTO integrations.webhook_evidence(webhook_event_id, key_version, key_reference, sealed, sealed_sha256, payload_sha256, byte_length)
+             VALUES ('{}', 'v1', 'aes256gcm:0000000000000000', '\\x00', sha256('\\x01'::bytea), sha256('\\x01'::bytea), 0)",
+            Uuid::from_u128(77)
+        ),
+    ] {
+        assert!(sqlstate(&world.pool, &sql).await.is_some(), "{sql}");
+    }
+    // The listener writes through its function alone and reads nothing back.
+    assert_eq!(
+        sqlstate_as(
+            &world.pool,
+            "deypay_provider_webhooks",
+            "SELECT count(*) FROM integrations.webhook_evidence"
+        )
+        .await
+        .as_deref(),
+        Some("42501")
+    );
+    assert!(alert_kinds(&world.pool).await.is_empty());
+
+    // Without a key the webhook is still recorded, never in plaintext, and the
+    // missing evidence is raised to operators.
+    let unkeyed = WebhookIntake::new(
+        vec![Arc::new(onswitch_webhooks()) as Arc<dyn WebhookAuthenticator>],
+        world.inbox.clone(),
+    );
+    let plain_body = polygon_receive(&evm_tx(52), "7");
+    let outcome = unkeyed
+        .receive("onswitch", &signed(&plain_body), plain_body.as_bytes())
+        .await;
+    assert!(matches!(outcome, IntakeOutcome::Accepted(_)));
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM integrations.webhook_evidence"
+        )
+        .await,
+        2
+    );
+    assert_eq!(alert_kinds(&world.pool).await, ["WEBHOOK_EVIDENCE_MISSING"]);
+
+    // A delivery refused for its evidence is counted and raised.
+    world
+        .inbox
+        .record_evidence_failure("ONSWITCH", EvidenceFailure::SealFailed)
+        .await;
+    assert_eq!(
+        alert_kinds(&world.pool).await,
+        ["WEBHOOK_EVIDENCE_FAILED", "WEBHOOK_EVIDENCE_MISSING"]
+    );
 }

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { REGULATORY_DISCLOSURE, REGULATORY_DISCLOSURE_TITLE } from "@/lib/regulatory-disclosure";
 import DeyPayLogo from "./DeyPayLogo";
 import s from "./deypay.module.css";
 
@@ -52,7 +53,15 @@ export default function DeyPayFooter() {
             ))}
           </nav>
         </div>
-        <div className="mt-14 flex flex-col gap-2 border-t border-(--dp-line) pt-6 text-[12px] text-(--dp-ink-500) sm:flex-row sm:justify-between">
+        <section
+          aria-label={REGULATORY_DISCLOSURE_TITLE}
+          className="mt-14 grid max-w-[60rem] gap-2 border-t border-(--dp-line) pt-6 text-[11px] leading-[1.6] text-(--dp-ink-500)"
+        >
+          {REGULATORY_DISCLOSURE.map((paragraph) => (
+            <p key={paragraph}>{paragraph}</p>
+          ))}
+        </section>
+        <div className="mt-6 flex flex-col gap-2 border-t border-(--dp-line) pt-6 text-[12px] text-(--dp-ink-500) sm:flex-row sm:justify-between">
           <p>© {new Date().getFullYear()} Kenule Africa Ltd. All rights reserved.</p>
           <p>Money features open after identity verification and the required approvals.</p>
         </div>

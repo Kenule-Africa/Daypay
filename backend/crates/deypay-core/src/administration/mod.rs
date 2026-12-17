@@ -284,6 +284,22 @@ endpoint!(
     id,
     [("approve", Bool)]
 );
+// Payment investigation (DEC-059): read-only evidence, indicators, and a
+// rate-limited, audited request for a fresh provider lookup. There is no
+// way to mark a payment completed.
+endpoint!(
+    PAYMENT_INVESTIGATION,
+    "SELECT admin.payment_investigation($1)",
+    id,
+    []
+);
+endpoint!(PAYMENT_INDICATORS, "SELECT admin.payment_indicators()", []);
+endpoint!(
+    PAYMENT_RECHECK,
+    "SELECT admin.request_payment_recheck($1, $2)",
+    id,
+    [("reason", Text)]
+);
 endpoint!(
     PAYMENT_RESOLUTION,
     "SELECT to_jsonb(admin.request_payment_resolution($1, $2, $3, $4, $5, $6, $7, $8, $9))",
@@ -409,6 +425,54 @@ endpoint!(
     id,
     [("reason", Text)]
 );
+// DEC-061: encrypted webhook evidence. Its state is readable with provider
+// operations; opening it (POST, audited, step-up) is a separate handler.
+endpoint!(
+    WEBHOOK_EVIDENCE,
+    "SELECT admin.webhook_evidence_status($1)",
+    id,
+    []
+);
+endpoint!(
+    WEBHOOK_EVIDENCE_HOLD,
+    "SELECT admin.hold_webhook_evidence($1, $2)",
+    id,
+    [("reason", Text)]
+);
+endpoint!(
+    WEBHOOK_EVIDENCE_RELEASE,
+    "SELECT admin.release_webhook_evidence($1, $2)",
+    id,
+    [("reason", Text)]
+);
+endpoint!(
+    WEBHOOK_EVIDENCE_DELETE,
+    "SELECT admin.delete_webhook_evidence($1, $2)",
+    id,
+    [("reason", Text)]
+);
+endpoint!(
+    WEBHOOK_EVIDENCE_RETENTION,
+    "SELECT admin.set_webhook_evidence_retention($1, $2)",
+    [("retention_days", Int), ("reason", Text)]
+);
+// DEC-061: an operator-requested chain inspection of one transaction, and
+// an immediate wallet-history entitlement check after a plan change.
+endpoint!(
+    DEPOSIT_RECOVERY,
+    "SELECT admin.request_deposit_recovery($1, $2, $3, $4)",
+    [
+        ("network", Text),
+        ("tx_hash", Text),
+        ("recipient", Text),
+        ("reason", Text)
+    ]
+);
+endpoint!(
+    DEPOSIT_HISTORY_RECHECK,
+    "SELECT admin.recheck_deposit_history($1)",
+    [("reason", Text)]
+);
 endpoint!(
     EMAILS,
     "SELECT admin.email_deliveries($1, $2::timestamptz, $3)",
@@ -459,6 +523,86 @@ endpoint!(
 
 // Emergency suspension. Lifting one is an EMERGENCY_RESTORE approval request.
 endpoint!(SUSPENSIONS, "SELECT admin.suspensions()", []);
+// Customer-facing service notices (DEC-059). Informational only: a notice
+// never suspends or restores anything; a suspension's notice ends with its
+// approved restoration.
+endpoint!(SERVICE_NOTICES, "SELECT admin.service_notices()", []);
+endpoint!(
+    SERVICE_NOTICE_PUBLISH,
+    "SELECT admin.publish_service_notice($1, $2, $3, $4, $5, $6)",
+    [
+        ("scope", Text),
+        ("provider", Text),
+        ("suspension_id", Id),
+        ("severity", Text),
+        ("title", Text),
+        ("message", Text)
+    ]
+);
+endpoint!(
+    SERVICE_NOTICE_END,
+    "SELECT admin.end_service_notice($1, $2)",
+    id,
+    [("reason", Text)]
+);
+
+// Administrator notification centre, alert settings and health reports
+// (DEC-060). Every read and write is bound to the calling operator in
+// PostgreSQL; organisation settings require ADMIN_ROLE_MANAGE with step-up.
+endpoint!(
+    ADMIN_NOTIFICATIONS,
+    "SELECT admin.my_notifications($1, $2, $3, $4::timestamptz, $5, $6)",
+    [
+        ("unread", Bool),
+        ("category", Text),
+        ("priority", Text),
+        ("before", Time),
+        ("before_id", Id),
+        ("limit", Int)
+    ]
+);
+endpoint!(
+    ADMIN_NOTIFICATION_SUMMARY,
+    "SELECT admin.notification_summary()",
+    []
+);
+endpoint!(
+    ADMIN_NOTIFICATION_READ,
+    "SELECT admin.read_notification($1)",
+    id,
+    []
+);
+endpoint!(
+    ADMIN_NOTIFICATIONS_READ_ALL,
+    "SELECT admin.read_all_notifications()",
+    []
+);
+endpoint!(ALERT_REPORT, "SELECT admin.alert_report($1)", id, []);
+endpoint!(ALERT_SETTINGS, "SELECT admin.alert_settings_view()", []);
+endpoint!(
+    ALERT_SETTINGS_UPDATE,
+    "SELECT admin.update_alert_settings($1, $2)",
+    [("settings", Json), ("reason", Text)]
+);
+endpoint!(
+    ALERT_RECIPIENT,
+    "SELECT admin.set_alert_recipient($1, $2, $3, $4)",
+    [
+        ("list", Text),
+        ("administrator", Id),
+        ("member", Bool),
+        ("reason", Text)
+    ]
+);
+endpoint!(
+    ALERT_PREFERENCES,
+    "SELECT admin.update_my_alert_preferences($1, $2, $3)",
+    [
+        ("email_muted", Json),
+        ("informational_email", Bool),
+        ("daily_reminder", Bool)
+    ]
+);
 endpoint!(
     SUSPEND,
     "SELECT to_jsonb(admin.suspend_operations($1, $2, $3, $4))",
@@ -574,6 +718,17 @@ pub fn routes(api: Api) -> Router {
             &p("/payment-orders/{id}/resolutions"),
             write(&PAYMENT_RESOLUTION),
         )
+        .route(&p("/payment-indicators"), read(&PAYMENT_INDICATORS))
+        .route(
+            &p("/payment-orders/{id}/investigation"),
+            read(&PAYMENT_INVESTIGATION),
+        )
+        .route(&p("/payment-orders/{id}/rechecks"), write(&PAYMENT_RECHECK))
+        .route(
+            &p("/service-notices"),
+            read(&SERVICE_NOTICES).merge(write(&SERVICE_NOTICE_PUBLISH)),
+        )
+        .route(&p("/service-notices/{id}/end"), write(&SERVICE_NOTICE_END))
         .route(
             &p("/payment-resolutions/{id}/decision"),
             write(&PAYMENT_RESOLUTION_DECISION),
@@ -604,7 +759,44 @@ pub fn routes(api: Api) -> Router {
         .route(&p("/approvals/{id}/decision"), post(decide_approval))
         .route(&p("/providers"), read(&PROVIDERS))
         .route(&p("/jobs/{id}/requeue"), write(&JOB_REQUEUE))
+        .route(&p("/deposits/recoveries"), write(&DEPOSIT_RECOVERY))
+        .route(&p("/webhooks/{id}/evidence"), read(&WEBHOOK_EVIDENCE))
+        .route(
+            &p("/webhooks/{id}/evidence/open"),
+            post(open_webhook_evidence),
+        )
+        .route(
+            &p("/webhooks/{id}/evidence/hold"),
+            write(&WEBHOOK_EVIDENCE_HOLD),
+        )
+        .route(
+            &p("/webhooks/{id}/evidence/release"),
+            write(&WEBHOOK_EVIDENCE_RELEASE),
+        )
+        .route(
+            &p("/webhooks/{id}/evidence/delete"),
+            write(&WEBHOOK_EVIDENCE_DELETE),
+        )
+        .route(
+            &p("/webhook-evidence/retention"),
+            write(&WEBHOOK_EVIDENCE_RETENTION),
+        )
+        .route(
+            &p("/deposits/history/recheck"),
+            write(&DEPOSIT_HISTORY_RECHECK),
+        )
         .route(&p("/notifications/emails"), read(&EMAILS))
+        .route(&p("/inbox"), read(&ADMIN_NOTIFICATIONS))
+        .route(&p("/inbox/summary"), read(&ADMIN_NOTIFICATION_SUMMARY))
+        .route(&p("/inbox/read-all"), write(&ADMIN_NOTIFICATIONS_READ_ALL))
+        .route(&p("/inbox/{id}/read"), write(&ADMIN_NOTIFICATION_READ))
+        .route(&p("/reports/{id}"), read(&ALERT_REPORT))
+        .route(
+            &p("/alert-settings"),
+            read(&ALERT_SETTINGS).merge(write(&ALERT_SETTINGS_UPDATE)),
+        )
+        .route(&p("/alert-settings/recipients"), write(&ALERT_RECIPIENT))
+        .route(&p("/alert-settings/mine"), write(&ALERT_PREFERENCES))
         .route(&p("/audit"), read(&AUDIT))
         .route(&p("/administrators"), read(&ADMINISTRATORS))
         .route(&p("/administrators/{id}"), read(&ADMINISTRATOR))
@@ -768,6 +960,93 @@ async fn manual_evidence(
         return unavailable();
     };
     let mut response = respond(data);
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("private, no-store"),
+    );
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+/// DEC-061: opens one webhook's sealed evidence with this process's key set
+/// and environment. The database audits the request before returning the
+/// sealed record. Integrity is checked on the full plaintext; the response
+/// carries only the redacted JSON view (personal and secret fields masked, a
+/// non-JSON body withheld) and is never cached.
+async fn open_webhook_evidence(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    use deypay_finops::webhooks::evidence::{EvidenceKeyring, redacted_view};
+    let Ok(id) = Uuid::parse_str(&id) else {
+        return invalid_request();
+    };
+    let Some(digest) = request_digest(&headers) else {
+        return unauthenticated();
+    };
+    let Ok(Some(keys)) = EvidenceKeyring::from_env() else {
+        return unavailable();
+    };
+    let record = match call(
+        api.pool(),
+        &digest,
+        false,
+        "SELECT admin.open_webhook_evidence($1)",
+        vec![Arg::Uuid(Some(id))],
+    )
+    .await
+    {
+        Ok(record) => record,
+        Err(e) => return failure(&e),
+    };
+    let text = |name: &str| record.get(name).and_then(Value::as_str).unwrap_or("");
+    let mut payload_sha256 = [0u8; 32];
+    let sealed = hex::decode(text("sealed")).ok();
+    let opened = match (
+        hex::decode_to_slice(text("payload_sha256"), &mut payload_sha256),
+        sealed,
+    ) {
+        (Ok(()), Some(sealed)) => keys.open(
+            text("key_version"),
+            text("key_reference"),
+            text("provider"),
+            &payload_sha256,
+            &sealed,
+        ),
+        _ => None,
+    };
+    let Some(plain) = opened else {
+        // Wrong or missing key version, or an altered record: never guessed at.
+        tracing::error!(webhook = %id, "Webhook evidence could not be opened or failed its integrity check");
+        return deypay_shared::errors::error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "EVIDENCE_UNREADABLE",
+            "This evidence cannot be opened with the installed keys or failed its integrity check.",
+            json!({}),
+        );
+    };
+    let (body, redacted_fields, body_status) = match redacted_view(&plain) {
+        Some((body, count)) => (body, count, "REDACTED_VIEW"),
+        None => (Value::Null, 0, "WITHHELD_NOT_JSON"),
+    };
+    drop(plain);
+    let mut response = respond(json!({
+        "webhook_id": id.to_string(),
+        "provider": text("provider"),
+        "event_type": text("event_type"),
+        "received_at": record.get("received_at"),
+        "key_version": text("key_version"),
+        "payload_sha256": text("payload_sha256"),
+        "byte_length": record.get("byte_length"),
+        "integrity": "VERIFIED",
+        "body_status": body_status,
+        "redacted_fields": redacted_fields,
+        "body": body,
+    }));
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("private, no-store"),

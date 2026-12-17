@@ -12,7 +12,8 @@
 //!
 //! [`WithdrawalWorker`] and [`ChainWorker`] are the worker lanes; each needs
 //! its own login and explicit enablement.
-use crate::deposits::postgres::PgDepositEvidence;
+use crate::deposits::discovery::{DepositDiscovery, DiscoverySettings};
+use crate::deposits::postgres::{PgDepositDiscovery, PgDepositEvidence};
 use crate::deposits::service::{ChainEvidence, DepositVerifier};
 use crate::payments::postgres::{PgPaymentExecution, PgRevenueVerification};
 use crate::payments::service::{PaymentExecutor, RevenueVerifier};
@@ -485,7 +486,7 @@ impl WithdrawalStore for PgWithdrawals {
                         counterparty_name, counterparty_relationship, fiat_currency, fiat_precision,
                         fiat_amount_minor
                  FROM withdrawals.customer_activity_page($1, $2::timestamptz, $3, $4, $5::text[], $6::text[],
-                                                         $7::date, $8::date, $9)",
+                                                         $7::date, $8::date, $9, $10)",
                 vec![
                     Arg::Id(Some(customer)),
                     Arg::Text(before.map(|(time, _)| time.to_owned())),
@@ -496,6 +497,7 @@ impl WithdrawalStore for PgWithdrawals {
                     Arg::Text(filter.from.clone()),
                     Arg::Text(filter.to.clone()),
                     Arg::Text(filter.search.clone()),
+                    Arg::Text(filter.asset.clone()),
                 ],
             )
             .await?;
@@ -885,6 +887,21 @@ impl ExecutionStore for PgWithdrawalExecution {
             .await?;
         Ok(())
     }
+
+    async fn record_history_restricted(
+        &self,
+        provider_wallet: Uuid,
+        page: u32,
+    ) -> Result<(), WithdrawalError> {
+        let page = i32::try_from(page).map_err(|_| WithdrawalError::InvalidRequest)?;
+        self.0
+            .call(
+                "SELECT deposits.record_history_restricted($1, $2)",
+                vec![Arg::Id(Some(provider_wallet)), Arg::Int(page)],
+            )
+            .await?;
+        Ok(())
+    }
 }
 
 fn wallet_targets(rows: &[PgRow]) -> Result<Vec<(Uuid, String)>, WithdrawalError> {
@@ -1058,6 +1075,14 @@ impl WithdrawalWorker {
         }
         let config = OnSwitchConfig::read(deployment, &get)?
             .ok_or("WITHDRAWAL_EXECUTION_ENABLED requires ONSWITCH_ENABLED=true")?;
+        // DEC-059: without a callback the provider sends no status webhooks
+        // for new payments; lookups stay authoritative, only slower to notice.
+        if deployment == Environment::Production && !config.has_payment_callback() {
+            tracing::warn!(
+                event = "payment_callback_not_configured",
+                "ONSWITCH_PAYMENT_CALLBACK_URL is not set; payment status relies on lookups"
+            );
+        }
         // The lease covers the provider deadline plus time to record the answer.
         let lease = u32::try_from(config.request_timeout().as_secs()).unwrap_or(60) + 30;
         let provider = OnSwitch::new(&config)?;
@@ -1178,6 +1203,7 @@ impl WithdrawalWorker {
 /// provider key.
 pub struct ChainWorker {
     deposits: DepositVerifier<PgDepositEvidence, ChainRpc>,
+    discovery: Option<DepositDiscovery<PgDepositDiscovery, ChainRpc>>,
     withdrawals: WithdrawalVerifier<PgWithdrawalVerification, ChainRpc>,
     revenue: RevenueVerifier<PgRevenueVerification, ChainRpc>,
     probes: Vec<ChainRpc>,
@@ -1203,6 +1229,14 @@ impl ChainWorker {
         let withdrawal_sources = ChainRpc::from_env(&get)?;
         let revenue_sources = ChainRpc::from_env(&get)?;
         let probes = ChainRpc::from_env(&get)?;
+        let discovery = match discovery_settings(&get)? {
+            None => None,
+            Some(settings) => Some(DepositDiscovery::new(
+                PgDepositDiscovery::new(pool.clone()),
+                ChainRpc::from_env(&get)?,
+                settings,
+            )),
+        };
         if deposit_sources.is_empty() {
             return Err("CHAIN_OBSERVER_ENABLED requires POLYGON_RPC_URL or SOLANA_RPC_URL");
         }
@@ -1218,6 +1252,7 @@ impl ChainWorker {
                 30,
                 7200,
             ),
+            discovery,
             withdrawals: WithdrawalVerifier::new(
                 PgWithdrawalVerification::new(pool.clone()),
                 withdrawal_sources,
@@ -1244,6 +1279,32 @@ impl ChainWorker {
 
     /// One pass over deposits and withdrawals; returns whether anything was recorded.
     pub async fn tick(&self) -> Result<bool, WithdrawalError> {
+        // Discovery first, so the transactions it finds are inspected in this pass.
+        let discovered = match &self.discovery {
+            None => false,
+            Some(discovery) => {
+                let report = discovery
+                    .run_once(self.batch)
+                    .await
+                    .map_err(|_| WithdrawalError::Unavailable)?;
+                if report.failures > 0 {
+                    tracing::warn!(
+                        event = "deposit_discovery_failure",
+                        failures = report.failures,
+                        rate_limited = report.rate_limited,
+                        "Chain discovery pages were not served; those cursors back off"
+                    );
+                }
+                if report.transactions > 0 {
+                    tracing::info!(
+                        event = "deposit_discovery",
+                        transactions = report.transactions,
+                        "Chain discovery found transactions to inspect"
+                    );
+                }
+                report.worked()
+            }
+        };
         let deposits = self
             .deposits
             .run_once(self.batch)
@@ -1274,19 +1335,118 @@ impl ChainWorker {
                 "Withdrawals settled on chain evidence"
             );
         }
-        Ok(deposits.transfers
-            + deposits.absences
-            + deposits.recovered
-            + withdrawals.verdicts
-            + withdrawals.balances
-            + revenue.verdicts
-            > 0)
+        Ok(discovered
+            || deposits.transfers
+                + deposits.absences
+                + deposits.recovered
+                + withdrawals.verdicts
+                + withdrawals.balances
+                + revenue.verdicts
+                > 0)
     }
+}
+
+/// Independent deposit discovery (DEC-061) runs with the chain observer
+/// unless `DEPOSIT_DISCOVERY_ENABLED=false`. It only finds transactions for
+/// the observer to inspect; it never records an amount or credits.
+/// `DEPOSIT_DISCOVERY_INTERVAL_SECONDS` (15–3600, default 60) spaces completed
+/// scans of one address, `DEPOSIT_DISCOVERY_LOOKBACK_BLOCKS` (0–1 000 000,
+/// default 43 200 ≈ one day of Polygon) bounds a new address's first scan and
+/// `DEPOSIT_DISCOVERY_RANGE_BLOCKS` (1–10 000, default 2 000) bounds one
+/// `eth_getLogs` request. `DEPOSIT_DISCOVERY_ACCOUNT_REFRESH_SECONDS`
+/// (60–86 400, default 900) spaces the safety-net refresh of each Solana
+/// owner's token-account list; a first deposit to a new token account is
+/// found sooner, by the scan of the owner address itself.
+fn discovery_settings(
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<DiscoverySettings>, &'static str> {
+    match get("DEPOSIT_DISCOVERY_ENABLED").as_deref() {
+        None | Some("true") => {}
+        Some("false") => return Ok(None),
+        Some(_) => return Err("Invalid DEPOSIT_DISCOVERY_ENABLED"),
+    }
+    let defaults = DiscoverySettings::default();
+    let number = |name: &'static str, min: u64, max: u64, default: u64| match get(name) {
+        None => Ok(default),
+        Some(text) => text
+            .parse::<u64>()
+            .ok()
+            .filter(|value| (min..=max).contains(value))
+            .ok_or(name),
+    };
+    let interval = number(
+        "DEPOSIT_DISCOVERY_INTERVAL_SECONDS",
+        15,
+        3600,
+        u64::from(defaults.interval_seconds),
+    )
+    .map_err(|_| "Invalid DEPOSIT_DISCOVERY_INTERVAL_SECONDS")?;
+    Ok(Some(DiscoverySettings {
+        interval_seconds: u32::try_from(interval).unwrap_or(defaults.interval_seconds),
+        lookback_blocks: number(
+            "DEPOSIT_DISCOVERY_LOOKBACK_BLOCKS",
+            0,
+            1_000_000,
+            defaults.lookback_blocks,
+        )
+        .map_err(|_| "Invalid DEPOSIT_DISCOVERY_LOOKBACK_BLOCKS")?,
+        range_blocks: number(
+            "DEPOSIT_DISCOVERY_RANGE_BLOCKS",
+            1,
+            10_000,
+            defaults.range_blocks,
+        )
+        .map_err(|_| "Invalid DEPOSIT_DISCOVERY_RANGE_BLOCKS")?,
+        refresh_seconds: u32::try_from(
+            number(
+                "DEPOSIT_DISCOVERY_ACCOUNT_REFRESH_SECONDS",
+                60,
+                86_400,
+                u64::from(defaults.refresh_seconds),
+            )
+            .map_err(|_| "Invalid DEPOSIT_DISCOVERY_ACCOUNT_REFRESH_SECONDS")?,
+        )
+        .unwrap_or(defaults.refresh_seconds),
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_is_on_with_the_observer_and_bounded() {
+        let read = |values: &'static [(&'static str, &'static str)]| {
+            discovery_settings(&move |name: &str| {
+                values
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_owned())
+            })
+        };
+        assert_eq!(read(&[]).unwrap(), Some(DiscoverySettings::default()));
+        assert_eq!(
+            read(&[("DEPOSIT_DISCOVERY_ENABLED", "false")]).unwrap(),
+            None
+        );
+        assert!(read(&[("DEPOSIT_DISCOVERY_ENABLED", "yes")]).is_err());
+        assert!(read(&[("DEPOSIT_DISCOVERY_INTERVAL_SECONDS", "5")]).is_err());
+        assert!(read(&[("DEPOSIT_DISCOVERY_RANGE_BLOCKS", "0")]).is_err());
+        assert!(read(&[("DEPOSIT_DISCOVERY_LOOKBACK_BLOCKS", "2000000")]).is_err());
+        assert!(read(&[("DEPOSIT_DISCOVERY_ACCOUNT_REFRESH_SECONDS", "30")]).is_err());
+        assert!(read(&[("DEPOSIT_DISCOVERY_ACCOUNT_REFRESH_SECONDS", "90000")]).is_err());
+        let refresh = read(&[("DEPOSIT_DISCOVERY_ACCOUNT_REFRESH_SECONDS", "300")])
+            .unwrap()
+            .unwrap();
+        assert_eq!(refresh.refresh_seconds, 300);
+        let custom = read(&[
+            ("DEPOSIT_DISCOVERY_INTERVAL_SECONDS", "120"),
+            ("DEPOSIT_DISCOVERY_RANGE_BLOCKS", "500"),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!((custom.interval_seconds, custom.range_blocks), (120, 500));
+    }
 
     fn pool() -> PgPool {
         sqlx::postgres::PgPoolOptions::new()

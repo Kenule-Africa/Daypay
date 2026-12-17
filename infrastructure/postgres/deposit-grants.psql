@@ -22,6 +22,12 @@ GRANT SELECT, INSERT ON payments.deposit_observations, payments.deposit_screenin
 -- observer and the provider-history scan marks. A hint never credits.
 GRANT SELECT, INSERT, UPDATE ON payments.deposit_recovery_hints, payments.deposit_history_cursors
     TO deypay_deposits_owner;
+-- Independent chain discovery (DEC-061): cursors and Solana owners.
+GRANT SELECT, INSERT, UPDATE ON payments.deposit_discovery_cursors, payments.deposit_discovery_owners
+    TO deypay_deposits_owner;
+-- The account-level history pause (DEC-061): set on a plan refusal, lifted
+-- by the next recorded page.
+GRANT SELECT, INSERT, UPDATE, DELETE ON payments.deposit_history_entitlement TO deypay_deposits_owner;
 GRANT SELECT (id, provider_id, environment, status, external_wallet_id, addresses) ON custody.provider_wallets
     TO deypay_deposits_owner;
 GRANT SELECT (provider_id, environment, asset_network_id, provider_asset_code, status)
@@ -30,7 +36,7 @@ GRANT EXECUTE ON FUNCTION integrations.environment_status() TO deypay_deposits_o
 -- Registries and address records are read, never written.
 GRANT SELECT ON wallets.networks, integrations.provider_networks TO deypay_deposits_owner;
 GRANT SELECT (id, symbol, accounting_precision) ON wallets.assets TO deypay_deposits_owner;
-GRANT SELECT (id, asset_id, network_id, token_contract, token_decimals, status, verification_status)
+GRANT SELECT (id, asset_id, network_id, token_contract, token_decimals, deposit_enabled, status, verification_status)
     ON wallets.asset_networks TO deypay_deposits_owner;
 GRANT SELECT (id, wallet_profile_id, asset_network_id, network_id, provider_id, address, memo_tag, status,
     external_wallet_reference, created_at) ON wallets.wallet_addresses TO deypay_deposits_owner;
@@ -85,7 +91,13 @@ GRANT EXECUTE ON FUNCTION
     deposits.record_chain_transfer(text,text,text,text,text,text,text,text,integer,boolean,text,bytea,timestamptz),
     deposits.record_chain_absence(uuid,text,text,bytea,timestamptz),
     deposits.recovery_work(integer),
-    deposits.finish_recovery(uuid,text)
+    deposits.finish_recovery(uuid,text),
+    deposits.discovery_owners(integer,integer),
+    deposits.record_discovery_accounts(text,text,text[]),
+    deposits.record_discovery_owner_failure(text,text),
+    deposits.discovery_work(integer),
+    deposits.record_discovery_page(uuid,text,text,text[],text,text,text,boolean,integer),
+    deposits.record_discovery_failure(uuid,text)
 TO deypay_deposit_observer;
 -- Readiness probes (provider-grants.psql owns them). The withdrawal script
 -- grants the history scan to its executor and the recovery request to its
@@ -111,7 +123,9 @@ DECLARE
         'deypay_withdrawal_verifier'];
     deposit_tables CONSTANT regclass[] := ARRAY['payments.deposits','payments.deposit_observations',
         'payments.deposit_screening_decisions','integrations.provider_networks',
-        'payments.deposit_recovery_hints','payments.deposit_history_cursors']::regclass[];
+        'payments.deposit_recovery_hints','payments.deposit_history_cursors',
+        'payments.deposit_discovery_cursors','payments.deposit_discovery_owners',
+        'payments.deposit_history_entitlement']::regclass[];
     runtime text[];
     offending text;
 BEGIN
@@ -225,9 +239,16 @@ BEGIN
         ('deypay_deposit_observer', 'deposits.record_chain_absence(uuid,text,text,bytea,timestamptz)'),
         ('deypay_deposit_observer', 'deposits.recovery_work(integer)'),
         ('deypay_deposit_observer', 'deposits.finish_recovery(uuid,text)'),
+        ('deypay_deposit_observer', 'deposits.discovery_owners(integer,integer)'),
+        ('deypay_deposit_observer', 'deposits.record_discovery_accounts(text,text,text[])'),
+        ('deypay_deposit_observer', 'deposits.record_discovery_owner_failure(text,text)'),
+        ('deypay_deposit_observer', 'deposits.discovery_work(integer)'),
+        ('deypay_deposit_observer', 'deposits.record_discovery_page(uuid,text,text,text[],text,text,text,boolean,integer)'),
+        ('deypay_deposit_observer', 'deposits.record_discovery_failure(uuid,text)'),
         ('deypay_withdrawal_executor', 'deposits.history_targets(integer,integer)'),
         ('deypay_withdrawal_executor', 'deposits.record_history_page(uuid,integer,jsonb,boolean,bytea,integer)'),
         ('deypay_withdrawal_executor', 'deposits.record_history_failure(uuid,integer)'),
+        ('deypay_withdrawal_executor', 'deposits.record_history_restricted(uuid,integer)'),
         ('deypay_ledger_controller', 'deposits.decide_screening(uuid,text,text,uuid)'),
         ('deypay_ledger_controller', 'deposits.resolve_review(uuid,text,text,uuid)'),
         ('deypay_provider_owner', 'deposits.record_provider_observation(uuid)'))

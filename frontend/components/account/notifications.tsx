@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import * as React from "react";
 import { Notice } from "@/components/ui/notice";
+import { SYNC_EVENT } from "@/components/account/live-sync";
 import { Spinner } from "@/components/ui/spinner";
 import { describeFailure, request } from "@/lib/api";
 import type { AppNotification } from "@/lib/contracts";
@@ -57,12 +58,14 @@ export function subscribeUnread(listener: (value: number | null) => void) {
   if (listeners.size === 1) {
     poller = window.setInterval(refreshUnread, POLL_MS);
     document.addEventListener("visibilitychange", refreshWhenShown);
+    window.addEventListener(SYNC_EVENT, refreshWhenShown);
   }
   return () => {
     listeners.delete(listener);
     if (listeners.size === 0) {
       window.clearInterval(poller);
       document.removeEventListener("visibilitychange", refreshWhenShown);
+      window.removeEventListener(SYNC_EVENT, refreshWhenShown);
     }
   };
 }
@@ -70,8 +73,9 @@ export function subscribeUnread(listener: (value: number | null) => void) {
 /**
  * The unread count beside the account navigation. The server supplies it with
  * each account render; the page then asks every 15 seconds while visible and
- * when it becomes visible again. The same count drives the in-app toasts. There
- * is no socket or push channel. Without an answer it shows the plain bell.
+ * when it becomes visible again, and at once when the live sync stream reports
+ * a committed change (DEC-061). The same count drives the in-app toasts.
+ * Without an answer it shows the plain bell.
  */
 export function NotificationBell({
   initial,

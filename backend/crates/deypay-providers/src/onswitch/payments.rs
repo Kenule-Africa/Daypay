@@ -181,6 +181,8 @@ struct MetaData {
     hash: Option<String>,
     #[serde(default)]
     explorer_url: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -204,6 +206,13 @@ struct PaymentData {
     deposit: Option<DepositData>,
     #[serde(default)]
     meta: Option<MetaData>,
+}
+
+/// The `data` of a `POST /payment/confirm` answer.
+#[derive(Deserialize)]
+struct ConfirmData {
+    reference: String,
+    status: String,
 }
 
 impl PaymentData {
@@ -254,8 +263,15 @@ impl PaymentData {
             explorer_url: meta
                 .explorer_url
                 .filter(|url| graphic(url, 512) && url.starts_with("https://")),
+            session_id: meta.session_id.filter(|session| nip_session(session)),
         })
     }
+}
+
+/// A NIP session reference: digits only (30 in the documented example),
+/// so nothing else from `meta` can reach a receipt.
+fn nip_session(text: &str) -> bool {
+    (12..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 #[derive(Deserialize)]
@@ -494,7 +510,19 @@ fn quote_body(request: &QuoteRequest) -> Result<(&'static str, String), Provider
     }
 }
 
-fn initiate_body(request: &InitiateRequest) -> Result<(&'static str, String), ProviderError> {
+/// DEYPAY's webhook address, when configured (DEC-059): the provider then
+/// reports this payment's status changes to the verified webhook endpoint.
+fn callback(body: Body, url: Option<&reqwest::Url>) -> Result<Body, ProviderError> {
+    match url {
+        None => Ok(body),
+        Some(url) => body.text("callback_url", url.as_str()),
+    }
+}
+
+fn initiate_body(
+    request: &InitiateRequest,
+    callback_url: Option<&reqwest::Url>,
+) -> Result<(&'static str, String), ProviderError> {
     let reference = request.reference().to_string();
     match request {
         InitiateRequest::Onramp {
@@ -520,6 +548,7 @@ fn initiate_body(request: &InitiateRequest) -> Result<(&'static str, String), Pr
                 .flag("exact_output", *exact_output)?
                 .object("beneficiary", beneficiary)?
                 .text("reference", &reference)?;
+            let body = callback(body, callback_url)?;
             Ok((
                 "/onramp/initiate",
                 developer(body, developer_fee.as_ref())?.finish()?,
@@ -552,6 +581,7 @@ fn initiate_body(request: &InitiateRequest) -> Result<(&'static str, String), Pr
                 }
                 body = body.text("sender_name", sender)?;
             }
+            let body = callback(body, callback_url)?;
             Ok((
                 "/offramp/initiate",
                 developer(body, developer_fee.as_ref())?.finish()?,
@@ -586,6 +616,7 @@ fn initiate_body(request: &InitiateRequest) -> Result<(&'static str, String), Pr
                 )?
                 .text("refund_address", refund_address)?
                 .text("reference", &reference)?;
+            let body = callback(body, callback_url)?;
             Ok((
                 "/swap/initiate",
                 developer(body, developer_fee.as_ref())?.finish()?,
@@ -626,7 +657,7 @@ impl PaymentProvider for OnSwitch {
         &self,
         request: &InitiateRequest,
     ) -> Result<Evidenced<PaymentRecord>, ProviderError> {
-        let (path, body) = initiate_body(request)?;
+        let (path, body) = initiate_body(request, self.payment_callback.as_ref())?;
         let response = self
             .http
             .send_text(
@@ -684,6 +715,56 @@ impl PaymentProvider for OnSwitch {
         };
         Ok(Evidenced {
             value,
+            sha256: response.sha256,
+        })
+    }
+
+    /// `POST /payment/confirm {reference}` (`api-reference/payment/confirm-deposit.md`):
+    /// asks the provider to look for the customer's transfer now (DEC-059).
+    /// State-changing and never repeated after an unknown outcome. The answer
+    /// is the provider's stated status only: an acknowledgement, even
+    /// PROCESSING, is never evidence that the customer's money arrived. While
+    /// DEYPAY's key is rate-limited nothing is sent.
+    async fn confirm_payment(&self, reference: Uuid) -> Result<Evidenced<String>, ProviderError> {
+        if let Some(left) = self.http.read_pause() {
+            let mut error = ProviderError::new(ProviderErrorKind::RateLimited, Delivery::NotSent);
+            error.retry_after_seconds =
+                Some(u32::try_from(left.as_millis().div_ceil(1000)).unwrap_or(u32::MAX));
+            return Err(error);
+        }
+        let reference = reference.to_string();
+        let body = Body::default().text("reference", &reference)?.finish()?;
+        let response = self
+            .http
+            .send_text(
+                reqwest::Method::POST,
+                "/payment/confirm",
+                &[],
+                Some(body),
+                RequestKind::StateChanging,
+            )
+            .await?;
+        if let Some(failure) = response.failure(RequestKind::StateChanging) {
+            return Err(failure);
+        }
+        let uncertain = ProviderError::new(ProviderErrorKind::InvalidResponse, Delivery::Uncertain)
+            .with_status(response.status.as_u16());
+        let envelope: Envelope<ConfirmData> =
+            serde_json::from_slice(&response.body).map_err(|_| uncertain)?;
+        if !envelope.success {
+            return Err(
+                ProviderError::new(ProviderErrorKind::Rejected, Delivery::Uncertain)
+                    .with_status(response.status.as_u16()),
+            );
+        }
+        let status = envelope
+            .data
+            .flatten()
+            .filter(|data| data.reference.eq_ignore_ascii_case(&reference))
+            .and_then(|data| super::status_label(&data.status))
+            .ok_or(uncertain)?;
+        Ok(Evidenced {
+            value: status,
             sha256: response.sha256,
         })
     }
@@ -1066,32 +1147,45 @@ mod tests {
         .unwrap();
         assert_eq!(path, "/swap/quote");
         assert!(!body.contains("developer"), "{body}");
-        let (path, body) = initiate_body(&InitiateRequest::Swap {
-            reference: REFERENCE,
-            from_asset: "polygon:usdc".into(),
-            to_asset: "polygon:usdt".into(),
-            amount: "25.5".into(),
-            exact_output: false,
-            wallet_address: "0xabc0000000000000000000000000000000000001".into(),
-            refund_address: "0xabc0000000000000000000000000000000000002".into(),
-            developer_fee: None,
-        })
+        let (path, body) = initiate_body(
+            &InitiateRequest::Swap {
+                reference: REFERENCE,
+                from_asset: "polygon:usdc".into(),
+                to_asset: "polygon:usdt".into(),
+                amount: "25.5".into(),
+                exact_output: false,
+                wallet_address: "0xabc0000000000000000000000000000000000001".into(),
+                refund_address: "0xabc0000000000000000000000000000000000002".into(),
+                developer_fee: None,
+            },
+            None,
+        )
         .unwrap();
         assert_eq!(path, "/swap/initiate");
         assert!(!body.contains("developer"), "{body}");
+        assert!(!body.contains("callback_url"), "{body}");
         assert!(body.contains(&REFERENCE.to_string()));
-        let (_, body) = initiate_body(&InitiateRequest::Swap {
-            reference: REFERENCE,
-            from_asset: "solana:usdc".into(),
-            to_asset: "solana:usdt".into(),
-            amount: "25.5".into(),
-            exact_output: false,
-            wallet_address: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin".into(),
-            refund_address: "Fh5k1pVqC9VY9Ht3mLsSRnVwZo7y8ymMv1WvJZ4xs5Hj".into(),
-            developer_fee: Some(fee()),
-        })
+        let callback_url =
+            reqwest::Url::parse("https://deypay.app/api/v1/webhooks/onswitch").unwrap();
+        let (_, body) = initiate_body(
+            &InitiateRequest::Swap {
+                reference: REFERENCE,
+                from_asset: "solana:usdc".into(),
+                to_asset: "solana:usdt".into(),
+                amount: "25.5".into(),
+                exact_output: false,
+                wallet_address: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin".into(),
+                refund_address: "Fh5k1pVqC9VY9Ht3mLsSRnVwZo7y8ymMv1WvJZ4xs5Hj".into(),
+                developer_fee: Some(fee()),
+            },
+            Some(&callback_url),
+        )
         .unwrap();
         let sent: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            sent["callback_url"],
+            "https://deypay.app/api/v1/webhooks/onswitch"
+        );
         assert_eq!(sent["developer_fee"], serde_json::json!(0.5));
         assert_eq!(
             sent["developer_recipient"],
@@ -1125,6 +1219,31 @@ mod tests {
         ))
         .unwrap();
         assert!(data.into_record().unwrap().developer_fee.is_none());
+    }
+
+    #[test]
+    fn a_bank_payout_keeps_only_a_well_formed_nip_session_reference() {
+        let read = |meta: &str| {
+            let data: PaymentData = serde_json::from_str(&format!(
+                r#"{{"status":"COMPLETED","type":"OFFRAMP","reference":"{REFERENCE}","meta":{meta}}}"#
+            ))
+            .unwrap();
+            data.into_record().unwrap().session_id
+        };
+        assert_eq!(
+            read(r#"{"session_id":"184729305611082934715600428391"}"#).as_deref(),
+            Some("184729305611082934715600428391")
+        );
+        // Not yet available, or not a session reference: nothing is kept.
+        for meta in [
+            "{}",
+            r#"{"session_id":null}"#,
+            r#"{"session_id":"S1"}"#,
+            r#"{"session_id":"1847 2930 5611"}"#,
+            r#"{"session_id":"<script>1234567890123</script>"}"#,
+        ] {
+            assert_eq!(read(meta), None, "{meta}");
+        }
     }
 
     #[test]
@@ -1237,6 +1356,71 @@ mod tests {
         let error = client(origin).initiate(&request).await.unwrap_err();
         server.join().unwrap();
         assert_eq!(error.delivery, Delivery::Answered);
+    }
+
+    #[tokio::test]
+    async fn initiations_carry_the_configured_callback() {
+        let record = format!(
+            r#"{{"success":true,"message":"ok","timestamp":"x","data":{{"status":"AWAITING_DEPOSIT","type":"SWAP","reference":"{REFERENCE}","meta":{{}}}}}}"#
+        );
+        let (origin, server) = serve_once(Some(answer("200 OK", &record)));
+        let request = InitiateRequest::Swap {
+            reference: REFERENCE,
+            from_asset: "polygon:usdc".into(),
+            to_asset: "polygon:usdt".into(),
+            amount: "25.5".into(),
+            exact_output: false,
+            wallet_address: "0xabc0000000000000000000000000000000000001".into(),
+            refund_address: "0xabc0000000000000000000000000000000000002".into(),
+            developer_fee: None,
+        };
+        let _ = client(origin)
+            .with_payment_callback("https://deypay.app/api/v1/webhooks/onswitch")
+            .initiate(&request)
+            .await;
+        let sent = body_of(&server.join().unwrap());
+        assert_eq!(
+            sent["callback_url"],
+            "https://deypay.app/api/v1/webhooks/onswitch"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_confirmation_is_the_providers_stated_status_only() {
+        let confirmed = format!(
+            r#"{{"success":true,"status":200,"message":"Payment confirmed successfully","timestamp":"2026-04-18T14:22:08.631Z","data":{{"reference":"{REFERENCE}","status":"PROCESSING"}}}}"#
+        );
+        let (origin, server) = serve_once(Some(answer("200 OK", &confirmed)));
+        let answer_value = client(origin).confirm_payment(REFERENCE).await.unwrap();
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /payment/confirm "), "{request}");
+        assert_eq!(
+            body_of(&request),
+            serde_json::json!({ "reference": REFERENCE.to_string() })
+        );
+        assert_eq!(answer_value.value, "PROCESSING");
+        // An answer about another reference is not this payment's evidence.
+        let other = confirmed.replace(&REFERENCE.to_string(), &Uuid::nil().to_string());
+        let (origin, server) = serve_once(Some(answer("200 OK", &other)));
+        let error = client(origin).confirm_payment(REFERENCE).await.unwrap_err();
+        server.join().unwrap();
+        assert_eq!(error.delivery, Delivery::Uncertain);
+        // A server failure leaves the outcome unknown: never resent.
+        let (origin, server) = serve_once(Some(answer("502 Bad Gateway", "{}")));
+        let error = client(origin).confirm_payment(REFERENCE).await.unwrap_err();
+        server.join().unwrap();
+        assert_eq!(error.delivery, Delivery::Uncertain);
+        // An explicit refusal is an answer.
+        let (origin, server) = serve_once(Some(answer(
+            "400 Bad Request",
+            r#"{"success":false,"message":"x","timestamp":"x","data":null}"#,
+        )));
+        let error = client(origin).confirm_payment(REFERENCE).await.unwrap_err();
+        server.join().unwrap();
+        assert_eq!(
+            (error.kind, error.delivery),
+            (ProviderErrorKind::InvalidRequest, Delivery::Answered)
+        );
     }
 
     #[tokio::test]

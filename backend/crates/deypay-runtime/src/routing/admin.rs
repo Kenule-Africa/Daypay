@@ -5,7 +5,8 @@
 //! `deypay_admin_gateway` only. It holds the MFA sealing key in a protected
 //! file and no provider, custody, signing or email credential. It also runs
 //! the queued reconciliation worker, which executes requested suites as the
-//! administrator who requested them.
+//! administrator who requested them, and the administrative alert run
+//! (DEC-060), which turns recorded evidence into role-routed notifications.
 //!
 //! `deypay-admin bootstrap` creates one of the first administrators under
 //! change control; it connects with a separate database-administrator URL
@@ -53,6 +54,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Duration::from_secs(poll),
         ));
     }
+    if std::env::var("ADMIN_ALERTS_ENABLED").as_deref() != Ok("false") {
+        let poll = std::env::var("ADMIN_ALERTS_POLL_SECONDS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|s| (15..=600).contains(s))
+            .unwrap_or(60);
+        let revision = std::env::var("DEYPAY_RELEASE_REVISION")
+            .ok()
+            .filter(|r| valid_revision(r));
+        tokio::spawn(alert_worker(
+            pool.clone(),
+            Duration::from_secs(poll),
+            revision,
+        ));
+    }
     let addr = api_bind(std::env::var("API_BIND_ADDR").ok().as_deref())?;
     let ready_pool = pool.clone();
     let routes = auth
@@ -86,6 +102,58 @@ async fn gateway_ready(pool: &PgPool) -> bool {
         tokio::time::timeout(Duration::from_secs(2), check).await,
         Ok(Ok(true))
     )
+}
+
+/// A release identifier safe to record: letters, digits and `._:@/-`.
+fn valid_revision(value: &str) -> bool {
+    (1..=100).contains(&value.len())
+        && value.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'@' | b'/' | b'-')
+        })
+}
+
+/// Runs `admin.run_alerts` on a fixed cadence (DEC-060). Each run is one
+/// transaction and is idempotent: a crash or restart repeats nothing that
+/// committed, and a missed weekly or daily report is produced by the next
+/// run. It reads only recorded evidence and sends nothing itself; the email
+/// lane delivers what it queues.
+async fn alert_worker(pool: PgPool, poll: Duration, revision: Option<String>) {
+    loop {
+        let run = sqlx::query_scalar::<_, serde_json::Value>("SELECT admin.run_alerts($1)")
+            .bind(revision.as_deref())
+            .fetch_one(&pool)
+            .await;
+        match run {
+            Ok(summary) => tracing::debug!(%summary, "admin alert run"),
+            Err(e) => {
+                let code = e
+                    .as_database_error()
+                    .and_then(|d| d.code().map(|c| c.into_owned()))
+                    .unwrap_or_else(|| "UNAVAILABLE".into());
+                tracing::warn!(sqlstate = %code, "admin alert run failed")
+            }
+        }
+        // DEC-061: webhook evidence past the retention policy (none while the
+        // policy is unset; held evidence never expires).
+        match sqlx::query_scalar::<_, i32>("SELECT admin.expire_webhook_evidence(500)")
+            .fetch_one(&pool)
+            .await
+        {
+            Ok(0) => {}
+            Ok(expired) => tracing::info!(
+                expired,
+                "webhook evidence expired under the retention policy"
+            ),
+            Err(e) => {
+                let code = e
+                    .as_database_error()
+                    .and_then(|d| d.code().map(|c| c.into_owned()))
+                    .unwrap_or_else(|| "UNAVAILABLE".into());
+                tracing::warn!(sqlstate = %code, "webhook evidence expiry failed")
+            }
+        }
+        tokio::time::sleep(poll).await;
+    }
 }
 
 /// Claims queued reconciliation requests one at a time. A failed run rolls

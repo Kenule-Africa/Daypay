@@ -7,6 +7,7 @@ use axum::Router;
 use deypay_finops::execution::provider_jobs::PgWebhookInbox;
 use deypay_finops::webhooks::didit as verification_notices;
 use deypay_finops::webhooks::email as email_reports;
+use deypay_finops::webhooks::evidence::EvidenceKeyring;
 use deypay_finops::webhooks::routes as provider_webhooks;
 use deypay_providers::brevo::BrevoWebhooks;
 use deypay_providers::contracts::operations::{WebhookAuthenticator, WebhookIntake};
@@ -33,6 +34,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if config.is_none() && brevo.is_none() && didit.is_none() {
         return Err("No provider webhook is configured for the webhook listener".into());
     }
+    // DEC-061: with an evidence key installed, every authenticated provider
+    // body is kept sealed, or refused. A key file that is present but unusable
+    // stops the listener; nothing is ever kept in plaintext.
+    let evidence = EvidenceKeyring::from_env()?;
+    match &evidence {
+        Some(keys) => tracing::info!(
+            key_version = keys.active_version(),
+            "Webhook evidence is kept encrypted"
+        ),
+        None => {
+            tracing::warn!("No webhook evidence key is installed; raw webhook evidence is not kept")
+        }
+    }
     let pool = database::pool(&settings)?;
     let access = database::WorkloadAccess::Webhooks;
     if !access.ready(&pool).await {
@@ -43,7 +57,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let inbox = PgWebhookInbox::new(pool.clone(), config.environment());
         let authenticators: Vec<Arc<dyn WebhookAuthenticator>> =
             vec![Arc::new(OnSwitchWebhooks::new(config))];
-        let intake = Arc::new(WebhookIntake::new(authenticators, inbox));
+        let mut intake = WebhookIntake::new(authenticators, inbox);
+        if let Some(keys) = evidence {
+            intake = intake.with_evidence(Arc::new(keys));
+        }
+        let intake = Arc::new(intake);
         app = app.merge(provider_webhooks::routes(intake));
     }
     if let Some(brevo) = brevo {

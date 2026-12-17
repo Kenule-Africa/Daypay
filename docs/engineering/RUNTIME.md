@@ -26,6 +26,19 @@ HTTP liveness is available at `/health/live`; readiness is at `/health/ready`. T
 
 `DEYPAY_TRUSTED_PROXY`, when set, is one IPv4 address or a /24–/32. The gateway then takes `X-Real-IP` only from that peer and uses it for the edge rate limits. Any other value is rejected at startup. Leave it unset on the local stack. Production sets `172.30.10.8`, the ingress address on the edge network. Client-supplied forwarding headers are replaced by the public Nginx with the TCP client.
 
+## DEC-061 settings — deposit discovery and webhook evidence
+
+| Setting | Lane | Meaning |
+|---|---|---|
+| `CHAIN_DEPOSIT_DISCOVERY_ENABLED` | chain | Discovery runs with the chain observer unless `false` |
+| `CHAIN_DEPOSIT_DISCOVERY_INTERVAL_SECONDS` | chain | 15–3600, default 60: spacing of completed scans of one address |
+| `CHAIN_DEPOSIT_DISCOVERY_LOOKBACK_BLOCKS` | chain | 0–1 000 000, default 43 200 (about one day of Polygon): a new address's first scan |
+| `CHAIN_DEPOSIT_DISCOVERY_RANGE_BLOCKS` | chain | 1–10 000, default 2 000: blocks per `eth_getLogs` request |
+| `CHAIN_DEPOSIT_DISCOVERY_ACCOUNT_REFRESH_SECONDS` | chain | 60–86 400, default 900: how often each Solana owner's token accounts are listed again; a new transaction on the owner address forces it sooner |
+| `WEBHOOK_EVIDENCE_KEYS` | webhooks, admin (unprefixed, like `CUSTODY_KEK`) | `vN:<64 hex>[,vM:<64 hex>…]`, newest first. The supervisor writes `/run/deypay/webhooks-DEYPAY_WEBHOOK_EVIDENCE_KEYS_FILE` with only the active key and `/run/deypay/admin-…` with the whole set, mode 0400. An invalid file stops the webhook listener; a missing one leaves evidence off and raises `WEBHOOK_EVIDENCE_MISSING`. Generate and rotate only with `production.sh webhook-evidence-key init|rotate`; never reuse another key |
+
+Discovery also needs the existing `CHAIN_CHAIN_OBSERVER_ENABLED=true` and `CHAIN_POLYGON_RPC_URL` and/or `CHAIN_SOLANA_RPC_URL`. The chain lane's settings take the `CHAIN_` lane prefix, so the observer switch is written `CHAIN_CHAIN_OBSERVER_ENABLED`.
+
 ## Batch 5 settings — administrative API (DEC-044 – DEC-048)
 
 | Setting | Meaning |
@@ -79,6 +92,10 @@ Batch 2 payments add no process or setting. The `withdrawals` lane answers Core'
 DEC-057 adds no process, setting or credential. Inside the `withdrawals` process the one worker (one OnSwitch client, shared by clone with DEC-056's read pause) runs three independent loops, each sequential and each reporting to lane health: `withdrawal_execution` (withdrawal executor, payment order polling, history recovery, revenue reads), `provider_requests` (Core's queued quote, directory and lookup requests only) and `notification_projection` (outbox to in-app notifications). A slow provider call in one loop no longer delays the others. All three use the existing `withdrawals` login and pool (2 connections in production): every database call is one short transaction and no connection is held during a provider call, so the loops only queue briefly for a connection.
 
 DEC-058 adds no process, setting or credential. The provider worker (`deypay_provider_worker`) also reads OnSwitch coverage for NG/NGN on and off ramp at most every 30 minutes (first at startup) and records it through `integrations.record_provider_coverage`, the one new function in its interface; its readiness probe requires exactly that interface. A failed read is logged (`Provider coverage unavailable`) and changes nothing; recorded bands stop applying after two hours without confirmation.
+
+DEC-059 adds one optional setting, `WITHDRAWALS_ONSWITCH_PAYMENT_CALLBACK_URL` (sent as `callback_url` with each payment initiation; HTTPS only in production), and no process or credential.
+
+DEC-060 adds no process or credential. The `admin` lane (`deypay-admin`, gateway login) runs `admin.run_alerts` every `ADMIN_ADMIN_ALERTS_POLL_SECONDS` (default 60, 15–600); `ADMIN_ADMIN_ALERTS_ENABLED=false` stops it. It records `DEYPAY_RELEASE_REVISION` (the image sets `ADMIN_DEYPAY_RELEASE_REVISION` from its build revision) in each run. The `email` lane's mailer (`deypay_notification_mailer`) gains `withdrawals.claim_admin_emails` and `withdrawals.finish_admin_email` and a second loop, `admin_alert_email`, enabled when `EMAIL_NOTIFICATION_ADMIN_BASE_URL` is a valid origin (an invalid value fails startup; a missing one logs `admin_alert_email_not_configured` and keeps the queue). Its readiness probe requires both functions. The mailer reads no admin table.
 
 The custody signer reads its KEK set from the protected file that the supervisor writes. `CUSTODY_KEK` holds comma-separated `reference=hex` records, and the file holds one record per line. Inject the value through the platform's secret store; it is never logged.
 

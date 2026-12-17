@@ -11,6 +11,7 @@
 //! Provider webhooks become deposit observations inside
 //! `integrations.process_provider_webhook` (the Phase 8 provider worker); no
 //! adapter here receives them.
+use crate::deposits::discovery::*;
 use crate::deposits::service::*;
 use sqlx::{PgPool, Row, postgres::PgRow};
 use uuid::Uuid;
@@ -25,6 +26,7 @@ enum Arg {
     BigInt(i64),
     Bool(bool),
     Bytes(Vec<u8>),
+    Texts(Vec<String>),
 }
 
 fn map_error(error: &sqlx::Error) -> DepositError {
@@ -91,6 +93,7 @@ impl Calls {
                 Arg::BigInt(value) => query.bind(*value),
                 Arg::Bool(value) => query.bind(*value),
                 Arg::Bytes(value) => query.bind(value.clone()),
+                Arg::Texts(value) => query.bind(value.clone()),
             };
         }
         let rows = query.fetch_all(&mut *tx).await?;
@@ -391,6 +394,147 @@ impl EvidenceStore for PgDepositEvidence {
             )
             .await?;
         text(&row, "outcome")
+    }
+}
+
+/// The chain-discovery store (`deypay_deposit_observer`, DEC-061).
+#[derive(Clone)]
+pub struct PgDepositDiscovery(Calls);
+
+impl PgDepositDiscovery {
+    pub fn new(pool: PgPool) -> Self {
+        Self(Calls(pool))
+    }
+}
+
+fn int(value: u32) -> Result<i32, DepositError> {
+    i32::try_from(value).map_err(|_| DepositError::InvalidRequest)
+}
+
+impl DiscoveryStore for PgDepositDiscovery {
+    async fn owners(
+        &self,
+        limit: u32,
+        refresh_seconds: u32,
+    ) -> Result<Vec<DiscoveryOwner>, DepositError> {
+        self.0
+            .call(
+                "SELECT network_code, owner_address, mints FROM deposits.discovery_owners($1, $2)",
+                vec![
+                    Arg::Int(Some(int(limit)?)),
+                    Arg::Int(Some(int(refresh_seconds)?)),
+                ],
+            )
+            .await?
+            .iter()
+            .map(|row| {
+                Ok(DiscoveryOwner {
+                    network: text(row, "network_code")?,
+                    owner: text(row, "owner_address")?,
+                    mints: row.try_get("mints").map_err(corrupt)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn record_accounts(
+        &self,
+        owner: &DiscoveryOwner,
+        accounts: &[String],
+    ) -> Result<(), DepositError> {
+        self.0
+            .one(
+                "SELECT deposits.record_discovery_accounts($1, $2, $3) AS added",
+                vec![
+                    Arg::Text(Some(owner.network.clone())),
+                    Arg::Text(Some(owner.owner.clone())),
+                    Arg::Texts(accounts.to_vec()),
+                ],
+            )
+            .await
+            .map(|_| ())
+    }
+
+    async fn record_owner_failure(&self, owner: &DiscoveryOwner) -> Result<(), DepositError> {
+        self.0
+            .call(
+                "SELECT deposits.record_discovery_owner_failure($1, $2) IS NULL AS done",
+                vec![
+                    Arg::Text(Some(owner.network.clone())),
+                    Arg::Text(Some(owner.owner.clone())),
+                ],
+            )
+            .await
+            .map(|_| ())
+    }
+
+    async fn work(&self, limit: u32) -> Result<Vec<DiscoveryCursor>, DepositError> {
+        self.0
+            .call(
+                "SELECT cursor_id, network_code, chain_family, scan_address, owner_address, tokens,
+                    checkpoint, pass_head, pass_before
+                 FROM deposits.discovery_work($1)",
+                vec![Arg::Int(Some(int(limit)?))],
+            )
+            .await?
+            .iter()
+            .map(|row| {
+                Ok(DiscoveryCursor {
+                    id: row.try_get("cursor_id").map_err(corrupt)?,
+                    network: text(row, "network_code")?,
+                    chain_family: family(row)?,
+                    scan_address: text(row, "scan_address")?,
+                    owner: text(row, "owner_address")?,
+                    tokens: row.try_get("tokens").map_err(corrupt)?,
+                    checkpoint: row.try_get("checkpoint").map_err(corrupt)?,
+                    pass_head: row.try_get("pass_head").map_err(corrupt)?,
+                    pass_before: row.try_get("pass_before").map_err(corrupt)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn record_page(
+        &self,
+        cursor: &DiscoveryCursor,
+        page: &DiscoveryPage,
+        interval_seconds: u32,
+    ) -> Result<String, DepositError> {
+        let row = self
+            .0
+            .one(
+                "SELECT deposits.record_discovery_page($1, $2, $3, $4, $5, $6, $7, $8, $9) AS outcome",
+                vec![
+                    Arg::Id(Some(cursor.id)),
+                    Arg::Text(cursor.checkpoint.clone()),
+                    Arg::Text(cursor.pass_before.clone()),
+                    Arg::Texts(page.transactions.clone()),
+                    Arg::Text(page.checkpoint.clone()),
+                    Arg::Text(page.pass_head.clone()),
+                    Arg::Text(page.pass_before.clone()),
+                    Arg::Bool(page.complete),
+                    Arg::Int(Some(int(interval_seconds)?)),
+                ],
+            )
+            .await?;
+        text(&row, "outcome")
+    }
+
+    async fn record_failure(
+        &self,
+        cursor: Uuid,
+        error: DiscoveryError,
+    ) -> Result<(), DepositError> {
+        self.0
+            .call(
+                "SELECT deposits.record_discovery_failure($1, $2) IS NULL AS done",
+                vec![
+                    Arg::Id(Some(cursor)),
+                    Arg::Text(Some(error.as_db().to_owned())),
+                ],
+            )
+            .await
+            .map(|_| ())
     }
 }
 

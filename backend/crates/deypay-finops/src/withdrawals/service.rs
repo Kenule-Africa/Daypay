@@ -201,6 +201,8 @@ pub struct ActivityFilter {
     pub from: Option<String>,
     pub to: Option<String>,
     pub search: Option<String>,
+    /// One asset's history (DEC-061), by symbol: `USDC`.
+    pub asset: Option<String>,
 }
 
 impl ActivityFilter {
@@ -228,6 +230,11 @@ impl ActivityFilter {
             && date(&self.to)
             && self.search.as_deref().is_none_or(|v| {
                 (1..=64).contains(&v.chars().count()) && !v.chars().any(char::is_control)
+            })
+            && self.asset.as_deref().is_none_or(|v| {
+                (2..=12).contains(&v.len())
+                    && v.bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
             })
     }
 }
@@ -737,6 +744,13 @@ pub trait ExecutionStore: Sync {
         provider_wallet: Uuid,
         page: u32,
     ) -> impl Future<Output = Result<(), WithdrawalError>> + Send;
+    /// The provider refused history reads on the account's plan: pause every
+    /// wallet's history scan until the next entitlement check (DEC-061).
+    fn record_history_restricted(
+        &self,
+        provider_wallet: Uuid,
+        page: u32,
+    ) -> impl Future<Output = Result<(), WithdrawalError>> + Send;
     fn record_fee_estimate(
         &self,
         asset_network: Uuid,
@@ -970,6 +984,14 @@ impl<S: ExecutionStore, P: TransferProvider> WithdrawalExecutor<S, P> {
                 budget -= 1;
                 let answer = match self.provider.history(&target.wallet, page).await {
                     Ok(answer) => answer,
+                    Err(error) if error.kind == ProviderErrorKind::SubscriptionRestricted => {
+                        // The account's plan, not this wallet: one pause for all.
+                        report.provider_errors += 1;
+                        self.store
+                            .record_history_restricted(target.provider_wallet, page)
+                            .await?;
+                        return Ok(());
+                    }
                     Err(_) => {
                         report.provider_errors += 1;
                         self.store

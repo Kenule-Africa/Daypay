@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import * as React from "react";
-import { formatMinor, formatTime, humanize, isAsset, shortId, statusLabel } from "@/lib/admin-format";
+import { explorerUrl, formatMinor, formatTime, humanize, isAsset, isChainValue, middleTruncate, shortId, statusLabel, tokenUnits } from "@/lib/admin-format";
 import { cn } from "@/lib/utils";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -18,6 +18,33 @@ function Cell({ name, value, row, linkFor }: { name: string; value: Json; row: J
     const sibling = row[name.replace(/_minor$/, "_asset")];
     const asset = isAsset(row.asset) ? row.asset : isAsset(sibling) ? sibling : null;
     return <span className="tabular-nums">{formatMinor(value as string, asset)}</span>;
+  }
+  // Base units read as token units, exactly (DEC-061): 1010247 at 6 decimals is 1.010247.
+  if (name.endsWith("base_units") && typeof value === "string" && typeof row.token_decimals === "number") {
+    const units = tokenUnits(value, row.token_decimals);
+    const symbol = isAsset(row.asset) ? row.asset.symbol : typeof row.asset === "string" ? row.asset : "";
+    if (units) {
+      return (
+        <span className="tabular-nums" title={`${value} base units`}>
+          {units} {symbol}
+        </span>
+      );
+    }
+  }
+  // Long hashes and addresses never stretch a table: both ends stay visible, the explorer is one click.
+  if (typeof value === "string" && isChainValue(value) && (/hash|address|recipient|sender|receiver|token|contract/.test(name))) {
+    const network = typeof row.network_code === "string" ? row.network_code : isObject(row.network) ? row.network.code : (row.network ?? row.chain);
+    const href = explorerUrl(network, value, /hash/.test(name) ? "tx" : "address");
+    const text = middleTruncate(value);
+    return href ? (
+      <a href={href} target="_blank" rel="noopener noreferrer" title={value} className="whitespace-nowrap font-mono text-[0.8125rem] text-brand-700 underline-offset-4 hover:underline">
+        {text}
+      </a>
+    ) : (
+      <span title={value} className="whitespace-nowrap font-mono text-[0.8125rem] text-ink-700">
+        {text}
+      </span>
+    );
   }
   if (isAsset(value)) return <span className="font-medium">{value.symbol}</span>;
   if (typeof value === "boolean") return <span>{value ? "Yes" : "No"}</span>;

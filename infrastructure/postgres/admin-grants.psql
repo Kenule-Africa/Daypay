@@ -19,11 +19,26 @@ GRANT USAGE ON SCHEMA admin, identity, customers, compliance, kyc, payments, led
 
 -- Administrative tables (immutability is enforced by triggers).
 GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA admin TO deypay_admin_owner;
-GRANT DELETE ON admin.credentials, admin.login_windows, admin.operator_contexts TO deypay_admin_owner;
+GRANT DELETE ON admin.credentials, admin.login_windows, admin.operator_contexts, admin.alert_recipients
+    TO deypay_admin_owner;
 REVOKE UPDATE ON admin.auth_events, admin.customer_notes FROM deypay_admin_owner;
 -- Only the ledger owner's operator binding reads the context (ledger.session_operator).
 GRANT USAGE ON SCHEMA admin TO deypay_ledger_owner;
 GRANT SELECT ON admin.operator_contexts TO deypay_ledger_owner;
+-- DEC-059: a customer's capabilities report a suspended service as unavailable
+-- (withdrawals.customer_capabilities), with the same rule the initiations enforce.
+GRANT USAGE ON SCHEMA admin TO deypay_withdrawals_owner;
+GRANT EXECUTE ON FUNCTION admin.suspended(text,uuid,uuid) TO deypay_withdrawals_owner;
+-- DEC-060: the notification mailer claims administrative alert emails through
+-- withdrawals.claim_admin_emails / finish_admin_email (owned by the
+-- withdrawals owner, like the customer queue). They read the email row, its
+-- notification and the recipient's status and permission; nothing else here.
+GRANT SELECT, UPDATE ON admin.notification_emails TO deypay_withdrawals_owner;
+GRANT SELECT (id, user_id, alert_id, generation, event, priority, template_data) ON admin.notifications
+    TO deypay_withdrawals_owner;
+GRANT SELECT (id, generation, permission, resolved_at) ON admin.alerts TO deypay_withdrawals_owner;
+GRANT SELECT (user_id, status) ON admin.administrators TO deypay_withdrawals_owner;
+GRANT EXECUTE ON FUNCTION admin.holds(uuid,text) TO deypay_withdrawals_owner;
 
 -- Identity: administrators are identity.users rows without a customer
 -- credential; suspension changes the status; restriction ends sessions.
@@ -49,6 +64,23 @@ GRANT INSERT (user_id, role_id, assigned_by, approval_request_id),
     UPDATE (revoked_at, revoked_by, revoke_reason) ON audit.admin_assignments TO deypay_admin_owner;
 
 GRANT EXECUTE ON FUNCTION withdrawals.request_revenue_read(uuid,text) TO deypay_admin_owner;
+-- DEC-059: rechecks, service notices and the restoration that ends them
+-- go through the withdrawals interface; the investigation view and the
+-- indicators read declarations, issue reports, rechecks, notices, late
+-- records, the provider's pause and webhook correlation, never payloads.
+GRANT EXECUTE ON FUNCTION
+    withdrawals.request_order_recheck(uuid,uuid,text),
+    withdrawals.publish_service_notice(uuid,text,text,uuid,text,text,text),
+    withdrawals.end_service_notice(uuid,uuid,boolean),
+    withdrawals.end_suspension_notices(uuid,uuid)
+TO deypay_admin_owner;
+GRANT SELECT ON payments.payment_declarations, payments.payment_issue_reports, payments.status_rechecks,
+    payments.service_notices, payments.payment_late_records TO deypay_admin_owner;
+GRANT SELECT (retry_at) ON payments.provider_requests TO deypay_admin_owner;
+GRANT SELECT (operation_reference) ON integrations.webhook_events TO deypay_admin_owner;
+GRANT SELECT (source_currency, source_precision, source_amount_minor, destination_currency, destination_precision,
+    destination_amount_minor, rate, developer_fee_bps, developer_fee_minor, exact_output, expires_at)
+    ON payments.payment_quotes TO deypay_admin_owner;
 GRANT SELECT ON integrations.provider_environment TO deypay_admin_owner;
 GRANT SELECT (id, provider_id, environment, verification_status, verified_at, retired_at)
     ON payments.revenue_wallets TO deypay_admin_owner;
@@ -74,8 +106,11 @@ GRANT SELECT ON payments.transactions, payments.transaction_status_history, paym
 GRANT SELECT ON payments.pricing_policies, payments.fee_schedules, payments.withdrawal_limits
     TO deypay_admin_owner;
 GRANT SELECT ON integrations.provider_corridor_limits TO deypay_admin_owner;
--- The suspension trigger finds an initiation's network from its quote.
-GRANT SELECT (id, source_asset_network_id, destination_asset_network_id) ON payments.payment_quotes
+-- The suspension trigger finds an initiation's operation and networks from
+-- its quote (DEC-059: operation_type was missing, so every payment order was
+-- refused with 42501 once this script had run; production was corrected by
+-- hand with this same column grant, which is idempotent here).
+GRANT SELECT (id, operation_type, source_asset_network_id, destination_asset_network_id) ON payments.payment_quotes
     TO deypay_admin_owner;
 GRANT SELECT (id, provider_id, customer_id, status, environment) ON custody.provider_wallets TO deypay_admin_owner;
 
@@ -91,6 +126,23 @@ GRANT UPDATE (status, attempts, available_at, lease_token, locked_until) ON inte
 GRANT SELECT ON notifications.email_deliveries, notifications.email_events TO deypay_admin_owner;
 GRANT SELECT (id, kind) ON notifications.notifications TO deypay_admin_owner;
 GRANT SELECT ON support.cases TO deypay_admin_owner;
+-- DEC-060: the alert sources (admin.alert_sources) read states and times only.
+GRANT SELECT (id, case_id, author_type, internal_only, created_at) ON support.messages TO deypay_admin_owner;
+GRANT SELECT (id, asset_id, detected_at, resolved_at) ON payments.custody_shortfalls TO deypay_admin_owner;
+GRANT SELECT (id, status, created_at, completed_at) ON payments.internal_transfers TO deypay_admin_owner;
+GRANT SELECT (event_id, parked_at) ON notifications.pending_events TO deypay_admin_owner;
+-- DEC-061: deposit recovery alerts read states, counts and times only.
+GRANT SELECT (restricted_since, next_check_at) ON payments.deposit_history_entitlement TO deypay_admin_owner;
+GRANT SELECT (network_id, failures, last_error) ON payments.deposit_discovery_cursors TO deypay_admin_owner;
+GRANT SELECT (outcome, resolved_at, created_at) ON payments.deposit_recovery_hints TO deypay_admin_owner;
+GRANT SELECT (id, manual_policy_id, status, updated_at) ON compliance.kyc_cases TO deypay_admin_owner;
+-- DEC-061: webhook evidence. The owner reads sealed bytes (never a key or a
+-- plaintext body), holds, releases and deletes them, and sets retention.
+GRANT SELECT, UPDATE (sealed, hold_reason, held_by, held_at, deleted_at, deleted_by, deletion_reason)
+    ON integrations.webhook_evidence TO deypay_admin_owner;
+GRANT SELECT, UPDATE (retention_days, updated_by, updated_at) ON integrations.webhook_evidence_policy
+    TO deypay_admin_owner;
+GRANT SELECT (occurred_at) ON integrations.webhook_evidence_failures TO deypay_admin_owner;
 
 -- The existing operator routines the administrative wrappers call.
 GRANT EXECUTE ON FUNCTION
@@ -119,6 +171,10 @@ GRANT EXECUTE ON FUNCTION
     kyc.review_verification(uuid,uuid,text,text),
     deposits.decide_screening(uuid,text,text,uuid),
     deposits.resolve_review(uuid,text,text,uuid),
+    -- DEC-061: an operator-requested chain inspection (admin.request_deposit_recovery).
+    deposits.request_chain_recovery(uuid,text,text,text,uuid),
+    -- DEC-061: an operator-requested wallet-history recheck (admin.recheck_deposit_history).
+    deposits.request_history_recheck(),
     withdrawals.review_queue(uuid),
     withdrawals.request_resolution(uuid,text,text,text,bytea,text,uuid),
     withdrawals.decide_resolution(uuid,boolean,uuid),
@@ -231,8 +287,33 @@ GRANT EXECUTE ON FUNCTION
     admin.release_reconciliation(uuid,uuid,text),
     admin.approval_queue(),
     admin.provider_activity(text,text,timestamptz,integer),
+    admin.payment_investigation(uuid),
+    admin.payment_indicators(),
+    admin.request_payment_recheck(uuid,text),
+    admin.service_notices(),
+    admin.publish_service_notice(text,text,uuid,text,text,text),
+    admin.end_service_notice(uuid,text),
     admin.requeue_job(uuid,text),
+    admin.request_deposit_recovery(text,text,text,text),
+    admin.recheck_deposit_history(text),
+    admin.webhook_evidence_status(uuid),
+    admin.open_webhook_evidence(uuid),
+    admin.hold_webhook_evidence(uuid,text),
+    admin.release_webhook_evidence(uuid,text),
+    admin.delete_webhook_evidence(uuid,text),
+    admin.set_webhook_evidence_retention(integer,text),
+    admin.expire_webhook_evidence(integer),
     admin.email_deliveries(text,timestamptz,integer),
+    admin.run_alerts(text),
+    admin.my_notifications(boolean,text,text,timestamptz,uuid,integer),
+    admin.notification_summary(),
+    admin.read_notification(uuid),
+    admin.read_all_notifications(),
+    admin.alert_report(uuid),
+    admin.alert_settings_view(),
+    admin.update_alert_settings(jsonb,text),
+    admin.set_alert_recipient(text,uuid,boolean,text),
+    admin.update_my_alert_preferences(jsonb,boolean,boolean),
     admin.audit_log(uuid,text,text,uuid,timestamptz,timestamptz,timestamptz,uuid,integer),
     admin.configuration()
 TO deypay_admin_gateway;

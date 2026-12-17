@@ -3,57 +3,29 @@
 import {
   ArrowDownToLine,
   ArrowLeftRight,
-  AtSign,
   Banknote,
   ChevronRight,
   Eye,
   EyeOff,
-  History,
   Info,
   Landmark,
-  QrCode,
   ScanFace,
   Send,
-  Wallet as WalletIcon,
 } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { Popover } from "radix-ui";
-import * as React from "react";
 import { useAccount } from "@/components/account/account-context";
-import { ActionSheet, OptionList, type SheetOption } from "@/components/account/action-sheet";
 import { DepositChooser, SendChooser } from "@/components/account/send-chooser";
+import { useHiddenBalance } from "@/components/account/use-hidden-balance";
 import { BRAND } from "@/components/brand/logo-assets";
 import { TokenIcon } from "@/components/ui/token-icon";
 import type { Wallet } from "@/lib/contracts";
 import { KYC_PATH } from "@/lib/kyc";
 import { cn } from "@/lib/utils";
-import { displayAmount, nairaEstimate, restrictionText, stablecoinTotal } from "@/lib/wallets";
+import { briefAmount, nairaEstimate, stablecoinTotal } from "@/lib/wallets";
 
-const HIDE_KEY = "deypay:hide-balance";
 const HIDDEN = "••••••";
-
-/** Remembers the balance visibility choice on this device. */
-function useHiddenBalance(): [boolean, () => void] {
-  const [hidden, setHidden] = React.useState(false);
-  React.useEffect(() => {
-    try {
-      setHidden(window.localStorage.getItem(HIDE_KEY) === "1");
-    } catch {
-      // Storage can be unavailable; the balance simply shows.
-    }
-  }, []);
-  const toggle = () =>
-    setHidden(current => {
-      try {
-        window.localStorage.setItem(HIDE_KEY, current ? "0" : "1");
-      } catch {
-        // Keep the choice for this page only.
-      }
-      return !current;
-    });
-  return [hidden, toggle];
-}
 
 /** "≈ ₦1,234.56" → "₦1,234.56", or null when there is no estimate. */
 function splitEstimate(text: string): string | null {
@@ -73,12 +45,14 @@ function amountParts(text: string): [string, string, string] {
   return match ? [match[1], match[2], match[3] ?? ""] : ["", text, ""];
 }
 
-// The five quick actions under the balance card (DEC-057). Deposit and Send
-// open choosers; each option leads straight into its flow.
+// The five quick actions under the balance card, in this order (DEC-061):
+// Deposit | Send | Cash Out | Convert | Pay. Deposit and Send open choosers;
+// receiving from a DeyPay user lives under Deposit, bank payments under Pay
+// and Cash Out, so each destination has one entry point.
 const actions = [
   { label: "Deposit", icon: ArrowDownToLine, chooser: DepositChooser },
   { label: "Send", icon: Send, chooser: SendChooser },
-  { label: "Receive", icon: QrCode, href: "/app/receive" },
+  { label: "Cash Out", icon: Banknote, href: "/app/cash-out" },
   { label: "Convert", icon: ArrowLeftRight, href: "/app/convert" },
   { label: "Pay", icon: Landmark, href: "/app/pay-anyone" },
 ] as const;
@@ -193,12 +167,14 @@ export function WalletHome({
 }
 
 /**
- * The balance card: the spendable balance, a link to every transaction and
- * one Deposit action. The DeyPay mark sits faintly behind the figures.
+ * The balance card: the spendable balance and a link to every transaction.
+ * Deposit lives once, in the quick actions below it. The DeyPay mark sits
+ * faintly behind the figures.
  */
 function BalanceCard({ wallets, hidden, toggle }: { wallets: Wallet[] | null; hidden: boolean; toggle: () => void }) {
   const list = wallets ?? [];
-  const usd = stablecoinTotal(list, "available");
+  const total = stablecoinTotal(list, "available");
+  const usd = total ? briefAmount(total) : null;
   const ngn = list.length > 0 ? splitEstimate(nairaEstimate(list, "available")) : null;
   const headline = ngn ?? (usd ? `$${usd}` : null);
   const [symbol, whole, fraction] = headline ? amountParts(headline) : ["", "—", ""];
@@ -263,7 +239,7 @@ function BalanceCard({ wallets, hidden, toggle }: { wallets: Wallet[] | null; hi
           </p>
         )}
 
-        <div className="mt-6 flex flex-wrap items-end justify-between gap-3">
+        <div className="mt-5 flex min-h-7 items-end">
           <p className="min-w-0 text-[0.8125rem] tabular-nums text-ink-300">
             {wallets === null ? null : hidden ? (
               "Balance hidden"
@@ -273,96 +249,33 @@ function BalanceCard({ wallets, hidden, toggle }: { wallets: Wallet[] | null; hi
               "Naira estimate unavailable"
             ) : null}
           </p>
-          <DepositChooser>
-            <button
-              type="button"
-              className="ml-auto inline-flex h-11 min-w-[9.5rem] items-center justify-center gap-2 rounded-full bg-white px-5 text-sm font-semibold text-ink-950 transition-[background-color,transform] duration-200 hover:bg-brand-50 active:scale-[0.98]"
-            >
-              <ArrowDownToLine aria-hidden className="size-4" /> Deposit
-            </button>
-          </DepositChooser>
         </div>
       </div>
     </section>
   );
 }
 
-/** An asset opens its actions in place: there is no separate screen repeating its balance. */
+/** An asset opens its own page (DEC-061): exact balance, networks, actions with the asset chosen, and its history. */
 function AssetRow({ wallet, hidden }: { wallet: Wallet; hidden: boolean }) {
-  const amount = wallet.balance ? displayAmount(wallet.balance.available) : null;
+  const amount = wallet.balance ? briefAmount(wallet.balance.available) : null;
   const naira = splitEstimate(nairaEstimate([wallet], "available"));
-  const asset = encodeURIComponent(wallet.asset);
-  const options: SheetOption[] = [
-    {
-      href: `/app/deposits?asset=${asset}`,
-      title: "Deposit",
-      text: `Receive ${wallet.asset} from a crypto wallet`,
-      icon: ArrowDownToLine,
-      unavailable: wallet.capabilities.deposit ? undefined : "Not available yet",
-    },
-    {
-      href: `/app/payments/send?asset=${asset}`,
-      title: "To DeyPay",
-      text: "Send to another DeyPay user",
-      icon: AtSign,
-      unavailable: wallet.capabilities.send && wallet.balance ? undefined : "Not available yet",
-    },
-    { href: `/app/withdraw?asset=${asset}`, title: "To Crypto Wallet", text: "Send to an external wallet", icon: WalletIcon },
-    { href: `/app/convert?asset=${asset}`, title: "Convert", text: "Swap USDC and USDT", icon: ArrowLeftRight },
-    { href: `/app/cash-out?asset=${asset}`, title: "Cash Out", text: "Receive naira in your bank account", icon: Banknote },
-    { href: "/app/activity", title: "Transactions", text: "Everything you've sent and received", icon: History },
-  ];
   return (
-    <ActionSheet
-      title={wallet.asset}
-      description={`Actions for your ${wallet.asset} wallet.`}
-      heading={
-        <span className="flex min-w-0 items-center gap-3">
-          <TokenIcon asset={wallet.asset} className="size-9" />
-          <span className="min-w-0">
-            <span className="block truncate">{wallet.asset}</span>
-            <span className="block truncate font-sans text-sm font-normal tabular-nums text-ink-500">
-              {hidden ? "Balance hidden" : amount ? `$${amount} available` : wallet.asset_name}
-            </span>
-          </span>
-        </span>
-      }
-      trigger={
-        <button
-          type="button"
-          aria-haspopup="dialog"
-          data-asset={wallet.asset}
-          className="flex w-full items-center gap-3.5 rounded-panel p-3 text-left transition-colors hover:bg-paper sm:p-4"
-        >
-          <TokenIcon asset={wallet.asset} className="size-9" />
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-semibold text-ink-900">{wallet.asset}</span>
-            <span className="block truncate text-sm text-ink-500">{wallet.asset_name}</span>
-          </span>
-          <span className="flex min-w-0 flex-col items-end">
-            <span className="text-sm font-semibold tabular-nums text-ink-950">{hidden ? "••••" : amount ? `$${amount}` : "Unavailable"}</span>
-            {!hidden && naira && <span className="text-xs tabular-nums text-ink-400">≈ {naira}</span>}
-          </span>
-          <ChevronRight aria-hidden className="size-4 shrink-0 text-ink-300" />
-        </button>
-      }
+    <Link
+      href={`/app/wallets/${wallet.id}`}
+      data-asset={wallet.asset}
+      className="flex w-full items-center gap-3.5 rounded-panel p-3 text-left transition-colors hover:bg-paper sm:p-4"
     >
-      {close => (
-        <>
-          {wallet.restrictions.length > 0 && (
-            <ul className="mx-2 mb-3 grid gap-1.5 rounded-panel bg-paper p-3">
-              {wallet.restrictions.map(code => (
-                <li key={code} className="flex items-start gap-2 text-sm leading-snug text-ink-600">
-                  <Info aria-hidden className="mt-0.5 size-4 shrink-0 text-ink-400" />
-                  {restrictionText[code]}
-                </li>
-              ))}
-            </ul>
-          )}
-          <OptionList options={options} onPick={close} />
-        </>
-      )}
-    </ActionSheet>
+      <TokenIcon asset={wallet.asset} className="size-9" />
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-semibold text-ink-900">{wallet.asset}</span>
+        <span className="block truncate text-sm text-ink-500">{wallet.asset_name}</span>
+      </span>
+      <span className="flex min-w-0 flex-col items-end">
+        <span className="text-sm font-semibold tabular-nums text-ink-950">{hidden ? "••••" : amount ? `$${amount}` : "Unavailable"}</span>
+        {!hidden && naira && <span className="text-xs tabular-nums text-ink-400">≈ {naira}</span>}
+      </span>
+      <ChevronRight aria-hidden className="size-4 shrink-0 text-ink-300" />
+    </Link>
   );
 }
 

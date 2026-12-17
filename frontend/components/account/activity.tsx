@@ -62,7 +62,7 @@ export function HistorySkeleton({ rows = 6 }: { rows?: number }) {
       <ul aria-hidden className="grid grid-cols-1">
         {Array.from({ length: rows }, (_, index) => (
           <li key={index} className="flex items-center gap-3.5 px-3 py-3 sm:px-4">
-            <span className="size-11 shrink-0 animate-pulse rounded-full bg-paper-2" />
+            <span className="size-9 shrink-0 animate-pulse rounded-full bg-paper-2" />
             <span className="grid min-w-0 flex-1 gap-2">
               <span className="h-3.5 w-2/5 animate-pulse rounded-full bg-paper-2" />
               <span className="h-3 w-1/4 animate-pulse rounded-full bg-paper-2" />
@@ -155,7 +155,7 @@ function Direction({ item }: { item: ActivityItem }) {
   if ((item.type === "pay_anyone" || item.type === "offramp") && item.bank_code) {
     return (
       <OverlapIcons
-        className="size-11"
+        className="size-9"
         first={<TokenIcon asset={item.asset} />}
         second={<BankLogo code={item.bank_code} name={bank} />}
       />
@@ -164,7 +164,7 @@ function Direction({ item }: { item: ActivityItem }) {
   if (item.type === "pay_anyone" || item.type === "offramp") {
     return (
       <OverlapIcons
-        className="size-11"
+        className="size-9"
         first={<TokenIcon asset={item.asset} />}
         second={
           <span className="flex items-center justify-center bg-paper-2 text-ink-700">
@@ -175,18 +175,18 @@ function Direction({ item }: { item: ActivityItem }) {
     );
   }
   if (item.type === "onramp") {
-    return <OverlapIcons className="size-11" first={<TokenIcon asset="NGN" />} second={<TokenIcon asset={item.asset} />} />;
+    return <OverlapIcons className="size-9" first={<TokenIcon asset="NGN" />} second={<TokenIcon asset={item.asset} />} />;
   }
   if (item.type === "conversion" && item.counterparty) {
-    return <OverlapIcons className="size-11" first={<TokenIcon asset={item.asset} />} second={<TokenIcon asset={item.counterparty} />} />;
+    return <OverlapIcons className="size-9" first={<TokenIcon asset={item.asset} />} second={<TokenIcon asset={item.counterparty} />} />;
   }
   if ((item.type === "deposit" || item.type === "withdrawal") && item.network) {
-    return <TokenOnNetwork asset={item.asset} network={item.network} className="size-11" />;
+    return <TokenOnNetwork asset={item.asset} network={item.network} className="size-9" />;
   }
   const Icon = item.direction === "in" ? ArrowDownLeft : item.direction === "swap" ? ArrowLeftRight : ArrowUpRight;
   return (
     <OverlapIcons
-      className="size-11"
+      className="size-9"
       first={
         <span
           className={cn(

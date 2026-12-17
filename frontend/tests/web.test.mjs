@@ -46,7 +46,7 @@ const usdcWallet = {
   status: "active",
   balance: { available: "1234567.500000", reserved: "2.000000", total: "1234569.500000" },
   restrictions: ["kyc_required", "financial_activity_not_enabled"],
-  capabilities: { deposit: false, send: false },
+  capabilities: { deposit: false, send: false, withdraw: true, add_money: true, cash_out: true, pay_anyone: true, convert: true },
   created_at: "2026-11-26T10:00:00.000000Z",
   updated_at: "2026-11-26T10:00:00.000000Z",
 };
@@ -214,12 +214,14 @@ const bankOrder = {
   execution_cost: "0.200000", actual_execution_cost: null, total_debit: "10.250000",
   beneficiary: { bank_code: "000013", bank_name: "Guaranty Trust Bank", account_number_masked: "******6789", account_name: "CHIDI OBI" },
   payment_instructions: null, instructions_expire_at: null, transaction_hash: null, explorer_url: null, credited: null,
+  bank_session_id: "184729305611082934715600428391",
   provider_status: "processing", settlement_status: null, refund: null,
   failure_code: null, created_at: "2026-12-09T10:00:00.000000Z", completed_at: null, updated_at: "2026-12-09T10:00:00.000000Z",
 };
 // Funded, then failed by the partner: the stablecoin is due back, not yet credited.
 const refundingOrder = {
   ...bankOrder, id: "9f4c7152-6e80-4fa1-8c23-4e5f60718293", reference: "DP-9F4C71526E804FA1", status: "failed",
+  bank_session_id: null,
   provider_status: "failed", failure_code: "PROVIDER_FAILED_REFUND_EXPECTED", actual_execution_cost: "0.181067",
   refund: { status: "expected", expected_amount: "10.000000", credited_amount: "0.000000" },
   completed_at: "2026-12-09T11:00:00.000000Z",
@@ -229,11 +231,11 @@ const settlingConversion = {
   ...bankOrder, id: "a05d8263-7f91-40b2-9d34-5f6071829304", reference: "DP-A05D82637F9140B2", type: "conversion",
   status: "finalizing", provider_status: "completed", settlement_status: "awaiting_credit", credited: false,
   destination: { currency: "USDT", network: "base-fixture", amount: "9.990000" }, fee: { rate_bps: 0, amount: null, currency: null },
-  beneficiary: null, transaction_hash: "0x" + "ab".repeat(32),
+  beneficiary: null, transaction_hash: "0x" + "ab".repeat(32), bank_session_id: null,
 };
 const onrampOrder = {
   ...bankOrder, id: "8e3b6041-5d7f-4e90-b12c-3d4e5f607182", reference: "DP-8E3B60415D7F4E90", type: "onramp",
-  status: "awaiting_payment",
+  status: "awaiting_payment", bank_session_id: null,
   source: { currency: "NGN", network: null, amount: "15000.00" },
   destination: { currency: "USDC", network: "base-fixture", amount: "9.950000" },
   execution_cost: null, total_debit: null, beneficiary: null, fee: { rate_bps: 50, amount: "0.050000", currency: "USDC" },
@@ -253,6 +255,7 @@ function reset() {
   state = {
     transferStatus: null, ready: true, me: 200, legal: 200, wallets: 200, transactions: 200, deposits: 200, activity: 200,
     send: false, withdraw: false, setup: null, custody: null, seen: [], beneficiaries: 200, activityRows: null,
+    verification: null, usdcAvailable: null, extraBeneficiaries: [],
   };
 }
 
@@ -281,14 +284,15 @@ before(async () => {
       if (req.headers.cookie !== `${SESSION}=${TOKEN}`) return json(res, 401, { error: { code: "AUTHENTICATION_REQUIRED" } });
       if (state.wallets !== 200) return json(res, state.wallets, { error: { code: "SERVICE_UNAVAILABLE" } });
       if (req.url === "/api/v1/wallets") {
-        const capabilities = { deposit: false, send: state.send };
-        return json(res, 200, { data: [usdcWallet, usdtWallet].map(wallet => ({ ...wallet, capabilities })) });
+        const capabilities = { deposit: false, send: state.send, withdraw: true, add_money: true, cash_out: true, pay_anyone: true, convert: true };
+        const usdc = state.usdcAvailable ? { ...usdcWallet, balance: { ...usdcWallet.balance, available: state.usdcAvailable } } : usdcWallet;
+        return json(res, 200, { data: [usdc, usdtWallet].map(wallet => ({ ...wallet, capabilities })) });
       }
       if (req.url === `/api/v1/wallets/${usdcWallet.id}`) {
         return json(res, 200, {
           data: {
             ...usdcWallet,
-            capabilities: { deposit: false, send: state.send },
+            capabilities: { deposit: false, send: state.send, withdraw: true, add_money: true, cash_out: true, pay_anyone: true, convert: true },
             networks: [
               network("base-fixture", "active", { address: VERIFIED_ADDRESS, memo: null }),
               { ...network("polygon-fixture", "pending", null), withdrawal: { available: state.withdraw } },
@@ -306,7 +310,7 @@ before(async () => {
         return json(res, 200, { data: state.setup });
       }
       if (req.url === `/api/v1/wallets/${usdtWallet.id}`) {
-        return json(res, 200, { data: { ...usdtWallet, capabilities: { deposit: false, send: state.send }, networks: [] } });
+        return json(res, 200, { data: { ...usdtWallet, capabilities: { deposit: false, send: state.send, withdraw: true, add_money: true, cash_out: true, pay_anyone: true, convert: true }, networks: [] } });
       }
       return json(res, 404, { error: { code: "NOT_FOUND", message: "Wallet not found", details: {} } });
     }
@@ -327,6 +331,9 @@ before(async () => {
       if (req.url === "/api/v1/activity?limit=20") {
         if (state.activityRows) return json(res, 200, { data: state.activityRows, meta: { next: null } });
         return json(res, 200, { data: activityItems.map(item => item.id === sent.id && state.transferStatus ? { ...item, status: state.transferStatus } : item), meta: { next: ACTIVITY_CURSOR } });
+      }
+      if (req.url === "/api/v1/activity?limit=10&asset=USDC") {
+        return json(res, 200, { data: activityItems.filter(item => item.asset === "USDC"), meta: { next: null } });
       }
       const older = new URLSearchParams({ limit: "20", ...ACTIVITY_CURSOR }).toString();
       if (req.url === `/api/v1/activity?${older}`) return json(res, 200, { data: [], meta: { next: null } });
@@ -350,10 +357,12 @@ before(async () => {
       if (req.headers.cookie !== `${SESSION}=${TOKEN}`) return json(res, 401, { error: { code: "AUTHENTICATION_REQUIRED" } });
       if (req.url === "/api/v1/beneficiaries") {
         if (state.beneficiaries !== 200) return json(res, state.beneficiaries, { error: { code: "SERVICE_UNAVAILABLE" } });
-        return json(res, 200, { data: [ownAccount, otherAccount] });
+        return json(res, 200, { data: [ownAccount, otherAccount, ...state.extraBeneficiaries] });
       }
       if (req.url === `/api/v1/payments/bank/${bankOrder.id}`) return json(res, 200, { data: bankOrder });
-      if (req.url === `/api/v1/onramp/orders/${onrampOrder.id}`) return json(res, 200, { data: onrampOrder });
+      if (req.url === `/api/v1/onramp/orders/${onrampOrder.id}`) {
+        return json(res, 200, { data: { ...onrampOrder, verification: state.verification ?? null } });
+      }
       if (req.url === `/api/v1/payments/bank/${refundingOrder.id}`) return json(res, 200, { data: refundingOrder });
       if (req.url === `/api/v1/fx/conversions/${settlingConversion.id}`) return json(res, 200, { data: settlingConversion });
       return json(res, 404, { error: { code: "TRANSACTION_NOT_FOUND", message: "Payment not found", details: {} } });
@@ -540,6 +549,60 @@ test("a valid session renders the customer's own profile and is never cached", a
   for (const lookup of lookups) assert.equal(lookup.cookie, signedIn, "only the session cookie is forwarded");
 });
 
+const DISCLOSURE_OPENING = "DeyPay is a financial technology platform operated by Kenule Africa Limited (RC: 8380017).";
+const DISCLOSURE_CLOSING = "DeyPay does not independently provide any regulated banking or financial service for which it does not hold the required licence or authorisation.";
+
+test("the regulatory disclosure appears in the website footer and under Profile → Legal, and nowhere else", async () => {
+  // Count rendered markup only: the inline React payload scripts repeat the text.
+  const home = (await (await get("/")).text()).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
+  for (const text of [DISCLOSURE_OPENING, DISCLOSURE_CLOSING, "other authorised partners, where applicable,"]) {
+    assert.equal(home.split(text).length - 1, 1, `footer shows once: ${text}`);
+  }
+  const hub = await (await get("/app/profile", signedIn)).text();
+  assert.ok(hub.includes("Regulatory Disclosure"));
+  assert.ok(hub.includes('href="/app/profile/regulatory-disclosure"'));
+  assert.ok(!hub.includes(DISCLOSURE_OPENING), "the profile links to the disclosure instead of repeating it");
+  const page = await get("/app/profile/regulatory-disclosure", signedIn);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.ok(html.includes(DISCLOSURE_OPENING) && html.includes(DISCLOSURE_CLOSING));
+  for (const path of ["/app", "/login", "/register"]) {
+    assert.ok(!(await (await get(path, signedIn)).text()).includes(DISCLOSURE_OPENING), `no disclosure on ${path}`);
+  }
+  const signedOut = await get("/app/profile/regulatory-disclosure");
+  assert.ok([302, 303, 307].includes(signedOut.status), "the app page needs a session");
+});
+
+test("the footer disclosure is set smaller than the footer text and fits every width", async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const [width, height] of [[360, 780], [768, 1024], [1440, 900]]) {
+      const page = await browser.newPage({ viewport: { width, height } });
+      await page.goto(origin + "/");
+      const disclosure = page.getByRole("region", { name: "Regulatory Disclosure" });
+      await disclosure.scrollIntoViewIfNeeded();
+      const sizes = await page.evaluate(() => {
+        const size = element => parseFloat(getComputedStyle(element).fontSize);
+        const footer = document.querySelector("footer");
+        const region = footer.querySelector('section[aria-label="Regulatory Disclosure"]');
+        const link = footer.querySelector("nav a");
+        const copyright = [...footer.querySelectorAll("p")].find(p => p.textContent.includes("All rights reserved"));
+        const below = region.compareDocumentPosition(copyright) & Node.DOCUMENT_POSITION_FOLLOWING;
+        const above = footer.querySelector("nav").compareDocumentPosition(region) & Node.DOCUMENT_POSITION_FOLLOWING;
+        return { disclosure: size(region.querySelector("p")), link: size(link), copyright: size(copyright), below: !!below, above: !!above };
+      });
+      assert.ok(sizes.disclosure < sizes.copyright && sizes.disclosure < sizes.link, `smaller than the footer text at ${width}px`);
+      assert.ok(sizes.disclosure >= 11, "still readable");
+      assert.ok(sizes.above && sizes.below, "below the footer navigation and above the copyright");
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 0, `no horizontal overflow at ${width}px`);
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test("an unavailable account service shows a safe error state", async () => {
   state.me = 503;
   const response = await get("/app/profile", signedIn);
@@ -621,6 +684,68 @@ test("the wallet home shows only the spendable ledger balance", async () => {
   for (const read of reads) assert.equal(read.cookie, signedIn, "only the session cookie is forwarded");
 });
 
+test("a committed change reaches the open wallet through the live stream, with no page reload", async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext();
+    await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+    const page = await context.newPage();
+    const streams = [];
+    let release;
+    const opened = new Promise(resolve => { release = resolve; });
+    await page.route("**/api/v1/events", route => {
+      streams.push(route);
+      release();
+    });
+    await page.goto(origin + "/app");
+    await page.getByText("1,234,567.50").first().waitFor();
+    await page.evaluate(() => { window.__sameDocument = true; });
+    await opened;
+    assert.equal(streams[0].request().method(), "GET");
+    // The deposit is credited and committed: the API now reports the new
+    // balance and the stream says only that something changed.
+    state.usdcAvailable = "1234667.500000";
+    await streams[0].fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream", "cache-control": "no-store" },
+      body: "retry: 60000\nid: 1\nevent: ready\ndata: {}\n\nid: 2\nevent: change\ndata: {}\n\n",
+    });
+    await page.getByText("1,234,667.50").first().waitFor({ timeout: 10_000 });
+    assert.equal(await page.evaluate(() => window.__sameDocument), true, "updated in place, not reloaded");
+    assert.equal(await page.getByText("1,234,567.50").count(), 0);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a deposit credited after the page rendered but before the stream subscribed is shown once the stream is ready", async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext();
+    await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
+    const page = await context.newPage();
+    let release;
+    const opened = new Promise(resolve => { release = resolve; });
+    await page.route("**/api/v1/events", route => release(route));
+    await page.goto(origin + "/app");
+    await page.getByText("1,234,567.50").first().waitFor();
+    await page.evaluate(() => { window.__sameDocument = true; });
+    const stream = await opened;
+    // Committed in the gap: the change notification went out before this
+    // stream existed, so the stream says only that it is ready.
+    state.usdcAvailable = "1234667.500000";
+    await stream.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream", "cache-control": "no-store" },
+      body: "retry: 60000\nid: 1\nevent: ready\ndata: {}\n\n",
+    });
+    await page.getByText("1,234,667.50").first().waitFor({ timeout: 10_000 });
+    assert.equal(await page.evaluate(() => window.__sameDocument), true, "updated in place, not reloaded");
+  } finally {
+    await browser.close();
+  }
+});
+
 test("an unavailable wallet service never shows a substitute balance", async () => {
   state.wallets = 503;
   const response = await get("/app", signedIn);
@@ -631,15 +756,25 @@ test("an unavailable wallet service never shows a substitute balance", async () 
   assert.ok(!html.includes("1,234,569.50"));
 });
 
-test("an old wallet link opens that asset's verified deposit address instead of repeating the balance", async () => {
+test("an asset has its own page: exact balance, reserved amount, networks, asset-preselected actions and its own history", async () => {
   const response = await get(`/app/wallets/${usdcWallet.id}`, signedIn);
-  assert.equal(response.status, 307);
-  const location = new URL(response.headers.get("location"), origin);
-  assert.equal(location.pathname + location.search, "/app/deposits?asset=USDC");
-  const html = await (await get(location.pathname + location.search, signedIn)).text();
-  assert.ok(html.includes(VERIFIED_ADDRESS));
-  assert.ok(html.includes("Copy address"));
-  assert.doesNotMatch(html, />Reserved(?: balance)?<|Total balance|1,234,569\.50/i);
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  // The exact balance, never cut to the home's three decimals.
+  assert.ok(html.includes("1,234,567.50"));
+  assert.ok(html.includes("reserved for transactions in progress"));
+  for (const name of ["base-fixture fixture", "polygon-fixture fixture", "solana-fixture fixture"]) assert.ok(html.includes(name), name);
+  assert.ok(html.includes("One balance, whichever network"));
+  for (const href of ["/app/cash-out?asset=USDC", "/app/convert?asset=USDC", "/app/pay-anyone?asset=USDC"]) {
+    assert.ok(html.includes(`href="${href}"`), href);
+  }
+  // The live OnSwitch naira rate replaces any chart; no chart is drawn.
+  assert.match(html, /1 <!-- -->USDC<!-- --> = <!-- -->₦1,500\.00|1 USDC = ₦1,500\.00/);
+  assert.ok(!html.includes("Price charts") && !html.includes("market-title"));
+  // Only USDC activity is asked for and shown.
+  assert.ok(state.seen.some(entry => entry.url === "/api/v1/activity?limit=10&asset=USDC"));
+  assert.ok(html.includes("USDC transactions"));
+  assert.ok(!html.includes("bobmensah"), "no USDT transfer in the USDC history");
 });
 
 test("unknown and malformed wallets are not found without leaking anything", async () => {
@@ -697,7 +832,7 @@ test("payment details render for a participant; unknown and malformed ids are no
 
 test("sending stays closed until a wallet may send, then shows the confirmation flow", async () => {
   const closed = await (await get("/app/payments/send", signedIn)).text();
-  assert.ok(closed.includes("Sending isn"), "the closed state is explained");
+  assert.ok(closed.includes("Sending to DeyPay users isn"), "the closed state is explained");
   assert.ok(!closed.includes("Review transfer"));
   state.send = true;
   const open = await (await get("/app/payments/send", signedIn)).text();
@@ -738,6 +873,8 @@ test("the browser confirms the quoted route and fees and retries an uncertain pa
     await page.route("**/api/v1/**", async route => {
       const req = route.request();
       const url = new URL(req.url());
+      // The live sync stream (DEC-061) is not part of the flow under test.
+      if (url.pathname === "/api/v1/events") return route.abort();
       const path = url.pathname + url.search;
       const key = await req.headerValue("idempotency-key");
       calls.push({ path, method: req.method(), key, body: req.postDataJSON() });
@@ -870,6 +1007,7 @@ test("deposit details render for the owner; unknown and malformed ids are not fo
   for (const shown of [confirmingDeposit.reference, confirmingDeposit.transaction_hash, "3 of 12 confirmations", "Only credited deposits are part of your balance"]) {
     assert.ok(html.includes(shown), shown);
   }
+  assert.ok(!html.includes("View on explorer"), "no explorer link for a network without a verified explorer");
   const held = await (await get(`/app/deposits/${heldDeposit.id}`, signedIn)).text();
   assert.ok(held.includes("DeyPay is reviewing this deposit"));
   assert.equal((await get("/app/deposits/42e0fca0-5942-4ef0-974e-ef84594a35ef", signedIn)).status, 404);
@@ -928,26 +1066,31 @@ test("withdrawing stays closed until a network is open, then shows the form with
   assert.ok(!down.includes("Review withdrawal") && !down.includes("1,234,567.50"));
 });
 
-test("an asset opens its actions in place; deposit and sending stay unavailable until the wallet allows them", async () => {
+test("an asset opens its page; deposit and sending stay unavailable until the wallet allows them", async () => {
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
     await context.addCookies([{ name: SESSION, value: TOKEN, domain: "127.0.0.1", path: "/", secure: true, httpOnly: true }]);
     const page = await context.newPage();
     await page.goto(origin + "/app");
-    assert.equal(await page.locator('a[href^="/app/wallets/"]').count(), 0, "no intermediate balance screen");
-    await page.locator('button[data-asset="USDC"]').click();
-    const sheet = page.getByRole("dialog");
-    await sheet.locator('a[href="/app/convert?asset=USDC"]').waitFor();
-    for (const href of ["/app/deposits?asset=USDC", "/app/payments/send?asset=USDC"]) {
-      assert.equal(await sheet.locator(`a[href="${href}"]`).count(), 0, `${href} is not offered while unavailable`);
-    }
-    assert.equal(await sheet.getByText("Not available yet").count(), 2);
-    assert.ok((await sheet.innerText()).includes("$1,234,567.50 available"));
+    await page.locator('a[data-asset="USDC"]').click();
+    await page.waitForURL(`**/app/wallets/${usdcWallet.id}`);
+    const actions = page.getByRole("navigation", { name: "USDC actions" });
+    assert.equal(await actions.getByRole("link", { name: "Convert" }).getAttribute("href"), "/app/convert?asset=USDC");
+    await actions.getByRole("button", { name: "Deposit" }).click();
+    const deposit = page.getByRole("dialog", { name: "Deposit USDC" });
+    assert.equal(await deposit.locator('a[href="/app/deposits?asset=USDC"]').count(), 0, "deposit is not offered while unavailable");
+    assert.equal(await deposit.getByText("Not available yet").count(), 1);
+    await page.keyboard.press("Escape");
+    await actions.getByRole("button", { name: "Send" }).click();
+    const send = page.getByRole("dialog", { name: "Send USDC" });
+    assert.equal(await send.locator('a[href="/app/payments/send?asset=USDC"]').count(), 0, "sending is not offered while unavailable");
+    assert.equal(await send.locator('a[href="/app/withdraw?asset=USDC"]').count(), 1);
+    await page.keyboard.press("Escape");
     state.send = true;
     await page.reload();
-    await page.locator('button[data-asset="USDC"]').click();
-    await sheet.locator('a[href="/app/payments/send?asset=USDC"]').click();
+    await actions.getByRole("button", { name: "Send" }).click();
+    await page.getByRole("dialog", { name: "Send USDC" }).locator('a[href="/app/payments/send?asset=USDC"]').click();
     await page.waitForURL("**/app/payments/send?asset=USDC");
   } finally {
     await browser.close();
@@ -966,7 +1109,7 @@ test("wallet cards and withdrawal choices display the corresponding local logos,
       assert.ok(!(await page.content()).includes("CoinGecko"), `no third-party attribution on ${path}`);
       for (const { asset } of [usdcWallet, usdtWallet]) {
         const choice = path === "/app"
-          ? page.locator(`button[data-asset="${asset}"]`)
+          ? page.locator(`a[data-asset="${asset}"]`)
           : page.getByRole("radio", { name: asset, exact: true });
         assert.ok((await choice.innerText()).includes(asset));
         const logo = choice.locator("img");
@@ -1016,6 +1159,8 @@ test("the browser validates the address, confirms the quoted terms and retries a
     await page.route("**/api/v1/**", async route => {
       const req = route.request();
       const url = new URL(req.url());
+      // The live sync stream (DEC-061) is not part of the flow under test.
+      if (url.pathname === "/api/v1/events") return route.abort();
       const path = url.pathname + url.search;
       calls.push({ path, method: req.method(), key: await req.headerValue("idempotency-key"), body: req.postDataJSON() });
       if (path === "/api/v1/withdrawals/quotes") return route.fulfill({ status: 201, json: { data: quote } });
@@ -1434,6 +1579,8 @@ async function paymentBrowser(answer) {
   await page.route("**/api/v1/**", async route => {
     const req = route.request();
     const url = new URL(req.url());
+    // The live sync stream (DEC-061) is not part of the flow under test.
+    if (url.pathname === "/api/v1/events") return route.abort();
     const path = url.pathname + url.search;
     const call = { path, method: req.method(), key: await req.headerValue("idempotency-key"), body: req.postDataJSON() };
     calls.push(call);
@@ -1452,6 +1599,16 @@ const bankQuote = {
   },
 };
 
+/** Pay: the amount first (in the stablecoin for "You send"), then the recipient, then the quote. */
+async function payTo(page, recipient, label, amount) {
+  if (label === "You send") {
+    await page.getByRole("radiogroup", { name: "Enter the amount in" }).getByRole("radio", { name: "USDC" }).click();
+  }
+  await page.getByLabel(label, { exact: true }).fill(amount);
+  await page.getByRole("button", { name: "Choose recipient" }).click();
+  await page.getByRole("radio", { name: recipient }).click();
+}
+
 test("Pay Anyone confirms the quoted fee and recipient and retries an uncertain payment with its original key", async () => {
   const proof = "c".repeat(64);
   const { browser, page, calls } = await paymentBrowser((route, call, all) => {
@@ -1467,8 +1624,7 @@ test("Pay Anyone confirms the quoted fee and recipient and retries an uncertain 
   });
   try {
     await page.goto(origin + "/app/pay-anyone");
-    await page.getByRole("radio", { name: /CHIDI OBI/ }).click();
-    await page.getByLabel("You send", { exact: true }).fill("10");
+    await payTo(page, /CHIDI OBI/, "You send", "10");
     await page.getByRole("button", { name: "Review payment" }).click();
     await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
     const review = await page.locator("dl").innerText();
@@ -1522,8 +1678,7 @@ test("a payment asks for the transaction PIN, can create one on the spot, and ca
   });
   try {
     await page.goto(origin + "/app/pay-anyone");
-    await page.getByRole("radio", { name: /CHIDI OBI/ }).click();
-    await page.getByLabel("You send", { exact: true }).fill("10");
+    await payTo(page, /CHIDI OBI/, "You send", "10");
     await page.getByRole("button", { name: "Review payment" }).click();
     await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
 
@@ -1563,8 +1718,7 @@ test("a wrong transaction PIN says how many tries are left and keeps the prompt 
   });
   try {
     await page.goto(origin + "/app/pay-anyone");
-    await page.getByRole("radio", { name: /CHIDI OBI/ }).click();
-    await page.getByLabel("You send", { exact: true }).fill("10");
+    await payTo(page, /CHIDI OBI/, "You send", "10");
     await page.getByRole("button", { name: "Review payment" }).click();
     await page.getByRole("button", { name: "Confirm payment" }).click();
     await page.getByLabel("PIN", { exact: true }).fill("1111");
@@ -1572,6 +1726,125 @@ test("a wrong transaction PIN says how many tries are left and keeps the prompt 
     assert.equal(await page.getByLabel("PIN", { exact: true }).inputValue(), "");
     assert.equal(await page.getByRole("link", { name: "Forgot PIN?" }).getAttribute("href"), "/app/profile/transaction-pin");
     assert.equal(calls.filter(c => c.path === "/api/v1/payments/bank").length, 0);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("Pay takes the amount first in naira and keeps it while a new recipient is verified for this payment only; nothing is deleted", async () => {
+  const proof = "e".repeat(64);
+  const lookupId = "d38fb596-ac24-43e5-b671-829304152637";
+  const newAccount = {
+    ...otherAccount, id: "8e3b6a41-5d7f-4e9a-b12c-3d4e5f607182", account_number_masked: "******4321", account_name: "EMEKA NWOSU",
+  };
+  const quote = { ...bankQuote, terms: { ...bankQuote.terms, beneficiary: { ...bankQuote.terms.beneficiary, id: newAccount.id, account_name: "EMEKA NWOSU", account_number_masked: "******4321" } } };
+  const { browser, page, calls } = await paymentBrowser((route, call) => {
+    if (call.path === "/api/v1/banks?country=NG") return route.fulfill({ json: { data: [{ code: "000013", name: "Guaranty Trust Bank" }] } });
+    if (call.path === "/api/v1/banks/resolve-account") {
+      return route.fulfill({ json: { data: { lookup_id: lookupId, bank_code: "000013", bank_name: "Guaranty Trust Bank",
+        account_number_masked: "******4321", account_name: "EMEKA NWOSU", verification_status: "verified" } } });
+    }
+    // The server records the account as verified for payment, not saved.
+    if (call.path === "/api/v1/beneficiaries" && call.method === "POST") {
+      return route.fulfill({ status: 201, json: { data: { ...newAccount, saved: call.body.save !== false } } });
+    }
+    if (call.path === "/api/v1/payments/bank/quotes") return route.fulfill({ status: 201, json: { data: quote } });
+    if (call.path.endsWith("/confirm")) return route.fulfill({ json: { data: { authorization_token: proof, expires_at: "2030-01-01T00:02:00Z" } } });
+    if (call.path === "/api/v1/payments/bank") return route.fulfill({ status: 202, json: { data: bankOrder } });
+    return route.abort();
+  });
+  try {
+    await page.goto(origin + "/app/pay-anyone");
+    // Naira is the default, and the amount comes before any recipient.
+    const denomination = page.getByRole("radiogroup", { name: "Enter the amount in" });
+    assert.equal(await denomination.getByRole("radio", { name: "Naira (NGN)" }).getAttribute("aria-checked"), "true");
+    assert.equal(await page.getByTestId("payee").count(), 0);
+    const amountLabel = () => page.locator("label").filter({ hasText: /^(They receive|You send)$/ }).first().innerText();
+    assert.equal(await amountLabel(), "They receive");
+    await denomination.getByRole("radio", { name: "USDC" }).click();
+    assert.equal(await amountLabel(), "You send");
+    await denomination.getByRole("radio", { name: "Naira (NGN)" }).click();
+    assert.ok(await page.getByRole("button", { name: "Choose recipient" }).isDisabled());
+    await page.getByLabel("They receive", { exact: true }).fill("15000");
+    await page.getByRole("button", { name: "Choose recipient" }).click();
+    await page.getByText("15,000.00").first().waitFor();
+    assert.equal(calls.filter(c => c.path === "/api/v1/payments/bank/quotes").length, 0, "no quote before the recipient is confirmed");
+
+    // A new recipient is verified with the bank on the spot and used for this payment only.
+    await page.getByRole("button", { name: "New recipient" }).click();
+    await page.getByRole("radio", { name: "Guaranty Trust Bank", exact: true }).click();
+    await page.getByLabel("Account number").fill("0987654321");
+    assert.equal(await page.getByTestId("verified-name").innerText(), "EMEKA NWOSU");
+    await page.getByLabel("Save to my bank accounts for next time").uncheck();
+    await page.getByRole("button", { name: "Use this account" }).click();
+    const chosen = page.getByRole("radio", { name: /EMEKA NWOSU/ });
+    assert.equal(await chosen.getAttribute("aria-checked"), "true");
+    assert.ok((await chosen.innerText()).includes("This payment only"));
+    // The amount entered first is kept and quoted for this recipient.
+    assert.equal(await page.getByLabel("They receive", { exact: true }).inputValue(), "15000");
+
+    await page.getByRole("button", { name: "Review payment" }).click();
+    await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
+    assert.ok((await page.locator("dl").innerText()).includes("EMEKA NWOSU"));
+    await page.getByRole("button", { name: "Confirm payment" }).click();
+    await page.getByLabel("PIN", { exact: true }).fill("4829");
+    await page.waitForURL(`**/app/orders/bank_payment/${bankOrder.id}`);
+
+    const quoteCalls = calls.filter(c => c.path === "/api/v1/payments/bank/quotes");
+    assert.ok(quoteCalls.length >= 1);
+    assert.deepEqual(quoteCalls[0].body, {
+      funding_asset: "USDC", network: "base-fixture", beneficiary_id: newAccount.id, destination_currency: "NGN", receive_amount: "15000",
+    });
+    assert.deepEqual(calls.find(c => c.path === "/api/v1/beneficiaries").body, { type: "bank", lookup_id: lookupId, holder_type: "individual", save: false });
+    assert.equal(calls.filter(c => c.method === "DELETE").length, 0, "the server never lists a one-time recipient, so nothing is deleted");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("paying a saved recipient never removes it; the amount stays while saved accounts are searched on Pay and on the accounts page", async () => {
+  const extra = ["TUNDE BAKARE", "NGOZI EZE", "FOLAKE ADEYEMI"].map((name, i) => ({
+    ...otherAccount, id: `9f4c7152-6e80-4fa1-b23d-4e5f6071829${i}`, account_name: name, account_number_masked: `******55${i}${i}`,
+  }));
+  state.extraBeneficiaries = extra;
+  const { browser, page, calls } = await paymentBrowser((route, call) => {
+    if (call.path === "/api/v1/payments/bank/quotes") return route.fulfill({ status: 201, json: { data: bankQuote } });
+    if (call.path.endsWith("/confirm")) return route.fulfill({ json: { data: { authorization_token: "f".repeat(64), expires_at: "2030-01-01T00:02:00Z" } } });
+    if (call.path === "/api/v1/payments/bank") return route.fulfill({ status: 202, json: { data: bankOrder } });
+    return route.abort();
+  });
+  try {
+    await page.goto(origin + "/app/pay-anyone");
+    await page.getByLabel("They receive", { exact: true }).fill("15000");
+    await page.getByRole("button", { name: "Choose recipient" }).click();
+    const search = page.getByRole("searchbox", { name: "Search saved bank accounts" });
+    await search.fill("ngozi");
+    assert.deepEqual((await page.getByTestId("payee").allInnerTexts()).map(t => t.split("\n")[0]), ["NGOZI EZE"]);
+    await page.getByRole("radio", { name: /NGOZI EZE/ }).click();
+    assert.equal(await page.getByLabel("They receive", { exact: true }).inputValue(), "15000");
+
+    // Changing the recipient keeps the amount; the chosen account stays visible while searching.
+    await page.getByRole("button", { name: "Change" }).click();
+    await page.getByRole("searchbox", { name: "Search saved bank accounts" }).fill("5511");
+    await page.getByRole("radio", { name: /FOLAKE ADEYEMI/ }).waitFor({ state: "detached" });
+    assert.equal(await page.getByRole("radio", { name: /NGOZI EZE/ }).getAttribute("aria-checked"), "true");
+    await page.getByRole("radio", { name: /NGOZI EZE/ }).click();
+    assert.equal(await page.getByLabel("They receive", { exact: true }).inputValue(), "15000");
+    await page.getByRole("button", { name: "Review payment" }).click();
+    await page.getByRole("button", { name: "Confirm payment" }).click();
+    await page.getByLabel("PIN", { exact: true }).fill("4829");
+    await page.waitForURL(`**/app/orders/bank_payment/${bankOrder.id}`);
+    const quoteCall = calls.find(c => c.path === "/api/v1/payments/bank/quotes");
+    assert.equal(quoteCall.body.beneficiary_id, extra[1].id);
+    assert.equal(quoteCall.body.receive_amount, "15000");
+    assert.equal(calls.filter(c => c.method === "DELETE").length, 0, "a saved recipient is never removed by paying it");
+
+    await page.goto(origin + "/app/beneficiaries");
+    await page.getByRole("searchbox", { name: "Search saved bank accounts" }).fill("zz-nobody");
+    await page.getByText("No saved account matches").waitFor();
+    await page.getByRole("searchbox", { name: "Search saved bank accounts" }).fill("tunde");
+    await page.getByText("TUNDE BAKARE").waitFor();
+    assert.equal(await page.getByText("CHIDI OBI").count(), 0);
   } finally {
     await browser.close();
   }
@@ -1776,6 +2049,52 @@ test("Add Money needs no confirmation and shows the exact transfer details", asy
   }
 });
 
+test("'I've made the payment' asks DeyPay to check, then shows the verification state without claiming receipt", async () => {
+  const declared = {
+    declared_at: "2026-12-16T10:00:00Z", confirmation_status: "queued", confirmation_provider_status: null,
+    confirmation_answered_at: null, reason: null, last_checked_at: null, delayed: false, under_investigation: false,
+    watch_until: null, issue: null,
+  };
+  const { browser, page, calls } = await paymentBrowser((route, call) => {
+    if (call.path === `/api/v1/onramp/orders/${onrampOrder.id}/payment-declaration`) {
+      state.verification = declared;
+      return route.fulfill({ status: 202, json: { data: { order_id: onrampOrder.id, declared_at: declared.declared_at, confirmation_status: "queued", replayed: false } } });
+    }
+    if (call.path === `/api/v1/onramp/orders/${onrampOrder.id}/issues`) {
+      state.verification = { ...declared, issue: { case_reference: "SC-0001", status: "open", reported_at: declared.declared_at } };
+      return route.fulfill({ status: 201, json: { data: { id: onrampOrder.id, order_id: onrampOrder.id, case_reference: "SC-0001", status: "open", reported_at: declared.declared_at, replayed: false } } });
+    }
+    return route.abort();
+  });
+  try {
+    await page.goto(origin + `/app/orders/onramp/${onrampOrder.id}`);
+    assert.equal(await page.getByRole("button", { name: "Report a payment issue" }).count(), 0, "no issue before the customer says they paid");
+    await page.getByTestId("declare-payment").click();
+    await page.getByText("Checking your payment").waitFor();
+    assert.ok(await page.getByText("We're verifying your bank transfer. You don't need to send the money again.").isVisible());
+    assert.equal(await page.getByTestId("declare-payment").count(), 0, "declared once");
+    assert.equal(await page.getByTestId("pay-account").innerText(), "0123456789", "the account details stay available");
+    // The issue form never asks for secrets and sends only the accepted fields.
+    await page.getByRole("button", { name: "Report a payment issue" }).click();
+    const form = page.getByTestId("issue-form");
+    assert.equal(await form.locator('input[type="password"]').count(), 0);
+    assert.doesNotMatch((await form.innerText()).replace(/never ask for[^.]*\./i, ""), /\b(PIN|password|OTP)\b/i);
+    await page.getByLabel("When you sent it").fill("2026-12-16T10:30");
+    await page.getByLabel("Bank you sent from").fill("GTBank");
+    await page.getByRole("button", { name: "Send report" }).click();
+    await page.getByText("SC-0001").waitFor();
+    const report = calls.find(c => c.path.endsWith("/issues"));
+    assert.match(report.key, /^[A-Za-z0-9_.:-]{8,128}$/);
+    assert.deepEqual(Object.keys(report.body).sort(), ["amount", "originating_bank", "transferred_at"]);
+    assert.equal(report.body.amount, "15000.00");
+    const html = await page.content();
+    assert.ok(!/Money don land|has been added/.test(html), "nothing claims the money arrived");
+  } finally {
+    state.verification = null;
+    await browser.close();
+  }
+});
+
 test("a conversion quote is requested without fee fields and shows no DEYPAY fee", async () => {
   const quote = {
     ...bankQuote, operation_type: "conversion",
@@ -1862,6 +2181,12 @@ test("Cash Out fits a 320px phone: long account names truncate instead of wideni
     const page = await context.newPage();
     for (const path of ["/app/cash-out", "/app/pay-anyone", "/app/add-money", "/app/convert"]) {
       await page.goto(origin + path);
+      if (path === "/app/pay-anyone") {
+        // Pay lists recipients after the amount.
+        await page.getByLabel("They receive", { exact: true }).fill("15000");
+        await page.getByRole("button", { name: "Choose recipient" }).click();
+        await page.getByTestId("payee").first().waitFor();
+      }
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(overflow <= 0, `${path} overflows by ${overflow}px`);
       for (const payee of await page.getByTestId("payee").all()) {
@@ -1970,8 +2295,9 @@ test("cash out offers only the customer's own accounts; an unavailable list send
   let html = await (await get("/app/cash-out", signedIn)).text();
   assert.ok(html.includes("ADA OKAFOR"));
   assert.ok(!html.includes("CHIDI OBI"), "a third party's account is never offered for cash out");
-  html = await (await get("/app/pay-anyone", signedIn)).text();
-  assert.ok(html.includes("ADA OKAFOR") && html.includes("CHIDI OBI"));
+  html = visibleMarkup(await (await get("/app/pay-anyone", signedIn)).text());
+  // Pay asks for the amount first; recipients (any verified account) are offered after it.
+  assert.ok(html.includes("Choose recipient") && !html.includes("CHIDI OBI"));
   state.beneficiaries = 503;
   html = await (await get("/app/cash-out", signedIn)).text();
   assert.ok(html.includes("load your bank accounts right now"));
@@ -1983,7 +2309,7 @@ test("payment receipts render for their own kind; other kinds and malformed ids 
   assert.equal(response.status, 200);
   assert.match(response.headers.get("cache-control") ?? "", /no-store/);
   const html = await response.text();
-  for (const shown of [bankOrder.reference, "CHIDI OBI", "0.05", "10.25", "Network cost (at most)"]) {
+  for (const shown of [bankOrder.reference, "CHIDI OBI", "0.05", "10.25", "Network cost (at most)", "Bank session ID", bankOrder.bank_session_id]) {
     assert.ok(html.includes(shown), shown);
   }
   // The branded frame: the official logo in the header and the mark as a faint watermark beneath the details.
@@ -2016,6 +2342,7 @@ test("receipts keep the partner's status apart and never show success or a refun
   assert.ok(/data-testid="refund"/.test(html));
   assert.ok(!html.includes("has been returned"), "a funded failure never claims the funds came back");
   assert.ok(!html.includes(">Refunded<"), "nothing is refunded before the deposit pipeline credits it");
+  assert.ok(!html.includes("Bank session ID"), "no bank reference is shown when the partner stated none");
 });
 
 test("the official DeyPay logo assets are served and used across public and account pages", async () => {
@@ -2161,7 +2488,7 @@ test("notification pop-ups show during a payment, never block it, leave after th
   try {
     await page.clock.install();
     await page.goto(origin + "/app/pay-anyone");
-    await page.getByRole("radio", { name: /CHIDI OBI/ }).waitFor();
+    await page.getByLabel("They receive", { exact: true }).waitFor();
     // The first reading is history: it stays in the notification centre and never pops up.
     await page.clock.runFor(30_000);
     for (let i = 0; i < 100 && !calls.some(c => c.path === "/api/v1/notifications/summary"); i++) await delay(50);
@@ -2174,7 +2501,7 @@ test("notification pop-ups show during a payment, never block it, leave after th
     assert.deepEqual((await shown()).map(text => text.match(/Notice number \d/)[0]), ["Notice number 2", "Notice number 3", "Notice number 4"]);
     assert.equal(await page.getByText("Notice number 1").count(), 0, "history is never replayed");
     assert.equal(await popups.evaluate(el => getComputedStyle(el).pointerEvents), "none", "the stack never blocks the page");
-    await page.getByRole("radio", { name: /CHIDI OBI/ }).click();
+    await page.getByLabel("They receive", { exact: true }).click();
 
     // Three seconds later the first three leave together and the queued one gets its own turn.
     await page.clock.runFor(3_000);
@@ -2267,18 +2594,32 @@ test("Deposit offers an external wallet, a DeyPay username and naira, each openi
     const sheet = page.getByRole("dialog", { name: "Deposit" });
     const options = await sheet.getByRole("link").evaluateAll(links => links.map(link => [link.textContent.trim(), link.getAttribute("href")]));
     assert.deepEqual(options.map(([, href]) => href), ["/app/deposits", "/app/receive", "/app/add-money"]);
-    assert.ok(options[0][0].startsWith("External Wallet") && options[1][0].startsWith("DeyPay Username") && options[2][0].startsWith("Naira"));
-    await sheet.getByRole("link", { name: /^Naira/ }).click();
+    assert.ok(options[0][0].startsWith("External Wallet") && options[1][0].startsWith("From a DeyPay User") && options[2][0].startsWith("From Naira"));
+    await sheet.getByRole("link", { name: /^From Naira/ }).click();
     await page.waitForURL(url => new URL(url).pathname === "/app/add-money");
-    // Five round quick actions sit below the card (DEC-057).
+    // Five round quick actions sit below the card, in this order (DEC-061).
     await page.goto(origin + "/app");
     const quick = await page.getByRole("navigation", { name: "Quick actions" }).innerText();
-    assert.deepEqual(quick.split("\n").map(line => line.trim()).filter(Boolean), ["Deposit", "Send", "Receive", "Convert", "Pay"]);
+    assert.deepEqual(quick.split("\n").map(line => line.trim()).filter(Boolean), ["Deposit", "Send", "Cash Out", "Convert", "Pay"]);
+    const actions = page.getByRole("navigation", { name: "Quick actions" });
+    assert.equal(await actions.getByRole("link", { name: "Cash Out" }).getAttribute("href"), "/app/cash-out");
+    assert.equal(await actions.getByRole("link", { name: "Pay" }).getAttribute("href"), "/app/pay-anyone");
+    // Send reaches DeyPay users and external wallets only; banks are Pay and Cash Out.
+    await actions.getByRole("button", { name: "Send" }).click();
+    const send = page.getByRole("dialog", { name: "Send money" });
+    assert.deepEqual(
+      await send.getByRole("link").evaluateAll(links => links.map(link => link.getAttribute("href"))),
+      ["/app/payments/send", "/app/withdraw"],
+    );
+    await page.keyboard.press("Escape");
     const card = page.getByRole("region", { name: "Available balance" });
     assert.equal(await card.getByRole("navigation").count(), 0, "no quick actions inside the card");
     assert.equal(await card.getByRole("link", { name: "Transactions" }).getAttribute("href"), "/app/activity");
-    await card.getByRole("button", { name: "Deposit" }).click();
-    await page.getByRole("dialog", { name: "Deposit" }).waitFor();
+    // Deposit is offered once, in the quick actions, not again on the card.
+    assert.equal(await card.getByRole("button", { name: "Deposit" }).count(), 0);
+    // The username can be copied to receive from another DeyPay user.
+    await page.goto(origin + "/app/receive");
+    assert.equal(await page.getByRole("button", { name: "Copy username" }).count(), 1);
   } finally {
     await browser.close();
   }

@@ -44,7 +44,7 @@ export const activityStatusOptions: { value: string; label: string; statuses: st
   },
 ];
 
-export type ActivityFilters = { type?: string; status?: string; from?: string; to?: string; q?: string };
+export type ActivityFilters = { type?: string; status?: string; from?: string; to?: string; q?: string; asset?: string };
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -65,6 +65,8 @@ export function activityFilters(search: Record<string, string | undefined>): Act
   if (to && (!from || to >= from)) filters.to = to;
   const q = search.q?.trim();
   if (q && q.length <= 64 && !/[\u0000-\u001f\u007f]/.test(q)) filters.q = q;
+  const asset = search.asset?.toUpperCase();
+  if (asset && /^[A-Z0-9]{2,12}$/.test(asset)) filters.asset = asset;
   return filters;
 }
 
@@ -78,13 +80,14 @@ export function activityFilterQuery(filters: ActivityFilters): string {
   if (filters.from) params.set("from", filters.from);
   if (filters.to) params.set("to", filters.to);
   if (filters.q) params.set("q", filters.q);
+  if (filters.asset) params.set("asset", filters.asset);
   return params.toString();
 }
 
 /** The page URL's query for filters, as the filter form writes it. */
 export function activityPageQuery(filters: ActivityFilters): string {
   const params = new URLSearchParams();
-  for (const key of ["type", "status", "from", "to", "q"] as const) {
+  for (const key of ["type", "status", "from", "to", "q", "asset"] as const) {
     const value = filters[key];
     if (value) params.set(key, value);
   }

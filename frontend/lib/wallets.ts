@@ -18,6 +18,22 @@ export function displayAmount(value: string): string | null {
   return `${whole}.${fraction}`;
 }
 
+/**
+ * The wallet home's amounts (DEC-061): at most three decimals, cut rather than rounded so a
+ * balance never looks larger than it is, and a non-zero amount below 0.001 reads "<0.001", never
+ * zero. Accepts an exact amount or displayAmount's grouped text. Presentation only: the asset page
+ * and receipts show the exact amount.
+ */
+export function briefAmount(value: string): string | null {
+  const match = /^(0|[1-9]\d*)(?:\.(\d+))?$/.exec(value.replace(/,(?=\d{3}(\D|$))/g, ""));
+  if (!match) return null;
+  const digits = match[2] ?? "";
+  const kept = digits.slice(0, 3);
+  if (match[1] === "0" && !/[1-9]/.test(kept) && /[1-9]/.test(digits)) return "<0.001";
+  const whole = match[1].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${whole}.${kept.replace(/0+$/, "").padEnd(2, "0")}`;
+}
+
 export type Tone = "positive" | "caution" | "danger" | "neutral";
 
 export const walletStatus: Record<WalletStatus, { label: string; tone: Tone }> = {

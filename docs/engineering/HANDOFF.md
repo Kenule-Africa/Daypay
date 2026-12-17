@@ -1,5 +1,27 @@
 # Engineering handoff
 
+## Deposit reliability, real-time sync, Pay and webhook evidence · 16 December 2026 · DEC-061
+
+Same branch and PR #57. Migrations `202612180004` (deposit reliability, discovery, sync triggers, deposit notice guard, operator recovery, Solana owner cursors), `202612180005` (webhook evidence, evidence permissions, `admin.alert_sources()` moved here so it can read the evidence tables) and `202612180006` (beneficiary `saved` flag, order NIP session reference). Decision: [DEC-061 and DEC-061-E](DECISIONS.md). Not deployed.
+
+- **Backend.** Chain discovery in `deypay-finops/src/deposits/discovery.rs` with `settlement/chain_rpc.rs` and its settings in `withdrawals/postgres.rs` (chain lane); `experience/sync.rs` (`/api/v1/events`); `webhooks/evidence.rs` (keyring, AES-256-GCM) with `WebhookIntake::with_evidence` in `deypay-providers/src/contracts/operations.rs` and `PgWebhookInbox::record_with_evidence`; supervisor key files in `deypay-runtime/src/isolation/mod.rs`; admin evidence endpoints in `deypay-core/src/administration/mod.rs`; expiry in the admin alert worker.
+- **Grants.** `provider-grants.psql` (listener writes evidence only through its two functions), `admin-grants.psql` (admin owner may null sealed bytes and set holds/retention, never read keys or write payments tables; the history recheck goes through `deposits.request_history_recheck`).
+- **Frontend.** Asset pages, live sync (`components/account/live-sync.tsx`), Pay (`payment-flows.tsx`, `bank-accounts.tsx`, `live-quote.tsx`), receipts (`deposits.tsx`, `payments.tsx`), console evidence panel (`screens-platform.tsx`), regulatory disclosure (`lib/regulatory-disclosure.ts` → `components/site/DeyPayFooter.tsx` and `app/app/profile/regulatory-disclosure`).
+- **Tests.** `tests/financial/deposits.rs` (discovery, chain-first recording, one notice per deposit, evidence sealing, rotation, immutability, listener isolation, alerts), `tests/security/administration.rs` (evidence permissions and audit, recovery and recheck), unit tests in finops, providers and runtime; frontend `tests/web.test.mjs` and `tests/admin.test.mjs`. All run in GitHub Actions only.
+- **Deploy notes.** `production.sh webhook-evidence-key init` and `keys-backup` before the maintenance deploy; follow the [DEC-061 procedure](../deployment/HARMONWEB-PRODUCTION.md#deposit-reliability-real-time-sync-and-webhook-evidence-dec-061).
+- **Review corrections.** Pay steps in `PayAnyoneFlow` (`payment-flows.tsx`; Cash Out is `CashOutFlow`); `withdrawals.create_beneficiary(…, p_save)` and `record_bank_session` / `customer_order_bank_session` (migration 006, `withdrawal-grants.psql`, executor readiness list); `PaymentRecord.session_id` from OnSwitch `meta.session_id`; `live-sync.tsx` re-reads on `ready`; evidence AAD includes `APP_ENV` and `redacted_view` feeds the admin open endpoint.
+- **Next.** Owner review after green Actions on the final SHA; owner confirmation of evidence permissions and retention; separate evidence keys per environment at deployment.
+
+## Payment confirmation and administrative alerts · 16 December 2026 · DEC-059, DEC-060
+
+Branch `feat/claude-dec-059-payment-confirmation`, PR #57, from `main` at `d15d1c7`. Migrations `202612180001`, `202612180002`, `202612180003` (new, undeployed; deployed history through `202612170001` untouched). Decisions: [DEC-059 and DEC-060](DECISIONS.md). Not deployed; no production data, pricing, limits or credentials changed; ONRAMP stays deactivated.
+
+- **Backend.** Declarations, confirmation requests, issue reports, adaptive lookups, held on-ramps, rechecks, investigation, indicators, service notices and capability reporting (DEC-059). `admin.run_alerts` in `deypay-admin`, the admin email lane in the worker (`NotificationMailer::admin_tick`), the template in `deypay-shared::notifications::admin`, and the `/api/v1/admin/inbox`, `/reports/{id}` and `/alert-settings` endpoints (DEC-060).
+- **Frontend.** On-ramp confirmation UI, shareable receipts, history filters (DEC-059). Console bell and dropdown, `/admin/inbox`, `/admin/reports/[id]`, `/admin/alert-settings` (DEC-060).
+- **Tests.** `tests/financial/payments.rs` (DEC-059); three DEC-060 cases in `tests/security/administration.rs` (routing, dedup, recovery, mailer claim/finish/lease, approvals, flood cap, mute rules, settings authorization and audit, weekly/daily reports); frontend `tests/verification.test.mjs`, `tests/admin-alerts.test.mjs`. All run in GitHub Actions only.
+- **Deploy notes.** Set `EMAIL_NOTIFICATION_ADMIN_BASE_URL` and `WITHDRAWALS_ONSWITCH_PAYMENT_CALLBACK_URL`; the first alert run is a silent baseline. Follow the [acceptance procedure](../deployment/HARMONWEB-PRODUCTION.md#payment-confirmation-and-administrative-alerts-dec-059-dec-060).
+- **Next.** Owner review of PR #57 after green Actions on the final SHA; deployment; acceptance; then the owner's decision on ONRAMP reactivation and an external uptime monitor (BLOCKERS).
+
 ## Pricing, live readiness and branded loading · 16 December 2026 · DEC-058
 
 Same branch and PR (#56), on top of DEC-057. Migrations: `202612160002` (amended, undeployed) and `202612170001` (new). Decision: [DEC-058](DECISIONS.md). Not deployed; no production data, pricing or credential changed.

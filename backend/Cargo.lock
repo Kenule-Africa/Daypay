@@ -515,6 +515,7 @@ dependencies = [
  "deypay-auth",
  "deypay-finops",
  "deypay-shared",
+ "futures-util",
  "getrandom 0.2.17",
  "hex",
  "image",
@@ -562,6 +563,7 @@ dependencies = [
 name = "deypay-finops"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "axum",
  "deypay-providers",
  "deypay-shared",

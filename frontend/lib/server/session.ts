@@ -20,6 +20,7 @@ import type {
   PaymentOrder,
   Preferences,
   Profile,
+  ServiceNotice,
   Transaction,
   Wallet,
   WalletDetail,
@@ -389,6 +390,17 @@ export function loadPaymentRequests(before?: string, beforeId?: string) {
 
 export function loadSupportCases(before?: string, beforeId?: string) {
   return loadList<SupportCase>(`/api/v1/support/tickets?limit=20${pageQuery(before, beforeId)}`, "/app/support");
+}
+
+/**
+ * Operators' notices in force (DEC-059). Informational only: when they cannot
+ * be read none are shown, and every initiation is still checked by the API.
+ */
+export async function loadServiceNotices(): Promise<ServiceNotice[]> {
+  const result = await customerRead("/api/v1/service-notices");
+  if (result === "expired" || result?.status !== 200) return [];
+  const data = (result.body as { data?: unknown }).data;
+  return Array.isArray(data) ? (data as ServiceNotice[]) : [];
 }
 
 export type ItemState<T> = { state: "ok"; item: T } | { state: "not_found" } | { state: "unavailable" };

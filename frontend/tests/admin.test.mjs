@@ -75,6 +75,19 @@ test("credentials and secrets are never stored in browser storage", () => {
   for (const file of console_) assert.doesNotMatch(read(file), /localStorage|sessionStorage|document\.cookie/, file);
 });
 
+test("webhook evidence opens only through its audited endpoint and is never replayed", () => {
+  const screen = read("components/admin/screens-platform.tsx");
+  // Opening is a POST to its own endpoint (step-up and audit happen server-side).
+  assert.match(screen, /\/api\/v1\/admin\/webhooks\/\$\{id\}\/evidence\/open`, \{ method: "POST"/);
+  // State, holds and deletion are separate, reasoned actions; there is no replay.
+  for (const action of ["hold", "release", "delete"]) {
+    assert.match(screen, new RegExp(`/evidence/${action}\``));
+  }
+  assert.doesNotMatch(screen, /evidence\/replay|reprocess/i);
+  // Recovery is the existing deposit inspection, not a second execution path.
+  assert.match(screen, /\/api\/v1\/admin\/deposits\/recoveries/);
+});
+
 test("the console is gated, uncached and not indexed", () => {
   const middleware = read("middleware.ts");
   assert.match(middleware, /__Host-deypay_admin/);
@@ -107,4 +120,24 @@ test("corporate holdings preserve zero, stale, unavailable and asset boundaries"
   assert.equal(observedHolding([row, { ...row, asset: "USDT" }]), "Unavailable");
   assert.equal(observedHolding([{ ...row, freshness: "STALE", reported_balance_minor: "300001" }]), "Stale · 0.300001 USDC");
   assert.equal(observedHolding([]), "Unavailable");
+});
+
+test("base units read exactly as token units and chain values link to the right explorer", async () => {
+  const { tokenUnits, middleTruncate, explorerUrl, isChainValue } = await import("../lib/admin-format.ts");
+  assert.equal(tokenUnits("1010247", 6), "1.010247");
+  assert.equal(tokenUnits("100000000", 6), "100");
+  assert.equal(tokenUnits("1", 6), "0.000001");
+  assert.equal(tokenUnits("1234567000000", 6), "1,234,567");
+  assert.equal(tokenUnits("0", 6), "0");
+  for (const [base, decimals] of [["1.5", 6], ["-1", 6], ["1", 37], ["1", 1.5]]) assert.equal(tokenUnits(base, decimals), null);
+  const sig = "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
+  const evm = "0x" + "ab".repeat(32);
+  assert.ok(isChainValue(sig) && isChainValue(evm) && !isChainValue("DP-1234"));
+  assert.equal(middleTruncate(evm), "0xababab…ababab");
+  assert.equal(explorerUrl("solana", sig, "tx"), `https://solscan.io/tx/${sig}`);
+  assert.equal(explorerUrl("SOLANA", "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", "address"), "https://solscan.io/account/9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin");
+  assert.equal(explorerUrl("polygon", evm, "tx"), `https://polygonscan.com/tx/${evm}`);
+  assert.equal(explorerUrl("polygon", sig, "tx"), null, "a Solana value never links to PolygonScan");
+  assert.equal(explorerUrl("base", evm, "tx"), null);
+  assert.equal(explorerUrl(null, evm, "tx"), null);
 });

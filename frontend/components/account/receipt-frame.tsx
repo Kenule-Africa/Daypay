@@ -52,7 +52,7 @@ export function ReceiptFrame({
         className="pointer-events-none absolute -bottom-6 -right-8 -z-10 h-auto w-56 select-none opacity-[0.05] sm:w-80 print:opacity-[0.06]"
       />
       <header className="mb-6 flex items-center justify-between gap-3">
-        <BrandLogo className="h-6" label="DeyPay" />
+        <BrandLogo className="h-4 sm:h-[1.125rem]" label="DeyPay" />
         <span className="flex items-center gap-2">
           <span className="text-xs font-semibold uppercase tracking-[0.12em] text-ink-500" data-receipt-line>
             {state === "proof" ? "Receipt" : "Transaction record"}

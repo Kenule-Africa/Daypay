@@ -473,3 +473,106 @@ bash scripts/production.sh pricing CONVERSION 0 50 '<change reference>'
 ```
 
 It refuses to run unless exactly one conversion policy is in force at 0 bps, records an audit event, and takes effect for new quotes at once. To revert: `pricing CONVERSION 50 0 '<change reference>'`. Then check the Convert review shows the fee and a lower "You receive". The first live conversion confirms the swap initiation's fee summary, which is not yet seen in production.
+
+## Payment confirmation and administrative alerts (DEC-059, DEC-060)
+
+### Configuration
+
+Add to `/var/lib/deypay/production/runtime.env` before the maintenance deployment:
+
+```
+EMAIL_NOTIFICATION_ADMIN_BASE_URL=https://admin.deypay.app
+WITHDRAWALS_ONSWITCH_PAYMENT_CALLBACK_URL=https://deypay.app/api/v1/webhooks/onswitch
+```
+
+Alerts run in the admin lane by default (`ADMIN_ADMIN_ALERTS_ENABLED=false` stops them). The first run after deployment is a silent baseline: open items appear in the console but nothing is emailed. Check in the console under **Alert settings → Monitoring and reports** that the last check is under a minute old.
+
+### What internal monitoring cannot see
+
+The alert run lives in the admin process and reads the database. It cannot report its own outage, a database outage or a server outage; `production.sh monitor` (cron above) runs on the same host. Configure an external uptime monitor outside Harmonweb for `https://deypay.app/` and `https://admin.deypay.app/admin/sign-in`, alerting the owner by a channel that does not depend on DeyPay's email. Until then, weekly reports show API availability as Unknown.
+
+### Owner acceptance procedure
+
+Run with real accounts in production after the deployment; record the reference of every transaction. ONRAMP stays deactivated throughout: do not reactivate it as part of this procedure.
+
+1. **Alerts.** In Alert settings, confirm recipients and your email preferences. Ask a second administrator to request an approval: you receive an in-app notification and an email with one button to `/admin/approvals`; the requester receives none. Confirm the email contains no customer name, document, credential or account number and that its button needs a signed-in session.
+2. **Transaction PIN.** Create or verify the PIN; confirm a wrong PIN is refused and counted.
+3. **Internal transfers, both directions.** Send USDC and USDT between two DeyPay customers on Polygon and on Solana, then back. Confirm both balances, the fee shown (zero DeyPay fee) and both histories.
+4. **External withdrawals.** One small USDC and one small USDT withdrawal to an external address you control, on each network; confirm the funding fee, the explorer link and the ledger entry.
+5. **Conversion.** USDC↔USDT on one network; confirm the receivable amount matches the quote.
+6. **Cash Out and Pay Anyone.** One small Cash Out to your own bank account and one Pay Anyone payment; confirm the 0.5 % fee is inside the quoted amounts and the bank credit arrives.
+7. **Ledger, reconciliation and revenue.** In the console, confirm each journal balances, run reconciliation and confirm no open case, and confirm developer fees move from earned to collected on the Treasury & revenue page.
+8. **Outage notice and restore.** Suspend one non-ONRAMP product with a service notice; confirm customers see the notice and new orders are refused; confirm administrators with the right permission are alerted. Request and approve EMERGENCY_RESTORE with a second administrator; confirm the notice ends, affected customers are told, and the recovery notification arrives.
+9. **Weekly report.** After the first scheduled Monday 09:00 (Africa/Lagos), open the report from the email; confirm items without evidence say Unknown.
+
+Stop at the first unexpected result, record it, and do not retry a financial step until it is explained.
+
+## Deposit reliability, real-time sync and webhook evidence (DEC-061)
+
+Ships in the same PR #57 window as DEC-059 and DEC-060. Migrations `202612180001` through `202612180005` are applied together by the maintenance deployment; grant scripts are reapplied as always. No pricing, limit, fee, provider credential, corporate wallet or activation changes. ONRAMP stays deactivated.
+
+### Webhook evidence keys
+
+Run as deploy on the host, from the checkout. The key is generated on the host with `openssl rand` and written only to `runtime.env`; it is never printed.
+
+**Generate (once).**
+
+```bash
+bash scripts/production.sh webhook-evidence-key init
+bash scripts/production.sh keys-backup "$HOME/deypay-key-backups/webhook-evidence-$(date -u +%Y%m%dT%H%M%SZ).enc"
+```
+
+Copy the backup file offline, with the backup key, before deploying. Do not reuse the custody KEK, `KYC_EVIDENCE_KEYS`, `AUTH_SIGNING_KEY` or `ADMIN_MFA_KEY`. Seals are bound to `APP_ENV`: generate a separate key on the staging host, never copy production's, and restore a key backup only into the environment that made it.
+
+**Provision.** Nothing else to set. The deployment's supervisor gives the webhook listener (uid 10103) only the active key and the admin process (uid 10115) every version, as mode-0400 files under `/run/deypay`. To check without revealing it: `grep -c '^WEBHOOK_EVIDENCE_KEYS=v[1-9][0-9]*:[0-9a-f]\{64\}' /var/lib/deypay/production/runtime.env` prints `1`.
+
+**Rotate.** Keep every earlier version in the set; deleting one makes its evidence unreadable.
+
+```bash
+bash scripts/production.sh webhook-evidence-key rotate
+bash scripts/production.sh keys-backup "$HOME/deypay-key-backups/webhook-evidence-$(date -u +%Y%m%dT%H%M%SZ).enc"
+```
+
+Then redeploy the current revision (workflow `action=deploy`, `maintenance=false`) so both processes load the new set. New evidence uses the new version; older evidence still opens.
+
+**Restore** (host rebuilt or `runtime.env` lost), with the offline backup file and `backup.key` back in `/var/lib/deypay/production/`:
+
+```bash
+umask 077
+openssl cms -decrypt -binary -inform DER -in /path/to/webhook-evidence-….enc \
+  -secretkey "$(tr -d '\r\n' < /var/lib/deypay/production/backup.key)" -secretkeyid 01 \
+  | grep '^WEBHOOK_EVIDENCE_KEYS=' > /var/lib/deypay/production/.evidence.restore
+bash scripts/production.sh set-env "$(cat /var/lib/deypay/production/.evidence.restore)"
+shred -u /var/lib/deypay/production/.evidence.restore
+```
+
+Then deploy or restart as above. The same backup also restores the other protected keys it contains; restore only the line you need.
+
+### Deploy
+
+1. Confirm the owner-approved merged SHA and that its **push to `main`** Phase 1 run succeeded in every job (`backend`, `frontend`, `release`, `production`, `upgrade`, both `staging-init-regression`, `publish`).
+2. On the host: `health`, `backup`, then the key steps above (`init` + `keys-backup`). Stop on any failure.
+3. Optional, recommended: `bash scripts/production.sh set-env CHAIN_DEPOSIT_DISCOVERY_INTERVAL_SECONDS=60` only if the default needs changing; discovery runs whenever `CHAIN_CHAIN_OBSERVER_ENABLED=true`. Solana token accounts are listed again every 900 s by default (`CHAIN_DEPOSIT_DISCOVERY_ACCOUNT_REFRESH_SECONDS`, 60–86 400); raise it only if the Solana RPC plan rate-limits.
+4. From the release workstation, once:
+
+```bash
+gh workflow run production-deploy.yml -R Kenule-Africa/Daypay --ref main -f revision="$REVISION" -f action=deploy -f maintenance=true
+```
+
+### After
+
+- `bash scripts/production.sh schema | tail -n 6` ends with `202612180001` … `202612180006`; `health` passes.
+- The webhooks lane logs `Webhook evidence is kept encrypted` at start, not `No webhook evidence key is installed`, and no `webhook evidence key` error.
+- In the console **Providers → Webhooks → Webhook evidence**, paste the ID of a webhook received after the deploy: Evidence is `STORED` with key `v1`. With a FINANCE_OPERATIONS or SECURITY_OPERATIONS account and a fresh authenticator code, **Open evidence** shows integrity verified and the body with personal and secret fields shown as `[REDACTED]` (a non-JSON body is withheld); the audit log records `WEBHOOK_EVIDENCE_OPENED`. Webhooks before the deploy show `NONE`.
+- No `WEBHOOK_EVIDENCE_MISSING` or `WEBHOOK_EVIDENCE_FAILED` alert after an hour of traffic.
+- Alerts show no `DEPOSIT_DISCOVERY_FAILING`, `DEPOSIT_RECOVERY_STUCK` or `DEPOSIT_RECOVERY_FAILED`; while OnSwitch history stays on the Free plan, one `PROVIDER_HISTORY_RESTRICTED` item is expected.
+- Signed in as a test customer, the wallet home updates without a refresh when a notification arrives; the Network tab shows one open `/api/v1/events` stream.
+- Owner, when ready: set retention under **Providers → Webhooks → Evidence retention** (30–3650 days, reason required). Until then evidence is kept.
+- No live transaction is authorized by this procedure; acceptance with real funds follows the DEC-059/060 owner procedure above.
+
+### Rollback
+
+The schema changes, so the workflow's `rollback` refuses (migrations differ) and must not be forced; restoring a dump would drop ledger rows. Fix forward with a reviewed change. Operational switches that need no code change, each followed by a redeploy of the same revision (`action=deploy`, `maintenance=false`):
+
+- Stop discovery: `bash scripts/production.sh set-env CHAIN_DEPOSIT_DISCOVERY_ENABLED=false`. Chain inspection of webhook and operator hints continues.
+- Evidence keys stay installed. Evidence never blocks an authenticated webhook except when sealing or storing it fails; that refusal (503, the provider redelivers) is alerted as `WEBHOOK_EVIDENCE_FAILED` and is investigated, not bypassed. There is no plaintext mode.

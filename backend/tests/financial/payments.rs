@@ -29,7 +29,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use uuid::Uuid;
 
-const SCRIPTS: [&str; 15] = [
+/// Every role and grant script a production database runs, in the same order
+/// (DEC-059): the administrative scripts are included so the suspension
+/// trigger fires as its real owner, deypay_admin_owner, and not as the test
+/// superuser that hid the missing `operation_type` grant.
+const SCRIPTS: [&str; 19] = [
     include_str!("../../../infrastructure/postgres/ledger-roles.psql"),
     include_str!("../../../infrastructure/postgres/wallet-roles.psql"),
     include_str!("../../../infrastructure/postgres/payments-roles.psql"),
@@ -37,6 +41,8 @@ const SCRIPTS: [&str; 15] = [
     include_str!("../../../infrastructure/postgres/deposit-roles.psql"),
     include_str!("../../../infrastructure/postgres/custody-roles.psql"),
     include_str!("../../../infrastructure/postgres/withdrawal-roles.psql"),
+    include_str!("../../../infrastructure/postgres/compliance-roles.psql"),
+    include_str!("../../../infrastructure/postgres/admin-roles.psql"),
     include_str!("../../../infrastructure/postgres/ledger-grants.psql"),
     include_str!("../../../infrastructure/postgres/wallet-grants.psql"),
     include_str!("../../../infrastructure/postgres/payments-grants.psql"),
@@ -44,7 +50,9 @@ const SCRIPTS: [&str; 15] = [
     include_str!("../../../infrastructure/postgres/deposit-grants.psql"),
     include_str!("../../../infrastructure/postgres/custody-grants.psql"),
     include_str!("../../../infrastructure/postgres/withdrawal-grants.psql"),
+    include_str!("../../../infrastructure/postgres/compliance-grants.psql"),
     include_str!("../../../infrastructure/postgres/stablecoin-registry.psql"),
+    include_str!("../../../infrastructure/postgres/admin-grants.psql"),
 ];
 static TOKENS: AtomicU64 = AtomicU64::new(0x9000_0000);
 const POLYGON_USDC: &str = "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359";
@@ -572,6 +580,43 @@ impl World {
             .token
     }
 
+    /// GTBank 0123456789 verified for `customer` now, kept as a saved
+    /// account or for one payment only.
+    async fn verified_recipient(&self, customer: &Customer, save: bool) -> Beneficiary {
+        if self
+            .service
+            .institutions(customer.id)
+            .await
+            .unwrap()
+            .is_empty()
+        {
+            executor(self, Onswitch::default())
+                .run_once(10)
+                .await
+                .unwrap();
+        }
+        let lookup = self
+            .store
+            .request_lookup(customer.id, &customer.session, GTBANK, "0123456789")
+            .await
+            .unwrap();
+        executor(self, Onswitch::default())
+            .run_once(10)
+            .await
+            .unwrap();
+        self.service
+            .create_beneficiary(
+                customer.id,
+                &customer.session,
+                lookup,
+                None,
+                "INDIVIDUAL",
+                save,
+            )
+            .await
+            .unwrap()
+    }
+
     /// A verified Pay Anyone beneficiary for `customer` (GTBank 000013, 0123456789).
     async fn beneficiary(&self, customer: &Customer) -> Uuid {
         // The bank directory is refreshed through the provider lane.
@@ -612,6 +657,7 @@ impl World {
                 lookup,
                 Some("Ada"),
                 "INDIVIDUAL",
+                true,
             )
             .await
             .unwrap()
@@ -1065,6 +1111,7 @@ fn onramp_record(status: &str, hash: Option<String>) -> PaymentRecord {
         }),
         hash,
         explorer_url: None,
+        session_id: None,
     }
 }
 
@@ -1083,6 +1130,10 @@ struct Onswitch {
     initiation: Mutex<Option<Result<PaymentRecord, ProviderError>>>,
     initiated: std::sync::Arc<Mutex<Vec<InitiateRequest>>>,
     status: Mutex<Option<PaymentRecord>>,
+    /// The answer to `POST /payment/confirm` (DEC-059), and each reference
+    /// it was sent for.
+    confirmation: Mutex<Option<Result<String, ProviderError>>>,
+    confirmed: std::sync::Arc<Mutex<Vec<Uuid>>>,
     history_failure: Option<(u32, ProviderError)>,
     balances: Vec<(String, String)>,
     revenue_history: Mutex<Vec<ProviderTransfer>>,
@@ -1142,6 +1193,19 @@ impl PaymentProvider for Onswitch {
             record
         });
         Ok(evidenced(record, 0x13))
+    }
+
+    async fn confirm_payment(&self, reference: Uuid) -> Result<Evidenced<String>, ProviderError> {
+        self.confirmed.lock().unwrap().push(reference);
+        self.confirmation
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(Err(ProviderError::new(
+                ProviderErrorKind::Timeout,
+                Delivery::Uncertain,
+            )))
+            .map(|status| evidenced(status, 0x1c))
     }
 
     async fn payment_history(
@@ -1434,6 +1498,7 @@ fn offramp_record(status: &str) -> PaymentRecord {
         }),
         hash: None,
         explorer_url: None,
+        session_id: None,
     }
 }
 
@@ -1452,6 +1517,72 @@ fn pay_anyone(beneficiary: Uuid) -> QuoteInput<'static> {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_recipient_verified_for_one_payment_is_never_listed_as_saved(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    let alice = world.customer(1, 100_000_000).await;
+
+    // Not kept: verified and usable for its payment, never a saved account,
+    // whatever happens to the payment afterwards. Nothing depends on the
+    // browser removing it later.
+    let once = world.verified_recipient(&alice, false).await;
+    assert!(!once.saved);
+    assert!(
+        world
+            .service
+            .beneficiaries(alice.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        world.service.beneficiary(alice.id, once.id).await,
+        Err(PaymentError::NotFound)
+    );
+    let (removed, saved): (bool, bool) = sqlx::query_as(
+        "SELECT removed_at IS NOT NULL, saved FROM payments.bank_beneficiaries WHERE id = $1",
+    )
+    .bind(once.id)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (removed, saved),
+        (false, false),
+        "kept, unlisted, for the payment's record"
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM audit.audit_events WHERE action = 'BENEFICIARY_VERIFIED_FOR_PAYMENT'"
+        )
+        .await,
+        1
+    );
+
+    // Asked to keep the same account later: it becomes saved and listed.
+    let kept = world.verified_recipient(&alice, true).await;
+    assert_eq!((kept.id, kept.saved), (once.id, true));
+    let listed: Vec<Uuid> = world
+        .service
+        .beneficiaries(alice.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|b| b.id)
+        .collect();
+    assert_eq!(listed, vec![once.id]);
+
+    // Paying a saved account once more without "keep" never unsaves it.
+    let again = world.verified_recipient(&alice, false).await;
+    assert_eq!((again.id, again.saved), (once.id, true));
+    assert_eq!(
+        world.service.beneficiaries(alice.id).await.unwrap().len(),
+        1
+    );
+}
 
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn fee_bearing_payments_need_a_verified_recipient_and_conversions_carry_no_fee(pool: PgPool) {
@@ -2458,6 +2589,7 @@ async fn a_bank_payment_funds_the_provider_once_and_earns_then_collects_its_fee(
     let provider = Onswitch {
         status: Mutex::new(Some(PaymentRecord {
             hash: Some(hash(0xa1)),
+            session_id: Some(NIP_SESSION.into()),
             ..offramp_record("COMPLETED")
         })),
         ..Onswitch::default()
@@ -2530,8 +2662,38 @@ async fn a_bank_payment_funds_the_provider_once_and_earns_then_collects_its_fee(
     assert_eq!(receipt.stage, "completed");
     assert_eq!(receipt.fee.as_deref(), Some("0.050000"));
     assert_eq!(receipt.account_number_masked.as_deref(), Some("******6789"));
+    // The bank's NIP session reference, exactly as the provider stated it.
+    assert_eq!(receipt.bank_session_id.as_deref(), Some(NIP_SESSION));
+    // Recorded once: a later, different value is audited and never replaces it.
+    let again: String = sqlx::query_scalar(
+        "SELECT withdrawals.record_bank_session($1, $2, '999999999999999999999999999999', $3)",
+    )
+    .bind(order.id)
+    .bind(reference.to_string())
+    .bind(vec![7u8; 32])
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(again, "MISMATCH");
+    let receipt = world.service.order(alice.id, order.id).await.unwrap();
+    assert_eq!(receipt.bank_session_id.as_deref(), Some(NIP_SESSION));
+    assert_eq!(
+        sqlstate(
+            &world.pool,
+            &format!(
+                "UPDATE payments.payment_orders SET bank_session_id = NULL, \
+                 bank_session_evidence_sha256 = NULL, bank_session_recorded_at = NULL WHERE id = '{}'",
+                order.id
+            )
+        )
+        .await
+        .as_deref(),
+        Some("55000")
+    );
     assert_eq!(world.violations().await, 0);
 }
+
+const NIP_SESSION: &str = "184729305611082934715600428391";
 
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn an_onramp_completes_only_once_the_deposit_pipeline_credits_its_delivery(pool: PgPool) {
@@ -4495,5 +4657,707 @@ async fn concurrent_quote_requests_cannot_exceed_the_customer_limit(pool: PgPool
         )
         .await,
         3
+    );
+}
+
+// ---------------------------------------------------------------------------
+// DEC-059: payment confirmation, held on-ramps, rechecks and service notices
+// ---------------------------------------------------------------------------
+
+impl World {
+    /// (confirmation status, provider status, attempts) of an order's report.
+    async fn declaration(&self, order: Uuid) -> (String, Option<String>, i32) {
+        sqlx::query_as(
+            "SELECT confirmation_status, provider_status, confirmation_attempts
+             FROM payments.payment_declarations WHERE order_id = $1",
+        )
+        .bind(order)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// An on-ramp the provider initiated: AWAITING_PAYMENT with instructions.
+    async fn awaiting_onramp(&self, customer: &Customer, key: &str) -> Uuid {
+        let quote = self.onramp_quote(customer).await;
+        let order = self
+            .service
+            .submit(customer.id, &customer.session, key, None, quote.id)
+            .await
+            .unwrap()
+            .id;
+        let provider = Onswitch {
+            initiation: Mutex::new(Some(Ok(onramp_record("AWAITING_DEPOSIT", None)))),
+            ..Onswitch::default()
+        };
+        self.only_due(order).await;
+        executor(self, provider).run_once(10).await.unwrap();
+        assert_eq!(self.order_status(order).await.0, "AWAITING_PAYMENT");
+        order
+    }
+}
+
+/// The production incident (order da08fdb2…): the customer reported paying,
+/// the provider answered the confirmation with PROCESSING, then went back to
+/// AWAITING_DEPOSIT. Nothing is credited, the order never claims the money
+/// arrived, and the confirmation is never sent twice.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_confirmation_acknowledgement_never_credits_and_a_reverted_status_is_held(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let alice = world.customer(1, 0).await;
+    let bob = world.customer(2, 0).await;
+    let order = world.awaiting_onramp(&alice, "onramp-dec059-1").await;
+
+    // Only the owner may report it; a repeat returns the first report.
+    assert_eq!(
+        world
+            .service
+            .declare_payment(bob.id, &bob.session, order)
+            .await,
+        Err(PaymentError::NotFound)
+    );
+    let first = world
+        .service
+        .declare_payment(alice.id, &alice.session, order)
+        .await
+        .unwrap();
+    assert!(!first.replayed);
+    assert_eq!(first.confirmation_status, "QUEUED");
+    let again = world
+        .service
+        .declare_payment(alice.id, &alice.session, order)
+        .await
+        .unwrap();
+    assert!(again.replayed);
+    assert_eq!(again.declared_at, first.declared_at);
+    assert_eq!(world.events(order, "PAYMENT_DECLARED").await, 1);
+
+    // The provider acknowledges with PROCESSING; the status lookup that the
+    // answer makes due at once still reads AWAITING_DEPOSIT.
+    let confirmed = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let provider = Onswitch {
+        confirmation: Mutex::new(Some(Ok("PROCESSING".into()))),
+        confirmed: confirmed.clone(),
+        status: Mutex::new(Some(onramp_record("AWAITING_DEPOSIT", None))),
+        ..Onswitch::default()
+    };
+    let lane = executor(&world, provider);
+    let report = lane.run_once(10).await.unwrap();
+    assert_eq!(report.confirmations, 1);
+    assert!(report.lookups >= 1);
+    let reference = world.provider_reference(order).await;
+    assert_eq!(*confirmed.lock().unwrap(), vec![reference]);
+    assert_eq!(
+        world.declaration(order).await,
+        ("ACKNOWLEDGED".into(), Some("PROCESSING".into()), 1)
+    );
+    assert_eq!(world.order_status(order).await.0, "AWAITING_PAYMENT");
+
+    // The provider's own status says PROCESSING: still awaiting payment.
+    assert_eq!(world.observe(order, "PROCESSING").await, "AWAITING_PAYMENT");
+    assert_eq!(
+        world.order_status(order).await,
+        (
+            "AWAITING_PAYMENT".into(),
+            Some("PROVIDER_PROCESSING".into())
+        )
+    );
+    // ...and back to AWAITING_DEPOSIT: held as reverted, never credited.
+    assert_eq!(
+        world.observe(order, "AWAITING_DEPOSIT").await,
+        "AWAITING_PAYMENT"
+    );
+    assert_eq!(
+        world.order_status(order).await,
+        (
+            "AWAITING_PAYMENT".into(),
+            Some("PROVIDER_STATUS_REVERTED".into())
+        )
+    );
+    assert_eq!(
+        world
+            .events(order, "PAYMENT_PROVIDER_STATUS_REVERTED")
+            .await,
+        1
+    );
+
+    // Further passes never resend the confirmation.
+    world.only_due(order).await;
+    lane.run_once(10).await.unwrap();
+    assert_eq!(confirmed.lock().unwrap().len(), 1);
+    assert_eq!(world.balance(alice.id).await, ("0".into(), "0".into()));
+    assert_eq!(world.events(order, "PAYMENT_COMPLETED").await, 0);
+    assert_eq!(world.events(order, "PAYMENT_SETTLING").await, 0);
+    assert_eq!(world.platform("4120").await, "0");
+
+    // The customer sees their report and the provider's acknowledgement.
+    let progress = world
+        .service
+        .payment_progress(alice.id, order)
+        .await
+        .unwrap();
+    assert_eq!(progress.declared_at, Some(first.declared_at.clone()));
+    assert_eq!(
+        progress.confirmation_status.as_deref(),
+        Some("ACKNOWLEDGED")
+    );
+    assert_eq!(
+        progress.status_reason.as_deref(),
+        Some("PROVIDER_STATUS_REVERTED")
+    );
+    assert!(!progress.delayed);
+    assert_eq!(
+        world.service.payment_progress(bob.id, order).await,
+        Err(PaymentError::NotFound)
+    );
+}
+
+/// An on-ramp that an earlier release moved to PROCESSING on the provider's
+/// word alone, now AWAITING_DEPOSIT again, is held for review, not trusted.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn an_onramp_already_marked_processing_is_held_when_the_provider_reverts(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let alice = world.customer(1, 0).await;
+    let order = world.awaiting_onramp(&alice, "onramp-dec059-2").await;
+    sqlx::query(
+        "UPDATE payments.payment_orders SET status = 'PROCESSING', status_reason = 'PAYMENT_RECEIVED'
+         WHERE id = $1",
+    )
+    .bind(order)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        world.observe(order, "AWAITING_DEPOSIT").await,
+        "UNDER_REVIEW"
+    );
+    assert_eq!(
+        world.order_status(order).await,
+        (
+            "UNDER_REVIEW".into(),
+            Some("PROVIDER_STATUS_REVERTED".into())
+        )
+    );
+    // Still looked up; a later completion settles through the pipeline.
+    let provider = Onswitch {
+        status: Mutex::new(Some(onramp_record("COMPLETED", Some(hash(0xd3))))),
+        ..Onswitch::default()
+    };
+    world.only_due(order).await;
+    executor(&world, provider).run_once(10).await.unwrap();
+    assert_eq!(world.order_status(order).await.0, "SETTLING");
+    assert_eq!(world.balance(alice.id).await, ("0".into(), "0".into()));
+}
+
+/// A request that may have reached the provider is never sent again; one
+/// that never left, or met the provider's rate limit, is retried a few
+/// times at most; a lost answer is uncertain and the order looked up.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn confirmation_requests_are_never_repeated_after_an_unknown_outcome(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let alice = world.customer(1, 0).await;
+    let timed_out = world.awaiting_onramp(&alice, "onramp-dec059-3").await;
+    let limited = world.awaiting_onramp(&alice, "onramp-dec059-4").await;
+    let lost = world.awaiting_onramp(&alice, "onramp-dec059-5").await;
+
+    // A timeout after sending: UNCERTAIN, never resent.
+    world
+        .service
+        .declare_payment(alice.id, &alice.session, timed_out)
+        .await
+        .unwrap();
+    let confirmed = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let lane = executor(
+        &world,
+        Onswitch {
+            confirmed: confirmed.clone(),
+            status: Mutex::new(Some(onramp_record("AWAITING_DEPOSIT", None))),
+            ..Onswitch::default()
+        },
+    );
+    lane.run_once(10).await.unwrap();
+    assert_eq!(world.declaration(timed_out).await.0, "UNCERTAIN");
+    lane.run_once(10).await.unwrap();
+    assert_eq!(confirmed.lock().unwrap().len(), 1);
+    assert_eq!(world.order_status(timed_out).await.0, "AWAITING_PAYMENT");
+
+    // The provider's rate limit: queued again after its Retry-After.
+    world
+        .service
+        .declare_payment(alice.id, &alice.session, limited)
+        .await
+        .unwrap();
+    let mut rate_limited = ProviderError::new(ProviderErrorKind::RateLimited, Delivery::NotSent);
+    rate_limited.retry_after_seconds = Some(120);
+    executor(
+        &world,
+        Onswitch {
+            confirmation: Mutex::new(Some(Err(rate_limited))),
+            status: Mutex::new(Some(onramp_record("AWAITING_DEPOSIT", None))),
+            ..Onswitch::default()
+        },
+    )
+    .run_once(10)
+    .await
+    .unwrap();
+    assert_eq!(world.declaration(limited).await, ("QUEUED".into(), None, 1));
+    let delay: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM confirmation_next_at - now())::float8
+         FROM payments.payment_declarations WHERE order_id = $1",
+    )
+    .bind(limited)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert!((100.0..=121.0).contains(&delay), "{delay}");
+
+    // A worker that died holding the lease: the request may have left, so
+    // it is UNCERTAIN, never resent, and the order is due for a lookup.
+    world
+        .service
+        .declare_payment(alice.id, &alice.session, lost)
+        .await
+        .unwrap();
+    let executor_pool = acting_as(&world.pool, "deypay_withdrawal_executor");
+    let leased: Vec<(Uuid, Uuid, Uuid)> =
+        sqlx::query_as("SELECT * FROM withdrawals.payment_confirmation_work(10, 5)")
+            .fetch_all(&executor_pool)
+            .await
+            .unwrap();
+    assert_eq!(leased.len(), 1);
+    assert_eq!(leased[0].2, world.provider_reference(lost).await);
+    sqlx::query(
+        "UPDATE payments.payment_declarations SET locked_until = now() - interval '1 second'
+         WHERE order_id = $1",
+    )
+    .bind(lost)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let again: Vec<(Uuid, Uuid, Uuid)> =
+        sqlx::query_as("SELECT * FROM withdrawals.payment_confirmation_work(10, 5)")
+            .fetch_all(&executor_pool)
+            .await
+            .unwrap();
+    assert!(again.is_empty());
+    assert_eq!(world.declaration(lost).await.0, "UNCERTAIN");
+    // The late answer of the lost lease is stale and changes nothing.
+    let stale: String = sqlx::query_scalar(
+        "SELECT withdrawals.record_payment_confirmation($1, $2, 'ACKNOWLEDGED', 'COMPLETED', $3, NULL)",
+    )
+    .bind(leased[0].0)
+    .bind(leased[0].1)
+    .bind(vec![0x1du8; 32])
+    .fetch_one(&executor_pool)
+    .await
+    .unwrap();
+    assert_eq!(stale, "STALE");
+    assert_eq!(world.declaration(lost).await.0, "UNCERTAIN");
+    assert_eq!(world.balance(alice.id).await, ("0".into(), "0".into()));
+}
+
+/// A customer who reported paying never sees their payment silently
+/// expire: after the instructions lapse it is held for investigation and
+/// watched, and a late provider completion settles it exactly once.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_declared_payment_is_held_not_expired_and_a_late_completion_credits_once(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let operators = world.operators().await;
+    let alice = world.customer(1, 0).await;
+    let order = world.awaiting_onramp(&alice, "onramp-dec059-6").await;
+    world
+        .service
+        .declare_payment(alice.id, &alice.session, order)
+        .await
+        .unwrap();
+    let pending = || Onswitch {
+        confirmation: Mutex::new(Some(Ok("AWAITING_DEPOSIT".into()))),
+        status: Mutex::new(Some(onramp_record("AWAITING_DEPOSIT", None))),
+        ..Onswitch::default()
+    };
+    executor(&world, pending()).run_once(10).await.unwrap();
+    sqlx::query(
+        "UPDATE payments.payment_orders SET instructions_expire_at = now() - interval '1 hour' WHERE id = $1",
+    )
+    .bind(order)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    world.only_due(order).await;
+    executor(&world, pending()).run_once(10).await.unwrap();
+    assert_eq!(
+        world.order_status(order).await,
+        (
+            "UNDER_REVIEW".into(),
+            Some("DECLARED_PAYMENT_UNRECOGNIZED".into())
+        )
+    );
+    let fee: String =
+        sqlx::query_scalar("SELECT status FROM payments.developer_fees WHERE order_id = $1")
+            .bind(order)
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(fee, "AUTHORIZED");
+    let progress = world
+        .service
+        .payment_progress(alice.id, order)
+        .await
+        .unwrap();
+    assert!(progress.under_investigation);
+    // Still on the lookup schedule.
+    let watched: bool = sqlx::query_scalar(
+        "SELECT next_check_at < now() + interval '40 minutes' FROM payments.payment_orders WHERE id = $1",
+    )
+    .bind(order)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert!(watched);
+
+    // The provider completes it late: settles through the deposit pipeline.
+    let provider = Onswitch {
+        status: Mutex::new(Some(onramp_record("COMPLETED", Some(hash(0xd4))))),
+        ..Onswitch::default()
+    };
+    world.only_due(order).await;
+    executor(&world, provider).run_once(10).await.unwrap();
+    assert_eq!(world.order_status(order).await.0, "SETTLING");
+    assert_eq!(world.platform("4120").await, "50000");
+    // A repeated completion is not recognised twice.
+    world.observe(order, "COMPLETED").await;
+    assert_eq!(world.platform("4120").await, "50000");
+    let delivery = world
+        .chain_deposit(&hash(0xd4), &alice.address, "9950000")
+        .await;
+    world.credit(delivery, &operators).await;
+    assert_eq!(world.order_status(order).await.0, "COMPLETED");
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("9950000".into(), "0".into())
+    );
+    assert_eq!(world.events(order, "PAYMENT_COMPLETED").await, 1);
+    // A repeated report only returns the first one.
+    assert_eq!(
+        world
+            .service
+            .declare_payment(alice.id, &alice.session, order)
+            .await
+            .map(|d| d.replayed),
+        Ok(true)
+    );
+}
+
+/// "Report a payment issue": a support case linked to the payment, one open
+/// at a time, idempotent, validated, and never a credit.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_payment_issue_opens_one_linked_support_case_and_queues_a_check(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let alice = world.customer(1, 0).await;
+    let order = world.awaiting_onramp(&alice, "onramp-dec059-7").await;
+    let issue = PaymentIssueInput {
+        transferred_at: "2099-01-01T00:00:00Z",
+        originating_bank: "Kuda Microfinance Bank",
+        amount: "15000",
+        bank_reference: Some("KUDA/REF-1234"),
+        nip_session_id: Some("100004261216093012345678901234"),
+        note: Some("Sent from my Kuda account"),
+    };
+    // A transfer time in the future is refused by the database.
+    assert_eq!(
+        world
+            .service
+            .report_payment_issue(alice.id, &alice.session, order, "issue-key-0001", &issue)
+            .await
+            .map(|r| r.replayed),
+        Err(PaymentError::InvalidRequest)
+    );
+    let now: String = scalar(
+        &world.pool,
+        "SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')",
+    )
+    .await;
+    let issue = PaymentIssueInput {
+        transferred_at: &now,
+        ..issue
+    };
+    // Shapes are checked before the database.
+    for bad in [
+        PaymentIssueInput {
+            amount: "15000.123",
+            ..issue
+        },
+        PaymentIssueInput {
+            nip_session_id: Some("12ab"),
+            ..issue
+        },
+        PaymentIssueInput {
+            transferred_at: "yesterday",
+            ..issue
+        },
+    ] {
+        assert_eq!(
+            world
+                .service
+                .report_payment_issue(alice.id, &alice.session, order, "issue-key-0002", &bad)
+                .await
+                .map(|r| r.replayed),
+            Err(PaymentError::InvalidRequest)
+        );
+    }
+    let report = world
+        .service
+        .report_payment_issue(alice.id, &alice.session, order, "issue-key-0003", &issue)
+        .await
+        .unwrap();
+    assert!(!report.replayed);
+    let replay = world
+        .service
+        .report_payment_issue(alice.id, &alice.session, order, "issue-key-0003", &issue)
+        .await
+        .unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.case_reference, report.case_reference);
+    assert_eq!(
+        world
+            .service
+            .report_payment_issue(alice.id, &alice.session, order, "issue-key-0004", &issue)
+            .await
+            .map(|r| r.replayed),
+        Err(PaymentError::IssueAlreadyOpen)
+    );
+    let (category, amount): (String, String) = sqlx::query_as(
+        "SELECT c.category, i.amount_minor::text FROM payments.payment_issue_reports i
+         JOIN support.cases c ON c.id = i.support_case_id WHERE i.order_id = $1",
+    )
+    .bind(order)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(category, "DEPOSIT_NOT_RECEIVED");
+    assert_eq!(amount, "1500000");
+    // The report also stands as the customer's declaration.
+    assert_eq!(world.declaration(order).await.0, "QUEUED");
+    let progress = world
+        .service
+        .payment_progress(alice.id, order)
+        .await
+        .unwrap();
+    assert_eq!(progress.issue_reference, Some(report.case_reference));
+    assert!(progress.under_investigation);
+    assert_eq!(world.balance(alice.id).await, ("0".into(), "0".into()));
+}
+
+/// Operators' rechecks only make the order due for the executor's own
+/// lookup, at most once a minute per order; notices are informational and
+/// a restoration tells the affected customers.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn rechecks_are_rate_limited_and_restored_services_notify_customers(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let operators = world.operators().await;
+    let alice = world.customer(1, 0).await;
+    let order = world.awaiting_onramp(&alice, "onramp-dec059-8").await;
+    sqlx::query(
+        "UPDATE payments.payment_orders SET next_check_at = now() + interval '1 day' WHERE id = $1",
+    )
+    .bind(order)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let admin = acting_as(&world.pool, "deypay_admin_owner");
+    let recheck = |reason: &'static str| {
+        let admin = admin.clone();
+        let actor = operators.one;
+        async move {
+            code(
+                sqlx::query_scalar::<_, String>(
+                    "SELECT withdrawals.request_order_recheck($1, $2, $3)",
+                )
+                .bind(actor)
+                .bind(order)
+                .bind(reason)
+                .fetch_one(&admin)
+                .await,
+            )
+        }
+    };
+    assert_eq!(recheck("short").await.as_deref(), Some("AD422"));
+    assert_eq!(recheck("Customer reports paying from Kuda").await, None);
+    let due: bool = sqlx::query_scalar(
+        "SELECT next_check_at <= now() FROM payments.payment_orders WHERE id = $1",
+    )
+    .bind(order)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert!(due);
+    assert_eq!(
+        recheck("Customer reports paying from Kuda")
+            .await
+            .as_deref(),
+        Some("AD429")
+    );
+
+    // A notice, published as the administrative owner; one per service.
+    let publish = |title: &'static str| {
+        let admin = admin.clone();
+        let actor = operators.one;
+        async move {
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT withdrawals.publish_service_notice($1, 'ONRAMP', 'ONSWITCH', NULL, 'OUTAGE', $2,
+                     'Bank transfers into DeyPay are delayed by a banking network outage.')",
+            )
+            .bind(actor)
+            .bind(title)
+            .fetch_one(&admin)
+            .await
+        }
+    };
+    let notice = publish("Add Money is paused").await.unwrap();
+    assert_eq!(
+        code(publish("Add Money is paused again").await).as_deref(),
+        Some("AD409")
+    );
+    let shown = world.service.service_notices().await.unwrap();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].scope, "ONRAMP");
+    assert_eq!(shown[0].provider.as_deref(), Some("ONSWITCH"));
+    // The restoration ends it and tells the customer with an open on-ramp.
+    let notified: i32 = sqlx::query_scalar("SELECT withdrawals.end_service_notice($1, $2, true)")
+        .bind(operators.one)
+        .bind(notice)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(notified, 1);
+    let kinds: Vec<String> = sqlx::query_scalar(
+        "SELECT kind FROM notifications.notifications WHERE user_id = $1 AND kind = 'SERVICE_RESTORED'",
+    )
+    .bind(alice.id)
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(kinds.len(), 1);
+    assert!(world.service.service_notices().await.unwrap().is_empty());
+    // A published notice only ends; it is never edited or deleted.
+    assert_eq!(
+        sqlstate(
+            &world.pool,
+            &format!("UPDATE payments.service_notices SET title = 'Edited' WHERE id = '{notice}'"),
+        )
+        .await
+        .as_deref(),
+        Some("55000")
+    );
+    assert!(
+        sqlstate(
+            &world.pool,
+            &format!("DELETE FROM payments.service_notices WHERE id = '{notice}'"),
+        )
+        .await
+        .is_some()
+    );
+    // The customer API cannot reach the operator functions.
+    assert_eq!(
+        sqlstate_as(
+            &world.pool,
+            "deypay_app",
+            &format!(
+                "SELECT withdrawals.request_order_recheck('{}', '{order}', 'Customer reports paying')",
+                operators.one
+            ),
+        )
+        .await
+        .as_deref(),
+        Some("42501")
+    );
+}
+
+/// Capability reporting (DEC-059): each product is offered exactly where its
+/// own activation, route, catalogue and custodial wallet allow it, and an
+/// emergency suspension closes it at once, as the initiations enforce.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn capabilities_follow_activations_and_suspensions(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    let alice = world.customer(1, 0).await;
+    let app = acting_as(&world.pool, "deypay_app");
+    let read = |customer: Uuid| {
+        let app = app.clone();
+        async move {
+            let rows: Vec<(String, bool, bool, bool, bool, bool, bool)> = sqlx::query_as(
+                "SELECT asset, internal_transfer, external_withdrawal, onramp, offramp, pay_anyone, conversion
+                 FROM withdrawals.customer_capabilities($1)",
+            )
+            .bind(customer)
+            .fetch_all(&app)
+            .await
+            .unwrap();
+            rows
+        }
+    };
+    // Payments are activated on Polygon; transfers and withdrawals are not.
+    let usdc = |rows: &[(String, bool, bool, bool, bool, bool, bool)]| {
+        rows.iter().find(|r| r.0 == "USDC").cloned().unwrap()
+    };
+    assert_eq!(
+        usdc(&read(alice.id).await),
+        ("USDC".into(), false, false, true, true, true, true)
+    );
+    // A customer without a custodial wallet can start nothing.
+    let stranger = Uuid::from_u128(0x0BA7_FFFF);
+    assert!(
+        read(stranger)
+            .await
+            .iter()
+            .all(|r| !(r.1 || r.2 || r.3 || r.4 || r.5 || r.6))
+    );
+
+    // Activating internal transfers on Polygon USDC opens "send".
+    sqlx::raw_sql(
+        "INSERT INTO payments.internal_transfer_activations(asset_network_id, approval_reference, max_operation_minor)
+         SELECT m.id, 'TEST-FIXTURE', 100000000 FROM wallets.asset_networks m
+         JOIN wallets.assets a ON a.id = m.asset_id JOIN wallets.networks n ON n.id = m.network_id
+         WHERE a.symbol = 'USDC' AND n.code = 'polygon'",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    assert!(usdc(&read(alice.id).await).1);
+
+    // Emergency suspensions close the product (and only it).
+    let operators = world.operators().await;
+    for scope in ["INTERNAL_TRANSFER", "ONRAMP"] {
+        sqlx::query(
+            "INSERT INTO admin.financial_suspensions(scope, reason, suspended_by)
+             VALUES ($1, 'Provider outage drill for capabilities', $2)",
+        )
+        .bind(scope)
+        .bind(operators.one)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        usdc(&read(alice.id).await),
+        ("USDC".into(), false, false, false, true, true, true)
     );
 }

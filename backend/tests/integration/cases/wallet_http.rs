@@ -231,7 +231,15 @@ async fn customers_see_only_their_own_ledger_backed_wallets(pool: PgPool) -> sql
         );
         assert_eq!(
             wallet["capabilities"],
-            json!({"deposit": false, "send": false})
+            json!({
+                "deposit": false,
+                "send": false,
+                "withdraw": false,
+                "add_money": false,
+                "cash_out": false,
+                "pay_anyone": false,
+                "convert": false
+            })
         );
     }
     let usdc = wallets[0]["id"].as_str().unwrap().to_owned();

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { AccountProvider } from "@/components/account/account-context";
 import { AccountShell } from "@/components/account/account-shell";
+import { LiveSync } from "@/components/account/live-sync";
 import { Logo } from "@/components/brand/logo";
 import { Button } from "@/components/ui/button";
 import { loadCustomer, loadUnreadCount } from "@/lib/server/session";
@@ -25,7 +26,11 @@ export default async function AccountLayout({ children }: { children: React.Reac
   const unread = await loadUnreadCount();
   return (
     <AccountProvider initial={customer.profile}>
-      <AccountShell unread={unread}>{children}</AccountShell>
+      <AccountShell unread={unread}>
+        {/* DEC-061: committed changes re-render the open page as they happen. */}
+        <LiveSync />
+        {children}
+      </AccountShell>
     </AccountProvider>
   );
 }

@@ -1,6 +1,6 @@
 import { depositReceipt } from "@/lib/receipts";
 import { ReceiptFrame } from "@/components/account/receipt-frame";
-import { ArrowDownLeft, ArrowRight, Check, Clock, Info, Network, ServerCrash, TriangleAlert } from "lucide-react";
+import { ArrowDownLeft, ArrowRight, Check, Clock, ExternalLink, Info, Network, ServerCrash, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { DepositRefresh } from "@/components/account/deposit-refresh";
@@ -18,6 +18,7 @@ import {
 } from "@/lib/deposits";
 import { cn } from "@/lib/utils";
 import { displayAmount, restrictionText, type Tone } from "@/lib/wallets";
+import { explorerUrl } from "@/lib/withdrawals";
 
 const toneClass: Record<Tone, string> = {
   positive: "bg-positive-soft text-positive",
@@ -444,6 +445,8 @@ function Progress({ deposit }: { deposit: Deposit }) {
 export function DepositDetailView({ deposit }: { deposit: Deposit }) {
   const stage = depositStage[deposit.stage];
   const confirmations = confirmationText(deposit);
+  // Built only from the network and a well-formed hash, never a provider link.
+  const explorer = explorerUrl(deposit.network, deposit.transaction_hash);
   const rows: [string, ReactNode][] = [
     ["Reference", <CopyText key="reference" value={deposit.reference} label="reference" />],
     ["Network", deposit.network_name],
@@ -453,7 +456,14 @@ export function DepositDetailView({ deposit }: { deposit: Deposit }) {
     ["To your address", <CopyText key="address" value={deposit.address} label="address" className="text-[0.8125rem]" />],
     [
       "Transaction",
-      <CopyText key="hash" value={deposit.transaction_hash} label="transaction hash" className="text-[0.8125rem]" />,
+      <span key="hash" className="grid grid-cols-1 gap-1">
+        <CopyText value={deposit.transaction_hash} label="transaction hash" className="text-[0.8125rem]" />
+        {explorer && (
+          <a href={explorer} target="_blank" rel="noopener noreferrer" className="inline-flex w-fit items-center gap-1 text-brand-600 hover:underline print:hidden">
+            View on explorer <ExternalLink aria-hidden className="size-3.5" />
+          </a>
+        )}
+      </span>,
     ],
   ];
   if (deposit.memo) rows.splice(6, 0, ["Memo", <span key="memo" className="break-all font-mono">{deposit.memo}</span>]);

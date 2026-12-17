@@ -1,5 +1,21 @@
 # Engineering progress
 
+## DEC-061 · Deposit reliability, real-time wallet experience, Pay and webhook evidence · 16 December 2026
+
+Root cause of the missed Solana deposit found (a token-unit decimal amount the adapter refused). Deposits are now recorded chain-first: no provider amount becomes a deposit; webhooks, the new independent Solana and Polygon discovery and operator requests only queue chain inspections, which record each transfer with the chain's amount. Also delivered:
+
+- an account-wide OnSwitch history pause with a six-hourly probe and an audited operator recheck; an audited operator chain inspection;
+- recovery, discovery and evidence alerts on the DEC-060 mechanism;
+- real-time sync over `GET /api/v1/events`, announced only after commit;
+- one deposit-credited notice and email per deposit, proven not to precede the credit or repeat on recovery;
+- AES-256-GCM webhook evidence with versioned keys isolated to the listener (active key) and admin process (all keys), audited inspection, holds, controlled deletion and retention;
+- asset pages at full precision with the live OnSwitch naira rate, home amounts cut to three decimals, Deposit | Send | Cash Out | Convert | Pay;
+- Pay in the order amount → recipient → quote, priced in naira by default with a stablecoin switch, searchable saved recipients, and one-time recipients the server never lists as saved (`save: false`);
+- copyable references and verified explorer links on receipts;
+- the owner's regulatory disclosure in the website footer (small type) and under Profile → Legal, from one shared source.
+
+Final review corrections: the NIP session ID persisted from the executor's provider lookup and shown on Pay and Cash Out receipts; a re-read on the stream's `ready` event (regression test for a deposit credited before subscription); Solana owner cursors find first deposits to new token accounts, with `CHAIN_DEPOSIT_DISCOVERY_ACCOUNT_REFRESH_SECONDS`; webhook evidence bound to `APP_ENV` and shown to administrators redacted. Limitations in BLOCKERS. Evidence: GitHub Actions on the final SHA, recorded in PR #57.
+
 ## DEC-058 · Pricing, live readiness and branded loading · 16 December 2026
 
 Found why fee-bearing fiat quotes failed in production: OnSwitch prices the developer fee into the rate but omits the fee fields, and the quote check required them (PY016). Such quotes are now accepted as a policy estimate, shown as one, and the fee is verified at initiation before anything moves. Also delivered:

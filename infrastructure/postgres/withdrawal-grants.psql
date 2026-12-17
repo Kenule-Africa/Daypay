@@ -52,6 +52,12 @@ GRANT SELECT, INSERT ON payments.revenue_balance_observations TO deypay_withdraw
 GRANT SELECT, INSERT, UPDATE ON payments.payment_refunds, payments.payment_late_records,
     payments.payment_resolutions TO deypay_withdrawals_owner;
 GRANT SELECT, INSERT ON payments.payment_refund_deposits TO deypay_withdrawals_owner;
+-- Payment confirmation and recovery (202612180001, DEC-059): customer
+-- declarations and their provider confirmation requests, service notices
+-- (only ended once published), and append-only issue reports and
+-- operator rechecks.
+GRANT SELECT, INSERT, UPDATE ON payments.payment_declarations, payments.service_notices TO deypay_withdrawals_owner;
+GRANT SELECT, INSERT ON payments.payment_issue_reports, payments.status_rechecks TO deypay_withdrawals_owner;
 GRANT SELECT ON payments.pricing_policies, payments.payment_activations, payments.account_lookup_policy,
     payments.revenue_recipients, payments.revenue_wallets TO deypay_withdrawals_owner;
 GRANT UPDATE (verification_status, reported_addresses, verification_sha256, verified_at, history_checked_at)
@@ -197,6 +203,8 @@ GRANT EXECUTE ON FUNCTION
     withdrawals.request_account_lookup(uuid,text,text,text),
     withdrawals.account_lookup_result(uuid,uuid),
     withdrawals.create_beneficiary(uuid,text,uuid,text,text),
+    -- DEC-061: a recipient verified for one payment is not saved.
+    withdrawals.create_beneficiary(uuid,text,uuid,text,text,boolean),
     withdrawals.customer_beneficiaries(uuid),
     withdrawals.update_beneficiary(uuid,text,uuid,text,boolean),
     withdrawals.request_payment_quote(uuid,text,text,text,text,text,text,text,uuid),
@@ -204,7 +212,10 @@ GRANT EXECUTE ON FUNCTION
     withdrawals.submit_payment(uuid,text,text,text,uuid),
     withdrawals.customer_payment_orders(uuid,text[],uuid,integer),
     withdrawals.customer_payment_order(uuid,uuid),
+    -- DEC-061: the NIP session reference of the customer's own bank payout.
+    withdrawals.customer_order_bank_session(uuid,uuid),
     withdrawals.customer_activity_page(uuid,timestamptz,uuid,integer,text[],text[],date,date,text),
+    withdrawals.customer_activity_page(uuid,timestamptz,uuid,integer,text[],text[],date,date,text,text),
     withdrawals.notification_preferences(uuid),
     withdrawals.update_notification_preferences(uuid,boolean,boolean,boolean,boolean,boolean),
     withdrawals.customer_notifications(uuid,timestamptz,uuid,integer,boolean),
@@ -221,14 +232,22 @@ GRANT EXECUTE ON FUNCTION
     withdrawals.customer_support_cases(uuid,timestamptz,uuid,integer),
     withdrawals.customer_support_case(uuid,uuid),
     withdrawals.reply_support_case(uuid,uuid,text),
-    withdrawals.close_support_case(uuid,uuid)
+    withdrawals.close_support_case(uuid,uuid),
+    withdrawals.declare_payment(uuid,text,uuid),
+    withdrawals.report_payment_issue(uuid,text,uuid,text,timestamptz,text,text,text,text,text),
+    withdrawals.customer_payment_progress(uuid,uuid),
+    withdrawals.current_service_notices(),
+    withdrawals.customer_capabilities(uuid)
 TO deypay_app;
 -- The shared email worker (Batch 3) claims notification emails and records
 -- the email provider's outcome; the withdrawal executor projects them.
 GRANT USAGE ON SCHEMA withdrawals TO deypay_notification_mailer;
 GRANT EXECUTE ON FUNCTION
     withdrawals.claim_notification_emails(integer,integer,integer),
-    withdrawals.finish_notification_email(uuid,uuid,text,text,integer)
+    withdrawals.finish_notification_email(uuid,uuid,text,text,integer),
+    -- DEC-060: administrative alert emails (admin.notification_emails).
+    withdrawals.claim_admin_emails(integer,integer,integer),
+    withdrawals.finish_admin_email(uuid,uuid,text,text,integer)
 TO deypay_notification_mailer;
 GRANT EXECUTE ON FUNCTION withdrawals.project_notifications(integer) TO deypay_withdrawal_executor;
 -- The provider webhook listener records email delivery reports, which change
@@ -267,12 +286,16 @@ GRANT EXECUTE ON FUNCTION
     withdrawals.payment_order_work(integer,integer),
     withdrawals.record_payment_initiation(uuid,uuid,text,jsonb,bytea),
     withdrawals.record_payment_status(uuid,text,jsonb,bytea),
+    -- DEC-061: the NIP session reference stated by the provider's record.
+    withdrawals.record_bank_session(uuid,text,text,bytea),
     withdrawals.payment_history_target(),
     withdrawals.record_payment_history_page(integer,text[],boolean,bytea),
     withdrawals.record_payment_history_failure(integer),
     withdrawals.claim_revenue_sync(uuid,text),
     withdrawals.finish_revenue_sync(uuid,text,uuid,jsonb,bytea,text,integer,bigint,boolean),
-    withdrawals.revenue_wallet_work()
+    withdrawals.revenue_wallet_work(),
+    withdrawals.payment_confirmation_work(integer,integer),
+    withdrawals.record_payment_confirmation(uuid,uuid,text,text,bytea,integer)
 TO deypay_withdrawal_executor;
 -- Missed incoming transfers (202612090001): the executor reads each provider
 -- wallet's recent history and queues receipts for the chain observer.
@@ -280,7 +303,8 @@ GRANT USAGE ON SCHEMA deposits, integrations TO deypay_withdrawal_executor, deyp
 GRANT EXECUTE ON FUNCTION
     deposits.history_targets(integer,integer),
     deposits.record_history_page(uuid,integer,jsonb,boolean,bytea,integer),
-    deposits.record_history_failure(uuid,integer)
+    deposits.record_history_failure(uuid,integer),
+    deposits.record_history_restricted(uuid,integer)
 TO deypay_withdrawal_executor;
 -- Readiness probes (provider-grants.psql owns them).
 GRANT EXECUTE ON FUNCTION integrations.environment_status()
@@ -332,7 +356,8 @@ DECLARE
         'payments.payment_request_quotes','notifications.preferences','notifications.projected_events',
         'notifications.pending_events','notifications.notifications','notifications.email_deliveries',
         'notifications.email_events',
-        'support.cases','support.messages']::regclass[];
+        'support.cases','support.messages','payments.payment_declarations','payments.payment_issue_reports',
+        'payments.status_rechecks','payments.service_notices']::regclass[];
     runtime text[];
     offending text;
 BEGIN
@@ -502,6 +527,7 @@ BEGIN
         ('deypay_app', 'withdrawals.request_account_lookup(uuid,text,text,text)'),
         ('deypay_app', 'withdrawals.account_lookup_result(uuid,uuid)'),
         ('deypay_app', 'withdrawals.create_beneficiary(uuid,text,uuid,text,text)'),
+        ('deypay_app', 'withdrawals.create_beneficiary(uuid,text,uuid,text,text,boolean)'),
         ('deypay_app', 'withdrawals.customer_beneficiaries(uuid)'),
         ('deypay_app', 'withdrawals.update_beneficiary(uuid,text,uuid,text,boolean)'),
         ('deypay_app', 'withdrawals.request_payment_quote(uuid,text,text,text,text,text,text,text,uuid)'),
@@ -509,17 +535,26 @@ BEGIN
         ('deypay_app', 'withdrawals.submit_payment(uuid,text,text,text,uuid)'),
         ('deypay_app', 'withdrawals.customer_payment_orders(uuid,text[],uuid,integer)'),
         ('deypay_app', 'withdrawals.customer_payment_order(uuid,uuid)'),
+        ('deypay_app', 'withdrawals.customer_order_bank_session(uuid,uuid)'),
         ('deypay_withdrawal_executor', 'withdrawals.provider_request_work(integer,integer)'),
         ('deypay_withdrawal_executor', 'withdrawals.record_provider_answer(uuid,uuid,text,jsonb,bytea)'),
         ('deypay_withdrawal_executor', 'withdrawals.payment_order_work(integer,integer)'),
         ('deypay_withdrawal_executor', 'withdrawals.record_payment_initiation(uuid,uuid,text,jsonb,bytea)'),
         ('deypay_withdrawal_executor', 'withdrawals.record_payment_status(uuid,text,jsonb,bytea)'),
+        ('deypay_withdrawal_executor', 'withdrawals.record_bank_session(uuid,text,text,bytea)'),
         ('deypay_withdrawal_executor', 'withdrawals.payment_history_target()'),
         ('deypay_withdrawal_executor', 'withdrawals.record_payment_history_page(integer,text[],boolean,bytea)'),
         ('deypay_withdrawal_executor', 'withdrawals.record_payment_history_failure(integer)'),
         ('deypay_withdrawal_executor', 'withdrawals.claim_revenue_sync(uuid,text)'),
         ('deypay_withdrawal_executor', 'withdrawals.finish_revenue_sync(uuid,text,uuid,jsonb,bytea,text,integer,bigint,boolean)'),
         ('deypay_withdrawal_executor', 'withdrawals.revenue_wallet_work()'),
+        ('deypay_withdrawal_executor', 'withdrawals.payment_confirmation_work(integer,integer)'),
+        ('deypay_withdrawal_executor', 'withdrawals.record_payment_confirmation(uuid,uuid,text,text,bytea,integer)'),
+        ('deypay_app', 'withdrawals.declare_payment(uuid,text,uuid)'),
+        ('deypay_app', 'withdrawals.report_payment_issue(uuid,text,uuid,text,timestamptz,text,text,text,text,text)'),
+        ('deypay_app', 'withdrawals.customer_payment_progress(uuid,uuid)'),
+        ('deypay_app', 'withdrawals.current_service_notices()'),
+        ('deypay_app', 'withdrawals.customer_capabilities(uuid)'),
         ('deypay_withdrawal_verifier', 'withdrawals.revenue_chain_work(integer)'),
         ('deypay_withdrawal_verifier', 'withdrawals.record_revenue_chain_result(uuid,text,text,text,text,bytea)'),
         ('deypay_withdrawal_executor', 'withdrawals.funding_codes(uuid)'),
@@ -552,7 +587,10 @@ BEGIN
         ('deypay_provider_webhooks', 'withdrawals.record_email_event(text,text,timestamptz)'),
         ('deypay_notification_mailer', 'withdrawals.claim_notification_emails(integer,integer,integer)'),
         ('deypay_notification_mailer', 'withdrawals.finish_notification_email(uuid,uuid,text,text,integer)'),
+        ('deypay_notification_mailer', 'withdrawals.claim_admin_emails(integer,integer,integer)'),
+        ('deypay_notification_mailer', 'withdrawals.finish_admin_email(uuid,uuid,text,text,integer)'),
         ('deypay_app', 'withdrawals.customer_activity_page(uuid,timestamptz,uuid,integer,text[],text[],date,date,text)'),
+        ('deypay_app', 'withdrawals.customer_activity_page(uuid,timestamptz,uuid,integer,text[],text[],date,date,text,text)'),
         ('deypay_app', 'withdrawals.notification_preferences(uuid)'),
         ('deypay_app', 'withdrawals.update_notification_preferences(uuid,boolean,boolean,boolean,boolean,boolean)'),
         ('deypay_app', 'withdrawals.customer_notifications(uuid,timestamptz,uuid,integer,boolean)'),

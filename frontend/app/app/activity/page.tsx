@@ -29,6 +29,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
     from: one(search.from),
     to: one(search.to),
     q: one(search.q),
+    asset: one(search.asset),
   });
   const before = one(search.before);
   const beforeId = one(search.before_id);

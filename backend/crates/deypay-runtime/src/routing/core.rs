@@ -53,6 +53,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let experience = deypay_core::experience::ExperienceApi::new(pool.clone());
     let public_experience = deypay_core::experience::public_routes(experience.clone());
     let experience = deypay_core::experience::routes(experience);
+    // DEC-061: committed changes reach the customer's open app as they happen.
+    let sync = deypay_core::experience::sync::routes(
+        deypay_core::experience::sync::SyncHub::start(pool.clone()),
+    );
     let verification = deypay_core::compliance::verification::routes(
         deypay_core::compliance::verification::VerificationApi::new(pool.clone()),
     );
@@ -65,6 +69,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 .merge(withdrawals)
                 .merge(payments)
                 .merge(experience)
+                .merge(sync)
                 .merge(verification),
         ),
         None => deypay_core::customers::routes::unavailable()
@@ -74,6 +79,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .merge(deypay_core::payments::withdrawals::unavailable())
             .merge(deypay_core::payments::orders::unavailable())
             .merge(deypay_core::experience::unavailable())
+            .merge(deypay_core::experience::sync::unavailable())
             .merge(deypay_core::compliance::verification::unavailable()),
     };
     let app = Router::new()

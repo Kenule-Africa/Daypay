@@ -311,6 +311,7 @@ fn order(row: &PgRow, replayed: bool) -> Result<PaymentOrder, PaymentError> {
         provider_status: get(row, "provider_status")?,
         settlement_status: get(row, "settlement_status")?,
         refund: refund(row, source_precision)?,
+        bank_session_id: None,
         created_at: get(row, "created_at")?,
         completed_at: get(row, "completed_at")?,
         updated_at: get(row, "updated_at")?,
@@ -334,6 +335,8 @@ fn beneficiary(row: &PgRow) -> Result<Beneficiary, PaymentError> {
         verified_at: get(row, "verified_at")?,
         verification_current: get(row, "verification_current")?,
         created_at: get(row, "created_at")?,
+        // Only saved accounts are listed; a creation states it explicitly.
+        saved: true,
     })
 }
 
@@ -423,12 +426,13 @@ impl PaymentStore for PgPayments {
         lookup: Uuid,
         label: Option<&str>,
         holder_type: &str,
+        save: bool,
     ) -> Result<Beneficiary, PaymentError> {
         let row = self
             .0
             .one(
                 &format!(
-                    "SELECT {BENEFICIARY_COLUMNS} FROM withdrawals.create_beneficiary($1, $2, $3, $4, $5)"
+                    "SELECT {BENEFICIARY_COLUMNS}, saved FROM withdrawals.create_beneficiary($1, $2, $3, $4, $5, $6)"
                 ),
                 vec![
                     Arg::Id(Some(customer)),
@@ -436,10 +440,14 @@ impl PaymentStore for PgPayments {
                     Arg::Id(Some(lookup)),
                     Arg::Text(label.map(str::to_owned)),
                     text(holder_type),
+                    Arg::Bool(save),
                 ],
             )
             .await?;
-        beneficiary(&row)
+        Ok(Beneficiary {
+            saved: get(&row, "saved")?,
+            ..beneficiary(&row)?
+        })
     }
 
     async fn beneficiaries(&self, customer: Uuid) -> Result<Vec<Beneficiary>, PaymentError> {
@@ -593,7 +601,145 @@ impl PaymentStore for PgPayments {
                 vec![Arg::Id(Some(customer)), Arg::Id(Some(id))],
             )
             .await?;
-        rows.first().map(|row| order(row, false)).transpose()
+        let Some(mut found) = rows.first().map(|row| order(row, false)).transpose()? else {
+            return Ok(None);
+        };
+        if matches!(found.kind.as_str(), "OFFRAMP" | "PAY_ANYONE") {
+            let row = self
+                .0
+                .one(
+                    "SELECT withdrawals.customer_order_bank_session($1, $2) AS bank_session_id",
+                    vec![Arg::Id(Some(customer)), Arg::Id(Some(id))],
+                )
+                .await?;
+            found.bank_session_id = get(&row, "bank_session_id")?;
+        }
+        Ok(Some(found))
+    }
+
+    async fn declare_payment(
+        &self,
+        customer: Uuid,
+        session: &str,
+        order: Uuid,
+    ) -> Result<PaymentDeclaration, PaymentError> {
+        let row = self
+            .0
+            .one(
+                "SELECT replayed, declared_at, confirmation_status FROM withdrawals.declare_payment($1, $2, $3)",
+                vec![Arg::Id(Some(customer)), text(session), Arg::Id(Some(order))],
+            )
+            .await?;
+        Ok(PaymentDeclaration {
+            replayed: get(&row, "replayed")?,
+            declared_at: get(&row, "declared_at")?,
+            confirmation_status: get(&row, "confirmation_status")?,
+        })
+    }
+
+    async fn report_payment_issue(
+        &self,
+        customer: Uuid,
+        session: &str,
+        order: Uuid,
+        idempotency_key: &str,
+        input: &PaymentIssueInput<'_>,
+    ) -> Result<PaymentIssueReport, PaymentError> {
+        let optional = |value: Option<&str>| {
+            Arg::Text(
+                value
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_owned),
+            )
+        };
+        let row = self
+            .0
+            .one(
+                "SELECT replayed, report_id, case_reference, case_status, reported_at
+                 FROM withdrawals.report_payment_issue($1, $2, $3, $4, $5::timestamptz, $6, $7, $8, $9, $10)",
+                vec![
+                    Arg::Id(Some(customer)),
+                    text(session),
+                    Arg::Id(Some(order)),
+                    text(idempotency_key),
+                    text(input.transferred_at),
+                    text(input.originating_bank.trim()),
+                    text(input.amount),
+                    optional(input.bank_reference),
+                    optional(input.nip_session_id),
+                    optional(input.note),
+                ],
+            )
+            .await?;
+        Ok(PaymentIssueReport {
+            replayed: get(&row, "replayed")?,
+            id: get(&row, "report_id")?,
+            case_reference: get(&row, "case_reference")?,
+            case_status: get(&row, "case_status")?,
+            reported_at: get(&row, "reported_at")?,
+        })
+    }
+
+    async fn payment_progress(
+        &self,
+        customer: Uuid,
+        order: Uuid,
+    ) -> Result<Option<PaymentProgress>, PaymentError> {
+        let rows = self
+            .0
+            .call(
+                "SELECT declared_at, confirmation_status, confirmation_provider_status, confirmation_answered_at,
+                        status_reason, last_checked_at, delayed, under_investigation, watch_until,
+                        issue_reference, issue_status, issue_reported_at
+                 FROM withdrawals.customer_payment_progress($1, $2)",
+                vec![Arg::Id(Some(customer)), Arg::Id(Some(order))],
+            )
+            .await?;
+        rows.first()
+            .map(|row| {
+                let delayed: Option<bool> = get(row, "delayed")?;
+                let investigating: Option<bool> = get(row, "under_investigation")?;
+                Ok(PaymentProgress {
+                    declared_at: get(row, "declared_at")?,
+                    confirmation_status: get(row, "confirmation_status")?,
+                    confirmation_provider_status: get(row, "confirmation_provider_status")?,
+                    confirmation_answered_at: get(row, "confirmation_answered_at")?,
+                    status_reason: get(row, "status_reason")?,
+                    last_checked_at: get(row, "last_checked_at")?,
+                    delayed: delayed.unwrap_or(false),
+                    under_investigation: investigating.unwrap_or(false),
+                    watch_until: get(row, "watch_until")?,
+                    issue_reference: get(row, "issue_reference")?,
+                    issue_status: get(row, "issue_status")?,
+                    issue_reported_at: get(row, "issue_reported_at")?,
+                })
+            })
+            .transpose()
+    }
+
+    async fn service_notices(&self) -> Result<Vec<ServiceNotice>, PaymentError> {
+        let rows = self
+            .0
+            .call(
+                "SELECT notice_id, scope, provider_code, severity, title, message, published_at
+                 FROM withdrawals.current_service_notices()",
+                vec![],
+            )
+            .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(ServiceNotice {
+                    id: get(row, "notice_id")?,
+                    scope: get(row, "scope")?,
+                    provider: get(row, "provider_code")?,
+                    severity: get(row, "severity")?,
+                    title: get(row, "title")?,
+                    message: get(row, "message")?,
+                    published_at: get(row, "published_at")?,
+                })
+            })
+            .collect()
     }
 }
 
@@ -721,6 +867,12 @@ impl PaymentWorkStore for PgPaymentExecution {
         } else {
             "NOT_FOUND"
         };
+        let session = record.as_ref().and_then(|record| {
+            Some((
+                record.get("reference")?.as_str()?.to_owned(),
+                record.get("session_id")?.as_str()?.to_owned(),
+            ))
+        });
         let row = self
             .0
             .one(
@@ -730,6 +882,89 @@ impl PaymentWorkStore for PgPaymentExecution {
                     text(result),
                     Arg::Json(record),
                     Arg::Bytes(Some(sha256.to_vec())),
+                ],
+            )
+            .await?;
+        let outcome = get(&row, "outcome")?;
+        // The bank's session reference, from the same provider answer. It
+        // never decides the payment's outcome, so a failure here is logged
+        // and retried on the next lookup.
+        if let Some((reference, session)) = session {
+            match self
+                .0
+                .one(
+                    "SELECT withdrawals.record_bank_session($1, $2, $3, $4) AS outcome",
+                    vec![
+                        Arg::Id(Some(order)),
+                        text(&reference),
+                        text(&session),
+                        Arg::Bytes(Some(sha256.to_vec())),
+                    ],
+                )
+                .await
+            {
+                Ok(row) if matches!(get::<String>(&row, "outcome").as_deref(), Ok("MISMATCH")) => {
+                    tracing::warn!(event = "payment_bank_session_mismatch", order = %order);
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    tracing::warn!(event = "payment_bank_session_not_recorded", order = %order);
+                }
+            }
+        }
+        Ok(outcome)
+    }
+
+    async fn confirmation_work(
+        &self,
+        limit: u32,
+        lease_seconds: u32,
+    ) -> Result<Vec<ConfirmationTask>, PaymentError> {
+        let rows = self
+            .0
+            .call(
+                "SELECT declaration_id, lease, reference FROM withdrawals.payment_confirmation_work($1, $2)",
+                vec![Arg::Int(int(limit)?), Arg::Int(int(lease_seconds)?)],
+            )
+            .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(ConfirmationTask {
+                    declaration: get(row, "declaration_id")?,
+                    lease: get(row, "lease")?,
+                    reference: get(row, "reference")?,
+                })
+            })
+            .collect()
+    }
+
+    async fn record_confirmation(
+        &self,
+        task: &ConfirmationTask,
+        result: &Confirmation,
+    ) -> Result<String, PaymentError> {
+        let (status, sha256, retry) = match result {
+            Confirmation::Acknowledged { status, sha256 } => {
+                (Some(status.clone()), Some(sha256.to_vec()), None)
+            }
+            Confirmation::NotSent { retry_seconds } => (
+                None,
+                None,
+                retry_seconds.map(|seconds| i32::try_from(seconds.min(3600)).unwrap_or(3600)),
+            ),
+            _ => (None, None, None),
+        };
+        let row = self
+            .0
+            .one(
+                "SELECT withdrawals.record_payment_confirmation($1, $2, $3, $4, $5, $6) AS outcome",
+                vec![
+                    Arg::Id(Some(task.declaration)),
+                    Arg::Id(Some(task.lease)),
+                    text(result.as_db()),
+                    Arg::Text(status),
+                    Arg::Bytes(sha256),
+                    Arg::Status(retry),
                 ],
             )
             .await?;

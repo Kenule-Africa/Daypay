@@ -98,10 +98,11 @@ impl Wallet {
         }
     }
 
-    /// Spending needs no remaining restriction in the database and an approved
-    /// eligibility policy in the application.
-    pub fn can_send(&self, policy_approved: bool) -> bool {
-        policy_approved && self.restrictions.is_empty() && self.status == WalletStatus::Active
+    /// The account and wallet side of spending: an active wallet with no
+    /// restriction left in the database (KYC, account, asset, activation).
+    /// Each product also needs its own route (see [`AssetCapabilities`]).
+    pub fn eligible(&self) -> bool {
+        self.restrictions.is_empty() && self.status == WalletStatus::Active
     }
 
     pub fn format(&self, units: MinorUnits) -> String {
@@ -266,6 +267,26 @@ pub trait WalletStore: Sync {
         &self,
         customer: Uuid,
     ) -> impl Future<Output = Result<WalletSetup, WalletError>> + Send;
+    /// Per-stablecoin product availability for this customer.
+    fn capabilities(
+        &self,
+        customer: Uuid,
+    ) -> impl Future<Output = Result<Vec<AssetCapabilities>, WalletError>> + Send;
+}
+
+/// Which products a customer could start now for one stablecoin, from the
+/// routes, activations, provider catalogue, custodial wallet and emergency
+/// suspensions in force (`withdrawals.customer_capabilities`). Informational:
+/// every initiation checks all of it again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AssetCapabilities {
+    pub asset: String,
+    pub internal_transfer: bool,
+    pub external_withdrawal: bool,
+    pub onramp: bool,
+    pub offramp: bool,
+    pub pay_anyone: bool,
+    pub conversion: bool,
 }
 
 pub struct WalletService<S, G> {
@@ -306,6 +327,13 @@ impl<S: WalletStore, G: FinancialGate> WalletService<S, G> {
             Err(problem) => return Err(problem),
         }
         self.store.setup(customer).await
+    }
+
+    pub async fn capabilities(
+        &self,
+        customer: Uuid,
+    ) -> Result<Vec<AssetCapabilities>, WalletError> {
+        self.store.capabilities(customer).await
     }
 
     pub async fn wallet(&self, customer: Uuid, wallet: Uuid) -> Result<Wallet, WalletError> {
@@ -625,11 +653,18 @@ mod tests {
     }
 
     #[test]
-    fn spending_needs_a_clear_wallet_and_an_approved_policy() {
-        assert!(wallet(WalletStatus::Active, vec![]).can_send(true));
-        assert!(!wallet(WalletStatus::Active, vec![]).can_send(false));
-        assert!(!wallet(WalletStatus::Active, vec![Restriction::KycRequired]).can_send(true));
-        assert!(!wallet(WalletStatus::Suspended, vec![]).can_send(true));
+    fn spending_needs_an_active_wallet_without_restrictions() {
+        assert!(wallet(WalletStatus::Active, vec![]).eligible());
+        assert!(!wallet(WalletStatus::Active, vec![Restriction::KycRequired]).eligible());
+        assert!(
+            !wallet(
+                WalletStatus::Active,
+                vec![Restriction::FinancialActivityNotEnabled]
+            )
+            .eligible()
+        );
+        assert!(!wallet(WalletStatus::Suspended, vec![]).eligible());
+        // The ledger-only transfer path stays closed (DEC-059 keeps it so).
         assert!(!NoApprovedPolicy.policy_approved());
     }
 

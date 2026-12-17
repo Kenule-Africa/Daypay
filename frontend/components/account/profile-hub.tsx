@@ -10,6 +10,7 @@ import {
   Landmark,
   LifeBuoy,
   LogOut,
+  Scale,
   ScanFace,
   ShieldCheck,
   SlidersHorizontal,
@@ -20,11 +21,13 @@ import { useAccount } from "@/components/account/account-context";
 import { Avatar } from "@/components/account/avatar";
 import { PageHeader } from "@/components/account/page-header";
 import { useSignOut } from "@/components/account/use-sign-out";
+import { CopyValue } from "@/components/ui/copy-value";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { fullName } from "@/lib/account";
 import type { AccountStatus } from "@/lib/contracts";
 import { KYC_PATH } from "@/lib/kyc";
+import { REGULATORY_DISCLOSURE_PATH, REGULATORY_DISCLOSURE_TITLE } from "@/lib/regulatory-disclosure";
 import { cn } from "@/lib/utils";
 
 /** A short identity status for the header and the verification row. */
@@ -75,7 +78,13 @@ export function ProfileHub() {
       title: "Help",
       rows: [
         { href: "/app/support", label: "Customer support", icon: LifeBuoy },
+      ],
+    },
+    {
+      title: "Legal",
+      rows: [
         { href: "/legal", label: "Legal documents", icon: FileText },
+        { href: REGULATORY_DISCLOSURE_PATH, label: REGULATORY_DISCLOSURE_TITLE, icon: Scale },
       ],
     },
   ];
@@ -88,7 +97,10 @@ export function ProfileHub() {
           <Avatar profile={profile} className="size-16 text-xl ring-4 ring-surface sm:size-[4.5rem]" />
           <div className="mt-3 w-full min-w-0 sm:mt-0 sm:w-auto">
             <h2 className="truncate font-display text-xl font-semibold tracking-tight text-ink-950 sm:text-2xl">{fullName(profile)}</h2>
-            <p className="mt-0.5 truncate text-sm text-ink-500">@{profile.username}</p>
+            <p className="mt-0.5 flex min-w-0 items-center justify-center gap-0.5 text-sm text-ink-500 sm:justify-start">
+              <span className="truncate">@{profile.username}</span>
+              {profile.username && <CopyValue value={profile.username} label="username" className="-my-2 size-9" />}
+            </p>
             <span className={cn("mt-2.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold", status.className)}>
               <StatusIcon aria-hidden className="size-3.5" />
               {status.label}

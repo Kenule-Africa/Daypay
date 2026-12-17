@@ -255,6 +255,16 @@ export function eligibleBeneficiaries(items: Beneficiary[], kind: "offramp" | "b
   return items.filter(item => item.verification_current && (kind === "bank_payment" || item.relationship === "self"));
 }
 
+/** Whether a saved account matches what the customer typed: label, holder name, bank or last digits. */
+export function matchesBeneficiary(item: Beneficiary, query: string): boolean {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const text = [item.display_label ?? "", item.account_name, item.bank_name, item.account_number_masked.replace(/\D/g, "")]
+    .join(" ")
+    .toLowerCase();
+  return words.every(word => text.includes(word));
+}
+
 /** "GTBank ••••1234" or the customer's own label. */
 export function beneficiaryLabel(item: Pick<Beneficiary, "display_label" | "bank_name" | "account_number_masked">): string {
   return item.display_label?.trim() || `${item.bank_name} ${item.account_number_masked}`;
@@ -380,4 +390,141 @@ export const RESTART_CODES = new Set(["AUTHORIZATION_INVALID", "QUOTE_EXPIRED", 
 export function submissionUncertain(status: number, code: string): boolean {
   if (status === 0) return true;
   return status >= 500 && code !== "SERVICE_NOT_CONFIGURED";
+}
+
+// ---------------------------------------------------------------------------
+// On-ramp payment verification (DEC-059). Only the order's own status is
+// evidence that a transfer arrived: a declaration, a provider confirmation or
+// a support case never is, and nothing here says the money was received.
+
+type VerifiableOrder = Pick<PaymentOrder, "type" | "status" | "payment_instructions" | "verification">;
+
+/** Whether "I've made the payment" is offered: an on-ramp awaiting a transfer the customer hasn't reported. */
+export function canDeclarePayment(order: VerifiableOrder): boolean {
+  return (
+    order.type === "onramp" &&
+    order.status === "awaiting_payment" &&
+    order.payment_instructions !== null &&
+    !order.verification?.declared_at
+  );
+}
+
+/** Whether "Report a payment issue" is offered: mirrors the server's rule, after the customer says they paid or the order stopped waiting. */
+export function canReportIssue(order: VerifiableOrder): boolean {
+  if (order.type !== "onramp" || order.payment_instructions === null || order.verification?.issue) return false;
+  if (order.status === "finalizing" || order.status === "completed" || order.status === "pending") return false;
+  return order.status !== "awaiting_payment" || Boolean(order.verification?.declared_at);
+}
+
+export type VerificationView = { title: string; text: string; tone: Tone };
+
+/** What the customer is told while DeyPay verifies a transfer they reported. Null when nothing is being verified. */
+export function verificationView(order: VerifiableOrder): VerificationView | null {
+  const v = order.verification;
+  if (order.type !== "onramp" || !v) return null;
+  if (order.status === "finalizing" || order.status === "completed") return null;
+  if (v.issue) {
+    return {
+      title: "We're looking into this payment",
+      text: `Support case ${v.issue.case_reference} is open. We'll update you here and by notification. You don't need to send the money again.`,
+      tone: "caution",
+    };
+  }
+  if (v.under_investigation || order.status === "under_review") {
+    return {
+      title: "We're looking into this payment",
+      text: "Our payment partner hasn't confirmed your transfer yet, so we're checking it with them. You don't need to send the money again.",
+      tone: "caution",
+    };
+  }
+  if (!v.declared_at) return null;
+  if (v.delayed) {
+    return {
+      title: "This is taking longer than usual",
+      text: "Bank transfers are sometimes delayed. We're still checking and will credit your wallet as soon as the transfer is confirmed. You don't need to send the money again.",
+      tone: "caution",
+    };
+  }
+  return {
+    title: "Checking your payment",
+    text: "We're verifying your bank transfer. You don't need to send the money again.",
+    tone: "neutral",
+  };
+}
+
+/**
+ * How often the receipt re-reads the order from the DeyPay API: briskly
+ * just after the customer reports a transfer, then more slowly, and not at
+ * all once the order is final. The page never contacts the provider.
+ */
+export function verificationPollMs(order: VerifiableOrder, now: number): number | null {
+  if (!isPaymentInProgress(order.status)) return null;
+  const declared = order.verification?.declared_at ? Date.parse(order.verification.declared_at) : Number.NaN;
+  if (Number.isNaN(declared)) return 20_000;
+  const since = now - declared;
+  if (since < 2 * 60_000) return 5_000;
+  if (since < 15 * 60_000) return 15_000;
+  return 60_000;
+}
+
+export type PaymentIssueDraft = {
+  transferred_at: string;
+  originating_bank: string;
+  amount: string;
+  bank_reference: string;
+  nip_session_id: string;
+  note: string;
+};
+
+/** Field problems the server would certainly refuse; the server validates again. */
+export function issueDraftProblems(draft: PaymentIssueDraft, now: number): Partial<Record<keyof PaymentIssueDraft, string>> {
+  const problems: Partial<Record<keyof PaymentIssueDraft, string>> = {};
+  const at = Date.parse(draft.transferred_at);
+  if (!draft.transferred_at || Number.isNaN(at)) problems.transferred_at = "Enter when you made the transfer.";
+  else if (at > now + 5 * 60_000) problems.transferred_at = "This time is in the future.";
+  const bank = draft.originating_bank.trim();
+  if (bank.length < 2 || bank.length > 80) problems.originating_bank = "Enter the bank you sent from.";
+  const amount = draft.amount.trim();
+  if (!validNaira(amount) || amount.split(".")[0].length > 12) problems.amount = "Enter the amount you sent, in naira.";
+  const reference = draft.bank_reference.trim();
+  if (reference && !/^[A-Za-z0-9/_.:-]{4,64}$/.test(reference)) {
+    problems.bank_reference = "Use the reference exactly as your bank shows it (letters, digits and / _ . : -).";
+  }
+  const session = draft.nip_session_id.trim();
+  if (session && !/^\d{10,40}$/.test(session)) problems.nip_session_id = "A session ID is 10 to 40 digits.";
+  if (draft.note.length > 1000) problems.note = "Keep the note under 1,000 characters.";
+  return problems;
+}
+
+/** The request body for a payment issue: only the accepted fields, blanks left out. */
+export function issueBody(draft: PaymentIssueDraft): Record<string, string> {
+  const body: Record<string, string> = {
+    transferred_at: new Date(Date.parse(draft.transferred_at)).toISOString(),
+    originating_bank: draft.originating_bank.trim(),
+    amount: draft.amount.trim(),
+  };
+  for (const name of ["bank_reference", "nip_session_id", "note"] as const) {
+    const value = draft[name].trim();
+    if (value) body[name] = value;
+  }
+  return body;
+}
+
+/** Wording for a refused declaration or issue report. */
+export function verificationFailure(code: string, status = 0): string {
+  switch (code) {
+    case "PAYMENT_NOT_REPORTABLE":
+      return "This payment can't be reported here any more. Contact support with the reference.";
+    case "PAYMENT_ISSUE_OPEN":
+      return "We're already looking into this payment.";
+    case "RATE_LIMITED":
+    case "TOO_MANY_REQUESTS":
+      return "You've reported this too many times today. We're still checking it.";
+    case "TIMEOUT":
+      return "We couldn't confirm that in time. Refresh the page to see if it went through.";
+    default:
+      return status >= 500 || status === 0
+        ? "We couldn't reach DeyPay just now. Please try again in a moment."
+        : "We couldn't record that. Check the details and try again.";
+  }
 }

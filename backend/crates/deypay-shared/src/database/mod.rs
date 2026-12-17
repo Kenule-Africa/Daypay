@@ -86,6 +86,8 @@ impl WorkloadAccess {
                 vec!["deypay_provider_webhooks"],
                 vec![
                     "integrations.record_provider_webhook(text,text,text,text,text,text,text,text,jsonb)",
+                    "integrations.record_webhook_evidence(uuid,text,text,bytea,bytea,integer)",
+                    "integrations.record_webhook_evidence_failure(text,text)",
                     "withdrawals.record_email_event(text,text,timestamptz)",
                     "kyc.record_webhook(uuid,text,text)",
                     "integrations.environment_status()",
@@ -130,17 +132,23 @@ impl WorkloadAccess {
                     "deposits.history_targets(integer,integer)",
                     "deposits.record_history_page(uuid,integer,jsonb,boolean,bytea,integer)",
                     "deposits.record_history_failure(uuid,integer)",
+                    // DEC-061: the account-level history pause on a plan refusal.
+                    "deposits.record_history_restricted(uuid,integer)",
                     "withdrawals.provider_request_work(integer,integer)",
                     "withdrawals.record_provider_answer(uuid,uuid,text,jsonb,bytea)",
                     "withdrawals.payment_order_work(integer,integer)",
                     "withdrawals.record_payment_initiation(uuid,uuid,text,jsonb,bytea)",
                     "withdrawals.record_payment_status(uuid,text,jsonb,bytea)",
+                    "withdrawals.record_bank_session(uuid,text,text,bytea)",
                     "withdrawals.payment_history_target()",
                     "withdrawals.record_payment_history_page(integer,text[],boolean,bytea)",
                     "withdrawals.record_payment_history_failure(integer)",
                     "withdrawals.claim_revenue_sync(uuid,text)",
                     "withdrawals.finish_revenue_sync(uuid,text,uuid,jsonb,bytea,text,integer,bigint,boolean)",
                     "withdrawals.revenue_wallet_work()",
+                    // DEC-059: provider confirmation of a customer's reported payment.
+                    "withdrawals.payment_confirmation_work(integer,integer)",
+                    "withdrawals.record_payment_confirmation(uuid,uuid,text,text,bytea,integer)",
                     // Customer notification projection (Batch 4), run by this worker.
                     "withdrawals.project_notifications(integer)",
                     "integrations.environment_status()",
@@ -160,6 +168,13 @@ impl WorkloadAccess {
                     "withdrawals.record_revenue_chain_result(uuid,text,text,text,text,bytea)",
                     "deposits.recovery_work(integer)",
                     "deposits.finish_recovery(uuid,text)",
+                    // DEC-061: independent deposit discovery.
+                    "deposits.discovery_owners(integer,integer)",
+                    "deposits.record_discovery_accounts(text,text,text[])",
+                    "deposits.record_discovery_owner_failure(text,text)",
+                    "deposits.discovery_work(integer)",
+                    "deposits.record_discovery_page(uuid,text,text,text[],text,text,text,boolean,integer)",
+                    "deposits.record_discovery_failure(uuid,text)",
                     "integrations.environment_status()",
                 ],
             ),
@@ -184,6 +199,8 @@ impl WorkloadAccess {
                     functions.extend([
                         "withdrawals.claim_notification_emails(integer,integer,integer)",
                         "withdrawals.finish_notification_email(uuid,uuid,text,text,integer)",
+                        "withdrawals.claim_admin_emails(integer,integer,integer)",
+                        "withdrawals.finish_admin_email(uuid,uuid,text,text,integer)",
                     ]);
                 }
                 if verification {
@@ -232,7 +249,8 @@ impl WorkloadAccess {
                     'dispatch_password_reset_email','claim_password_reset_email','prepare_password_reset_email','finish_password_reset_email',
                     'dispatch_transaction_pin_reset_email','claim_transaction_pin_reset_email',
                     'prepare_transaction_pin_reset_email','finish_transaction_pin_reset_email'))
-                 AND NOT ($3 AND n.nspname = 'withdrawals' AND p.proname IN ('claim_notification_emails','finish_notification_email')))"
+                 AND NOT ($3 AND n.nspname = 'withdrawals' AND p.proname IN ('claim_notification_emails','finish_notification_email',
+                   'claim_admin_emails','finish_admin_email')))"
         ).bind(roles).bind(required).bind(email).fetch_one(pool);
         matches!(
             tokio::time::timeout(Duration::from_secs(2), check).await,

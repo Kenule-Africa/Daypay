@@ -430,6 +430,8 @@ struct Provider {
     pages: Mutex<std::collections::HashMap<u32, HistoryPage>>,
     /// Every history page asked for, in order.
     asked: std::sync::Arc<Mutex<Vec<u32>>>,
+    /// The account's plan refuses history reads (OnSwitch's Free plan).
+    restricted: bool,
     sent: Mutex<u32>,
 }
 
@@ -491,6 +493,12 @@ impl TransferProvider for Provider {
         page: u32,
     ) -> Result<Evidenced<(Vec<ProviderTransfer>, bool)>, ProviderError> {
         self.asked.lock().unwrap().push(page);
+        if self.restricted {
+            return Err(ProviderError::new(
+                ProviderErrorKind::SubscriptionRestricted,
+                Delivery::Answered,
+            ));
+        }
         let pages = self.pages.lock().unwrap();
         let value = if pages.is_empty() {
             let history = if page == 1 {
@@ -2372,6 +2380,87 @@ async fn history_recovery_pages_through_checkpoints_without_skipping_or_creditin
 }
 
 #[sqlx::test(migrator = "MIGRATOR")]
+async fn a_plan_refusal_pauses_every_wallets_history_until_the_next_check(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    let alice = world.customer(1, 100_000_000, true).await;
+    let bob = world.customer(2, 100_000_000, true).await;
+    let run = |restricted: bool, pages: Vec<(u32, HistoryPage)>| {
+        let world = &world;
+        async move {
+            let provider = Provider {
+                restricted,
+                ..Provider::default()
+            };
+            provider.pages.lock().unwrap().extend(pages);
+            let asked = provider.asked.clone();
+            let executor = WithdrawalExecutor::new(world.execution.clone(), provider, 60);
+            executor.run_once(10).await.unwrap();
+            asked.lock().unwrap().clone()
+        }
+    };
+    let paused = || async {
+        let row: Option<(i32, bool)> = sqlx::query_as(
+            "SELECT checks, next_check_at > now() + interval '5 hours' FROM payments.deposit_history_entitlement",
+        )
+        .fetch_optional(&world.pool)
+        .await
+        .unwrap();
+        row
+    };
+
+    // Two wallets are due; the first refusal pauses both, so the second is
+    // never asked and no wallet backs off on its own.
+    assert_eq!(run(true, vec![]).await, [1]);
+    assert_eq!(paused().await, Some((1, true)));
+    assert_eq!(
+        scalar::<i64>(
+            &world.pool,
+            "SELECT count(*) FROM payments.deposit_history_cursors WHERE failures > 0"
+        )
+        .await,
+        0
+    );
+    // While paused nothing is read, even by a worker that could.
+    assert!(run(false, vec![]).await.is_empty());
+
+    // At the next check one wallet is probed. Still refused: paused again.
+    sqlx::query("UPDATE payments.deposit_history_entitlement SET next_check_at = now()")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(run(true, vec![]).await, [1]);
+    assert_eq!(paused().await, Some((2, true)));
+
+    // The plan changed: the probe's page lifts the pause and the scans resume.
+    sqlx::query("UPDATE payments.deposit_history_entitlement SET next_check_at = now()")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let pages: Vec<(u32, HistoryPage)> = vec![(1, Some((vec![], false)))];
+    assert_eq!(run(false, pages.clone()).await, [1]);
+    assert_eq!(paused().await, None);
+    assert_eq!(run(false, pages).await, [1]);
+    let audit: Vec<String> = sqlx::query_scalar(
+        "SELECT action FROM audit.audit_events WHERE action LIKE 'DEPOSIT_HISTORY_RE%' ORDER BY created_at, action",
+    )
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        audit,
+        ["DEPOSIT_HISTORY_RESTRICTED", "DEPOSIT_HISTORY_RESTORED"]
+    );
+    // Recovery hints only: nothing was credited.
+    for customer in [alice.id, bob.id] {
+        assert_eq!(
+            world.balance(customer).await,
+            ("100000000".into(), "0".into())
+        );
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
 async fn polygon_usdt_is_verified_and_activates_like_the_other_routes(pool: PgPool) {
     // A database registered before DEC-029 holds Polygon USDT UNVERIFIED.
     for script in &SCRIPTS[..SCRIPTS.len() - 1] {
@@ -2704,6 +2793,32 @@ async fn notifications_follow_settled_records_and_are_delivered_once(pool: PgPoo
     assert!(matches!(
         page(ActivityFilter {
             search: Some("x".repeat(65)),
+            ..Default::default()
+        })
+        .await,
+        Err(WithdrawalError::InvalidRequest)
+    ));
+    // One asset's history (DEC-061): only that asset, and a symbol is checked.
+    let asset = completed[0].asset.clone();
+    let mine = page(ActivityFilter {
+        asset: Some(asset.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    assert!(!mine.is_empty() && mine.iter().all(|row| row.asset == asset));
+    assert!(
+        page(ActivityFilter {
+            asset: Some("NOPE".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    assert!(matches!(
+        page(ActivityFilter {
+            asset: Some("usdc'--".into()),
             ..Default::default()
         })
         .await,

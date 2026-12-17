@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { combinedEstimate, displayAmount, isWalletId, restrictionText, stablecoinTotal, walletStatus } from "../lib/wallets.ts";
+import { briefAmount, combinedEstimate, displayAmount, isWalletId, restrictionText, stablecoinTotal, walletStatus } from "../lib/wallets.ts";
 
 test("ledger amounts are displayed exactly, never rounded", () => {
   for (const [value, shown] of [
@@ -78,4 +78,23 @@ test("asset shares come from exact micro-units and are never invented", async ()
   assert.deepEqual(assetShares([wallet("USDC", "0.000000"), wallet("USDT", "0")]), [], "nothing to split");
   assert.deepEqual(assetShares([wallet("USDC", "10"), { asset: "USDT", balance: null }]), [], "a missing balance shows no split");
   assert.deepEqual(assetShares([wallet("USDC", "1e3")]), [], "a malformed balance shows no split");
+});
+
+test("the wallet home shows at most three decimals, never rounding up or hiding a tiny balance", () => {
+  for (const [value, shown] of [
+    ["1.010247", "1.01"],
+    ["1.019999", "1.019"],
+    ["1592.680001", "1,592.68"],
+    ["1,592.680001", "1,592.68"],
+    ["0.999999", "0.999"],
+    ["0.0015", "0.001"],
+    ["0.0005", "<0.001"],
+    ["0.000001", "<0.001"],
+    ["0", "0.00"],
+    ["0.000000", "0.00"],
+    ["1234567", "1,234,567.00"],
+  ]) {
+    assert.equal(briefAmount(value), shown, value);
+  }
+  for (const bad of ["", "-1", "1.2.3", "1,2", "abc"]) assert.equal(briefAmount(bad), null, bad);
 });

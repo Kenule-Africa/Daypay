@@ -287,6 +287,61 @@ pub struct RecordedWebhook {
     pub duplicate: bool,
 }
 
+/// DEC-061: the exact signed body of an authenticated webhook, sealed with
+/// AES-256-GCM under a versioned evidence key before it is stored. Holds no
+/// plaintext and no key.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SealedEvidence {
+    pub key_version: String,
+    /// The key's non-secret fingerprint (`aes256gcm:<16 hex>`).
+    pub key_reference: String,
+    /// `nonce (12) || ciphertext || tag (16)`.
+    pub sealed: Vec<u8>,
+    /// SHA-256 of the signed body, equal to the webhook's payload hash.
+    pub payload_sha256: [u8; 32],
+    pub byte_length: i32,
+}
+
+impl std::fmt::Debug for SealedEvidence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SealedEvidence")
+            .field("key_version", &self.key_version)
+            .field("byte_length", &self.byte_length)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The evidence could not be sealed (no randomness or no usable key).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SealError;
+
+/// Seals a verified webhook body for storage. Failure refuses the delivery:
+/// a body is never kept in plaintext instead.
+pub trait EvidenceSealer: Send + Sync {
+    fn seal(
+        &self,
+        provider_code: &str,
+        payload_sha256: &[u8; 32],
+        body: &[u8],
+    ) -> Result<SealedEvidence, SealError>;
+}
+
+/// Why a delivery was refused for its evidence (counted, never with a payload).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvidenceFailure {
+    SealFailed,
+    StoreFailed,
+}
+
+impl EvidenceFailure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SealFailed => "SEAL_FAILED",
+            Self::StoreFailed => "STORE_FAILED",
+        }
+    }
+}
+
 /// IMP-P8-010: durable storage of authenticated webhooks.
 pub trait WebhookInbox: Sync {
     fn record(
@@ -294,6 +349,28 @@ pub trait WebhookInbox: Sync {
         provider_code: &str,
         event: &VerifiedWebhook,
     ) -> impl Future<Output = Result<RecordedWebhook, ProviderStoreError>> + Send;
+
+    /// Records the webhook and its sealed evidence together, or neither.
+    /// Inboxes that keep evidence override this; others record the event only.
+    fn record_with_evidence(
+        &self,
+        provider_code: &str,
+        event: &VerifiedWebhook,
+        evidence: &SealedEvidence,
+    ) -> impl Future<Output = Result<RecordedWebhook, ProviderStoreError>> + Send {
+        let _ = evidence;
+        self.record(provider_code, event)
+    }
+
+    /// Counts a delivery refused for its evidence, for operator alerts.
+    fn record_evidence_failure(
+        &self,
+        provider_code: &str,
+        failure: EvidenceFailure,
+    ) -> impl Future<Output = ()> + Send {
+        let _ = (provider_code, failure);
+        async {}
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -312,6 +389,7 @@ pub enum IntakeOutcome {
 pub struct WebhookIntake<I> {
     authenticators: Vec<Arc<dyn WebhookAuthenticator>>,
     inbox: I,
+    evidence: Option<Arc<dyn EvidenceSealer>>,
 }
 
 impl<I: WebhookInbox> WebhookIntake<I> {
@@ -319,7 +397,15 @@ impl<I: WebhookInbox> WebhookIntake<I> {
         Self {
             authenticators,
             inbox,
+            evidence: None,
         }
+    }
+
+    /// DEC-061: keep every authenticated body as sealed evidence. A body that
+    /// cannot be sealed or stored is refused, so the provider delivers it again.
+    pub fn with_evidence(mut self, sealer: Arc<dyn EvidenceSealer>) -> Self {
+        self.evidence = Some(sealer);
+        self
     }
 
     pub async fn receive(
@@ -339,11 +425,30 @@ impl<I: WebhookInbox> WebhookIntake<I> {
             Ok(event) => event,
             Err(rejection) => return IntakeOutcome::Rejected(rejection),
         };
-        match self
-            .inbox
-            .record(authenticator.provider_code(), &event)
-            .await
-        {
+        let provider = authenticator.provider_code();
+        let recorded = match &self.evidence {
+            None => self.inbox.record(provider, &event).await,
+            Some(sealer) => {
+                // The signature was verified over exactly these bytes.
+                let Ok(sealed) = sealer.seal(provider, &event.payload_sha256, body) else {
+                    self.inbox
+                        .record_evidence_failure(provider, EvidenceFailure::SealFailed)
+                        .await;
+                    return IntakeOutcome::Unavailable;
+                };
+                let recorded = self
+                    .inbox
+                    .record_with_evidence(provider, &event, &sealed)
+                    .await;
+                if recorded.is_err() {
+                    self.inbox
+                        .record_evidence_failure(provider, EvidenceFailure::StoreFailed)
+                        .await;
+                }
+                recorded
+            }
+        };
+        match recorded {
             Ok(recorded) => IntakeOutcome::Accepted(recorded),
             Err(_) => IntakeOutcome::Unavailable,
         }
@@ -571,8 +676,23 @@ mod tests {
     struct Inbox {
         unavailable: bool,
         recorded: Mutex<Vec<(String, String)>>,
+        evidence: Mutex<Vec<SealedEvidence>>,
+        failures: Mutex<Vec<EvidenceFailure>>,
     }
     impl WebhookInbox for Inbox {
+        async fn record_with_evidence(
+            &self,
+            provider_code: &str,
+            event: &VerifiedWebhook,
+            evidence: &SealedEvidence,
+        ) -> Result<RecordedWebhook, ProviderStoreError> {
+            let recorded = self.record(provider_code, event).await?;
+            self.evidence.lock().unwrap().push(evidence.clone());
+            Ok(recorded)
+        }
+        async fn record_evidence_failure(&self, _: &str, failure: EvidenceFailure) {
+            self.failures.lock().unwrap().push(failure);
+        }
         async fn record(
             &self,
             provider_code: &str,
@@ -646,6 +766,71 @@ mod tests {
         assert_eq!(
             run(offline.receive("testprovider", &NoHeaders, b"{}")),
             IntakeOutcome::Unavailable
+        );
+    }
+
+    /// Stands in for the AES-256-GCM keyring: marks what it was given.
+    struct Sealer(bool);
+    impl EvidenceSealer for Sealer {
+        fn seal(
+            &self,
+            _: &str,
+            payload_sha256: &[u8; 32],
+            body: &[u8],
+        ) -> Result<SealedEvidence, SealError> {
+            if !self.0 {
+                return Err(SealError);
+            }
+            Ok(SealedEvidence {
+                key_version: "v1".into(),
+                key_reference: "aes256gcm:0000000000000000".into(),
+                sealed: body.iter().map(|b| b ^ 0xff).collect(),
+                payload_sha256: *payload_sha256,
+                byte_length: body.len() as i32,
+            })
+        }
+    }
+
+    #[test]
+    fn evidence_is_kept_with_the_record_or_the_delivery_is_refused() {
+        let keeping = intake(Ok(event()), Inbox::default()).with_evidence(Arc::new(Sealer(true)));
+        assert!(matches!(
+            run(keeping.receive("testprovider", &NoHeaders, b"{\"a\":1}")),
+            IntakeOutcome::Accepted(_)
+        ));
+        let kept = keeping.inbox.evidence.lock().unwrap().clone();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].payload_sha256, event().payload_sha256);
+        assert_eq!(kept[0].byte_length, 7);
+
+        // A body that cannot be sealed is never stored in its place: the
+        // delivery is refused, counted, and delivered again by the provider.
+        let failing = intake(Ok(event()), Inbox::default()).with_evidence(Arc::new(Sealer(false)));
+        assert_eq!(
+            run(failing.receive("testprovider", &NoHeaders, b"{}")),
+            IntakeOutcome::Unavailable
+        );
+        assert!(failing.inbox.recorded.lock().unwrap().is_empty());
+        assert_eq!(
+            failing.inbox.failures.lock().unwrap().as_slice(),
+            [EvidenceFailure::SealFailed]
+        );
+
+        let offline = intake(
+            Ok(event()),
+            Inbox {
+                unavailable: true,
+                ..Inbox::default()
+            },
+        )
+        .with_evidence(Arc::new(Sealer(true)));
+        assert_eq!(
+            run(offline.receive("testprovider", &NoHeaders, b"{}")),
+            IntakeOutcome::Unavailable
+        );
+        assert_eq!(
+            offline.inbox.failures.lock().unwrap().as_slice(),
+            [EvidenceFailure::StoreFailed]
         );
     }
 

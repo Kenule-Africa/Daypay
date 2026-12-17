@@ -1964,14 +1964,14 @@ This subsection records the routes §§22–27 describe, as built. Where it diff
 | `GET /api/v1/onramp/orders/{id}` | — | |
 | `GET /api/v1/banks` | none or `country=NG` | The provider's institution directory `[{code, name}]`; codes are strings |
 | `POST /api/v1/banks/resolve-account` | `bank_code`, 10-digit `account_number` | `{lookup_id, bank_code, bank_name, account_number_masked, account_name, verification_status}`; rate-limited per customer (the DBA records the policy) |
-| `GET`/`POST /api/v1/beneficiaries` | POST: `type` (`bank`), `lookup_id` from this session, optional `holder_type` (`individual`/`business`), `display_label` | `relationship` is `self` when the verified name matches the customer's, otherwise `third_party` |
+| `GET`/`POST /api/v1/beneficiaries` | POST: `type` (`bank`), `lookup_id` from this session, optional `holder_type` (`individual`/`business`), `display_label`, optional boolean `save` (default `true`; `false` verifies the account for payment without saving it, DEC-061 §17) | Each beneficiary carries `saved`; GET lists only saved accounts. `relationship` is `self` when the verified name matches the customer's, otherwise `third_party` |
 | `GET`/`PATCH`/`DELETE /api/v1/beneficiaries/{id}` | PATCH: exactly `display_label` (string or null) | DELETE returns 204 |
 | `POST /api/v1/offramp/quotes` | `source_asset`, `network`, `beneficiary_id` (a `self` beneficiary verified within 30 days), optional `destination_currency` (`NGN`), one of `source_amount` / `receive_amount` | Cash Out; fee in the source asset |
 | `POST /api/v1/offramp/withdrawals` | `quote_id`, `authorization_token` | 202 |
-| `GET /api/v1/offramp/withdrawals/{id}` | — | |
+| `GET /api/v1/offramp/withdrawals/{id}` | — | Includes `bank_session_id` (see Pay Anyone detail) |
 | `POST /api/v1/payments/bank/quotes` | `funding_asset`, `network`, `beneficiary_id`, optional `destination_currency`, one of `source_amount` / `receive_amount` | Pay Anyone (any verified beneficiary) |
 | `POST /api/v1/payments/bank` | `quote_id`, `authorization_token` | 202 |
-| `GET /api/v1/payments/bank/{id}` | — | |
+| `GET /api/v1/payments/bank/{id}` | — | Cash Out and Pay Anyone detail include `bank_session_id`: the NIP session ID from the provider's record, or null (DEC-061 §18) |
 
 **Institution codes (DEC-034).**
 - Codes are strings exactly as the provider issues them: 3 to 6 characters today, with leading zeros (GTBank is `000013`, not `058`). They are never padded, truncated or converted to numbers.
@@ -2048,6 +2048,7 @@ This subsection records the routes §§22–27 describe, as built. Where it diff
 ◆ `GET /api/v1/activity` lists the caller's deposits, withdrawals and internal transfers, newest first. It was added beside §28.1–28.6 so the merged internal-transfer contract of `GET /api/v1/transactions` (§28.6) stays unchanged. Whether to keep this route or converge it into `/api/v1/transactions` is an owner decision.
 
 - Query: `limit` (1–100, default 20). For the next page, `before` and `before_id`, given together and taken from `meta.next`.
+- ◆ DEC-061: `asset` (optional), an asset symbol such as `USDC`, returns only that asset's entries; it is applied before the page limit. A malformed symbol or a repeated parameter is a validation error.
 - Each entry has:
   - `id`, `type` (`deposit`, `withdrawal`, `internal_transfer`) and `direction` (`in`, `out`);
   - `reference` and `status`, a customer-facing stage as the deposit and withdrawal routes show it; screening or review reasons never appear;
@@ -2153,6 +2154,8 @@ A payment link is a **payment request**: one DeyPay customer asks to be paid in 
 ## 30.5 Notification Rules
 
 Notifications must not be treated as authoritative evidence of financial settlement.
+
+**Real-time sync (DEC-061).** `GET /api/v1/events` (customer session cookie) is a `text/event-stream`. Events are named `change` and carry no data; the client re-reads balances, activity and notifications through their authenticated endpoints. A stream lasts at most five minutes with keep-alive comments and a `retry` hint; a reconnect, a lagging client or a lost database listener is answered with a `change` event. Unauthenticated requests get 401. An event is sent only after the change committed.
 
 ## 30.6 Implemented Scope (DEC-036/037) — pending owner review
 
@@ -2272,6 +2275,8 @@ Served by the separate admin process. JSON bodies (≤ 64 KiB, credential steps 
 - **Treasury and reconciliation (§33):** `GET treasury`, `GET revenue`, `GET reconciliation`, `GET reconciliation/runs/{id}`, `POST reconciliation/cases/{id}`, `POST reconciliation/requests`.
 - **Approvals (32.7):** `GET|POST approvals`, `POST approvals/{id}/decision` (`approve: bool`), `POST approvals/{id}/cancel`. One decision route replaces `approve` and `reject`.
 - **Providers (32.5):** `GET providers?section=SUMMARY|OPERATIONS|WEBHOOKS|JOBS`, `POST jobs/{id}/requeue`, `GET notifications/emails`.
+- **Deposit recovery (DEC-061):** `POST deposits/recoveries` `{network, tx_hash, recipient, reason}` (PROVIDER_OPERATIONS_RECOVER with step-up; `recipient` must be a DEYPAY deposit address on `network`) queues one chain inspection and returns `{outcome: QUEUED|KNOWN|REQUEUED, network}`; it records nothing and credits nothing by itself (404 unknown network or address, 422 malformed hash or reason). `POST deposits/history/recheck` `{reason}` moves a paused wallet-history entitlement check to now (409 when history is not paused). Both are audited.
+- **Webhook evidence (DEC-061):** `GET webhooks/{id}/evidence` (PROVIDER_OPERATIONS_VIEW) returns `{webhook_id, provider, event_type, received_at, evidence: NONE|STORED|HELD|DELETED, key_version, byte_length, stored_at, payload_sha256, hold_reason, held_at, deleted_at, expires_at, retention_days, can_open, can_manage}` and never the body. `POST webhooks/{id}/evidence/open` (WEBHOOK_EVIDENCE_VIEW, step-up) audits `WEBHOOK_EVIDENCE_OPENED`, then returns `{webhook_id, provider, event_type, received_at, key_version, payload_sha256, byte_length, integrity: VERIFIED, body_status: REDACTED_VIEW|WITHHELD_NOT_JSON, redacted_fields, body}` (`body` is the JSON with personal and secret fields replaced by `[REDACTED]`, or null) with `Cache-Control: private, no-store`; 404 unknown, 410 deleted, 422 `EVIDENCE_UNREADABLE` when no installed key opens it or the integrity check fails, 503 without keys. `POST webhooks/{id}/evidence/hold|release|delete` `{reason}` (WEBHOOK_EVIDENCE_MANAGE, step-up; delete refuses held evidence with 409). `POST webhook-evidence/retention` `{retention_days: 30–3650 | null, reason}`. All audited. Evidence is never replayed.
 - **Support, audit, administrators, emergency:** `GET support`, `GET support/{id}`, `POST support/{id}/responses`; `GET audit`; `GET administrators`, `GET administrators/{id}`, `POST administrators/{id}/suspend|sessions/end|roles/remove`; `GET|POST emergency`.
 - **Not built:** 32.4 risk cases (no risk-case model exists yet).
 
@@ -3093,3 +3098,23 @@ No external infrastructure provider should control the complete DEYPAY product s
 ### DEC-056 review clarification
 
 `sync[].resume_page` is the history overlap page. SCANNING means a further bounded pass is scheduled at `retry_at`. A successful history timestamp indicates a short page was observed. The contract offers no stable snapshot. BALANCE_INCOMPLETE leaves `succeeded_at` at the last full read or null. Use `wallet[].freshness` on each route.
+
+## Payment confirmation, capabilities and service notices · DEC-059
+
+- `POST /api/v1/onramp/orders/{order_id}/payment-declaration` (customer session, no body). Records "I've made the payment" for the customer's own on-ramp while it can still settle; idempotent per order (a repeat returns `200` with the first report). Queues one provider confirmation request and an immediate status lookup. Never credits anything. The order's `verification` object (also on `GET /api/v1/onramp/orders/{order_id}`) reports `declared_at`, `confirmation_status`, `confirmation_provider_status`, `confirmation_answered_at`, `reason`, `last_checked_at`, `delayed`, `under_investigation`, `watch_until` and `issue`.
+- `POST /api/v1/onramp/orders/{order_id}/issues` (customer session, `Idempotency-Key`). Body: `transferred_at` (RFC 3339), `amount` (naira, decimal text), `originating_bank`, optional `bank_reference`, `nip_session_id`, `note`. Opens one high-priority `DEPOSIT_NOT_RECEIVED` support case linked to the order. Unknown fields are refused; no credentials, card data, PINs or codes are accepted; no file upload.
+- `GET /api/v1/service-notices` (customer session): `data[]` of notices in force with `id`, `scope`, `provider`, `severity`, `title`, `message`, `published_at`; no personal data.
+- Wallet listings report per-stablecoin capabilities (`deposit`, `send`, `withdraw`, `add_money`, `cash_out`, `pay_anyone`, `convert`) from `withdrawals.customer_capabilities` combined with account and wallet eligibility; when they cannot be read, nothing is offered as available.
+- Admin: `GET /api/v1/admin/payment-indicators`, `GET /api/v1/admin/payment-orders/{id}/investigation`, `POST /api/v1/admin/payment-orders/{id}/rechecks` (`reason`), `GET|POST /api/v1/admin/service-notices` (`scope`, `provider`, `suspension_id`, `severity`, `title`, `message`), `POST /api/v1/admin/service-notices/{id}/end` (`reason`). Rechecks are audited and rate-limited (one a minute per order, thirty a minute overall).
+
+## Administrative notifications and reports · DEC-060
+
+All require an administrator session (`DASHBOARD_VIEW`); each administrator reads only their own notifications. Writes use the console's existing write protections.
+
+- `GET /api/v1/admin/inbox?unread=&category=&priority=&before=&before_id=&limit=` → `{ items, next, unread }`. `category` ∈ KYC, SUPPORT, PAYMENTS, APPROVALS, RECONCILIATION, COMPLIANCE, CUSTODY, OPERATIONS, SYSTEM, SECURITY, ACCESS, REPORTS; `priority` ∈ CRITICAL, ACTION, INFO, REPORT; unknown values → `422`. Items: `id, event (OPENED|RESOLVED|REPORT|REMINDER), category, category_label, priority, title, body, link (console path), reference, created_at, read_at, report_id, open`.
+- `GET /api/v1/admin/inbox/summary` → `{ unread, unread_attention, recent[8] }` (the bell).
+- `POST /api/v1/admin/inbox/{id}/read`, `POST /api/v1/admin/inbox/read-all`.
+- `GET /api/v1/admin/reports/{id}`: a weekly health report, for its recipients and `CONFIGURATION_VIEW` holders (others `404`). `content` holds `period, status (HEALTHY|DEGRADED|CRITICAL|UNKNOWN), status_note, infrastructure, financial, workload, issues`; items without evidence are `UNKNOWN`.
+- `GET /api/v1/admin/alert-settings` → `mine` (muted categories, informational email choice, daily summary), `mutable_categories`, `mandatory`, `can_manage`; plus `settings`, `recipients`, `latest_run` and recent `reports` for `CONFIGURATION_VIEW` or `ADMIN_ROLE_MANAGE` holders (otherwise `null`).
+- `POST /api/v1/admin/alert-settings` `{ settings, reason }` and `POST /api/v1/admin/alert-settings/recipients` `{ list (WEEKLY_REPORT|ESCALATION|OVERSIGHT), administrator, member, reason }`: `ADMIN_ROLE_MANAGE` with recent MFA (`428` otherwise), reason 10–1000 characters, audited. Only changed keys are sent; unknown keys, time zones or out-of-range values → `422`.
+- `POST /api/v1/admin/alert-settings/mine` `{ email_muted[], informational_email (bool|null), daily_reminder }`: muting SECURITY, SYSTEM or CUSTODY → `422`.

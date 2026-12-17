@@ -16,6 +16,7 @@
 //! logged and only HTTPS is accepted. Each source checks at startup that its
 //! node serves the expected chain. A source that cannot answer returns an
 //! error, so nothing is recorded; it never guesses.
+use crate::deposits::discovery::{DiscoveryError, DiscoverySource, EvmRange, Signature};
 use crate::deposits::service::{
     ChainEvidence, ChainReport, ChainTransfer, ChainTransferSource, SourceError, VerificationTarget,
 };
@@ -153,6 +154,23 @@ impl ChainRpc {
     }
 
     async fn call(&self, method: &str, params: Value) -> Result<(Value, Vec<u8>), SourceError> {
+        self.request(method, params)
+            .await
+            .map_err(|error| match error {
+                DiscoveryError::Invalid => SourceError::Invalid,
+                DiscoveryError::RateLimited | DiscoveryError::Unavailable => {
+                    SourceError::Unavailable
+                }
+            })
+    }
+
+    /// One JSON-RPC request. HTTP 429 and the JSON-RPC "limit exceeded"
+    /// codes are told apart so discovery can back off that node.
+    async fn request(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<(Value, Vec<u8>), DiscoveryError> {
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
         let mut response = self
             .client
@@ -160,29 +178,37 @@ impl ChainRpc {
             .json(&body)
             .send()
             .await
-            .map_err(|_| SourceError::Unavailable)?;
+            .map_err(|_| DiscoveryError::Unavailable)?;
+        if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(DiscoveryError::RateLimited);
+        }
         if !response.status().is_success() {
-            return Err(SourceError::Unavailable);
+            return Err(DiscoveryError::Unavailable);
         }
         let mut raw = Vec::new();
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| SourceError::Unavailable)?
+            .map_err(|_| DiscoveryError::Unavailable)?
         {
             if raw.len() + chunk.len() > MAX_BODY {
-                return Err(SourceError::Unavailable);
+                return Err(DiscoveryError::Unavailable);
             }
             raw.extend_from_slice(&chunk);
         }
-        let mut answer: Value = serde_json::from_slice(&raw).map_err(|_| SourceError::Invalid)?;
-        if answer.get("error").is_some_and(|error| !error.is_null()) {
-            return Err(SourceError::Unavailable);
+        let mut answer: Value =
+            serde_json::from_slice(&raw).map_err(|_| DiscoveryError::Invalid)?;
+        if let Some(error) = answer.get("error").filter(|error| !error.is_null()) {
+            // -32005: "limit exceeded" (EVM providers); 429 in the body (Solana).
+            return Err(match error.get("code").and_then(Value::as_i64) {
+                Some(-32005 | 429) => DiscoveryError::RateLimited,
+                _ => DiscoveryError::Unavailable,
+            });
         }
         let result = answer
             .get_mut("result")
             .map(Value::take)
-            .ok_or(SourceError::Invalid)?;
+            .ok_or(DiscoveryError::Invalid)?;
         Ok((result, raw))
     }
 
@@ -679,6 +705,196 @@ fn topic_address(topic: &str) -> Option<String> {
     Some(format!("0x{}", digits[24..].to_ascii_lowercase()))
 }
 
+fn base58(text: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&text.len())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() && !matches!(b, b'0' | b'O' | b'I' | b'l'))
+}
+
+fn evm_hash(text: &str) -> bool {
+    text.len() == 66 && text.starts_with("0x") && text[2..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The transactions of `eth_getLogs` results, in order and once each. Every
+/// log must be a `Transfer` to `recipient`, inside the range and not removed.
+fn evm_log_transactions(
+    logs: &Value,
+    recipient: &str,
+    from: u64,
+    to: u64,
+) -> Result<Vec<String>, DiscoveryError> {
+    let mut found: Vec<String> = Vec::new();
+    for log in logs.as_array().ok_or(DiscoveryError::Invalid)? {
+        if log.get("removed").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let topics = log
+            .get("topics")
+            .and_then(Value::as_array)
+            .ok_or(DiscoveryError::Invalid)?;
+        let to_address = topics
+            .get(2)
+            .and_then(Value::as_str)
+            .and_then(topic_address);
+        let block = log
+            .get("blockNumber")
+            .and_then(Value::as_str)
+            .and_then(hex_u64)
+            .ok_or(DiscoveryError::Invalid)?;
+        if topics.first().and_then(Value::as_str) != Some(TRANSFER_TOPIC)
+            || to_address.as_deref() != Some(recipient)
+            || !(from..=to).contains(&block)
+        {
+            return Err(DiscoveryError::Invalid);
+        }
+        let hash = log
+            .get("transactionHash")
+            .and_then(Value::as_str)
+            .filter(|hash| evm_hash(hash))
+            .ok_or(DiscoveryError::Invalid)?
+            .to_ascii_lowercase();
+        if !found.contains(&hash) {
+            found.push(hash);
+        }
+    }
+    Ok(found)
+}
+
+impl DiscoverySource for ChainRpc {
+    fn discovers(&self, network: &str) -> bool {
+        network == self.network
+    }
+
+    async fn token_accounts(
+        &self,
+        owner: &str,
+        mints: &[String],
+    ) -> Result<Vec<String>, DiscoveryError> {
+        if self.family != ChainFamily::Solana || !base58(owner, 32, 44) {
+            return Err(DiscoveryError::Invalid);
+        }
+        let mut accounts: Vec<String> = Vec::new();
+        for mint in mints {
+            let (result, _) = self
+                .request(
+                    "getTokenAccountsByOwner",
+                    json!([owner, {"mint": mint},
+                           {"encoding": "jsonParsed", "commitment": "finalized"}]),
+                )
+                .await?;
+            for entry in result
+                .get("value")
+                .and_then(Value::as_array)
+                .ok_or(DiscoveryError::Invalid)?
+            {
+                let account = entry
+                    .get("pubkey")
+                    .and_then(Value::as_str)
+                    .filter(|key| base58(key, 32, 44))
+                    .ok_or(DiscoveryError::Invalid)?;
+                if !accounts.iter().any(|known| known == account) {
+                    accounts.push(account.to_owned());
+                }
+            }
+        }
+        if accounts.len() > 100 {
+            return Err(DiscoveryError::Invalid);
+        }
+        Ok(accounts)
+    }
+
+    async fn evm_range(
+        &self,
+        address: &str,
+        contracts: &[String],
+        checkpoint: Option<u64>,
+        lookback: u64,
+        range: u64,
+    ) -> Result<EvmRange, DiscoveryError> {
+        let recipient = address.to_ascii_lowercase();
+        let holder = recipient
+            .strip_prefix("0x")
+            .filter(|hex| hex.len() == 40 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or(DiscoveryError::Invalid)?;
+        if self.family != ChainFamily::Evm || range == 0 {
+            return Err(DiscoveryError::Invalid);
+        }
+        let (finalized, _) = self.finalized_block().await.map_err(|error| match error {
+            SourceError::Invalid => DiscoveryError::Invalid,
+            SourceError::Unavailable => DiscoveryError::Unavailable,
+        })?;
+        let from = checkpoint.map_or(finalized.saturating_sub(lookback), |done| done + 1);
+        if from > finalized {
+            return Ok(EvmRange {
+                transactions: Vec::new(),
+                scanned_to: checkpoint.unwrap_or(finalized),
+                more: false,
+            });
+        }
+        let to = from.saturating_add(range - 1).min(finalized);
+        let transactions = if contracts.is_empty() {
+            Vec::new()
+        } else {
+            let addresses: Vec<String> = contracts.iter().map(|c| c.to_ascii_lowercase()).collect();
+            let (logs, _) = self
+                .request(
+                    "eth_getLogs",
+                    json!([{"fromBlock": format!("0x{from:x}"), "toBlock": format!("0x{to:x}"),
+                            "address": addresses,
+                            "topics": [TRANSFER_TOPIC, null, format!("0x{holder:0>64}")]}]),
+                )
+                .await?;
+            evm_log_transactions(&logs, &recipient, from, to)?
+        };
+        Ok(EvmRange {
+            transactions,
+            scanned_to: to,
+            more: to < finalized,
+        })
+    }
+
+    async fn signatures(
+        &self,
+        account: &str,
+        until: Option<&str>,
+        before: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<Signature>, DiscoveryError> {
+        if self.family != ChainFamily::Solana || !base58(account, 32, 44) {
+            return Err(DiscoveryError::Invalid);
+        }
+        let mut options = json!({"limit": limit, "commitment": "finalized"});
+        if let Some(until) = until {
+            options["until"] = json!(until);
+        }
+        if let Some(before) = before {
+            options["before"] = json!(before);
+        }
+        let (result, _) = self
+            .request("getSignaturesForAddress", json!([account, options]))
+            .await?;
+        let entries = result.as_array().ok_or(DiscoveryError::Invalid)?;
+        if entries.len() > limit as usize {
+            return Err(DiscoveryError::Invalid);
+        }
+        entries
+            .iter()
+            .map(|entry| {
+                let signature = entry
+                    .get("signature")
+                    .and_then(Value::as_str)
+                    .filter(|s| base58(s, 64, 88))
+                    .ok_or(DiscoveryError::Invalid)?;
+                Ok(Signature {
+                    signature: signature.to_owned(),
+                    succeeded: entry.get("err").is_none_or(Value::is_null),
+                })
+            })
+            .collect()
+    }
+}
+
 /// A `0x`-prefixed hexadecimal unsigned integer (up to 256 bits) in decimal.
 pub fn hex_decimal(text: &str) -> Option<String> {
     let digits = text.strip_prefix("0x")?;
@@ -748,6 +964,38 @@ mod tests {
             Some(SourceError::Invalid)
         );
         assert!(!valid_block_hash("0xabc"));
+    }
+
+    #[test]
+    fn discovered_logs_must_be_transfers_to_the_address_in_range() {
+        let recipient = "0x2c7536e3605d9c16a7a3d7b1898e529396a65c23";
+        let topic = "0x0000000000000000000000002c7536e3605d9c16a7a3d7b1898e529396a65c23";
+        let tx = format!("0x{}", "AB".repeat(32));
+        let log = |block: &str, to: &str| {
+            json!({"topics": [TRANSFER_TOPIC, topic, to], "blockNumber": block,
+                   "transactionHash": tx, "removed": false})
+        };
+        let logs = json!([log("0x10", topic), log("0x11", topic),
+                          {"removed": true, "topics": [], "blockNumber": "0x0"}]);
+        assert_eq!(
+            evm_log_transactions(&logs, recipient, 16, 17).unwrap(),
+            [tx.to_ascii_lowercase()]
+        );
+        let other = "0x000000000000000000000000ffffffffffffffffffffffffffffffffffffffff";
+        assert_eq!(
+            evm_log_transactions(&json!([log("0x10", other)]), recipient, 16, 17).err(),
+            Some(DiscoveryError::Invalid)
+        );
+        assert_eq!(
+            evm_log_transactions(&json!([log("0x20", topic)]), recipient, 16, 17).err(),
+            Some(DiscoveryError::Invalid)
+        );
+        assert!(base58(
+            "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+            32,
+            44
+        ));
+        assert!(!base58("0OIl", 1, 44));
     }
 
     #[test]
