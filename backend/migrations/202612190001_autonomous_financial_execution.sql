@@ -100,6 +100,7 @@ CREATE FUNCTION withdrawals.record_work_failure(p_withdrawal uuid, p_stage text,
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '10s' AS $$
 DECLARE
     v payments.withdrawals%ROWTYPE;
+    v_applies boolean;
 BEGIN
     IF p_stage IS NULL OR p_stage NOT IN ('LOOKUP','RECONCILE','CHAIN')
        OR p_code IS NULL OR p_code !~ '^[A-Z][A-Z0-9_]{1,63}$' THEN
@@ -109,12 +110,13 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'unknown withdrawal' USING ERRCODE = 'WD020';
     END IF;
-    IF NOT CASE p_stage
+    v_applies := CASE p_stage
             WHEN 'CHAIN' THEN v.status = 'CONFIRMING'
             WHEN 'LOOKUP' THEN v.provider_reference IS NOT NULL AND (v.status = 'SUBMITTED'
                 OR (v.status = 'UNDER_REVIEW' AND withdrawals.recoverable_reason(v.status_reason)))
             ELSE v.provider_reference IS NULL AND v.submitted_before AND (v.status = 'PENDING_RECONCILIATION'
-                OR (v.status = 'UNDER_REVIEW' AND withdrawals.recoverable_reason(v.status_reason))) END THEN
+                OR (v.status = 'UNDER_REVIEW' AND withdrawals.recoverable_reason(v.status_reason))) END;
+    IF NOT coalesce(v_applies, false) THEN
         RETURN v.status;
     END IF;
     UPDATE payments.withdrawals w SET last_failure_code = p_code, last_failure_at = clock_timestamp(),
@@ -731,7 +733,7 @@ $$;
 
 CREATE OR REPLACE FUNCTION withdrawals.delivery_deposit(p_order uuid) RETURNS uuid
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT CASE WHEN cardinality(c) = 1 THEN c[1] END FROM withdrawals.delivery_candidates(p_order) c;
+    SELECT CASE WHEN cardinality(x.ids) = 1 THEN x.ids[1] END FROM withdrawals.delivery_candidates(p_order) AS x(ids);
 $$;
 
 -- A settling delivery: a hash reported after completion is adopted (once)
@@ -1239,3 +1241,344 @@ REVOKE ALL ON FUNCTION withdrawals.order_investigable(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION withdrawals.resync_funding(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION withdrawals.delivery_candidates(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION withdrawals.follow_delivery(uuid, jsonb, bytea) FROM PUBLIC;
+
+-- ---------------------------------------------------------------------------
+-- Settlement integrity: chain-aware address comparison
+-- ---------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION withdrawals.apply_initiation(p_order uuid, p_answer jsonb, p_sha256 bytea) RETURNS text
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_order payments.payment_orders%ROWTYPE;
+    v_quote payments.payment_quotes%ROWTYPE;
+    v_route record;
+    v_precision integer;
+    v_deposit numeric;
+    v_destination numeric;
+    v_fee numeric;
+    v_fee_text text;
+    v_fee_symbol text;
+    v_fee_recipient text;
+    v_fee_address text;
+    v_fee_family text;
+    v_fee_limit numeric;
+    v_fee_asset record;
+    v_address text;
+    v_expiry timestamptz;
+    v_withdrawal_quote uuid;
+    v_withdrawal uuid;
+    v_reason text;
+    v_status text := upper(p_answer ->> 'status');
+BEGIN
+    SELECT * INTO v_order FROM payments.payment_orders o WHERE o.id = p_order FOR UPDATE;
+    SELECT * INTO v_quote FROM payments.payment_quotes q WHERE q.id = v_order.quote_id;
+    IF lower(p_answer ->> 'reference') IS DISTINCT FROM v_order.provider_reference::text THEN
+        v_reason := 'PROVIDER_REFERENCE_MISMATCH';
+    ELSIF v_status = 'FAILED' THEN
+        v_reason := 'PROVIDER_REFUSED';
+    ELSIF v_status IS DISTINCT FROM 'AWAITING_DEPOSIT' THEN
+        -- Nothing was funded, so the provider cannot have progressed it.
+        UPDATE payments.payment_orders o SET status = 'UNDER_REVIEW', status_reason = 'PROVIDER_STATE_UNEXPECTED',
+            provider_status = left(v_status, 32), last_evidence_sha256 = p_sha256, lease_token = NULL,
+            locked_until = NULL
+        WHERE o.id = p_order;
+        RETURN 'UNDER_REVIEW';
+    END IF;
+    v_destination := withdrawals.decimal_minor(p_answer #>> '{destination,amount}', v_quote.destination_precision,
+        'FLOOR');
+    IF v_reason IS NULL AND (v_destination IS NULL OR v_destination < v_quote.destination_amount_minor) THEN
+        v_reason := 'PROVIDER_TERMS_CHANGED';
+    END IF;
+    -- DEC-058: the binding fee check. A quote's fee may be only an estimate
+    -- (POLICY_ESTIMATE); the initiation record must state the actual fee, in
+    -- the fee asset, to the authorized recipient, within what was authorized.
+    -- Otherwise the order ends here, before any funding or instruction. The
+    -- destination check above already holds the customer's receivable amount.
+    IF v_reason IS NULL AND v_quote.developer_fee_bps > 0 THEN
+        SELECT a.accounting_precision, a.symbol INTO v_fee_asset
+        FROM wallets.asset_networks an JOIN wallets.assets a ON a.id = an.asset_id
+        WHERE an.id = v_quote.developer_fee_asset_network_id;
+        SELECT r.address INTO v_fee_address FROM payments.revenue_recipients r WHERE r.id = v_quote.revenue_recipient_id;
+        SELECT n.chain_family INTO v_fee_family FROM wallets.asset_networks an
+        JOIN wallets.networks n ON n.id = an.network_id WHERE an.id = v_quote.developer_fee_asset_network_id;
+        v_fee_text := p_answer #>> '{developer_fee,amount}';
+        v_fee := withdrawals.decimal_minor(v_fee_text, v_fee_asset.accounting_precision, 'FLOOR');
+        v_fee_symbol := upper(p_answer #>> '{developer_fee,currency}');
+        v_fee_recipient := btrim(p_answer #>> '{developer_fee,recipient}');
+        v_fee_limit := CASE WHEN v_quote.developer_fee_evidence = 'POLICY_ESTIMATE'
+                            THEN withdrawals.developer_fee_ceiling(v_quote.developer_fee_minor)
+                            ELSE v_quote.developer_fee_minor END;
+        IF v_fee_text IS NULL THEN
+            v_reason := 'PROVIDER_FEE_UNDISCLOSED';
+        ELSIF v_fee IS NULL OR v_fee <= 0 THEN
+            v_reason := 'PROVIDER_FEE_NOT_APPLIED';
+        ELSIF v_fee > v_fee_limit THEN
+            v_reason := 'PROVIDER_FEE_EXCEEDS_AUTHORIZED';
+        ELSIF v_fee_symbol IS NOT NULL AND v_fee_symbol NOT IN (v_fee_asset.symbol, v_fee_asset.symbol || '0') THEN
+            v_reason := 'PROVIDER_FEE_ASSET_MISMATCH';
+        -- DEC-062: compared in the chain's canonical form. EVM addresses are
+        -- case-insensitive; Solana base58 addresses are not, so a recipient
+        -- differing only in letter case is another address.
+        ELSIF v_fee_recipient IS NOT NULL
+              AND (wallets.canonical_address(v_fee_family, v_fee_recipient) IS NULL
+                   OR wallets.canonical_address(v_fee_family, v_fee_recipient)
+                      IS DISTINCT FROM wallets.canonical_address(v_fee_family, v_fee_address)) THEN
+            v_reason := 'PROVIDER_FEE_RECIPIENT_MISMATCH';
+        ELSE
+            UPDATE payments.developer_fees f SET confirmed_minor = v_fee, confirmed_at = clock_timestamp(),
+                evidence = 'PROVIDER_INITIATION', updated_at = clock_timestamp()
+            WHERE f.order_id = p_order AND f.status = 'AUTHORIZED';
+        END IF;
+    END IF;
+
+    IF v_order.operation_type = 'ONRAMP' THEN
+        v_deposit := withdrawals.decimal_minor(p_answer #>> '{deposit,amount}', 2, 'CEIL');
+        BEGIN
+            v_expiry := (p_answer #>> '{deposit,expires_at}')::timestamptz;
+        EXCEPTION WHEN OTHERS THEN
+            v_expiry := NULL;
+        END;
+        IF v_reason IS NULL AND (v_deposit IS NULL OR v_deposit <> v_quote.source_amount_minor
+               OR coalesce(p_answer #>> '{deposit,account_number}', '') !~ '^[0-9]{6,20}$'
+               OR coalesce(p_answer #>> '{deposit,bank_name}', '') !~ '^[^[:cntrl:]]{1,128}$'
+               OR coalesce(p_answer #>> '{deposit,account_name}', '') !~ '^[^[:cntrl:]]{1,128}$'
+               OR v_expiry IS NULL OR v_expiry <= clock_timestamp()) THEN
+            v_reason := coalesce(v_reason, 'PROVIDER_TERMS_CHANGED');
+        END IF;
+        IF v_reason IS NOT NULL THEN
+            PERFORM withdrawals.end_unfunded_order(p_order, 'CANCELLED', v_reason);
+            RETURN 'CANCELLED';
+        END IF;
+        UPDATE payments.payment_orders o SET status = 'AWAITING_PAYMENT', status_reason = 'AWAITING_PAYMENT',
+            payment_instructions = jsonb_build_object('account_number', p_answer #>> '{deposit,account_number}',
+                'account_name', p_answer #>> '{deposit,account_name}', 'bank_name', p_answer #>> '{deposit,bank_name}',
+                'bank_code', p_answer #>> '{deposit,bank_code}', 'amount_minor', v_deposit::text, 'currency', 'NGN',
+                'precision', 2),
+            instructions_expire_at = v_expiry, provider_status = 'AWAITING_DEPOSIT', initiated_at = clock_timestamp(),
+            last_evidence_sha256 = p_sha256, lease_token = NULL, locked_until = NULL,
+            next_check_at = clock_timestamp() + interval '1 minute', check_attempts = 0
+        WHERE o.id = p_order;
+        PERFORM withdrawals.order_publish(p_order, 'PAYMENT_AWAITING_FUNDS');
+        PERFORM withdrawals.order_audit('SYSTEM', NULL, 'PAYMENT_INITIATED', p_order, NULL,
+            jsonb_build_object('evidence_sha256', encode(p_sha256, 'hex')));
+        RETURN 'AWAITING_PAYMENT';
+    END IF;
+
+    SELECT an.id, an.asset_id, a.accounting_precision, n.id AS network_id, n.chain_family, m.provider_asset_code
+    INTO v_route
+    FROM wallets.asset_networks an JOIN wallets.assets a ON a.id = an.asset_id
+    JOIN wallets.networks n ON n.id = an.network_id
+    JOIN integrations.provider_assets m ON m.asset_network_id = an.id AND m.provider_id = v_order.provider_id
+         AND m.environment = v_order.environment AND m.status = 'CATALOG_VERIFIED'
+    WHERE an.id = v_quote.source_asset_network_id;
+    v_precision := v_route.accounting_precision;
+    v_deposit := withdrawals.decimal_minor(p_answer #>> '{deposit,amount}', v_precision, 'EXACT');
+    v_address := wallets.canonical_address(v_route.chain_family, btrim(p_answer #>> '{deposit,address}'));
+    IF v_reason IS NULL AND (v_route.provider_asset_code IS NULL OR v_deposit IS NULL OR v_deposit <= 0
+            OR v_address IS NULL OR lower(p_answer #>> '{deposit,asset}') IS DISTINCT FROM v_route.provider_asset_code
+            OR (NOT v_quote.exact_output AND v_deposit <> v_quote.source_amount_minor)
+            OR (v_quote.exact_output AND v_deposit > v_quote.source_amount_minor)
+            OR EXISTS (SELECT 1 FROM wallets.wallet_addresses w WHERE w.address = v_address)
+            OR EXISTS (SELECT 1 FROM payments.revenue_recipients r WHERE r.address = v_address)) THEN
+        v_reason := 'PROVIDER_TERMS_CHANGED';
+    END IF;
+    IF v_reason IS NOT NULL THEN
+        PERFORM withdrawals.end_unfunded_order(p_order, 'CANCELLED', v_reason);
+        RETURN 'CANCELLED';
+    END IF;
+    -- An exact-output payment may need less than quoted: the difference
+    -- returns to the customer before anything is submitted.
+    IF v_deposit < v_quote.source_amount_minor THEN
+        PERFORM ledger.release_reservation(v_order.reservation_id, 'payment-release-unneeded:' || p_order::text,
+            'PAYMENT_RELEASE', (v_quote.source_amount_minor - v_deposit)::text, 'PERMITTED_CANCELLATION',
+            'payment-initiated:' || p_order::text, 'SYSTEM', NULL, NULL);
+    END IF;
+    INSERT INTO payments.withdrawal_quotes(user_id, session_id, wallet_profile_id, asset_id, asset_network_id,
+        network_id, recipient, amount_minor, network_fee_minor, service_fee_minor, total_minor, fee_schedule_id,
+        network_fee_estimate_id, challenge_id, expires_at, used_at)
+    VALUES (v_order.user_id, v_quote.session_id, v_quote.wallet_profile_id, v_route.asset_id, v_route.id,
+        v_route.network_id, v_address, v_deposit, v_quote.execution_cost_minor, 0,
+        v_deposit + v_quote.execution_cost_minor, v_quote.fee_schedule_id, v_quote.network_fee_estimate_id,
+        v_quote.challenge_id, clock_timestamp() + interval '5 minutes', clock_timestamp())
+    RETURNING id INTO v_withdrawal_quote;
+    INSERT INTO payments.withdrawals(transaction_id, user_id, wallet_profile_id, asset_id, asset_network_id,
+        network_id, recipient, amount_minor, network_fee_minor, service_fee_minor, total_minor, quote_id,
+        authorization_proof_id, reservation_id, provider_id, environment, provider_wallet_id, provider_asset_code,
+        status_reason, payment_order_id)
+    VALUES (v_order.transaction_id, v_order.user_id, v_quote.wallet_profile_id, v_route.asset_id, v_route.id,
+        v_route.network_id, v_address, v_deposit, v_quote.execution_cost_minor, 0,
+        v_deposit + v_quote.execution_cost_minor, v_withdrawal_quote, v_order.authorization_proof_id,
+        v_order.reservation_id, v_order.provider_id, v_order.environment, v_order.provider_wallet_id,
+        v_route.provider_asset_code, 'FUNDS_RESERVED', p_order)
+    RETURNING id INTO v_withdrawal;
+    UPDATE payments.payment_orders o SET status = 'FUNDING', status_reason = 'FUNDING_SUBMITTED',
+        funding_withdrawal_id = v_withdrawal, deposit_address = v_address, deposit_amount_minor = v_deposit,
+        provider_status = 'AWAITING_DEPOSIT', initiated_at = clock_timestamp(), last_evidence_sha256 = p_sha256,
+        lease_token = NULL, locked_until = NULL, check_attempts = 0
+    WHERE o.id = p_order;
+    PERFORM withdrawals.order_audit('SYSTEM', NULL, 'PAYMENT_INITIATED', p_order, NULL,
+        jsonb_build_object('funding_withdrawal_id', v_withdrawal, 'evidence_sha256', encode(p_sha256, 'hex')));
+    RETURN 'FUNDING';
+END;
+$$;
+
+-- Revenue at completion (DEC-058): s;
+
+-- ---------------------------------------------------------------------------
+-- Administration: single-operator evidence refresh (no dual control)
+-- ---------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION withdrawals.request_order_recheck(p_actor uuid, p_order uuid, p_reason text) RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '10s' AS $$
+DECLARE
+    v_order payments.payment_orders%ROWTYPE;
+BEGIN
+    IF p_actor IS NULL OR p_reason IS NULL OR length(btrim(p_reason)) NOT BETWEEN 10 AND 500
+       OR p_reason ~ '[[:cntrl:]]' THEN
+        RAISE EXCEPTION 'a reason of 10–500 characters is required' USING ERRCODE = 'AD422';
+    END IF;
+    SELECT * INTO v_order FROM payments.payment_orders o WHERE o.id = p_order FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'unknown payment order' USING ERRCODE = 'AD404';
+    END IF;
+    -- DEC-062: every order the worker follows can be rechecked, including
+    -- funding, settling and investigated orders.
+    IF NOT (v_order.status IN ('INITIATION_UNKNOWN','AWAITING_PAYMENT','PROCESSING','FUNDING','SETTLING')
+            OR (v_order.status = 'UNDER_REVIEW' AND withdrawals.order_investigable(v_order.status_reason))
+            OR v_order.watch_until IS NOT NULL) THEN
+        RAISE EXCEPTION 'this order is not looked up with the provider any more' USING ERRCODE = 'AD409';
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtext('deypay.payments.status_rechecks'));
+    IF EXISTS (SELECT 1 FROM payments.status_rechecks r WHERE r.order_id = p_order
+               AND r.requested_at > clock_timestamp() - interval '1 minute')
+       OR (SELECT count(*) FROM payments.status_rechecks r
+           WHERE r.requested_at > clock_timestamp() - interval '1 minute') >= 30 THEN
+        RAISE EXCEPTION 'a recheck was requested moments ago; try again in a minute' USING ERRCODE = 'AD429';
+    END IF;
+    INSERT INTO payments.status_rechecks(order_id, requested_by, reason) VALUES (p_order, p_actor, btrim(p_reason));
+    UPDATE payments.payment_orders o SET next_check_at = clock_timestamp() WHERE o.id = p_order;
+    PERFORM withdrawals.order_audit('ADMINISTRATOR', p_actor, 'PAYMENT_STATUS_RECHECK_REQUESTED', p_order,
+        btrim(p_reason), NULL);
+    RETURN 'QUEUED';
+END;
+$$;
+
+-- A fresh provider lookup, history read or chain inspection of a withdrawal
+-- the workers are still investigating, through the workers' own schedule
+-- (never a provider call from here). It moves no money and decides nothing,
+-- so one operator may request it: at most one a minute per withdrawal and
+-- thirty a minute in all, each recorded with its reason.
+CREATE TABLE payments.withdrawal_rechecks (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    withdrawal_id uuid NOT NULL REFERENCES payments.withdrawals,
+    requested_by uuid NOT NULL REFERENCES identity.users,
+    reason text NOT NULL CHECK (length(btrim(reason)) BETWEEN 10 AND 500 AND reason !~ '[[:cntrl:]]'),
+    requested_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX withdrawal_rechecks_withdrawal ON payments.withdrawal_rechecks(withdrawal_id, requested_at DESC);
+CREATE INDEX withdrawal_rechecks_recent ON payments.withdrawal_rechecks(requested_at DESC);
+CREATE TRIGGER immutable_withdrawal_rechecks BEFORE UPDATE OR DELETE OR TRUNCATE ON payments.withdrawal_rechecks
+    FOR EACH STATEMENT EXECUTE FUNCTION audit.reject_mutation();
+REVOKE ALL ON payments.withdrawal_rechecks FROM PUBLIC;
+
+CREATE FUNCTION withdrawals.request_withdrawal_recheck(p_actor uuid, p_withdrawal uuid, p_reason text) RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '10s' AS $$
+DECLARE
+    v payments.withdrawals%ROWTYPE;
+BEGIN
+    IF p_actor IS NULL OR p_reason IS NULL OR length(btrim(p_reason)) NOT BETWEEN 10 AND 500
+       OR p_reason ~ '[[:cntrl:]]' THEN
+        RAISE EXCEPTION 'a reason of 10 to 500 characters is required' USING ERRCODE = 'AD422';
+    END IF;
+    SELECT * INTO v FROM payments.withdrawals w WHERE w.id = p_withdrawal FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'unknown withdrawal' USING ERRCODE = 'AD404';
+    END IF;
+    IF NOT (v.status IN ('SUBMITTED','CONFIRMING')
+            OR (v.status = 'PENDING_RECONCILIATION' AND v.provider_reference IS NULL AND v.submitted_before)
+            OR (v.status = 'UNDER_REVIEW' AND v.submitted_before AND withdrawals.recoverable_reason(v.status_reason))) THEN
+        RAISE EXCEPTION 'this withdrawal is not being investigated automatically' USING ERRCODE = 'AD409';
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtext('deypay.payments.withdrawal_rechecks'));
+    IF EXISTS (SELECT 1 FROM payments.withdrawal_rechecks r WHERE r.withdrawal_id = p_withdrawal
+               AND r.requested_at > clock_timestamp() - interval '1 minute')
+       OR (SELECT count(*) FROM payments.withdrawal_rechecks r
+           WHERE r.requested_at > clock_timestamp() - interval '1 minute') >= 30 THEN
+        RAISE EXCEPTION 'a recheck was requested moments ago; try again in a minute' USING ERRCODE = 'AD429';
+    END IF;
+    INSERT INTO payments.withdrawal_rechecks(withdrawal_id, requested_by, reason)
+    VALUES (p_withdrawal, p_actor, btrim(p_reason));
+    UPDATE payments.withdrawals w SET next_check_at = clock_timestamp() WHERE w.id = p_withdrawal;
+    PERFORM withdrawals.audit('ADMINISTRATOR', p_actor, 'WITHDRAWAL_RECHECK_REQUESTED', p_withdrawal,
+        btrim(p_reason), jsonb_build_object('status', v.status, 'status_reason', v.status_reason));
+    RETURN 'QUEUED';
+END;
+$$;
+REVOKE ALL ON FUNCTION withdrawals.request_withdrawal_recheck(uuid, uuid, text) FROM PUBLIC;
+
+CREATE FUNCTION admin.request_withdrawal_recheck(p_withdrawal uuid, p_reason text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_actor uuid := admin.actor('PROVIDER_OPERATIONS_RECOVER');
+    v_result text;
+BEGIN
+    v_result := withdrawals.request_withdrawal_recheck(v_actor, p_withdrawal, p_reason);
+    PERFORM admin.audit(v_actor, 'WITHDRAWAL_RECHECK_REQUESTED', 'payments.withdrawal', p_withdrawal,
+        btrim(p_reason), '{}');
+    RETURN jsonb_build_object('withdrawal_id', p_withdrawal, 'status', v_result);
+END;
+$$;
+REVOKE ALL ON FUNCTION admin.request_withdrawal_recheck(uuid, text) FROM PUBLIC;
+
+-- The review list marks withdrawals the workers are still investigating
+-- (an operator may only request a fresh check of those) and shows escalated
+-- cases first.
+CREATE OR REPLACE FUNCTION admin.withdrawal_reviews() RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_actor uuid := admin.actor('TRANSACTION_VIEW');
+BEGIN
+    RETURN jsonb_build_object(
+        'withdrawals', CASE WHEN admin.holds(v_actor, 'WITHDRAWAL_REVIEW_REQUEST')
+            OR admin.holds(v_actor, 'WITHDRAWAL_REVIEW_APPROVE') THEN coalesce((SELECT jsonb_agg(to_jsonb(q)
+            || jsonb_build_object('resolution', (SELECT jsonb_build_object('id', r.id, 'resolution', r.resolution,
+                'reason', r.reason, 'requested_by', admin.operator_name(r.requested_by),
+                'mine', r.requested_by = v_actor, 'expires_at', r.expires_at)
+                FROM payments.withdrawal_resolutions r WHERE r.id = q.open_resolution))
+            -- DEC-062: whether the workers are still investigating it, and
+            -- what they last saw; escalated cases are shown first.
+            || (SELECT jsonb_build_object(
+                'automatic_recovery', w.status IN ('SUBMITTED','CONFIRMING')
+                    OR (w.status = 'PENDING_RECONCILIATION' AND w.provider_reference IS NULL AND w.submitted_before)
+                    OR (w.status = 'UNDER_REVIEW' AND w.submitted_before
+                        AND withdrawals.recoverable_reason(w.status_reason)),
+                'recovering_since', w.recovery_since, 'escalated_at', w.escalated_at,
+                'next_check_at', w.next_check_at, 'check_attempts', w.check_attempts,
+                'last_failure_code', w.last_failure_code, 'last_failure_at', w.last_failure_at)
+                FROM payments.withdrawals w WHERE w.id = q.withdrawal_id)
+            ORDER BY (SELECT w.escalated_at IS NULL FROM payments.withdrawals w WHERE w.id = q.withdrawal_id),
+                     q.created_at)
+            FROM withdrawals.review_queue(v_actor) q), '[]') END,
+        'payments', CASE WHEN admin.holds(v_actor, 'WITHDRAWAL_REVIEW_REQUEST')
+            OR admin.holds(v_actor, 'WITHDRAWAL_REVIEW_APPROVE') THEN coalesce((SELECT jsonb_agg(to_jsonb(q)
+            || jsonb_build_object('resolution', (SELECT jsonb_build_object('id', r.id, 'resolution', r.resolution,
+                'reason', r.reason, 'outcome', r.outcome, 'requested_by', admin.operator_name(r.requested_by),
+                'mine', r.requested_by = v_actor, 'expires_at', r.expires_at)
+                FROM payments.payment_resolutions r WHERE r.id = q.open_resolution)))
+            FROM withdrawals.payment_review_queue(v_actor) q), '[]') END,
+        'deposits', CASE WHEN admin.holds(v_actor, 'DEPOSIT_REVIEW_RESOLVE')
+            OR admin.holds(v_actor, 'DEPOSIT_SCREENING_DECIDE') THEN coalesce((SELECT jsonb_agg(jsonb_build_object(
+            'id', d.id, 'transaction_id', d.transaction_id, 'customer', admin.customer_summary(d.user_id, false),
+            'asset', admin.asset_json(d.asset_id), 'amount_minor', admin.minor_text(d.amount_minor),
+            'status', d.status, 'review_reason', d.review_reason, 'screening_status', d.screening_status,
+            'finality', d.finality_status, 'hash', d.blockchain_tx_hash, 'detected_at', d.detected_at)
+            ORDER BY d.detected_at)
+            FROM payments.deposits d WHERE d.status IN ('SCREENING','UNDER_REVIEW','REORG_REVIEW')), '[]') END,
+        'permissions', jsonb_build_object(
+            'withdrawal_request', admin.holds(v_actor, 'WITHDRAWAL_REVIEW_REQUEST'),
+            'withdrawal_approve', admin.holds(v_actor, 'WITHDRAWAL_REVIEW_APPROVE'),
+            'deposit_screening', admin.holds(v_actor, 'DEPOSIT_SCREENING_DECIDE'),
+            'deposit_review', admin.holds(v_actor, 'DEPOSIT_REVIEW_RESOLVE'),
+            'provider_recover', admin.holds(v_actor, 'PROVIDER_OPERATIONS_RECOVER')));
+END;
+$$;

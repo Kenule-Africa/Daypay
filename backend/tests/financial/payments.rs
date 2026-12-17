@@ -5509,3 +5509,38 @@ async fn a_funding_transfer_with_an_invalid_hash_recovers_without_an_operator(po
     assert_eq!(counts, (1, 0, 0));
     assert_eq!(world.violations().await, 0);
 }
+
+/// DEC-062: a Solana fee recipient is compared exactly (base58 is case
+/// sensitive); a recipient that differs only in letter case is another
+/// address, so the payment ends before any instruction is shown.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_solana_fee_recipient_differing_in_case_is_refused(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.enable_solana().await;
+    world.verify_revenue().await;
+    let alice = world.customer_with(1, 0, Some(CUSTOMER_SOLANA)).await;
+    let quote = world.onramp_quote_on(&alice, "solana").await;
+    let order = world
+        .service
+        .submit(alice.id, &alice.session, "onramp-sol-case", None, quote.id)
+        .await
+        .unwrap()
+        .id;
+    let provider = Onswitch {
+        initiation: Mutex::new(Some(Ok(PaymentRecord {
+            developer_fee: Some(FeeLine {
+                recipient: Some(REVENUE_SOLANA.to_lowercase()),
+                ..solana_fee_line("0.05")
+            }),
+            ..solana_onramp_record("AWAITING_DEPOSIT", None)
+        }))),
+        ..Onswitch::default()
+    };
+    executor(&world, provider).run_once(10).await.unwrap();
+    assert_eq!(
+        world.order_status(order).await.1.as_deref(),
+        Some("PROVIDER_FEE_RECIPIENT_MISMATCH")
+    );
+}

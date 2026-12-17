@@ -70,6 +70,10 @@ GRANT EXECUTE ON FUNCTION withdrawals.request_revenue_read(uuid,text) TO deypay_
 -- records, the provider's pause and webhook correlation, never payloads.
 GRANT EXECUTE ON FUNCTION
     withdrawals.request_order_recheck(uuid,uuid,text),
+    -- DEC-062: a fresh check of a withdrawal still investigated automatically,
+    -- and the review list's test of which withdrawals those are.
+    withdrawals.request_withdrawal_recheck(uuid,uuid,text),
+    withdrawals.recoverable_reason(text),
     withdrawals.publish_service_notice(uuid,text,text,uuid,text,text,text),
     withdrawals.end_service_notice(uuid,uuid,boolean),
     withdrawals.end_suspension_notices(uuid,uuid)
@@ -290,6 +294,7 @@ GRANT EXECUTE ON FUNCTION
     admin.payment_investigation(uuid),
     admin.payment_indicators(),
     admin.request_payment_recheck(uuid,text),
+    admin.request_withdrawal_recheck(uuid,text),
     admin.service_notices(),
     admin.publish_service_notice(text,text,uuid,text,text,text),
     admin.end_service_notice(uuid,text),

@@ -300,6 +300,15 @@ endpoint!(
     id,
     [("reason", Text)]
 );
+// DEC-062: a fresh check of a withdrawal the workers still investigate.
+// One operator may request it (it moves no money and decides nothing); it
+// is audited and rate-limited like the payment recheck.
+endpoint!(
+    WITHDRAWAL_RECHECK,
+    "SELECT admin.request_withdrawal_recheck($1, $2)",
+    id,
+    [("reason", Text)]
+);
 endpoint!(
     PAYMENT_RESOLUTION,
     "SELECT to_jsonb(admin.request_payment_resolution($1, $2, $3, $4, $5, $6, $7, $8, $9))",
@@ -714,6 +723,7 @@ pub fn routes(api: Api) -> Router {
             &p("/withdrawal-resolutions/{id}/decision"),
             write(&WITHDRAWAL_RESOLUTION_DECISION),
         )
+        .route(&p("/withdrawals/{id}/rechecks"), write(&WITHDRAWAL_RECHECK))
         .route(
             &p("/payment-orders/{id}/resolutions"),
             write(&PAYMENT_RESOLUTION),

@@ -29,6 +29,8 @@ GRANT SELECT ON payments.fee_schedules, payments.withdrawal_limits, payments.wit
 GRANT SELECT, INSERT ON payments.withdrawal_provider_evidence TO deypay_withdrawals_owner;
 -- DEC-062: every canonical hash a provider reported for a withdrawal.
 GRANT SELECT, INSERT ON payments.withdrawal_hash_candidates TO deypay_withdrawals_owner;
+-- DEC-062: single-operator, rate-limited requests for a fresh check.
+GRANT SELECT, INSERT ON payments.withdrawal_rechecks TO deypay_withdrawals_owner;
 GRANT SELECT, INSERT ON payments.provider_balance_observations TO deypay_withdrawals_owner;
 GRANT SELECT, INSERT, UPDATE ON payments.provider_balance_syncs, payments.custody_shortfalls
     TO deypay_withdrawals_owner;
@@ -366,7 +368,7 @@ DECLARE
         'notifications.email_events',
         'support.cases','support.messages','payments.payment_declarations','payments.payment_issue_reports',
         'payments.status_rechecks','payments.service_notices',
-        'payments.withdrawal_hash_candidates']::regclass[];
+        'payments.withdrawal_hash_candidates','payments.withdrawal_rechecks']::regclass[];
     runtime text[];
     offending text;
 BEGIN

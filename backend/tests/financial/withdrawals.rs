@@ -4405,3 +4405,83 @@ async fn failed_reads_back_off_and_incomplete_history_never_releases(pool: PgPoo
     );
     assert_eq!(world.violations().await, 0);
 }
+
+/// DEC-062: one operator may ask for a fresh check of a withdrawal the
+/// workers are still investigating (no second administrator); the request is
+/// rate-limited, recorded with its reason, and refused for anything else.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn one_operator_may_request_a_fresh_check_of_a_recovering_withdrawal(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    let alice = world.customer(1, 100_000_000, true).await;
+    let withdrawal = world
+        .accepted(&alice, "10", "recheck-key-0001")
+        .await
+        .unwrap();
+    let recheck = |id: Uuid| {
+        let world = &world;
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT withdrawals.request_withdrawal_recheck($1, $2, 'provider status looks stale')",
+            )
+            .bind(world.maker)
+            .bind(id)
+            .fetch_one(&world.pool)
+            .await
+        }
+    };
+    // Not submitted: nothing to check.
+    assert_eq!(
+        code_of(recheck(withdrawal.id).await).as_deref(),
+        Some("AD409")
+    );
+    let decision = world
+        .execution
+        .begin_submission(withdrawal.id, Some(units(100_000_000)), 60)
+        .await
+        .unwrap();
+    let SubmissionDecision::Submit { lease } = decision else {
+        panic!("{decision:?}");
+    };
+    world
+        .execution
+        .record_submission(
+            withdrawal.id,
+            lease,
+            &SubmissionResult::Accepted {
+                reference: reference(41),
+                status: Some("processing".into()),
+                transaction_hash: None,
+                explorer_url: None,
+            },
+            None,
+            [1; 32],
+        )
+        .await
+        .unwrap();
+    assert_eq!(recheck(withdrawal.id).await.unwrap(), "QUEUED");
+    let due: bool = scalar(
+        &world.pool,
+        &format!(
+            "SELECT next_check_at <= now() FROM payments.withdrawals WHERE id = '{}'",
+            withdrawal.id
+        ),
+    )
+    .await;
+    assert!(due);
+    // At most one a minute per withdrawal.
+    assert_eq!(
+        code_of(recheck(withdrawal.id).await).as_deref(),
+        Some("AD429")
+    );
+    let recorded: i64 = scalar(
+        &world.pool,
+        &format!(
+            "SELECT count(*) FROM audit.audit_events
+             WHERE action = 'WITHDRAWAL_RECHECK_REQUESTED' AND resource_id = '{}'",
+            withdrawal.id
+        ),
+    )
+    .await;
+    assert_eq!(recorded, 1);
+}
