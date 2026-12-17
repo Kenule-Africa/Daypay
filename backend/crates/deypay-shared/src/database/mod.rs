@@ -125,6 +125,9 @@ impl WorkloadAccess {
                     "withdrawals.record_submission(uuid,uuid,text,text,text,text,text,text,bytea,jsonb)",
                     "withdrawals.record_provider_status(uuid,text,text,text,text,jsonb,bytea)",
                     "withdrawals.record_reconciliation(uuid,text[],bytea)",
+                    // DEC-062: complete-history reconciliation and durable back-off.
+                    "withdrawals.record_reconciliation(uuid,text[],bytea,boolean)",
+                    "withdrawals.record_work_failure(uuid,text,text)",
                     "withdrawals.fee_estimate_targets()",
                     "withdrawals.record_network_fee_estimate(uuid,text,bytea)",
                     "withdrawals.provider_balance_targets(integer)",
@@ -162,6 +165,7 @@ impl WorkloadAccess {
                     "deposits.record_chain_absence(uuid,text,text,bytea,timestamptz)",
                     "withdrawals.chain_work(integer)",
                     "withdrawals.record_chain_result(uuid,text,text,text,text,bytea,timestamptz)",
+                    "withdrawals.record_work_failure(uuid,text,text)",
                     "withdrawals.custody_balance_targets(integer)",
                     "withdrawals.record_custody_balance(uuid,uuid,text,text,text,bytea,timestamptz)",
                     "withdrawals.revenue_chain_work(integer)",

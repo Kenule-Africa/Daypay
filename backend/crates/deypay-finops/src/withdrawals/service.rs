@@ -702,11 +702,24 @@ pub trait ExecutionStore: Sync {
         result: &StatusResult,
         evidence: [u8; 32],
     ) -> impl Future<Output = Result<String, WithdrawalError>> + Send;
+    /// `complete`: the history read reached the submission's window or the
+    /// end of the wallet's history, with no record that could be the
+    /// submission left unplaced in time (DEC-062). Only a complete read can
+    /// support a release.
     fn record_reconciliation(
         &self,
         withdrawal: Uuid,
         matches: &[String],
         evidence: [u8; 32],
+        complete: bool,
+    ) -> impl Future<Output = Result<String, WithdrawalError>> + Send;
+    /// The provider could not be read for this withdrawal (`stage` LOOKUP or
+    /// RECONCILE): the next attempt waits on a durable back-off (DEC-062).
+    fn record_work_failure(
+        &self,
+        withdrawal: Uuid,
+        stage: &'static str,
+        code: &'static str,
     ) -> impl Future<Output = Result<String, WithdrawalError>> + Send;
     fn fee_targets(&self) -> impl Future<Output = Result<Vec<FeeTarget>, WithdrawalError>> + Send;
     /// Provider wallets due a balance read: `(provider wallet, external id)`.
@@ -849,22 +862,44 @@ fn same_address(family: ChainFamily, left: &str, right: &str) -> bool {
 
 /// IMP-P10-009: provider references in the wallet's history that can be the
 /// submission whose outcome was lost: an outgoing transfer of exactly this
-/// amount of this token to this recipient, dated (when dated) no earlier than
-/// five minutes before the submission. Undated or ambiguous records are
-/// returned too: the database refuses to choose between several.
+/// amount of this token to this recipient, dated no earlier than five minutes
+/// before the submission. Every such record is returned: the database
+/// refuses to choose between several.
+///
+/// DEC-062: an undated record is never associated (it could be an older
+/// transfer of the same amount); its presence makes the read incomplete
+/// instead (`undated_send`), so nothing is released on it either.
 pub fn matching_sends(task: &ExecutionTask, history: &[ProviderTransfer]) -> Vec<String> {
     let earliest = task.submitted_at.map(|time| time - 300);
-    let mut found: Vec<String> = history
+    let mut found: Vec<String> = candidate_sends(task, history)
+        .filter(|item| match (earliest, item.date) {
+            (Some(earliest), Some(date)) => date >= earliest,
+            (Some(_), None) => false,
+            (None, _) => true,
+        })
+        .filter_map(|item| item.reference.as_deref().and_then(canonical_reference))
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// Whether the history holds an undated record that could be the submission.
+pub fn undated_send(task: &ExecutionTask, history: &[ProviderTransfer]) -> bool {
+    task.submitted_at.is_some() && candidate_sends(task, history).any(|item| item.date.is_none())
+}
+
+fn candidate_sends<'a>(
+    task: &'a ExecutionTask,
+    history: &'a [ProviderTransfer],
+) -> impl Iterator<Item = &'a ProviderTransfer> + 'a {
+    history
         .iter()
         .filter(|item| matches!(item.kind.as_deref(), Some("send" | "transfer")))
         .filter(|item| {
             item.receiver
                 .as_deref()
                 .is_some_and(|receiver| same_address(task.chain_family, receiver, &task.recipient))
-        })
-        .filter(|item| match (earliest, item.date) {
-            (Some(earliest), Some(date)) => date >= earliest,
-            _ => true,
         })
         .filter(|item| {
             let direct = item.asset.as_deref() == Some(task.asset_code.as_str())
@@ -879,11 +914,6 @@ pub fn matching_sends(task: &ExecutionTask, history: &[ProviderTransfer]) -> Vec
             });
             direct || via_output
         })
-        .filter_map(|item| item.reference.as_deref().and_then(canonical_reference))
-        .collect();
-    found.sort();
-    found.dedup();
-    found
 }
 
 /// A provider reference in canonical form (lowercase UUID), or None.
@@ -1124,6 +1154,13 @@ impl<S: ExecutionStore, P: TransferProvider> WithdrawalExecutor<S, P> {
                 {
                     // The provider answered for another transfer: never applied.
                     report.provider_errors += 1;
+                    self.store
+                        .record_work_failure(
+                            task.withdrawal,
+                            "LOOKUP",
+                            "PROVIDER_ANSWERED_OTHER_TRANSFER",
+                        )
+                        .await?;
                     return Ok(());
                 }
                 let result = status_result(answer.value.as_ref());
@@ -1151,7 +1188,12 @@ impl<S: ExecutionStore, P: TransferProvider> WithdrawalExecutor<S, P> {
                     .await?;
                 report.looked_up += 1;
             }
-            Err(_) => report.provider_errors += 1,
+            Err(_) => {
+                report.provider_errors += 1;
+                self.store
+                    .record_work_failure(task.withdrawal, "LOOKUP", "PROVIDER_LOOKUP_FAILED")
+                    .await?;
+            }
         }
         Ok(())
     }
@@ -1164,6 +1206,10 @@ impl<S: ExecutionStore, P: TransferProvider> WithdrawalExecutor<S, P> {
         self.store.expire(task.withdrawal).await?;
         let mut history = Vec::new();
         let mut digest = sha2_concat_start();
+        // Five pages per pass; a read that ends before the submission's
+        // window (or the wallet's last page) is incomplete, never proof
+        // that the submission was not executed.
+        let mut complete = false;
         for page in 1..=5 {
             match self.provider.history(&task.external_wallet, page).await {
                 Ok(answer) => {
@@ -1176,18 +1222,27 @@ impl<S: ExecutionStore, P: TransferProvider> WithdrawalExecutor<S, P> {
                     });
                     history.extend(items);
                     if !more || reached_window {
+                        complete = true;
                         break;
                     }
                 }
                 Err(_) => {
                     report.provider_errors += 1;
+                    self.store
+                        .record_work_failure(
+                            task.withdrawal,
+                            "RECONCILE",
+                            "PROVIDER_HISTORY_FAILED",
+                        )
+                        .await?;
                     return Ok(());
                 }
             }
         }
         let matches = matching_sends(task, &history);
+        let complete = complete && !undated_send(task, &history);
         self.store
-            .record_reconciliation(task.withdrawal, &matches, sha256(&digest))
+            .record_reconciliation(task.withdrawal, &matches, sha256(&digest), complete)
             .await?;
         report.reconciled += 1;
         Ok(())
@@ -1440,6 +1495,13 @@ pub trait VerificationStore: Sync {
         target: &BalanceTarget,
         evidence: &BalanceEvidence,
     ) -> impl Future<Output = Result<(), WithdrawalError>> + Send;
+    /// No chain source could inspect this withdrawal's transfer: the next
+    /// check waits on a durable back-off (DEC-062).
+    fn record_work_failure(
+        &self,
+        withdrawal: Uuid,
+        code: &'static str,
+    ) -> impl Future<Output = Result<String, WithdrawalError>> + Send;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1472,10 +1534,16 @@ impl<S: VerificationStore, C: ChainTransferSource + BalanceSource> WithdrawalVer
         for task in self.store.chain_work(limit).await? {
             let Some(source) = self.sources.iter().find(|s| s.serves(&task.network)) else {
                 report.unserved += 1;
+                self.store
+                    .record_work_failure(task.withdrawal, "CHAIN_SOURCE_NOT_CONFIGURED")
+                    .await?;
                 continue;
             };
             let Ok(evidence) = source.inspect(&task.target()).await else {
                 report.unanswered += 1;
+                self.store
+                    .record_work_failure(task.withdrawal, "CHAIN_SOURCE_UNAVAILABLE")
+                    .await?;
                 continue;
             };
             let verdict = chain_verdict(&task, &evidence.report);
@@ -1620,10 +1688,20 @@ mod tests {
             matching_sends(&task(), &history),
             vec![Uuid::from_u128(1).to_string()]
         );
+        assert!(!undated_send(&task(), &history));
         // Two candidates are both returned; the database refuses to choose.
         let mut twice = history.clone();
-        twice.push(send(7, recipient, "10.0", None));
+        twice.push(send(7, recipient, "10.0", Some(1_000_200)));
         assert_eq!(matching_sends(&task(), &twice).len(), 2);
+        // DEC-062: an undated record is never associated, and it makes the
+        // read incomplete, so nothing is released on it either.
+        let mut undated = history.clone();
+        undated.push(send(9, recipient, "10", None));
+        assert_eq!(
+            matching_sends(&task(), &undated),
+            vec![Uuid::from_u128(1).to_string()]
+        );
+        assert!(undated_send(&task(), &undated));
         // The output assets of a detailed record match as well.
         let detailed = ProviderTransfer {
             asset: None,

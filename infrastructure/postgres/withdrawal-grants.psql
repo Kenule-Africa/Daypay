@@ -27,6 +27,8 @@ GRANT SELECT ON payments.fee_schedules, payments.withdrawal_limits, payments.wit
 -- Balance synchronization (202612090001): provider observations are
 -- append-only evidence; shortfalls open and close with the chain.
 GRANT SELECT, INSERT ON payments.withdrawal_provider_evidence TO deypay_withdrawals_owner;
+-- DEC-062: every canonical hash a provider reported for a withdrawal.
+GRANT SELECT, INSERT ON payments.withdrawal_hash_candidates TO deypay_withdrawals_owner;
 GRANT SELECT, INSERT ON payments.provider_balance_observations TO deypay_withdrawals_owner;
 GRANT SELECT, INSERT, UPDATE ON payments.provider_balance_syncs, payments.custody_shortfalls
     TO deypay_withdrawals_owner;
@@ -270,6 +272,10 @@ GRANT EXECUTE ON FUNCTION
     withdrawals.record_submission(uuid,uuid,text,text,text,text,text,text,bytea,jsonb),
     withdrawals.record_provider_status(uuid,text,text,text,text,jsonb,bytea),
     withdrawals.record_reconciliation(uuid,text[],bytea),
+    -- DEC-062: reconciliation states whether the history read was complete,
+    -- and a failed lookup or history read is backed off durably.
+    withdrawals.record_reconciliation(uuid,text[],bytea,boolean),
+    withdrawals.record_work_failure(uuid,text,text),
     withdrawals.fee_estimate_targets(),
     withdrawals.record_network_fee_estimate(uuid,text,bytea),
     withdrawals.provider_balance_targets(integer),
@@ -313,6 +319,8 @@ TO deypay_withdrawal_executor, deypay_withdrawal_verifier;
 GRANT EXECUTE ON FUNCTION
     withdrawals.chain_work(integer),
     withdrawals.record_chain_result(uuid,text,text,text,text,bytea,timestamptz),
+    -- DEC-062: an unavailable chain source backs the check off durably.
+    withdrawals.record_work_failure(uuid,text,text),
     withdrawals.custody_balance_targets(integer),
     withdrawals.record_custody_balance(uuid,uuid,text,text,text,bytea,timestamptz),
     withdrawals.revenue_chain_work(integer),
@@ -357,7 +365,8 @@ DECLARE
         'notifications.pending_events','notifications.notifications','notifications.email_deliveries',
         'notifications.email_events',
         'support.cases','support.messages','payments.payment_declarations','payments.payment_issue_reports',
-        'payments.status_rechecks','payments.service_notices']::regclass[];
+        'payments.status_rechecks','payments.service_notices',
+        'payments.withdrawal_hash_candidates']::regclass[];
     runtime text[];
     offending text;
 BEGIN
@@ -564,6 +573,9 @@ BEGIN
         ('deypay_withdrawal_executor', 'withdrawals.record_submission(uuid,uuid,text,text,text,text,text,text,bytea,jsonb)'),
         ('deypay_withdrawal_executor', 'withdrawals.record_provider_status(uuid,text,text,text,text,jsonb,bytea)'),
         ('deypay_withdrawal_executor', 'withdrawals.record_reconciliation(uuid,text[],bytea)'),
+        ('deypay_withdrawal_executor', 'withdrawals.record_reconciliation(uuid,text[],bytea,boolean)'),
+        ('deypay_withdrawal_executor', 'withdrawals.record_work_failure(uuid,text,text)'),
+        ('deypay_withdrawal_verifier', 'withdrawals.record_work_failure(uuid,text,text)'),
         ('deypay_withdrawal_executor', 'withdrawals.fee_estimate_targets()'),
         ('deypay_withdrawal_executor', 'withdrawals.record_network_fee_estimate(uuid,text,bytea)'),
         ('deypay_withdrawal_executor', 'withdrawals.provider_balance_targets(integer)'),

@@ -5361,3 +5361,151 @@ async fn capabilities_follow_activations_and_suspensions(pool: PgPool) {
         ("USDC".into(), false, false, false, true, true, true)
     );
 }
+
+/// DEC-062 (incident DP-03A336C500FCF1D8): a funding transfer whose provider
+/// reports a malformed hash keeps its order FUNDING while lookups continue;
+/// an order an earlier release parked as FUNDING_UNDER_REVIEW resumes on the
+/// next pass; the payment then completes with no operator and no second
+/// funding transfer.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_funding_transfer_with_an_invalid_hash_recovers_without_an_operator(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    world.configure_revenue().await;
+    world.verify_revenue().await;
+    let alice = world.customer(1, 100_000_000).await;
+    let beneficiary = world.beneficiary(&alice).await;
+    let provider = Onswitch {
+        quote: Mutex::new(Some(offramp_quote())),
+        ..Onswitch::default()
+    };
+    let quote = world
+        .quote(&alice, pay_anyone(beneficiary), provider)
+        .await
+        .unwrap();
+    let token = world.confirm(&alice, quote.challenge.unwrap()).await;
+    let order = world
+        .service
+        .submit(
+            alice.id,
+            &alice.session,
+            "dec062-funding-0001",
+            Some(&token),
+            quote.id,
+        )
+        .await
+        .unwrap()
+        .id;
+    let provider = Onswitch {
+        initiation: Mutex::new(Some(Ok(offramp_record("AWAITING_DEPOSIT")))),
+        ..Onswitch::default()
+    };
+    executor(&world, provider).run_once(10).await.unwrap();
+    let funding = WithdrawalExecutor::new(world.execution.clone(), Funding, 60);
+    assert_eq!(funding.run_once(10).await.unwrap().submitted, 1);
+    let withdrawal: Uuid =
+        sqlx::query_scalar("SELECT id FROM payments.withdrawals WHERE payment_order_id = $1")
+            .bind(order)
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+
+    // The provider reports the transfer successful with a malformed hash.
+    let recorded: String = sqlx::query_scalar(
+        "SELECT withdrawals.record_provider_status($1, 'SUCCEEDED', 'successful',
+                '0xnot-a-transaction-hash', NULL, NULL, $2)",
+    )
+    .bind(withdrawal)
+    .bind(vec![0x71u8; 32])
+    .fetch_one(&acting_as(&world.pool, "deypay_withdrawal_executor"))
+    .await
+    .unwrap();
+    assert_eq!(recorded, "SUBMITTED");
+    let held: (String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT status, status_reason, transaction_hash FROM payments.withdrawals WHERE id = $1",
+    )
+    .bind(withdrawal)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        held,
+        (
+            "SUBMITTED".into(),
+            Some("PROVIDER_HASH_INVALID".into()),
+            None
+        )
+    );
+    assert_eq!(world.order_status(order).await.0, "FUNDING");
+
+    // The state an earlier release left both in: resumed on the next pass.
+    sqlx::raw_sql(&format!(
+        "UPDATE payments.withdrawals SET status = 'UNDER_REVIEW' WHERE id = '{withdrawal}';
+         UPDATE payments.payment_orders SET status = 'UNDER_REVIEW', status_reason = 'FUNDING_UNDER_REVIEW'
+         WHERE id = '{order}';"
+    ))
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    world.only_due(order).await;
+    executor(&world, Onswitch::default())
+        .run_once(10)
+        .await
+        .unwrap();
+    assert_eq!(
+        world.order_status(order).await,
+        ("FUNDING".into(), Some("FUNDING_RECOVERING".into()))
+    );
+    let resynced: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit.audit_events WHERE action = 'PAYMENT_FUNDING_RESYNCED' AND resource_id = $1",
+    )
+    .bind(order)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(resynced, 1);
+
+    // The funding transfer is looked up again (never resubmitted); a valid
+    // hash and final chain evidence fund the order.
+    sqlx::query("UPDATE payments.withdrawals SET next_check_at = now() WHERE id = $1")
+        .bind(withdrawal)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let report = funding.run_once(10).await.unwrap();
+    assert_eq!((report.submitted, report.looked_up), (0, 1));
+    let verifier = WithdrawalVerifier::new(
+        world.verification.clone(),
+        vec![Chain(
+            final_transfer(PROVIDER_DEPOSIT, "10000000"),
+            "89818933",
+        )],
+    );
+    assert_eq!(verifier.run_once(10).await.unwrap().settled, 1);
+    assert_eq!(
+        world.order_status(order).await,
+        ("PROCESSING".into(), Some("FUNDED".into()))
+    );
+    let provider = Onswitch {
+        status: Mutex::new(Some(PaymentRecord {
+            hash: Some(hash(0xa3)),
+            ..offramp_record("COMPLETED")
+        })),
+        ..Onswitch::default()
+    };
+    world.only_due(order).await;
+    executor(&world, provider).run_once(10).await.unwrap();
+    assert_eq!(world.order_status(order).await.0, "COMPLETED");
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM payments.withdrawals WHERE payment_order_id = $1),
+                (SELECT count(*) FROM payments.withdrawal_resolutions WHERE withdrawal_id = $2),
+                (SELECT count(*) FROM payments.payment_resolutions WHERE order_id = $1)",
+    )
+    .bind(order)
+    .bind(withdrawal)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(counts, (1, 0, 0));
+    assert_eq!(world.violations().await, 0);
+}
