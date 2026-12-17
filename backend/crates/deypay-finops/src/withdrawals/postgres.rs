@@ -715,15 +715,37 @@ impl ExecutionStore for PgWithdrawalExecution {
         withdrawal: Uuid,
         matches: &[String],
         evidence: [u8; 32],
+        complete: bool,
     ) -> Result<String, WithdrawalError> {
         let row = self
             .0
             .one(
-                "SELECT withdrawals.record_reconciliation($1, $2, $3) AS outcome",
+                "SELECT withdrawals.record_reconciliation($1, $2, $3, $4) AS outcome",
                 vec![
                     Arg::Id(Some(withdrawal)),
                     Arg::Texts(matches.to_vec()),
                     Arg::Bytes(evidence.to_vec()),
+                    Arg::Bool(complete),
+                ],
+            )
+            .await?;
+        text(&row, "outcome")
+    }
+
+    async fn record_work_failure(
+        &self,
+        withdrawal: Uuid,
+        stage: &'static str,
+        code: &'static str,
+    ) -> Result<String, WithdrawalError> {
+        let row = self
+            .0
+            .one(
+                "SELECT withdrawals.record_work_failure($1, $2, $3) AS outcome",
+                vec![
+                    Arg::Id(Some(withdrawal)),
+                    Arg::Text(Some(stage.to_owned())),
+                    Arg::Text(Some(code.to_owned())),
                 ],
             )
             .await?;
@@ -1027,6 +1049,21 @@ impl VerificationStore for PgWithdrawalVerification {
             )
             .await?;
         Ok(())
+    }
+
+    async fn record_work_failure(
+        &self,
+        withdrawal: Uuid,
+        code: &'static str,
+    ) -> Result<String, WithdrawalError> {
+        let row = self
+            .0
+            .one(
+                "SELECT withdrawals.record_work_failure($1, 'CHAIN', $2) AS outcome",
+                vec![Arg::Id(Some(withdrawal)), Arg::Text(Some(code.to_owned()))],
+            )
+            .await?;
+        text(&row, "outcome")
     }
 }
 

@@ -1,5 +1,15 @@
 # Blockers and release gates
 
+## Autonomous execution and recovery · 2026-12-17 (`feat/claude-dec-062-autonomous-financial-execution`, DEC-062)
+
+Delivered (DEC-062): automatic recovery of technical withdrawal and payment-order uncertainty, durable back-off, complete-history release rule, funding coordination, settling-delivery follow-up, chain-aware fee recipients, single-operator rechecks and customer recovery stages. See [AUTONOMOUS-EXECUTION.md](AUTONOMOUS-EXECUTION.md) §6.
+
+- **Owner decision and provider — automated screening.** Every deposit, including DeyPay-to-DeyPay receipts and on-ramp, conversion and refund deliveries, still waits for an operator's screening decision. No approved AML screening provider exists (OnSwitch answers 403 "Access key not enabled for COMPLIANCE"; Didit is KYC). There is no owner-approved automated screening policy, and clearing on KYC, finality or provider processing alone is prohibited. Needed: an approved provider or COMPLIANCE access, and a written policy.
+- **Provider — OnSwitch refunds.** No refund reference, hash or timing is documented. Returned funds are linked by dual-controlled operator evidence.
+- **Provider — submission idempotency and history semantics.** No caller reference on `POST /wallet/transfer`, and undocumented unknown-reference answers and history ordering. Absence and incomplete reads are never evidence of non-execution.
+- **Owner — incident DP-03A336C500FCF1D8.** After deployment, run the read-only diagnostic before and after (procedure in AUTONOMOUS-EXECUTION.md §7). Recovery is automatic; do not resend or edit rows.
+- **Not covered by dedicated tests yet.** Worker crash during recovery, reorg after recovery, per-asset (USDT, Solana) variants of each recovery path.
+
 ## External deposit reliability and unified wallet actions · 2026-12-16 (`feat/claude-dec-059-payment-confirmation`, DEC-061)
 
 Delivered in this branch (DEC-061): exact amount reading with chain-first recording, independent Solana and Polygon discovery, account-wide history pause with operator recheck, operator chain inspection, recovery and evidence alerts, real-time sync, one deposit notice per credit, encrypted webhook evidence, the naira-first Pay flow with recipient management, and receipt references and explorer links. What remains:

@@ -1,0 +1,129 @@
+-- DEC-062: read-only diagnostic for one transaction by its public reference
+-- (for example DP-03A336C500FCF1D8). It changes nothing: everything runs in a
+-- READ ONLY transaction that is rolled back. It prints no secrets, no
+-- provider payloads and no bank account numbers.
+--
+-- Run as the database administrator (or a role that can read the payments,
+-- audit and ledger schemas), before and after deploying DEC-062:
+--
+--   psql -X -v ON_ERROR_STOP=1 -v reference=DP-03A336C500FCF1D8 \
+--        -f infrastructure/postgres/diagnostics/dec-062-transaction-diagnostic.psql
+--
+-- See docs/engineering/WALLET-OPERATIONS.md §16 for how to read the output
+-- and the recovery procedure. Never edit a status, hash, reference or
+-- balance by hand; never resend a transfer.
+
+\set ON_ERROR_STOP on
+\if :{?reference}
+\else
+    \echo 'Set the reference: -v reference=DP-...'
+    \quit
+\endif
+
+BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL statement_timeout = '30s';
+
+SELECT to_regclass('payments.withdrawal_hash_candidates') IS NOT NULL AS dec062_installed \gset
+
+\echo '== Transaction'
+SELECT t.id AS transaction_id, t.public_reference, t.transaction_type, t.status, t.created_at, t.updated_at
+FROM payments.transactions t WHERE t.public_reference = :'reference';
+
+\echo '== Payment order (if any)'
+SELECT o.id AS order_id, o.operation_type, o.status, o.status_reason, o.provider_status,
+       o.funding_withdrawal_id, o.provider_hash, o.check_attempts, o.last_checked_at, o.next_check_at,
+       o.provider_completed_at, o.settlement_deposit_id, o.completed_at, o.watch_until
+FROM payments.payment_orders o JOIN payments.transactions t ON t.id = o.transaction_id
+WHERE t.public_reference = :'reference';
+
+\echo '== Withdrawals (the transaction''s own, or the order''s funding transfer)'
+SELECT w.id AS withdrawal_id, w.status, w.status_reason, w.submitted_before, w.provider_reference,
+       w.provider_status, w.transaction_hash, w.transfer_index, w.submitted_at, w.provider_observed_at,
+       w.check_attempts, w.next_check_at, w.chain_verified_at, w.completed_at, w.payment_order_id
+FROM payments.withdrawals w
+WHERE w.transaction_id = (SELECT t.id FROM payments.transactions t WHERE t.public_reference = :'reference')
+   OR w.id = (SELECT o.funding_withdrawal_id FROM payments.payment_orders o JOIN payments.transactions t
+              ON t.id = o.transaction_id WHERE t.public_reference = :'reference');
+
+\if :dec062_installed
+\echo '== Automatic recovery (DEC-062)'
+SELECT w.id AS withdrawal_id, withdrawals.recoverable_reason(w.status_reason) AS recovering_automatically,
+       w.recovery_since, w.escalated_at, w.last_failure_code, w.last_failure_at
+FROM payments.withdrawals w
+WHERE w.transaction_id = (SELECT t.id FROM payments.transactions t WHERE t.public_reference = :'reference')
+   OR w.id = (SELECT o.funding_withdrawal_id FROM payments.payment_orders o JOIN payments.transactions t
+              ON t.id = o.transaction_id WHERE t.public_reference = :'reference');
+
+\echo '== Recorded hash candidates (only the chain-confirmed one settles)'
+SELECT c.withdrawal_id, c.transaction_hash, c.source, encode(c.evidence_sha256, 'hex') AS evidence_sha256,
+       c.observed_at
+FROM payments.withdrawal_hash_candidates c
+WHERE c.withdrawal_id IN (
+    SELECT w.id FROM payments.withdrawals w
+    WHERE w.transaction_id = (SELECT t.id FROM payments.transactions t WHERE t.public_reference = :'reference')
+       OR w.id = (SELECT o.funding_withdrawal_id FROM payments.payment_orders o JOIN payments.transactions t
+                  ON t.id = o.transaction_id WHERE t.public_reference = :'reference'))
+ORDER BY c.observed_at;
+\else
+\echo '== DEC-062 is not installed yet: no recovery columns or hash candidates to show'
+\endif
+
+\echo '== Provider evidence (digests and the reported hash only; never the payload)'
+SELECT e.withdrawal_id, e.source, e.observed_at, e.provider_status, e.transaction_hash AS reported_hash,
+       length(e.transaction_hash) AS reported_hash_length,
+       withdrawals.canonical_tx_hash(n.chain_family, e.transaction_hash) IS NOT NULL AS reported_hash_is_valid,
+       encode(e.evidence_sha256, 'hex') AS evidence_sha256
+FROM payments.withdrawal_provider_evidence e
+JOIN payments.withdrawals w ON w.id = e.withdrawal_id
+JOIN wallets.networks n ON n.id = w.network_id
+WHERE w.transaction_id = (SELECT t.id FROM payments.transactions t WHERE t.public_reference = :'reference')
+   OR w.id = (SELECT o.funding_withdrawal_id FROM payments.payment_orders o JOIN payments.transactions t
+              ON t.id = o.transaction_id WHERE t.public_reference = :'reference')
+ORDER BY e.observed_at;
+
+\echo '== Reservation (funds held for the transfer)'
+SELECT r.id AS reservation_id, r.status, r.execution_state, r.amount_minor::text, r.consumed_minor::text,
+       r.released_minor::text, r.remaining_minor::text, r.created_at, r.updated_at
+FROM ledger.reservations r
+WHERE r.id IN (
+    SELECT w.reservation_id FROM payments.withdrawals w
+    WHERE w.transaction_id = (SELECT t.id FROM payments.transactions t WHERE t.public_reference = :'reference')
+       OR w.id = (SELECT o.funding_withdrawal_id FROM payments.payment_orders o JOIN payments.transactions t
+                  ON t.id = o.transaction_id WHERE t.public_reference = :'reference')
+    UNION SELECT o.reservation_id FROM payments.payment_orders o JOIN payments.transactions t
+          ON t.id = o.transaction_id WHERE t.public_reference = :'reference');
+
+\echo '== Developer fee, refund and late provider records'
+SELECT f.order_id, f.status AS fee_status, f.status_reason AS fee_reason, f.authorized_minor::text,
+       f.earned_minor::text
+FROM payments.developer_fees f JOIN payments.payment_orders o ON o.id = f.order_id
+JOIN payments.transactions t ON t.id = o.transaction_id WHERE t.public_reference = :'reference';
+SELECT r.id AS refund_id, r.status, r.status_reason, r.expected_minor::text, r.credited_minor::text, r.due_at
+FROM payments.payment_refunds r JOIN payments.payment_orders o ON o.id = r.order_id
+JOIN payments.transactions t ON t.id = o.transaction_id WHERE t.public_reference = :'reference';
+SELECT l.id AS late_record_id, l.order_status, l.provider_status, l.provider_hash, l.status, l.observed_at
+FROM payments.payment_late_records l JOIN payments.payment_orders o ON o.id = l.order_id
+JOIN payments.transactions t ON t.id = o.transaction_id WHERE t.public_reference = :'reference';
+
+\echo '== Open operator resolutions (DEC-062 needs none to finish technical recovery)'
+SELECT r.id, r.resolution, r.status, r.requested_at, r.expires_at
+FROM payments.withdrawal_resolutions r
+WHERE r.status = 'OPEN' AND r.withdrawal_id IN (
+    SELECT w.id FROM payments.withdrawals w
+    WHERE w.transaction_id = (SELECT t.id FROM payments.transactions t WHERE t.public_reference = :'reference')
+       OR w.id = (SELECT o.funding_withdrawal_id FROM payments.payment_orders o JOIN payments.transactions t
+                  ON t.id = o.transaction_id WHERE t.public_reference = :'reference'));
+
+\echo '== Audit trail (most recent 50)'
+SELECT a.created_at, a.actor_type, a.action, a.reason, a.resource_type
+FROM audit.audit_events a
+WHERE a.resource_id IN (
+    SELECT w.id FROM payments.withdrawals w
+    WHERE w.transaction_id = (SELECT t.id FROM payments.transactions t WHERE t.public_reference = :'reference')
+       OR w.id = (SELECT o.funding_withdrawal_id FROM payments.payment_orders o JOIN payments.transactions t
+                  ON t.id = o.transaction_id WHERE t.public_reference = :'reference')
+    UNION SELECT o.id FROM payments.payment_orders o JOIN payments.transactions t
+          ON t.id = o.transaction_id WHERE t.public_reference = :'reference')
+ORDER BY a.created_at DESC LIMIT 50;
+
+ROLLBACK;

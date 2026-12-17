@@ -1,5 +1,16 @@
 # Engineering handoff
 
+## Autonomous financial execution, settlement and recovery · 17 December 2026 · DEC-062
+
+Branch `feat/claude-dec-062-autonomous-financial-execution`, PR #58, from `main` at `929e47c`. Migration `202612190001_autonomous_financial_execution.sql` (new, undeployed). Decision: [DEC-062](DECISIONS.md). Reference: [AUTONOMOUS-EXECUTION.md](AUTONOMOUS-EXECUTION.md).
+
+- **Backend.** Withdrawal recovery, hash candidates, durable back-off, funding coordination, payment-order follow-up, settling deliveries, chain-aware fee recipients, single-operator rechecks and customer stages, all in the migration. In Rust: `withdrawals/service.rs` (reconcile completeness, undated records, `record_work_failure` on lookup, history and chain-source errors), `withdrawals/postgres.rs`, `administration/mod.rs` (`POST /api/v1/admin/withdrawals/{id}/rechecks`).
+- **Grants.** `withdrawal-grants.psql` (executor: 4-arg `record_reconciliation`, `record_work_failure`; verifier: `record_work_failure`; owner: candidates and rechecks tables), `admin-grants.psql` (recheck and `recoverable_reason` for the admin owner; gateway: `admin.request_withdrawal_recheck`). Readiness lists in `deypay-shared/src/database/mod.rs`.
+- **Frontend.** Customer withdrawal stages (`lib/contracts.ts`, `lib/withdrawals.ts`, `components/account/activity.tsx`); console recovery panel and **Check now** (`components/admin/screens-finance.tsx`).
+- **Tests.** `tests/financial/withdrawals.rs` and `tests/financial/payments.rs` (see AUTONOMOUS-EXECUTION.md §9), `frontend/tests/withdrawals.test.mjs`.
+- **Deploy notes.** Standard deploy; re-run grant scripts. Incident procedure and diagnostic in AUTONOMOUS-EXECUTION.md §7 (`infrastructure/postgres/diagnostics/dec-062-transaction-diagnostic.psql`).
+- **Next.** Owner review after green Actions on the final SHA, then deployment, the §8 live acceptance checklist, and the owner's screening provider and policy decision.
+
 ## Deposit reliability, real-time sync, Pay and webhook evidence · 16 December 2026 · DEC-061
 
 Same branch and PR #57. Migrations `202612180004` (deposit reliability, discovery, sync triggers, deposit notice guard, operator recovery, Solana owner cursors), `202612180005` (webhook evidence, evidence permissions, `admin.alert_sources()` moved here so it can read the evidence tables) and `202612180006` (beneficiary `saved` flag, order NIP session reference). Decision: [DEC-061 and DEC-061-E](DECISIONS.md). Not deployed.

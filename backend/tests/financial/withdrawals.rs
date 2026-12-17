@@ -1175,6 +1175,8 @@ async fn an_uncertain_submission_is_never_sent_again_and_is_reconciled(pool: PgP
     let mut found = sent(99, "processing", None);
     found.kind = Some("send".into());
     found.receiver = Some(RECIPIENT.into());
+    // DEC-062: only a dated record is ever associated with a submission.
+    found.date = Some(now_seconds());
     provider.history.lock().unwrap().push(found);
     let executor = WithdrawalExecutor::new(world.execution.clone(), provider, 60);
     sqlx::query("UPDATE payments.withdrawals SET next_check_at = now() WHERE id = $1")
@@ -1214,7 +1216,7 @@ async fn an_uncertain_submission_is_never_sent_again_and_is_reconciled(pool: PgP
         async move {
             world
                 .execution
-                .record_reconciliation(id, &[], [8; 32])
+                .record_reconciliation(id, &[], [8; 32], true)
                 .await
                 .unwrap()
         }
@@ -1357,7 +1359,8 @@ async fn failures_release_only_when_nothing_moved(pool: PgPool) {
     );
 
     // The provider says it failed but the chain shows the transfer: never
-    // settled nor released, held for review.
+    // settled nor released; DEC-062: it stays in automatic investigation
+    // (provider lookups on a back-off), not parked for a person.
     let (third, lease) = start("failure-key-3").await;
     accept(third, lease, 3).await;
     let failed = status_result(Some(&sent(3, "failed", Some(hash(0x03)))));
@@ -1377,12 +1380,13 @@ async fn failures_release_only_when_nothing_moved(pool: PgPool) {
     assert_eq!(
         world.status(third).await,
         (
-            "UNDER_REVIEW".into(),
+            "SUBMITTED".into(),
             Some("PROVIDER_CHAIN_CONTRADICTION".into())
         )
     );
 
-    // A successful report whose chain transfer has another amount is held too.
+    // A successful report whose chain transfer has another amount is never
+    // settled either, and keeps being investigated.
     let (fourth, lease) = start("failure-key-4").await;
     accept(fourth, lease, 4).await;
     let succeeded = status_result(Some(&sent(4, "successful", Some(hash(0x04)))));
@@ -1401,10 +1405,7 @@ async fn failures_release_only_when_nothing_moved(pool: PgPool) {
     verifier.run_once(10).await.unwrap();
     assert_eq!(
         world.status(fourth).await,
-        (
-            "UNDER_REVIEW".into(),
-            Some("CHAIN_TRANSFER_MISMATCH".into())
-        )
+        ("SUBMITTED".into(), Some("CHAIN_TRANSFER_MISMATCH".into()))
     );
     // Only the two released withdrawals returned their funds.
     assert_eq!(world.balance(alice.id).await.1, "20520000");
@@ -1432,9 +1433,17 @@ async fn failures_release_only_when_nothing_moved(pool: PgPool) {
                     .record_status(id, &status, [2; 32])
                     .await
                     .unwrap(),
-                "UNDER_REVIEW"
+                "SUBMITTED"
             );
         }
+        // DEC-062: never charged, and still investigated automatically.
+        assert_eq!(
+            world.status(id).await,
+            (
+                "SUBMITTED".into(),
+                Some("TRANSFER_EVIDENCE_MISMATCH".into())
+            )
+        );
         let observations:i64=sqlx::query_scalar("SELECT count(*) FROM payments.withdrawal_provider_evidence
             WHERE withdrawal_id=$1 AND source='LOOKUP' AND coalesce(details#>>'{input,0,id}','')=$2")
             .bind(id).bind(source).fetch_one(&world.pool).await.unwrap();
@@ -4149,4 +4158,330 @@ async fn unified_provider_observations_reconcile_once_per_asset(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(matches, 1, "one authoritative same-asset position");
+}
+
+fn now_seconds() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap()
+}
+
+/// DEC-062 (incident DP-03A336C500FCF1D8): a malformed provider hash is never
+/// stored as the withdrawal's chain identity. The withdrawal is never sent
+/// again, keeps being looked up automatically (also from the UNDER_REVIEW
+/// state an earlier release parked it in), and settles once the provider
+/// reports a valid hash that the chain confirms. No operator is involved.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn an_invalid_provider_hash_recovers_automatically_without_resubmission(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    let alice = world.customer(1, 100_000_000, true).await;
+    let withdrawal = world
+        .accepted(&alice, "10", "invalid-hash-0001")
+        .await
+        .unwrap();
+    let decision = world
+        .execution
+        .begin_submission(withdrawal.id, Some(units(100_000_000)), 60)
+        .await
+        .unwrap();
+    let SubmissionDecision::Submit { lease } = decision else {
+        panic!("{decision:?}");
+    };
+    // The submission answer carries a malformed hash: raw evidence only.
+    world
+        .execution
+        .record_submission(
+            withdrawal.id,
+            lease,
+            &SubmissionResult::Accepted {
+                reference: reference(31),
+                status: Some("processing".into()),
+                transaction_hash: Some("0xnot-a-transaction-hash".into()),
+                explorer_url: None,
+            },
+            None,
+            [1; 32],
+        )
+        .await
+        .unwrap();
+    let stored: Option<String> = scalar(
+        &world.pool,
+        &format!(
+            "SELECT transaction_hash FROM payments.withdrawals WHERE id = '{}'",
+            withdrawal.id
+        ),
+    )
+    .await;
+    assert_eq!(stored, None);
+
+    // A lookup reports success with another malformed hash: lookups continue.
+    let invalid = status_result(Some(&sent(31, "successful", Some("0x1234".into()))));
+    assert_eq!(
+        world
+            .execution
+            .record_status(withdrawal.id, &invalid, [2; 32])
+            .await
+            .unwrap(),
+        "SUBMITTED"
+    );
+    assert_eq!(
+        world.status(withdrawal.id).await,
+        ("SUBMITTED".into(), Some("PROVIDER_HASH_INVALID".into()))
+    );
+    let later: bool = scalar(
+        &world.pool,
+        &format!(
+            "SELECT next_check_at > now() AND recovery_since IS NOT NULL
+             FROM payments.withdrawals WHERE id = '{}'",
+            withdrawal.id
+        ),
+    )
+    .await;
+    assert!(later);
+    // Never sent again.
+    assert_eq!(
+        world
+            .execution
+            .begin_submission(withdrawal.id, Some(units(100_000_000)), 60)
+            .await
+            .unwrap(),
+        SubmissionDecision::Done
+    );
+
+    // The state an earlier release parked it in is investigated again.
+    sqlx::query(
+        "UPDATE payments.withdrawals SET status = 'UNDER_REVIEW', next_check_at = now() WHERE id = $1",
+    )
+    .bind(withdrawal.id)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let work = world.execution.work(10).await.unwrap();
+    assert!(
+        work.iter()
+            .any(|task| task.withdrawal == withdrawal.id && task.kind == TaskKind::Lookup)
+    );
+
+    // The provider now reports a valid hash; the chain confirms the transfer.
+    let valid = status_result(Some(&sent(31, "successful", Some(hash(0x31)))));
+    assert_eq!(
+        world
+            .execution
+            .record_status(withdrawal.id, &valid, [3; 32])
+            .await
+            .unwrap(),
+        "CONFIRMING"
+    );
+    let verifier = WithdrawalVerifier::new(
+        world.verification.clone(),
+        vec![chain(final_transfer("10000000"))],
+    );
+    assert_eq!(verifier.run_once(10).await.unwrap().settled, 1);
+    assert_eq!(world.status(withdrawal.id).await.0, "COMPLETED");
+    let candidates: i64 = scalar(
+        &world.pool,
+        &format!(
+            "SELECT count(*) FROM payments.withdrawal_hash_candidates WHERE withdrawal_id = '{}'",
+            withdrawal.id
+        ),
+    )
+    .await;
+    assert_eq!(candidates, 1);
+    let resolutions: i64 = scalar(
+        &world.pool,
+        &format!(
+            "SELECT count(*) FROM payments.withdrawal_resolutions WHERE withdrawal_id = '{}'",
+            withdrawal.id
+        ),
+    )
+    .await;
+    assert_eq!(resolutions, 0);
+    assert_eq!(world.violations().await, 0);
+}
+
+/// DEC-062: a failed provider read backs the withdrawal off durably (it is
+/// not handed out again at once), and an incomplete history read is never
+/// proof of non-execution: only a complete read that agrees with an explicit
+/// refusal releases the reservation.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn failed_reads_back_off_and_incomplete_history_never_releases(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    let alice = world.customer(1, 100_000_000, true).await;
+    let withdrawal = world
+        .accepted(&alice, "10", "refused-key-0001")
+        .await
+        .unwrap();
+    let decision = world
+        .execution
+        .begin_submission(withdrawal.id, Some(units(100_000_000)), 60)
+        .await
+        .unwrap();
+    let SubmissionDecision::Submit { lease } = decision else {
+        panic!("{decision:?}");
+    };
+    world
+        .execution
+        .record_submission(
+            withdrawal.id,
+            lease,
+            &SubmissionResult::Refused {
+                code: "INVALID_REQUEST".into(),
+            },
+            None,
+            [1; 32],
+        )
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE payments.withdrawals SET submitted_at = now() - interval '11 minutes', next_check_at = now()
+         WHERE id = $1",
+    )
+    .bind(withdrawal.id)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+
+    // The history could not be read: backed off, visible, not handed out.
+    assert_eq!(
+        world
+            .execution
+            .record_work_failure(withdrawal.id, "RECONCILE", "PROVIDER_HISTORY_FAILED")
+            .await
+            .unwrap(),
+        "PENDING_RECONCILIATION"
+    );
+    let backed_off: bool = scalar(
+        &world.pool,
+        &format!(
+            "SELECT next_check_at > now() + interval '20 seconds'
+                    AND last_failure_code = 'PROVIDER_HISTORY_FAILED'
+             FROM payments.withdrawals WHERE id = '{}'",
+            withdrawal.id
+        ),
+    )
+    .await;
+    assert!(backed_off);
+    let work = world.execution.work(10).await.unwrap();
+    assert!(!work.iter().any(|task| task.withdrawal == withdrawal.id));
+
+    // An incomplete read proves nothing: the funds stay reserved.
+    assert_eq!(
+        world
+            .execution
+            .record_reconciliation(withdrawal.id, &[], [8; 32], false)
+            .await
+            .unwrap(),
+        "PENDING_RECONCILIATION"
+    );
+    assert_eq!(world.balance(alice.id).await.1, "10260000");
+    // The earlier three-argument form is treated as incomplete too.
+    let legacy: String =
+        sqlx::query_scalar("SELECT withdrawals.record_reconciliation($1, '{}'::text[], $2)")
+            .bind(withdrawal.id)
+            .bind(vec![9u8; 32])
+            .fetch_one(&acting_as(&world.pool, "deypay_withdrawal_executor"))
+            .await
+            .unwrap();
+    assert_eq!(legacy, "PENDING_RECONCILIATION");
+
+    // A complete read that agrees with the explicit refusal releases.
+    assert_eq!(
+        world
+            .execution
+            .record_reconciliation(withdrawal.id, &[], [10; 32], true)
+            .await
+            .unwrap(),
+        "FAILED"
+    );
+    assert_eq!(
+        world.balance(alice.id).await,
+        ("100000000".into(), "0".into())
+    );
+    assert_eq!(world.violations().await, 0);
+}
+
+/// DEC-062: one operator may ask for a fresh check of a withdrawal the
+/// workers are still investigating (no second administrator); the request is
+/// rate-limited, recorded with its reason, and refused for anything else.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn one_operator_may_request_a_fresh_check_of_a_recovering_withdrawal(pool: PgPool) {
+    let world = setup(pool).await;
+    world.configure().await;
+    let alice = world.customer(1, 100_000_000, true).await;
+    let withdrawal = world
+        .accepted(&alice, "10", "recheck-key-0001")
+        .await
+        .unwrap();
+    let recheck = |id: Uuid| {
+        let world = &world;
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT withdrawals.request_withdrawal_recheck($1, $2, 'provider status looks stale')",
+            )
+            .bind(world.maker)
+            .bind(id)
+            .fetch_one(&world.pool)
+            .await
+        }
+    };
+    // Not submitted: nothing to check.
+    assert_eq!(
+        code_of(recheck(withdrawal.id).await).as_deref(),
+        Some("AD409")
+    );
+    let decision = world
+        .execution
+        .begin_submission(withdrawal.id, Some(units(100_000_000)), 60)
+        .await
+        .unwrap();
+    let SubmissionDecision::Submit { lease } = decision else {
+        panic!("{decision:?}");
+    };
+    world
+        .execution
+        .record_submission(
+            withdrawal.id,
+            lease,
+            &SubmissionResult::Accepted {
+                reference: reference(41),
+                status: Some("processing".into()),
+                transaction_hash: None,
+                explorer_url: None,
+            },
+            None,
+            [1; 32],
+        )
+        .await
+        .unwrap();
+    assert_eq!(recheck(withdrawal.id).await.unwrap(), "QUEUED");
+    let due: bool = scalar(
+        &world.pool,
+        &format!(
+            "SELECT next_check_at <= now() FROM payments.withdrawals WHERE id = '{}'",
+            withdrawal.id
+        ),
+    )
+    .await;
+    assert!(due);
+    // At most one a minute per withdrawal.
+    assert_eq!(
+        code_of(recheck(withdrawal.id).await).as_deref(),
+        Some("AD429")
+    );
+    let recorded: i64 = scalar(
+        &world.pool,
+        &format!(
+            "SELECT count(*) FROM audit.audit_events
+             WHERE action = 'WITHDRAWAL_RECHECK_REQUESTED' AND resource_id = '{}'",
+            withdrawal.id
+        ),
+    )
+    .await;
+    assert_eq!(recorded, 1);
 }

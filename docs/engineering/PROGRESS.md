@@ -1,5 +1,21 @@
 # Engineering progress
 
+## DEC-062 · Autonomous financial execution, settlement and recovery · 17 December 2026
+
+Technical uncertainty no longer parks withdrawals or payment orders for administrators:
+
+- recoverable reasons are investigated automatically on a durable, jittered back-off and escalated (not stopped) after 24 hours;
+- provider hashes are canonical candidates, and only the chain-confirmed one settles;
+- funds are released only on definitive evidence, including a complete history read;
+- failed reads back off instead of retrying immediately;
+- funding transfers keep their order funding while they recover, and late funding opens a refund case;
+- held payment orders resume, settling deliveries are followed, and settlement needs exactly one credited deposit;
+- Solana fee recipients are compared exactly;
+- one operator may request a fresh check;
+- customers see processing, awaiting network confirmation, recovering or delayed.
+
+Deposit screening stays manual (blocker). Incident DP-03A336C500FCF1D8 recovers automatically after deployment, with a read-only diagnostic.
+
 ## DEC-061 · Deposit reliability, real-time wallet experience, Pay and webhook evidence · 16 December 2026
 
 Root cause of the missed Solana deposit found (a token-unit decimal amount the adapter refused). Deposits are now recorded chain-first: no provider amount becomes a deposit; webhooks, the new independent Solana and Polygon discovery and operator requests only queue chain inspections, which record each transfer with the chain's amount. Also delivered:

@@ -178,7 +178,41 @@ const EVIDENCE: ActionField[] = [
   { name: "evidence_sha256", label: "Evidence SHA-256 (optional)", kind: "text", hint: "64 hex characters" },
 ];
 
-type ReviewPermissions = { withdrawal_request?: boolean; withdrawal_approve?: boolean; deposit_screening?: boolean; deposit_review?: boolean };
+type ReviewPermissions = {
+  withdrawal_request?: boolean;
+  withdrawal_approve?: boolean;
+  deposit_screening?: boolean;
+  deposit_review?: boolean;
+  provider_recover?: boolean;
+};
+
+const RECOVERY_FIELDS = ["automatic_recovery", "recovering_since", "escalated_at", "next_check_at", "check_attempts", "last_failure_code", "last_failure_at"];
+
+/**
+ * DEC-062: a withdrawal the workers are still investigating. Nothing here
+ * decides its outcome; one operator may only ask for a fresh check sooner.
+ */
+function AutomaticRecovery({ item, canRecheck, onDone }: { item: Dict; canRecheck: boolean; onDone: () => void }) {
+  const escalated = typeof item.escalated_at === "string";
+  return (
+    <div className={`grid gap-3 rounded-panel p-4 ${escalated ? "bg-caution-soft/50" : "bg-paper-2"}`}>
+      <p className="text-sm text-ink-700">
+        {escalated ? "Still recovering after 24 hours: investigate with the provider. " : "Recovering automatically. "}
+        {typeof item.next_check_at === "string" && <>Next check {formatTime(item.next_check_at)}. </>}
+        {typeof item.last_failure_code === "string" && <>Last check could not complete ({humanize(item.last_failure_code)}). </>}
+        No approval is needed for the workers to finish it.
+      </p>
+      {canRecheck && (
+        <ActionForm
+          path={`/api/v1/admin/withdrawals/${item.withdrawal_id}/rechecks`}
+          fields={[{ name: "reason", label: "Reason for checking now", kind: "reason" }]}
+          submit="Check now"
+          onDone={onDone}
+        />
+      )}
+    </div>
+  );
+}
 
 function OpenResolution({ resolution, path, canApprove, onDone }: { resolution: Dict; path: string; canApprove: boolean; onDone: () => void }) {
   return (
@@ -279,7 +313,12 @@ export function OperationReviews() {
                         const resolution = item.resolution as Dict | null;
                         return (
                           <li key={key} className="grid gap-3 rounded-panel bg-paper-2/60 p-4">
-                            <RecordView value={{ ...item, resolution: undefined } as never} depth={2} linkFor={defaultLinks} />
+                            <RecordView
+                              value={Object.fromEntries(Object.entries(item).filter(([name]) => name !== "resolution" && !RECOVERY_FIELDS.includes(name))) as never}
+                              depth={2}
+                              linkFor={defaultLinks}
+                            />
+                            {item.automatic_recovery === true && <AutomaticRecovery item={item} canRecheck={!!can.provider_recover} onDone={done} />}
                             {resolution ? (
                               <OpenResolution
                                 resolution={resolution}

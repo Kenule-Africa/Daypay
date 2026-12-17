@@ -497,3 +497,11 @@ Decisions: DEC-030 to DEC-035 in [DECISIONS.md](DECISIONS.md). API: [§27.8](../
 - Reading the quote line and the `payment_provider_read_failed` log, and what to do for each cause, is in the [HarmonWeb runbook](../deployment/HARMONWEB-PRODUCTION.md#customer-experience-refinement-rollout-dec-057). Do not add cooldowns, raise limits, change credentials or buy a provider plan from an operator console; `SUBSCRIPTION` and `NOT_PERMITTED` are owner matters with OnSwitch.
 - A provider pause (`retry_at`) clears by itself at the provider's deadline. There is no manual override, by design.
 - Parked notification events (five failed projections) stay visible in the `notifications` line; investigate the API log before any change. No customer funds depend on projection.
+
+## 16. Automatic recovery and rechecks · DEC-062
+
+- **Recovering withdrawals.** A withdrawal with a recoverable reason (`withdrawals.recoverable_reason`) is investigated by the workers on its own back-off. The console marks it "Recovering automatically", with the next check and the last failure code. After 24 hours it is shown first as escalated; investigate with the provider, and the workers keep checking meanwhile.
+- **Check now.** One operator with `PROVIDER_OPERATIONS_RECOVER` may bring the next check forward with a reason. It is audited and allowed at most once a minute per withdrawal. It never sends, settles or releases anything.
+- **Exceptional corrections.** CANCEL, RESUME, LINK_PROVIDER_REFERENCE and NOT_EXECUTED keep dual control and are for cases the evidence cannot settle automatically.
+- **Diagnostics.** `infrastructure/postgres/diagnostics/dec-062-transaction-diagnostic.psql` (read-only, by public reference) shows the transaction, order, withdrawals, recovery state, hash candidates, provider evidence digests, reservation, fees, refunds, late records, open resolutions and the audit trail. Incident procedure: [AUTONOMOUS-EXECUTION.md §7](AUTONOMOUS-EXECUTION.md#7-incident-dp-03a336c500fcf1d8-provider_hash_invalid--funding_under_review).
+- **Screening is unchanged.** Deposits still need an operator's screening decision (BLOCKERS).

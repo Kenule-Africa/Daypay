@@ -2693,3 +2693,7 @@ Every financial operation must be secure, traceable, recoverable, reconciled and
 **Document ID:** DP-ARCH-002  
 **Version:** 1.0  
 **Status:** Proposed Architecture Baseline
+
+## Autonomous execution and recovery · DEC-062
+
+Recovery reuses the existing FinOps workers: the withdrawal executor (provider lookups and history reconciliation), the chain verifier and the payment-order worker. Failed reads are deferred durably in PostgreSQL (`withdrawals.record_work_failure`, jittered back-off) so no work item starves another. No new process, service or provider capability is introduced. Details: `docs/engineering/AUTONOMOUS-EXECUTION.md`.

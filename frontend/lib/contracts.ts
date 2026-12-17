@@ -275,7 +275,18 @@ export type Deposit = {
 // withdrawals.rs). A withdrawal is executed by the provider only after its
 // funds are reserved; its stage never claims completion before the network
 // has finalised the transfer.
-export type WithdrawalStage = "pending" | "processing" | "under_review" | "completed" | "failed" | "cancelled";
+// DEC-062: `confirming` awaits the network; `recovering` and `delayed` are
+// being resolved automatically (never sent twice); `under_review` is a hold.
+export type WithdrawalStage =
+  | "pending"
+  | "processing"
+  | "confirming"
+  | "recovering"
+  | "delayed"
+  | "under_review"
+  | "completed"
+  | "failed"
+  | "cancelled";
 
 export type WithdrawalQuote = {
   quote_id: string;

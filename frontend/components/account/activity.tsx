@@ -20,6 +20,7 @@ import {
   explorerUrl,
   isWithdrawalInProgress,
   withdrawalProgress,
+  withdrawalProgressStep,
   withdrawalStage,
 } from "@/lib/withdrawals";
 
@@ -377,7 +378,7 @@ export function ActivityList({
 // ---------------------------------------------------------------------------
 
 function Progress({ withdrawal }: { withdrawal: Withdrawal }) {
-  const reached = withdrawalProgress.indexOf(withdrawal.stage);
+  const reached = withdrawalProgress.indexOf(withdrawalProgressStep(withdrawal.stage));
   if (reached < 0) return null;
   return (
     <ol className="mt-6 grid grid-cols-3 gap-2" aria-label="Withdrawal progress">

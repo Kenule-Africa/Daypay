@@ -576,3 +576,10 @@ The schema changes, so the workflow's `rollback` refuses (migrations differ) and
 
 - Stop discovery: `bash scripts/production.sh set-env CHAIN_DEPOSIT_DISCOVERY_ENABLED=false`. Chain inspection of webhook and operator hints continues.
 - Evidence keys stay installed. Evidence never blocks an authenticated webhook except when sealing or storing it fails; that refusal (503, the provider redelivers) is alerted as `WEBHOOK_EVIDENCE_FAILED` and is investigated, not bypassed. There is no plaintext mode.
+
+## Autonomous execution and recovery (DEC-062)
+
+1. Before the deploy, run the read-only diagnostic for any held transaction (for example `-v reference=DP-03A336C500FCF1D8`) and keep the output: `psql -X -v ON_ERROR_STOP=1 -v reference=<DP-…> -f infrastructure/postgres/diagnostics/dec-062-transaction-diagnostic.psql`.
+2. Deploy the verified image digest. Migration `202612190001` runs in the normal migration step. Re-run the grant scripts (`withdrawal-grants.psql`, `admin-grants.psql`) as for every release; readiness fails closed until they are applied.
+3. About five minutes later, run the diagnostic again. Held funding orders resync to `FUNDING` and recoverable withdrawals are looked up again (audit `PAYMENT_FUNDING_RESYNCED`, `WITHDRAWAL_RECOVERING`).
+4. Complete the live acceptance checklist in `docs/engineering/AUTONOMOUS-EXECUTION.md` §8. Do not resend transfers or edit rows. On-ramp stays deactivated.

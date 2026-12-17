@@ -15,6 +15,7 @@ import {
   secondsLeft,
   withdrawalFailure,
   withdrawalProgress,
+  withdrawalProgressStep,
   withdrawalStage,
 } from "../lib/withdrawals.ts";
 
@@ -47,11 +48,30 @@ test("the quote countdown never goes negative and reads as minutes and seconds",
 });
 
 test("every withdrawal stage has customer wording, and only moving stages refresh", () => {
-  for (const stage of ["pending", "processing", "under_review", "completed", "failed", "cancelled"]) {
+  for (const stage of [
+    "pending",
+    "processing",
+    "confirming",
+    "recovering",
+    "delayed",
+    "under_review",
+    "completed",
+    "failed",
+    "cancelled",
+  ]) {
     assert.ok(withdrawalStage[stage].label && withdrawalStage[stage].detail, stage);
   }
   assert.deepEqual(withdrawalProgress, ["pending", "processing", "completed"]);
   assert.ok(isWithdrawalInProgress("processing") && isWithdrawalInProgress("under_review"));
+  // DEC-062: automatic recovery is still in progress, sits on the processing
+  // step, never claims success and promises no second send.
+  for (const stage of ["confirming", "recovering", "delayed"]) {
+    assert.ok(isWithdrawalInProgress(stage), stage);
+    assert.equal(withdrawalProgressStep(stage), "processing");
+  }
+  assert.match(withdrawalStage.recovering.detail, /never be sent twice/);
+  assert.match(withdrawalStage.delayed.detail, /never be sent twice/);
+  assert.match(withdrawalStage.confirming.detail, /finalised/);
   assert.ok(!isWithdrawalInProgress("completed") && !isWithdrawalInProgress("failed") && !isWithdrawalInProgress("cancelled"));
   assert.equal(withdrawalStage.completed.label, "Successful");
   for (const status of ["failed", "cancelled"]) {

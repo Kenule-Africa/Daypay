@@ -3328,3 +3328,7 @@ The customer should experience one unified product: DEYPAY.
 ---
 
 **END OF DEYPAY FUNCTIONAL REQUIREMENTS SPECIFICATION – VERSION 1.0**
+
+## Autonomous execution and recovery · DEC-062
+
+Ordinary authorized transactions (withdrawals, DeyPay-to-DeyPay transfers, cash out, Pay Anyone, conversion, requests, links and QR) never wait for routine administrative approval. Technical uncertainty is recovered automatically; customers see Processing, Awaiting network confirmation, Being confirmed (recovering) or Delayed, never success before settlement, and a transfer is never sent twice. Deposit screening remains a manual control until an approved screening provider and policy exist. Details: `docs/engineering/AUTONOMOUS-EXECUTION.md`.

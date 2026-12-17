@@ -2282,3 +2282,7 @@ Approval must be based on implementation evidence and completed reviews.
 **Document ID:** DP-SEC-006  
 **Version:** 1.0  
 **Status:** Proposed Engineering Baseline — Pending Final Validation
+
+## Autonomous execution and recovery · DEC-062
+
+Technical failures are not compliance events. Compliance restrictions, freezes, fraud controls, customer authorization and dual control for exceptional corrections are unchanged. One operator may request a fresh provider or chain check (audited, rate-limited, moves no money). Deposit screening stays manual: no automated screening clears on KYC, finality or provider processing, and no screening evidence is inferred while no approved provider or policy exists.
