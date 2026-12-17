@@ -522,7 +522,7 @@ bash scripts/production.sh webhook-evidence-key init
 bash scripts/production.sh keys-backup "$HOME/deypay-key-backups/webhook-evidence-$(date -u +%Y%m%dT%H%M%SZ).enc"
 ```
 
-Copy the backup file offline, with the backup key, before deploying. Do not reuse the custody KEK, `KYC_EVIDENCE_KEYS`, `AUTH_SIGNING_KEY` or `ADMIN_MFA_KEY`.
+Copy the backup file offline, with the backup key, before deploying. Do not reuse the custody KEK, `KYC_EVIDENCE_KEYS`, `AUTH_SIGNING_KEY` or `ADMIN_MFA_KEY`. Seals are bound to `APP_ENV`: generate a separate key on the staging host, never copy production's, and restore a key backup only into the environment that made it.
 
 **Provision.** Nothing else to set. The deployment's supervisor gives the webhook listener (uid 10103) only the active key and the admin process (uid 10115) every version, as mode-0400 files under `/run/deypay`. To check without revealing it: `grep -c '^WEBHOOK_EVIDENCE_KEYS=v[1-9][0-9]*:[0-9a-f]\{64\}' /var/lib/deypay/production/runtime.env` prints `1`.
 
@@ -552,7 +552,7 @@ Then deploy or restart as above. The same backup also restores the other protect
 
 1. Confirm the owner-approved merged SHA and that its **push to `main`** Phase 1 run succeeded in every job (`backend`, `frontend`, `release`, `production`, `upgrade`, both `staging-init-regression`, `publish`).
 2. On the host: `health`, `backup`, then the key steps above (`init` + `keys-backup`). Stop on any failure.
-3. Optional, recommended: `bash scripts/production.sh set-env CHAIN_DEPOSIT_DISCOVERY_INTERVAL_SECONDS=60` only if the default needs changing; discovery runs whenever `CHAIN_CHAIN_OBSERVER_ENABLED=true`.
+3. Optional, recommended: `bash scripts/production.sh set-env CHAIN_DEPOSIT_DISCOVERY_INTERVAL_SECONDS=60` only if the default needs changing; discovery runs whenever `CHAIN_CHAIN_OBSERVER_ENABLED=true`. Solana token accounts are listed again every 900 s by default (`CHAIN_DEPOSIT_DISCOVERY_ACCOUNT_REFRESH_SECONDS`, 60–86 400); raise it only if the Solana RPC plan rate-limits.
 4. From the release workstation, once:
 
 ```bash
@@ -561,9 +561,9 @@ gh workflow run production-deploy.yml -R Kenule-Africa/Daypay --ref main -f revi
 
 ### After
 
-- `bash scripts/production.sh schema | tail -n 5` ends with `202612180001` … `202612180005`; `health` passes.
+- `bash scripts/production.sh schema | tail -n 6` ends with `202612180001` … `202612180006`; `health` passes.
 - The webhooks lane logs `Webhook evidence is kept encrypted` at start, not `No webhook evidence key is installed`, and no `webhook evidence key` error.
-- In the console **Providers → Webhooks → Webhook evidence**, paste the ID of a webhook received after the deploy: Evidence is `STORED` with key `v1`. With a FINANCE_OPERATIONS or SECURITY_OPERATIONS account and a fresh authenticator code, **Open evidence** shows the body with integrity verified; the audit log records `WEBHOOK_EVIDENCE_OPENED`. Webhooks before the deploy show `NONE`.
+- In the console **Providers → Webhooks → Webhook evidence**, paste the ID of a webhook received after the deploy: Evidence is `STORED` with key `v1`. With a FINANCE_OPERATIONS or SECURITY_OPERATIONS account and a fresh authenticator code, **Open evidence** shows integrity verified and the body with personal and secret fields shown as `[REDACTED]` (a non-JSON body is withheld); the audit log records `WEBHOOK_EVIDENCE_OPENED`. Webhooks before the deploy show `NONE`.
 - No `WEBHOOK_EVIDENCE_MISSING` or `WEBHOOK_EVIDENCE_FAILED` alert after an hour of traffic.
 - Alerts show no `DEPOSIT_DISCOVERY_FAILING`, `DEPOSIT_RECOVERY_STUCK` or `DEPOSIT_RECOVERY_FAILED`; while OnSwitch history stays on the Free plan, one `PROVIDER_HISTORY_RESTRICTED` item is expected.
 - Signed in as a test customer, the wallet home updates without a refresh when a notification arrives; the Network tab shows one open `/api/v1/events` stream.

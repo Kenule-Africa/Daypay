@@ -34,6 +34,7 @@ HTTP liveness is available at `/health/live`; readiness is at `/health/ready`. T
 | `CHAIN_DEPOSIT_DISCOVERY_INTERVAL_SECONDS` | chain | 15–3600, default 60: spacing of completed scans of one address |
 | `CHAIN_DEPOSIT_DISCOVERY_LOOKBACK_BLOCKS` | chain | 0–1 000 000, default 43 200 (about one day of Polygon): a new address's first scan |
 | `CHAIN_DEPOSIT_DISCOVERY_RANGE_BLOCKS` | chain | 1–10 000, default 2 000: blocks per `eth_getLogs` request |
+| `CHAIN_DEPOSIT_DISCOVERY_ACCOUNT_REFRESH_SECONDS` | chain | 60–86 400, default 900: how often each Solana owner's token accounts are listed again; a new transaction on the owner address forces it sooner |
 | `WEBHOOK_EVIDENCE_KEYS` | webhooks, admin (unprefixed, like `CUSTODY_KEK`) | `vN:<64 hex>[,vM:<64 hex>…]`, newest first. The supervisor writes `/run/deypay/webhooks-DEYPAY_WEBHOOK_EVIDENCE_KEYS_FILE` with only the active key and `/run/deypay/admin-…` with the whole set, mode 0400. An invalid file stops the webhook listener; a missing one leaves evidence off and raises `WEBHOOK_EVIDENCE_MISSING`. Generate and rotate only with `production.sh webhook-evidence-key init|rotate`; never reuse another key |
 
 Discovery also needs the existing `CHAIN_CHAIN_OBSERVER_ENABLED=true` and `CHAIN_POLYGON_RPC_URL` and/or `CHAIN_SOLANA_RPC_URL`. The chain lane's settings take the `CHAIN_` lane prefix, so the observer switch is written `CHAIN_CHAIN_OBSERVER_ENABLED`.

@@ -10,11 +10,11 @@ Root cause of the missed Solana deposit found (a token-unit decimal amount the a
 - one deposit-credited notice and email per deposit, proven not to precede the credit or repeat on recovery;
 - AES-256-GCM webhook evidence with versioned keys isolated to the listener (active key) and admin process (all keys), audited inspection, holds, controlled deletion and retention;
 - asset pages at full precision with the live OnSwitch naira rate, home amounts cut to three decimals, Deposit | Send | Cash Out | Convert | Pay;
-- Pay priced in naira by default with a stablecoin switch, searchable saved recipients, verified one-time recipients removed after acceptance, and an optional save;
+- Pay in the order amount → recipient → quote, priced in naira by default with a stablecoin switch, searchable saved recipients, and one-time recipients the server never lists as saved (`save: false`);
 - copyable references and verified explorer links on receipts;
 - the owner's regulatory disclosure in the website footer (small type) and under Profile → Legal, from one shared source.
 
-Partial: the bank NIP session reference is not yet on bank receipts (BLOCKERS). Evidence: GitHub Actions on the final SHA, recorded in PR #57.
+Final review corrections: the NIP session ID persisted from the executor's provider lookup and shown on Pay and Cash Out receipts; a re-read on the stream's `ready` event (regression test for a deposit credited before subscription); Solana owner cursors find first deposits to new token accounts, with `CHAIN_DEPOSIT_DISCOVERY_ACCOUNT_REFRESH_SECONDS`; webhook evidence bound to `APP_ENV` and shown to administrators redacted. Limitations in BLOCKERS. Evidence: GitHub Actions on the final SHA, recorded in PR #57.
 
 ## DEC-058 · Pricing, live readiness and branded loading · 16 December 2026
 
