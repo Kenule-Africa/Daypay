@@ -10,10 +10,17 @@
 //! MFA keys are separate and are never reused here.
 //!
 //! A sealed record is `nonce (12) || ciphertext || tag (16)`. The associated
-//! data binds the key version, the key fingerprint, the provider and the
-//! SHA-256 of the signed body, so evidence cannot be opened under another key
-//! or moved to another webhook record. Opening also checks that the plaintext
-//! hashes to the recorded payload digest.
+//! data binds the deployment environment (`APP_ENV`), the key version, the key
+//! fingerprint, the provider and the SHA-256 of the signed body, so evidence
+//! cannot be opened in another environment or under another key, or moved to
+//! a webhook record with a different body. Opening also checks that the
+//! plaintext hashes to the recorded payload digest. The webhook row id is not
+//! known when the body is sealed (the row is created in the same database
+//! call), so the body digest, which the row also records, is the binding.
+//!
+//! Administrators see a redacted view ([`redacted_view`]): integrity is
+//! verified on the full plaintext first, then personal and secret fields are
+//! masked before anything leaves the process.
 use aes_gcm::Aes256Gcm;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use deypay_providers::contracts::operations::{EvidenceSealer, SealError, SealedEvidence};
@@ -25,6 +32,8 @@ const NONCE: usize = 12;
 const TAG: usize = 16;
 /// Environment variable naming the protected key file.
 pub const KEYS_FILE: &str = "DEYPAY_WEBHOOK_EVIDENCE_KEYS_FILE";
+/// The deployment environment every process declares; it is bound into each seal.
+pub const ENVIRONMENT: &str = "APP_ENV";
 
 struct EvidenceKey {
     version: String,
@@ -37,9 +46,9 @@ impl EvidenceKey {
         Aes256Gcm::new(aes_gcm::Key::<Aes256Gcm>::from_slice(self.key.as_slice()))
     }
 
-    fn aad(&self, provider: &str, payload_sha256: &[u8; 32]) -> Vec<u8> {
+    fn aad(&self, environment: &str, provider: &str, payload_sha256: &[u8; 32]) -> Vec<u8> {
         format!(
-            "{CONTEXT}\n{}\n{}\n{provider}\n{}",
+            "{CONTEXT}\n{environment}\n{}\n{}\n{provider}\n{}",
             self.version,
             self.reference,
             hex::encode(payload_sha256)
@@ -67,12 +76,14 @@ fn valid_version(version: &str) -> bool {
 
 /// The evidence keys of one process. Debug output never shows key material.
 pub struct EvidenceKeyring {
+    environment: &'static str,
     keys: Vec<EvidenceKey>,
 }
 
 impl std::fmt::Debug for EvidenceKeyring {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EvidenceKeyring")
+            .field("environment", &self.environment)
             .field(
                 "versions",
                 &self.keys.iter().map(|k| &k.version).collect::<Vec<_>>(),
@@ -82,9 +93,18 @@ impl std::fmt::Debug for EvidenceKeyring {
 }
 
 impl EvidenceKeyring {
-    /// Parses `v<N>:<64 hex>` entries separated by newlines or commas. Refuses
-    /// an empty set, malformed or all-zero keys, and repeated versions or keys.
-    pub fn parse(text: &str) -> Result<Self, &'static str> {
+    /// Parses `v<N>:<64 hex>` entries separated by newlines or commas for one
+    /// environment (`local`, `test`, `staging` or `production`). Refuses an
+    /// unknown environment, an empty set, malformed or all-zero keys, and
+    /// repeated versions or keys.
+    pub fn parse(environment: &str, text: &str) -> Result<Self, &'static str> {
+        let environment = match environment {
+            "local" => "local",
+            "test" => "test",
+            "staging" => "staging",
+            "production" => "production",
+            _ => return Err("APP_ENV must be local, test, staging or production"),
+        };
         let mut keys: Vec<EvidenceKey> = Vec::new();
         for entry in text
             .split([',', '\n'])
@@ -119,18 +139,24 @@ impl EvidenceKeyring {
         if keys.is_empty() {
             return Err("No webhook evidence key");
         }
-        Ok(Self { keys })
+        Ok(Self { environment, keys })
     }
 
-    /// Reads the protected key file, if the supervisor installed one.
+    /// Reads the protected key file, if the supervisor installed one, for the
+    /// environment this process declares.
     pub fn from_env() -> Result<Option<Self>, &'static str> {
         let Some(path) = std::env::var_os(KEYS_FILE) else {
             return Ok(None);
         };
+        let environment = std::env::var(ENVIRONMENT).unwrap_or_default();
         let text = Zeroizing::new(
             std::fs::read_to_string(path).map_err(|_| "Cannot read the webhook evidence keys")?,
         );
-        Self::parse(&text).map(Some)
+        Self::parse(&environment, &text).map(Some)
+    }
+
+    pub fn environment(&self) -> &str {
+        self.environment
     }
 
     pub fn active_version(&self) -> &str {
@@ -160,7 +186,7 @@ impl EvidenceKeyring {
             return None;
         }
         let (nonce, body) = sealed.split_at(NONCE);
-        let aad = key.aad(provider, payload_sha256);
+        let aad = key.aad(self.environment, provider, payload_sha256);
         let plain = key
             .cipher()
             .decrypt(
@@ -177,6 +203,87 @@ impl EvidenceKeyring {
     }
 }
 
+/// Field names whose values are masked whenever evidence is shown: names,
+/// bank, identity and document numbers, contact details, birth dates and
+/// secrets. Keys are compared without case, `_` or `-`.
+const MASKED_EXACT: &[&str] = &[
+    "name", "pin", "otp", "dob", "nin", "ssn", "msisdn", "mobile",
+];
+/// Masked when a key ends with one of these (`sender_account_number`, `client_secret`).
+const MASKED_SUFFIXES: &[&str] = &[
+    "accountnumber",
+    "accountname",
+    "accountholder",
+    "holdername",
+    "customername",
+    "sendername",
+    "recipientname",
+    "beneficiaryname",
+    "firstname",
+    "middlename",
+    "lastname",
+    "fullname",
+    "surname",
+    "bvn",
+    "phone",
+    "phonenumber",
+    "email",
+    "emailaddress",
+    "dateofbirth",
+    "birthdate",
+    "homeaddress",
+    "residentialaddress",
+    "streetaddress",
+    "documentnumber",
+    "idnumber",
+    "password",
+    "secret",
+    "apikey",
+    "accesstoken",
+    "refreshtoken",
+    "authtoken",
+    "privatekey",
+    "mnemonic",
+    "authorization",
+];
+const MASK: &str = "[REDACTED]";
+
+fn masked(key: &str) -> bool {
+    let key: String = key
+        .chars()
+        .filter(|c| *c != '_' && *c != '-')
+        .flat_map(char::to_lowercase)
+        .collect();
+    MASKED_EXACT.contains(&key.as_str()) || MASKED_SUFFIXES.iter().any(|s| key.ends_with(s))
+}
+
+fn mask(value: &mut serde_json::Value, count: &mut usize) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, item) in map.iter_mut() {
+                if masked(key) && !item.is_null() {
+                    *item = serde_json::Value::String(MASK.to_owned());
+                    *count += 1;
+                } else {
+                    mask(item, count);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|item| mask(item, count)),
+        _ => {}
+    }
+}
+
+/// The administrator's view of verified evidence: the JSON body with personal
+/// and secret fields masked, and how many were masked. A body that is not
+/// JSON is withheld (None): it cannot be masked field by field.
+pub fn redacted_view(plain: &[u8]) -> Option<(serde_json::Value, usize)> {
+    let mut body = serde_json::from_slice::<serde_json::Value>(plain).ok()?;
+    let mut count = 0;
+    mask(&mut body, &mut count);
+    Some((body, count))
+}
+
 impl EvidenceSealer for EvidenceKeyring {
     /// Seals under the active key with a fresh random nonce.
     fn seal(
@@ -189,7 +296,7 @@ impl EvidenceSealer for EvidenceKeyring {
         let key = &self.keys[0];
         let mut nonce = [0u8; NONCE];
         getrandom::getrandom(&mut nonce).map_err(|_| SealError)?;
-        let aad = key.aad(provider_code, payload_sha256);
+        let aad = key.aad(self.environment, provider_code, payload_sha256);
         let ciphertext = key
             .cipher()
             .encrypt(
@@ -224,7 +331,7 @@ mod tests {
 
     #[test]
     fn evidence_round_trips_only_under_its_key_provider_and_digest() {
-        let ring = EvidenceKeyring::parse(V1).unwrap();
+        let ring = EvidenceKeyring::parse("test", V1).unwrap();
         let body = br#"{"event":"wallet.receive","amount":"100"}"#;
         let hash = digest(body);
         let sealed = ring.seal("ONSWITCH", &hash, body).unwrap();
@@ -281,10 +388,10 @@ mod tests {
     fn rotation_seals_with_the_new_key_and_still_opens_old_evidence() {
         let body = b"{}";
         let hash = digest(body);
-        let old = EvidenceKeyring::parse(V1).unwrap();
+        let old = EvidenceKeyring::parse("test", V1).unwrap();
         let before = old.seal("ONSWITCH", &hash, body).unwrap();
         // After rotation the new key comes first; the old one stays for reads.
-        let rotated = EvidenceKeyring::parse(&format!("{V2}\n{V1}")).unwrap();
+        let rotated = EvidenceKeyring::parse("test", &format!("{V2}\n{V1}")).unwrap();
         assert_eq!(rotated.active_version(), "v2");
         assert_eq!(rotated.versions().collect::<Vec<_>>(), ["v2", "v1"]);
         let after = rotated.seal("ONSWITCH", &hash, body).unwrap();
@@ -305,7 +412,7 @@ mod tests {
             );
         }
         // The listener holds the active key alone and cannot open older evidence.
-        let listener = EvidenceKeyring::parse(V2).unwrap();
+        let listener = EvidenceKeyring::parse("test", V2).unwrap();
         assert!(
             listener
                 .open(
@@ -320,6 +427,78 @@ mod tests {
     }
 
     #[test]
+    fn evidence_opens_only_in_the_environment_that_sealed_it() {
+        let body = br#"{"event":"wallet.receive"}"#;
+        let hash = digest(body);
+        let staging = EvidenceKeyring::parse("staging", V1).unwrap();
+        let sealed = staging.seal("ONSWITCH", &hash, body).unwrap();
+        let open = |ring: &EvidenceKeyring| {
+            ring.open(
+                &sealed.key_version,
+                &sealed.key_reference,
+                "ONSWITCH",
+                &hash,
+                &sealed.sealed,
+            )
+        };
+        assert!(open(&staging).is_some());
+        // The same key installed in production by mistake still cannot open staging evidence.
+        assert!(open(&EvidenceKeyring::parse("production", V1).unwrap()).is_none());
+        assert_eq!(staging.environment(), "staging");
+        for environment in ["", "prod", "Production", "dev"] {
+            assert!(
+                EvidenceKeyring::parse(environment, V1).is_err(),
+                "{environment}"
+            );
+        }
+    }
+
+    #[test]
+    fn administrators_see_evidence_with_personal_and_secret_fields_masked() {
+        let body = br#"{"event":"payout.completed","reference":"DP-1","amount":"1500.00",
+            "data":{"account_number":"0123456789","accountName":"ADA OKAFOR","bank_name":"GTBank",
+            "customer":{"email":"ada@example.test","phone-number":"+2348000000000","bvn":"22222222222",
+              "name":"Ada","date_of_birth":"1990-01-01"},
+            "meta":{"session_id":"184729305611082934715600428391","client_secret":"s3cret","token":"USDC"},
+            "beneficiaries":[{"sender_account_number":"9999999999","network":"polygon"}],
+            "address":"0x1111111111111111111111111111111111111111","middle_name":null}}"#;
+        let (view, count) = redacted_view(body).unwrap();
+        let text = view.to_string();
+        for hidden in [
+            "0123456789",
+            "ADA OKAFOR",
+            "ada@example.test",
+            "+2348000000000",
+            "22222222222",
+            "\"Ada\"",
+            "1990-01-01",
+            "s3cret",
+            "9999999999",
+        ] {
+            assert!(!text.contains(hidden), "{hidden} is masked");
+        }
+        assert_eq!(count, 9);
+        // What an investigation needs stays readable.
+        assert_eq!(view["reference"], "DP-1");
+        assert_eq!(view["amount"], "1500.00");
+        assert_eq!(view["data"]["bank_name"], "GTBank");
+        assert_eq!(
+            view["data"]["meta"]["session_id"],
+            "184729305611082934715600428391"
+        );
+        assert_eq!(view["data"]["meta"]["token"], "USDC");
+        assert_eq!(view["data"]["beneficiaries"][0]["network"], "polygon");
+        assert_eq!(
+            view["data"]["address"],
+            "0x1111111111111111111111111111111111111111"
+        );
+        assert!(view["data"]["middle_name"].is_null());
+        assert_eq!(view["data"]["account_number"], "[REDACTED]");
+        // A body that is not JSON cannot be masked field by field, so it is withheld.
+        assert!(redacted_view(b"account=0123456789").is_none());
+    }
+
+    #[test]
     fn malformed_key_sets_are_refused() {
         for text in [
             "",
@@ -330,9 +509,9 @@ mod tests {
             &format!("{V1},{V1}"),
             &format!("{V1},v3:0101010101010101010101010101010101010101010101010101010101010101"),
         ] {
-            assert!(EvidenceKeyring::parse(text).is_err(), "{text}");
+            assert!(EvidenceKeyring::parse("test", text).is_err(), "{text}");
         }
-        let ring = EvidenceKeyring::parse(&format!("{V1}, {V2}\n")).unwrap();
+        let ring = EvidenceKeyring::parse("test", &format!("{V1}, {V2}\n")).unwrap();
         assert_eq!(ring.versions().count(), 2);
         assert!(
             !format!("{ring:?}").contains("0101"),

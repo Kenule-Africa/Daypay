@@ -971,15 +971,17 @@ async fn manual_evidence(
     response
 }
 
-/// DEC-061: opens one webhook's sealed evidence with this process's key set.
-/// The database audits the request before returning the sealed record; the
-/// plaintext exists only in this response, which is never cached.
+/// DEC-061: opens one webhook's sealed evidence with this process's key set
+/// and environment. The database audits the request before returning the
+/// sealed record. Integrity is checked on the full plaintext; the response
+/// carries only the redacted JSON view (personal and secret fields masked, a
+/// non-JSON body withheld) and is never cached.
 async fn open_webhook_evidence(
     State(api): State<Api>,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    use deypay_finops::webhooks::evidence::EvidenceKeyring;
+    use deypay_finops::webhooks::evidence::{EvidenceKeyring, redacted_view};
     let Ok(id) = Uuid::parse_str(&id) else {
         return invalid_request();
     };
@@ -1027,11 +1029,11 @@ async fn open_webhook_evidence(
             json!({}),
         );
     };
-    let body = serde_json::from_slice::<Value>(&plain).unwrap_or_else(|_| {
-        String::from_utf8(plain.to_vec())
-            .map(Value::String)
-            .unwrap_or_else(|_| json!({ "hex": hex::encode(plain.as_slice()) }))
-    });
+    let (body, redacted_fields, body_status) = match redacted_view(&plain) {
+        Some((body, count)) => (body, count, "REDACTED_VIEW"),
+        None => (Value::Null, 0, "WITHHELD_NOT_JSON"),
+    };
+    drop(plain);
     let mut response = respond(json!({
         "webhook_id": id.to_string(),
         "provider": text("provider"),
@@ -1041,6 +1043,8 @@ async fn open_webhook_evidence(
         "payload_sha256": text("payload_sha256"),
         "byte_length": record.get("byte_length"),
         "integrity": "VERIFIED",
+        "body_status": body_status,
+        "redacted_fields": redacted_fields,
         "body": body,
     }));
     response.headers_mut().insert(

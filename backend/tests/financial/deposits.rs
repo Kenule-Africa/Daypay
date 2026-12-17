@@ -3377,7 +3377,7 @@ async fn webhook_bodies_are_kept_encrypted_with_their_record_and_never_in_plaint
             vec![Arc::new(onswitch_webhooks()) as Arc<dyn WebhookAuthenticator>],
             world.inbox.clone(),
         )
-        .with_evidence(Arc::new(EvidenceKeyring::parse(keys).unwrap()))
+        .with_evidence(Arc::new(EvidenceKeyring::parse("test", keys).unwrap()))
     };
     let tx = evm_tx(50);
     let body = polygon_receive(&tx, "100");
@@ -3404,7 +3404,8 @@ async fn webhook_bodies_are_kept_encrypted_with_their_record_and_never_in_plaint
             .unwrap();
     assert_eq!(recorded_hash, hex::encode(&payload_sha));
     let digest: [u8; 32] = payload_sha.clone().try_into().unwrap();
-    let admin_keys = EvidenceKeyring::parse(&format!("{EVIDENCE_V2},{EVIDENCE_V1}")).unwrap();
+    let admin_keys =
+        EvidenceKeyring::parse("test", &format!("{EVIDENCE_V2},{EVIDENCE_V1}")).unwrap();
     assert_eq!(
         admin_keys
             .open(&version, &reference, "ONSWITCH", &digest, &sealed)

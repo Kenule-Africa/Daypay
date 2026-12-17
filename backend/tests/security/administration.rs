@@ -1561,6 +1561,7 @@ async fn webhook_evidence_is_opened_held_and_deleted_only_with_permission_and_au
     let body = br#"{"type":"receive","hash":"0xabc","amount":100}"#;
     let hash: [u8; 32] = Sha256::digest(body).into();
     let keys = EvidenceKeyring::parse(
+        "test",
         "v1:3333333333333333333333333333333333333333333333333333333333333333",
     )
     .unwrap();
