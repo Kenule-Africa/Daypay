@@ -1582,3 +1582,43 @@ BEGIN
             'provider_recover', admin.holds(v_actor, 'PROVIDER_OPERATIONS_RECOVER')));
 END;
 $$;
+
+-- Customer stages (DEC-062): processing, confirming, recovering, delayed,
+-- under review (a genuine hold), completed, failed, cancelled.
+CREATE OR REPLACE FUNCTION withdrawals.view(p_customer uuid)
+RETURNS TABLE(withdrawal_id uuid, reference text, status text, stage text, asset text, accounting_precision smallint,
+    network_code text, network_name text, chain_family text, recipient text, amount_minor text,
+    network_fee_minor text, service_fee_minor text, total_minor text, transaction_hash text, explorer_url text,
+    failure_code text, cancellable boolean, created_at text, submitted_at text, completed_at text, updated_at text,
+    kind text, counterparty_username text)
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT w.id, t.public_reference, w.status,
+           -- DEC-062: the customer sees what is happening, never why: sent,
+           -- awaiting the network, recovering automatically (or delayed,
+           -- after an hour), or held. Success is shown only once settled.
+           CASE WHEN w.status = 'RESERVED' THEN 'pending'
+                WHEN w.status = 'CONFIRMING' THEN 'confirming'
+                WHEN w.status = 'UNDER_REVIEW' AND NOT (w.submitted_before
+                     AND withdrawals.recoverable_reason(w.status_reason)) THEN 'under_review'
+                WHEN w.status IN ('PENDING_RECONCILIATION','UNDER_REVIEW')
+                     OR (w.status = 'SUBMITTED' AND w.recovery_since IS NOT NULL) THEN
+                    CASE WHEN w.escalated_at IS NOT NULL
+                              OR coalesce(w.recovery_since, w.submitted_at) < clock_timestamp() - interval '1 hour'
+                         THEN 'delayed' ELSE 'recovering' END
+                WHEN w.status IN ('SUBMITTING','SUBMITTED') THEN 'processing'
+                ELSE lower(w.status) END,
+           a.symbol, a.accounting_precision, n.code, n.name, n.chain_family, w.recipient, w.amount_minor::text,
+           w.network_fee_minor::text, w.service_fee_minor::text, w.total_minor::text, w.transaction_hash,
+           CASE WHEN w.transaction_hash IS NOT NULL THEN w.explorer_url END,
+           CASE WHEN w.status = 'FAILED' THEN 'NOT_EXECUTED' WHEN w.status = 'CANCELLED' THEN 'CANCELLED' END,
+           w.status = 'RESERVED' AND NOT w.submitted_before,
+           withdrawals.utc(w.created_at), withdrawals.utc(w.submitted_at), withdrawals.utc(w.completed_at),
+           withdrawals.utc(w.updated_at),
+           CASE WHEN w.recipient_user_id IS NULL THEN 'WITHDRAWAL' ELSE 'INTERNAL_TRANSFER' END,
+           CASE WHEN w.recipient_user_id IS NOT NULL THEN withdrawals.username(w.recipient_user_id) END
+    FROM payments.withdrawals w
+    JOIN payments.transactions t ON t.id = w.transaction_id
+    JOIN wallets.assets a ON a.id = w.asset_id
+    JOIN wallets.networks n ON n.id = w.network_id
+    WHERE w.user_id = p_customer AND w.payment_order_id IS NULL;
+$$;

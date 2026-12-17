@@ -2243,3 +2243,7 @@ DEYPAY must always be able to explain where customer value came from, where it m
 **Document ID:** DP-LEDGER-005  
 **Version:** 1.0  
 **Status:** Proposed Engineering Baseline — Pending Final Validation
+
+## Autonomous execution and recovery · DEC-062
+
+No ledger function, account or journal shape changes. Reservations are released only on definitive evidence of non-execution: an answered provider failure with no transaction, a failed chain transaction, or an explicit refusal confirmed by a complete history read. Settlement still requires final chain evidence of the exact authorized transfer. A funding transfer executed after its order ended opens a refund case; the spent balance is never recreated.

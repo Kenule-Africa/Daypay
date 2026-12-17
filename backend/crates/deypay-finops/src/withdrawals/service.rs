@@ -113,7 +113,8 @@ pub struct Withdrawal {
     pub id: Uuid,
     pub reference: String,
     pub status: String,
-    /// pending, processing, under_review, completed, failed or cancelled.
+    /// pending, processing, confirming, recovering, delayed, under_review,
+    /// completed, failed or cancelled (DEC-062).
     pub stage: String,
     pub asset: String,
     pub precision: Precision,

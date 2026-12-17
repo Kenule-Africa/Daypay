@@ -283,3 +283,13 @@ Observed in production on 2026-12-16 (owner report) unless marked otherwise. "Do
 | Quote expiry | Observed: fiat about 5 minutes, swap about 60 minutes | Not hard-coded: the earlier of the provider's expiry and DEYPAY's 5-minute cap |
 
 Questions for OnSwitch (DEC-058): whether the initiation record always states the applied `developer_fee`; how coverage USD bounds convert stablecoin amounts; whether coverage is per key or global.
+
+## Recovery assumptions (DEC-062)
+
+No new provider capability is claimed. Recovery relies only on documented or observed behaviour:
+
+- `GET /wallet/{id}/transaction/{reference}` is the authoritative lookup. A malformed hash in its answer is kept as raw evidence and never as the transfer's identity.
+- An unknown-reference answer is not evidence of non-execution (undocumented semantics).
+- Wallet history is read in pages. A read that stops before the submission's window or the last page is incomplete, and undated records are never associated.
+- `POST /wallet/transfer` takes no caller reference, so a lost answer is reconciled, never resent.
+- OnSwitch AML is unavailable (403 COMPLIANCE) and refunds carry no documented reference. Screening and refund linking stay manual.

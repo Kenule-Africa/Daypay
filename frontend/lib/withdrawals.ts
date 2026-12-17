@@ -50,6 +50,23 @@ export const withdrawalStage: Record<WithdrawalStage, { label: string; tone: Ton
     tone: "caution",
     detail: "The withdrawal has been sent to the network. It completes once the network has finalised it.",
   },
+  confirming: {
+    label: "Awaiting network confirmation",
+    tone: "caution",
+    detail: "The network has the transfer. It completes once the network has finalised it.",
+  },
+  recovering: {
+    label: "Being confirmed",
+    tone: "caution",
+    detail:
+      "DeyPay is automatically confirming this withdrawal's outcome. It will never be sent twice. The amount remains unavailable until it completes or returns to your balance.",
+  },
+  delayed: {
+    label: "Delayed",
+    tone: "caution",
+    detail:
+      "This withdrawal is taking longer than usual. DeyPay keeps checking automatically and it will never be sent twice. The amount remains unavailable until it completes or returns to your balance. Contact support with the reference if you have questions.",
+  },
   under_review: {
     label: "Under review",
     tone: "caution",
@@ -76,9 +93,14 @@ export const withdrawalStage: Record<WithdrawalStage, { label: string; tone: Ton
 /** The normal path; review, failure and cancellation sit outside it. */
 export const withdrawalProgress: WithdrawalStage[] = ["pending", "processing", "completed"];
 
+/** The step of the normal path a stage belongs to (sent but not yet final is still processing). */
+export function withdrawalProgressStep(stage: WithdrawalStage): WithdrawalStage {
+  return stage === "confirming" || stage === "recovering" || stage === "delayed" ? "processing" : stage;
+}
+
 /** Still moving without the customer's action, so worth refreshing. */
 export function isWithdrawalInProgress(stage: WithdrawalStage): boolean {
-  return stage === "pending" || stage === "processing" || stage === "under_review";
+  return ["pending", "processing", "confirming", "recovering", "delayed", "under_review"].includes(stage);
 }
 
 /** Customer wording for withdrawal refusals. Never more specific than the API's. */

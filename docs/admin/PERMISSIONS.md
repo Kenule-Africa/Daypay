@@ -73,3 +73,7 @@ The step-up and dual-control markings follow the SQL routines (`admin.sensitive_
 ## DEC-056 · Revenue read recovery
 
 Revenue monitoring uses `REVENUE_VIEW`. Open case totals require reconciliation or ledger access. Rechecking also requires `PROVIDER_OPERATIONS_RECOVER`, recent MFA and an audited reason (`REVENUE_READ_REQUESTED`). Finance can schedule a failed read. Treasury and audit access alone cannot. The gateway cannot update schedules directly or publish results.
+
+## DEC-062 · Withdrawal rechecks
+
+`PROVIDER_OPERATIONS_RECOVER` also allows one operator to request a fresh check of a withdrawal the workers are still investigating (`POST /api/v1/admin/withdrawals/{id}/rechecks`). It needs an audited reason and is limited to one a minute per withdrawal and thirty a minute in all. It moves no money and decides nothing, so it needs no second administrator. Withdrawal and payment resolutions keep dual control.

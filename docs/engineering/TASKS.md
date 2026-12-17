@@ -1,5 +1,9 @@
 # Roadmap task register
 
+## DEC-062 · Autonomous financial execution, settlement and recovery · 17 December 2026
+
+Claude, `feat/claude-dec-062-autonomous-financial-execution`, PR #58, from `main` at `929e47c`. Migration `202612190001` (new). Status: implemented, awaiting owner review. Verification: GitHub Actions on the final PR commit (recorded in PR #58). Not deployed. Findings, matrix and acceptance checklist: [AUTONOMOUS-EXECUTION.md](AUTONOMOUS-EXECUTION.md). Open: automated screening (BLOCKERS).
+
 ## DEC-061 · Deposit reliability, real-time wallet experience, Pay and webhook evidence · 16 December 2026
 
 Claude, `feat/claude-dec-059-payment-confirmation`, PR #57 (owner assignments "External Deposit Reliability, Real-Time Wallet Experience and Transaction Interface Improvements", "Unified Wallet Actions and Seamless Payment Experience" and "PR #57 — Complete Outstanding Implementation and Final Verification", then "PR #57 — Final Independent Review Corrections"). Migrations: `202612180004`, `202612180005`, `202612180006` (new, undeployed). Scope delivered: exact amount reading and chain-first recording, independent discovery, history pause and operator recheck, operator chain inspection, alerts, real-time sync, deposit notices, encrypted webhook evidence with key tooling, asset pages and quick actions, the naira-first Pay flow with recipient management, receipt references and explorer links; review corrections: amount-first Pay sequence, server-enforced one-time recipients, the NIP session ID on bank receipts, sync catch-up on `ready`, Solana owner cursors with a configurable token-account refresh, environment-bound evidence with a redacted console view. Status: awaiting the final SHA's Actions run, then owner review. Not deployed.

@@ -106,3 +106,7 @@ No new process, secret or toggle. The FinOps payment executor uses PostgreSQL sc
 ### DEC-056 database grants
 
 `withdrawal-grants.psql` explicitly revokes the old `record_revenue_wallet`, `record_revenue_balances` and `record_revenue_receipts` entry points. The owner executes them within `finish_revenue_sync` only after checking the wallet, operation and lease. Startup rejects extra security-definer privileges. The admin owner has read-only access to the route identifiers, partial-read time and checkpoint for monitoring. The existing chain verifier and wallet configuration roles remain separate.
+
+## Recovery back-off · DEC-062
+
+No new environment variable. Back-off intervals (lookups 15 s to 1 h, reconciliation 2 to 60 min, failed reads 30 s to 30 min; recovery and failed-read delays carry ±20 % jitter) are database policy in migration `202612190001`. The executor and verifier need the new grants in `withdrawal-grants.psql` (readiness checks them).
