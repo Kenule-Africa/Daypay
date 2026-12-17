@@ -1521,6 +1521,7 @@ fn pay_anyone(beneficiary: Uuid) -> QuoteInput<'static> {
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn a_recipient_verified_for_one_payment_is_never_listed_as_saved(pool: PgPool) {
     let world = setup(pool).await;
+    world.configure().await;
     let alice = world.customer(1, 100_000_000).await;
 
     // Not kept: verified and usable for its payment, never a saved account,
