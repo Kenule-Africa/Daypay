@@ -214,12 +214,14 @@ const bankOrder = {
   execution_cost: "0.200000", actual_execution_cost: null, total_debit: "10.250000",
   beneficiary: { bank_code: "000013", bank_name: "Guaranty Trust Bank", account_number_masked: "******6789", account_name: "CHIDI OBI" },
   payment_instructions: null, instructions_expire_at: null, transaction_hash: null, explorer_url: null, credited: null,
+  bank_session_id: "184729305611082934715600428391",
   provider_status: "processing", settlement_status: null, refund: null,
   failure_code: null, created_at: "2026-12-09T10:00:00.000000Z", completed_at: null, updated_at: "2026-12-09T10:00:00.000000Z",
 };
 // Funded, then failed by the partner: the stablecoin is due back, not yet credited.
 const refundingOrder = {
   ...bankOrder, id: "9f4c7152-6e80-4fa1-8c23-4e5f60718293", reference: "DP-9F4C71526E804FA1", status: "failed",
+  bank_session_id: null,
   provider_status: "failed", failure_code: "PROVIDER_FAILED_REFUND_EXPECTED", actual_execution_cost: "0.181067",
   refund: { status: "expected", expected_amount: "10.000000", credited_amount: "0.000000" },
   completed_at: "2026-12-09T11:00:00.000000Z",
@@ -229,11 +231,11 @@ const settlingConversion = {
   ...bankOrder, id: "a05d8263-7f91-40b2-9d34-5f6071829304", reference: "DP-A05D82637F9140B2", type: "conversion",
   status: "finalizing", provider_status: "completed", settlement_status: "awaiting_credit", credited: false,
   destination: { currency: "USDT", network: "base-fixture", amount: "9.990000" }, fee: { rate_bps: 0, amount: null, currency: null },
-  beneficiary: null, transaction_hash: "0x" + "ab".repeat(32),
+  beneficiary: null, transaction_hash: "0x" + "ab".repeat(32), bank_session_id: null,
 };
 const onrampOrder = {
   ...bankOrder, id: "8e3b6041-5d7f-4e90-b12c-3d4e5f607182", reference: "DP-8E3B60415D7F4E90", type: "onramp",
-  status: "awaiting_payment",
+  status: "awaiting_payment", bank_session_id: null,
   source: { currency: "NGN", network: null, amount: "15000.00" },
   destination: { currency: "USDC", network: "base-fixture", amount: "9.950000" },
   execution_cost: null, total_debit: null, beneficiary: null, fee: { rate_bps: 50, amount: "0.050000", currency: "USDC" },
@@ -1597,6 +1599,16 @@ const bankQuote = {
   },
 };
 
+/** Pay: the amount first (in the stablecoin for "You send"), then the recipient, then the quote. */
+async function payTo(page, recipient, label, amount) {
+  if (label === "You send") {
+    await page.getByRole("radiogroup", { name: "Enter the amount in" }).getByRole("radio", { name: "USDC" }).click();
+  }
+  await page.getByLabel(label, { exact: true }).fill(amount);
+  await page.getByRole("button", { name: "Choose recipient" }).click();
+  await page.getByRole("radio", { name: recipient }).click();
+}
+
 test("Pay Anyone confirms the quoted fee and recipient and retries an uncertain payment with its original key", async () => {
   const proof = "c".repeat(64);
   const { browser, page, calls } = await paymentBrowser((route, call, all) => {
@@ -1612,8 +1624,7 @@ test("Pay Anyone confirms the quoted fee and recipient and retries an uncertain 
   });
   try {
     await page.goto(origin + "/app/pay-anyone");
-    await page.getByRole("radio", { name: /CHIDI OBI/ }).click();
-    await page.getByLabel("You send", { exact: true }).fill("10");
+    await payTo(page, /CHIDI OBI/, "You send", "10");
     await page.getByRole("button", { name: "Review payment" }).click();
     await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
     const review = await page.locator("dl").innerText();
@@ -1667,8 +1678,7 @@ test("a payment asks for the transaction PIN, can create one on the spot, and ca
   });
   try {
     await page.goto(origin + "/app/pay-anyone");
-    await page.getByRole("radio", { name: /CHIDI OBI/ }).click();
-    await page.getByLabel("You send", { exact: true }).fill("10");
+    await payTo(page, /CHIDI OBI/, "You send", "10");
     await page.getByRole("button", { name: "Review payment" }).click();
     await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
 
@@ -1708,8 +1718,7 @@ test("a wrong transaction PIN says how many tries are left and keeps the prompt 
   });
   try {
     await page.goto(origin + "/app/pay-anyone");
-    await page.getByRole("radio", { name: /CHIDI OBI/ }).click();
-    await page.getByLabel("You send", { exact: true }).fill("10");
+    await payTo(page, /CHIDI OBI/, "You send", "10");
     await page.getByRole("button", { name: "Review payment" }).click();
     await page.getByRole("button", { name: "Confirm payment" }).click();
     await page.getByLabel("PIN", { exact: true }).fill("1111");
@@ -1722,7 +1731,7 @@ test("a wrong transaction PIN says how many tries are left and keeps the prompt 
   }
 });
 
-test("Pay is priced in naira by default; a new recipient used once is verified, paid and then removed from saved accounts", async () => {
+test("Pay takes the amount first in naira and keeps it while a new recipient is verified for this payment only; nothing is deleted", async () => {
   const proof = "e".repeat(64);
   const lookupId = "d38fb596-ac24-43e5-b671-829304152637";
   const newAccount = {
@@ -1735,8 +1744,10 @@ test("Pay is priced in naira by default; a new recipient used once is verified, 
       return route.fulfill({ json: { data: { lookup_id: lookupId, bank_code: "000013", bank_name: "Guaranty Trust Bank",
         account_number_masked: "******4321", account_name: "EMEKA NWOSU", verification_status: "verified" } } });
     }
-    if (call.path === "/api/v1/beneficiaries" && call.method === "POST") return route.fulfill({ status: 201, json: { data: newAccount } });
-    if (call.path === `/api/v1/beneficiaries/${newAccount.id}` && call.method === "DELETE") return route.fulfill({ status: 204, body: "" });
+    // The server records the account as verified for payment, not saved.
+    if (call.path === "/api/v1/beneficiaries" && call.method === "POST") {
+      return route.fulfill({ status: 201, json: { data: { ...newAccount, saved: call.body.save !== false } } });
+    }
     if (call.path === "/api/v1/payments/bank/quotes") return route.fulfill({ status: 201, json: { data: quote } });
     if (call.path.endsWith("/confirm")) return route.fulfill({ json: { data: { authorization_token: proof, expires_at: "2030-01-01T00:02:00Z" } } });
     if (call.path === "/api/v1/payments/bank") return route.fulfill({ status: 202, json: { data: bankOrder } });
@@ -1744,14 +1755,20 @@ test("Pay is priced in naira by default; a new recipient used once is verified, 
   });
   try {
     await page.goto(origin + "/app/pay-anyone");
-    // Naira is the default: the amount the recipient gets comes first.
+    // Naira is the default, and the amount comes before any recipient.
     const denomination = page.getByRole("radiogroup", { name: "Enter the amount in" });
     assert.equal(await denomination.getByRole("radio", { name: "Naira (NGN)" }).getAttribute("aria-checked"), "true");
-    const firstLabel = () => page.locator("label").filter({ hasText: /^(They receive|You send)$/ }).first().innerText();
-    assert.equal(await firstLabel(), "They receive");
+    assert.equal(await page.getByTestId("payee").count(), 0);
+    const amountLabel = () => page.locator("label").filter({ hasText: /^(They receive|You send)$/ }).first().innerText();
+    assert.equal(await amountLabel(), "They receive");
     await denomination.getByRole("radio", { name: "USDC" }).click();
-    assert.equal(await firstLabel(), "You send");
+    assert.equal(await amountLabel(), "You send");
     await denomination.getByRole("radio", { name: "Naira (NGN)" }).click();
+    assert.ok(await page.getByRole("button", { name: "Choose recipient" }).isDisabled());
+    await page.getByLabel("They receive", { exact: true }).fill("15000");
+    await page.getByRole("button", { name: "Choose recipient" }).click();
+    await page.getByText("15,000.00").first().waitFor();
+    assert.equal(calls.filter(c => c.path === "/api/v1/payments/bank/quotes").length, 0, "no quote before the recipient is confirmed");
 
     // A new recipient is verified with the bank on the spot and used for this payment only.
     await page.getByRole("button", { name: "New recipient" }).click();
@@ -1763,32 +1780,29 @@ test("Pay is priced in naira by default; a new recipient used once is verified, 
     const chosen = page.getByRole("radio", { name: /EMEKA NWOSU/ });
     assert.equal(await chosen.getAttribute("aria-checked"), "true");
     assert.ok((await chosen.innerText()).includes("This payment only"));
+    // The amount entered first is kept and quoted for this recipient.
+    assert.equal(await page.getByLabel("They receive", { exact: true }).inputValue(), "15000");
 
-    await page.getByLabel("They receive", { exact: true }).fill("15000");
     await page.getByRole("button", { name: "Review payment" }).click();
     await page.getByRole("heading", { name: "Check and confirm" }).waitFor();
     assert.ok((await page.locator("dl").innerText()).includes("EMEKA NWOSU"));
-    // Nothing is removed before the payment is accepted.
-    assert.equal(calls.filter(c => c.method === "DELETE").length, 0);
     await page.getByRole("button", { name: "Confirm payment" }).click();
     await page.getByLabel("PIN", { exact: true }).fill("4829");
     await page.waitForURL(`**/app/orders/bank_payment/${bankOrder.id}`);
 
-    const quoteCall = calls.find(c => c.path === "/api/v1/payments/bank/quotes");
-    assert.deepEqual(quoteCall.body, {
+    const quoteCalls = calls.filter(c => c.path === "/api/v1/payments/bank/quotes");
+    assert.ok(quoteCalls.length >= 1);
+    assert.deepEqual(quoteCalls[0].body, {
       funding_asset: "USDC", network: "base-fixture", beneficiary_id: newAccount.id, destination_currency: "NGN", receive_amount: "15000",
     });
-    assert.deepEqual(calls.find(c => c.path === "/api/v1/beneficiaries").body, { type: "bank", lookup_id: lookupId, holder_type: "individual" });
-    const order = calls.map(c => `${c.method} ${c.path}`);
-    const submitted = order.indexOf("POST /api/v1/payments/bank");
-    const removed = order.indexOf(`DELETE /api/v1/beneficiaries/${newAccount.id}`);
-    assert.ok(submitted >= 0 && removed > submitted, "the one-time recipient is removed only after the payment is accepted");
+    assert.deepEqual(calls.find(c => c.path === "/api/v1/beneficiaries").body, { type: "bank", lookup_id: lookupId, holder_type: "individual", save: false });
+    assert.equal(calls.filter(c => c.method === "DELETE").length, 0, "the server never lists a one-time recipient, so nothing is deleted");
   } finally {
     await browser.close();
   }
 });
 
-test("a recipient kept for next time is not removed, and saved accounts can be searched on Pay and on the accounts page", async () => {
+test("paying a saved recipient never removes it; the amount stays while saved accounts are searched on Pay and on the accounts page", async () => {
   const extra = ["TUNDE BAKARE", "NGOZI EZE", "FOLAKE ADEYEMI"].map((name, i) => ({
     ...otherAccount, id: `9f4c7152-6e80-4fa1-b23d-4e5f6071829${i}`, account_name: name, account_number_masked: `******55${i}${i}`,
   }));
@@ -1801,20 +1815,28 @@ test("a recipient kept for next time is not removed, and saved accounts can be s
   });
   try {
     await page.goto(origin + "/app/pay-anyone");
+    await page.getByLabel("They receive", { exact: true }).fill("15000");
+    await page.getByRole("button", { name: "Choose recipient" }).click();
     const search = page.getByRole("searchbox", { name: "Search saved bank accounts" });
     await search.fill("ngozi");
-    assert.deepEqual((await page.getByTestId("payee").allInnerTexts()).map(t => t.split("\n")[0]).sort(), ["ADA OKAFOR", "NGOZI EZE"].sort(),
-      "the selected account stays visible while searching");
+    assert.deepEqual((await page.getByTestId("payee").allInnerTexts()).map(t => t.split("\n")[0]), ["NGOZI EZE"]);
     await page.getByRole("radio", { name: /NGOZI EZE/ }).click();
-    await search.fill("5511");
+    assert.equal(await page.getByLabel("They receive", { exact: true }).inputValue(), "15000");
+
+    // Changing the recipient keeps the amount; the chosen account stays visible while searching.
+    await page.getByRole("button", { name: "Change" }).click();
+    await page.getByRole("searchbox", { name: "Search saved bank accounts" }).fill("5511");
     await page.getByRole("radio", { name: /FOLAKE ADEYEMI/ }).waitFor({ state: "detached" });
-    await page.getByRole("radio", { name: /NGOZI EZE/ }).waitFor();
-    await page.getByLabel("They receive", { exact: true }).fill("15000");
+    assert.equal(await page.getByRole("radio", { name: /NGOZI EZE/ }).getAttribute("aria-checked"), "true");
+    await page.getByRole("radio", { name: /NGOZI EZE/ }).click();
+    assert.equal(await page.getByLabel("They receive", { exact: true }).inputValue(), "15000");
     await page.getByRole("button", { name: "Review payment" }).click();
     await page.getByRole("button", { name: "Confirm payment" }).click();
     await page.getByLabel("PIN", { exact: true }).fill("4829");
     await page.waitForURL(`**/app/orders/bank_payment/${bankOrder.id}`);
-    assert.equal(calls.find(c => c.path === "/api/v1/payments/bank/quotes").body.beneficiary_id, extra[1].id);
+    const quoteCall = calls.find(c => c.path === "/api/v1/payments/bank/quotes");
+    assert.equal(quoteCall.body.beneficiary_id, extra[1].id);
+    assert.equal(quoteCall.body.receive_amount, "15000");
     assert.equal(calls.filter(c => c.method === "DELETE").length, 0, "a saved recipient is never removed by paying it");
 
     await page.goto(origin + "/app/beneficiaries");
@@ -2159,6 +2181,12 @@ test("Cash Out fits a 320px phone: long account names truncate instead of wideni
     const page = await context.newPage();
     for (const path of ["/app/cash-out", "/app/pay-anyone", "/app/add-money", "/app/convert"]) {
       await page.goto(origin + path);
+      if (path === "/app/pay-anyone") {
+        // Pay lists recipients after the amount.
+        await page.getByLabel("They receive", { exact: true }).fill("15000");
+        await page.getByRole("button", { name: "Choose recipient" }).click();
+        await page.getByTestId("payee").first().waitFor();
+      }
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(overflow <= 0, `${path} overflows by ${overflow}px`);
       for (const payee of await page.getByTestId("payee").all()) {
@@ -2267,8 +2295,9 @@ test("cash out offers only the customer's own accounts; an unavailable list send
   let html = await (await get("/app/cash-out", signedIn)).text();
   assert.ok(html.includes("ADA OKAFOR"));
   assert.ok(!html.includes("CHIDI OBI"), "a third party's account is never offered for cash out");
-  html = await (await get("/app/pay-anyone", signedIn)).text();
-  assert.ok(html.includes("ADA OKAFOR") && html.includes("CHIDI OBI"));
+  html = visibleMarkup(await (await get("/app/pay-anyone", signedIn)).text());
+  // Pay asks for the amount first; recipients (any verified account) are offered after it.
+  assert.ok(html.includes("Choose recipient") && !html.includes("CHIDI OBI"));
   state.beneficiaries = 503;
   html = await (await get("/app/cash-out", signedIn)).text();
   assert.ok(html.includes("load your bank accounts right now"));
@@ -2280,7 +2309,7 @@ test("payment receipts render for their own kind; other kinds and malformed ids 
   assert.equal(response.status, 200);
   assert.match(response.headers.get("cache-control") ?? "", /no-store/);
   const html = await response.text();
-  for (const shown of [bankOrder.reference, "CHIDI OBI", "0.05", "10.25", "Network cost (at most)"]) {
+  for (const shown of [bankOrder.reference, "CHIDI OBI", "0.05", "10.25", "Network cost (at most)", "Bank session ID", bankOrder.bank_session_id]) {
     assert.ok(html.includes(shown), shown);
   }
   // The branded frame: the official logo in the header and the mark as a faint watermark beneath the details.
@@ -2313,6 +2342,7 @@ test("receipts keep the partner's status apart and never show success or a refun
   assert.ok(/data-testid="refund"/.test(html));
   assert.ok(!html.includes("has been returned"), "a funded failure never claims the funds came back");
   assert.ok(!html.includes(">Refunded<"), "nothing is refunded before the deposit pipeline credits it");
+  assert.ok(!html.includes("Bank session ID"), "no bank reference is shown when the partner stated none");
 });
 
 test("the official DeyPay logo assets are served and used across public and account pages", async () => {
@@ -2458,7 +2488,7 @@ test("notification pop-ups show during a payment, never block it, leave after th
   try {
     await page.clock.install();
     await page.goto(origin + "/app/pay-anyone");
-    await page.getByRole("radio", { name: /CHIDI OBI/ }).waitFor();
+    await page.getByLabel("They receive", { exact: true }).waitFor();
     // The first reading is history: it stays in the notification centre and never pops up.
     await page.clock.runFor(30_000);
     for (let i = 0; i < 100 && !calls.some(c => c.path === "/api/v1/notifications/summary"); i++) await delay(50);
@@ -2471,7 +2501,7 @@ test("notification pop-ups show during a payment, never block it, leave after th
     assert.deepEqual((await shown()).map(text => text.match(/Notice number \d/)[0]), ["Notice number 2", "Notice number 3", "Notice number 4"]);
     assert.equal(await page.getByText("Notice number 1").count(), 0, "history is never replayed");
     assert.equal(await popups.evaluate(el => getComputedStyle(el).pointerEvents), "none", "the stack never blocks the page");
-    await page.getByRole("radio", { name: /CHIDI OBI/ }).click();
+    await page.getByLabel("They receive", { exact: true }).click();
 
     // Three seconds later the first three leave together and the queued one gets its own turn.
     await page.clock.runFor(3_000);

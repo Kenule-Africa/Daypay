@@ -105,6 +105,13 @@ export function PaymentReceipt({ order }: { order: PaymentOrder }) {
   if (order.delivered_amount && order.delivered_amount !== order.destination.amount) {
     rows.push(["Delivered", money(order.delivered_amount, order.destination.currency)]);
   }
+  if (order.beneficiary && order.bank_session_id) {
+    // The bank's own reference for the transfer, as the payment partner stated it.
+    rows.push([
+      "Bank session ID",
+      <CopyText key="session" value={order.bank_session_id} label="bank session ID" className="text-[0.8125rem]" />,
+    ]);
+  }
   if (order.beneficiary) {
     rows.push([
       "To bank account",

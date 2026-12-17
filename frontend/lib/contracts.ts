@@ -611,6 +611,8 @@ export type PaymentOrder = {
   instructions_expire_at: string | null;
   transaction_hash: string | null;
   explorer_url: string | null;
+  /** Cash Out and Pay: the bank's NIP session reference, once the payment partner states it (detail only). */
+  bank_session_id?: string | null;
   credited: boolean | null;
   /** The payment partner's own status, kept apart from DeyPay's `status`. */
   provider_status: string | null;
@@ -670,6 +672,8 @@ export type Beneficiary = {
   verified_at: string;
   verification_current: boolean;
   created_at: string;
+  /** False for a recipient verified for one payment only: never listed among saved accounts (DEC-061). */
+  saved?: boolean;
 };
 
 /** An operator's customer-facing notice about a paused or degraded service (DEC-059). */

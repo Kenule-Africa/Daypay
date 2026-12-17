@@ -62,7 +62,7 @@ export type LiveQuote = {
 export type LiveQuoteOptions = {
   kind: PaymentKind;
   sides: LiveQuoteSides;
-  /** The quote request for an amount entered on `side`, or null while the route isn't ready. */
+  /** The quote request for an amount entered on `side`, or null while the route or payee isn't ready (the amount is kept). */
   body: (side: QuoteSide, amount: string) => Record<string, string> | null;
   /** Changes whenever the asset, network or payee changes: the quote is dropped. */
   routeKey: string;
@@ -189,7 +189,20 @@ export function useLiveQuote({ kind, sides, body, routeKey, check, autoRefresh, 
       return;
     }
     const payload = bodyRef.current(edited, amount);
-    if (!payload) return;
+    if (!payload) {
+      // Not quotable yet (no route or no recipient): the amount is kept, and
+      // no earlier quote stays on screen as if it applied.
+      controller.current?.abort();
+      sequence.current++;
+      setQuote(null);
+      setDeadline(null);
+      lastKey.current = null;
+      setStatus("idle");
+      setProblem(null);
+      setFailure(null);
+      setValues(current => (current[otherSide(edited)] ? { ...current, [otherSide(edited)]: "" } : current));
+      return;
+    }
     // The same request as the quote on screen, still valid: keep it.
     if (lastKey.current === requestKey(kind, payload) && deadlineRef.current && deadlineRef.current - Date.now() > 5000) {
       return;
@@ -317,7 +330,7 @@ export function quoteMessage(result: ApiFailure): string {
   }
 }
 
-function AmountBox({
+export function AmountBox({
   label,
   side,
   live,

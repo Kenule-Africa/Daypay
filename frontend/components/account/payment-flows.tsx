@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import {
+  AmountBox,
   LiveQuotePanel,
   QuoteCountdown,
   useLiveQuote,
@@ -20,9 +21,9 @@ import { STILL_CONFIRMING, useBlockingRequest } from "@/components/ui/loading-ov
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { NetworkIcon, TokenIcon } from "@/components/ui/token-icon";
-import { request, type ApiFailure } from "@/lib/api";
+import type { ApiFailure } from "@/lib/api";
 import type { Beneficiary, PaymentKind, PaymentLeg, PaymentOrder, PaymentQuote, WalletDetail, WalletNetwork } from "@/lib/contracts";
-import { compareDecimal, CONFIRM_MARGIN_SECONDS, termsChanged, trimAmount, type QuoteSide } from "@/lib/live-quote";
+import { compareDecimal, CONFIRM_MARGIN_SECONDS, quotableAmount, termsChanged, trimAmount, type QuoteSide } from "@/lib/live-quote";
 import {
   bandText,
   beneficiaryLabel,
@@ -181,15 +182,12 @@ function ReviewCard({
   review,
   setReview,
   onEdit,
-  onAccepted,
 }: {
   kind: PaymentKind;
   live: LiveQuote;
   review: Review;
   setReview: (review: Review) => void;
   onEdit: () => void;
-  /** Runs once the payment is accepted, before the order page opens. */
-  onAccepted?: () => Promise<void>;
 }) {
   const sendBlocking = useBlockingRequest();
   const router = useRouter();
@@ -244,7 +242,6 @@ function ReviewCard({
       json: body,
     }, { abortOnTimeout: false, keep: outcome => outcome.ok, onTimeout: () => setError(STILL_CONFIRMING) });
     if (result.ok) {
-      await onAccepted?.();
       router.push(orderHref(kind, result.data.id));
       return;
     }
@@ -615,74 +612,138 @@ export function AddMoneyFlow({ wallets, initialAsset }: { wallets: WalletDetail[
 // Cash Out and Pay Anyone (stablecoin → NGN bank account)
 // ---------------------------------------------------------------------------
 
-export function BankPayoutFlow({
-  kind,
-  wallets,
-  beneficiaries,
-  initialAsset,
-}: {
+export function BankPayoutFlow(props: {
   kind: "offramp" | "bank_payment";
   wallets: WalletDetail[];
   beneficiaries: Beneficiary[];
   initialAsset?: string;
 }) {
-  const route = useRoute(wallets, initialAsset);
-  const pay = kind === "bank_payment";
-  // Accounts verified here during this visit; `once` holds the ones the customer chose not to keep.
-  const [added, setAdded] = React.useState<Beneficiary[]>([]);
-  const [once, setOnce] = React.useState<ReadonlySet<string>>(() => new Set());
-  const saved = eligibleBeneficiaries(beneficiaries, kind);
-  const accounts = [...added.filter(item => !saved.some(x => x.id === item.id)), ...saved];
-  const [beneficiary, setBeneficiary] = React.useState(accounts[0]?.id ?? "");
-  const [query, setQuery] = React.useState("");
-  const [adding, setAdding] = React.useState(false);
-  // Pay is priced in naira by default; the customer can switch to the stablecoin amount.
-  const [denomination, setDenomination] = React.useState<QuoteSide>(pay ? "destination" : "source");
-  const addHref = `/app/beneficiaries?next=${kind === "offramp" ? "/app/cash-out" : "/app/pay-anyone"}`;
-  const available = route.wallet?.balance?.available ?? null;
-  const sides: LiveQuoteSides = {
-    source: { currency: route.asset, decimals: precision(route.network), label: "You send" },
+  return props.kind === "bank_payment" ? <PayAnyoneFlow {...props} /> : <CashOutFlow {...props} />;
+}
+
+function payoutSides(kind: "offramp" | "bank_payment", asset: string, network: WalletNetwork | undefined): LiveQuoteSides {
+  return {
+    source: { currency: asset, decimals: precision(network), label: "You send" },
     destination: { currency: "NGN", decimals: 2, label: kind === "offramp" ? "You receive" : "They receive" },
   };
+}
+
+function payoutBody(
+  kind: "offramp" | "bank_payment",
+  asset: string,
+  network: WalletNetwork,
+  beneficiary: string,
+  side: QuoteSide,
+  amount: string,
+): Record<string, string> {
+  return {
+    [kind === "offramp" ? "source_asset" : "funding_asset"]: asset,
+    network: network.network,
+    beneficiary_id: beneficiary,
+    destination_currency: "NGN",
+    [side === "source" ? "source_amount" : "receive_amount"]: amount,
+  };
+}
+
+/** One saved or just-verified bank account in a payee list. */
+function PayeeOption({ item, current, onChoose }: { item: Beneficiary; current: boolean; onChoose: () => void }) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={current}
+      aria-label={`${beneficiaryLabel(item)}, ${item.account_name}`}
+      onClick={onChoose}
+      className={cn(
+        "flex w-full min-w-0 items-center gap-3 rounded-panel px-3 py-2.5 text-left transition-colors",
+        current ? "bg-brand-50" : "bg-paper hover:bg-paper-2",
+      )}
+      data-testid="payee"
+    >
+      <BankLogo code={item.bank_code} name={item.bank_name} className="size-9 shrink-0" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-medium text-ink-900">{item.account_name}</span>
+        <span className="flex min-w-0 gap-1.5 text-sm text-ink-500">
+          {/* `saved: false` is the server's record that this account was verified for one payment only. */}
+          <span className="truncate">{item.saved === false ? "This payment only" : item.display_label?.trim() || item.bank_name}</span>
+          <span className="shrink-0 tabular-nums">{item.account_number_masked.replace(/^\*+/, "••")}</span>
+        </span>
+      </span>
+      <span className={cn("flex size-5 shrink-0 items-center justify-center", !current && "invisible")}>
+        <Check aria-hidden className="size-4 text-brand-600" />
+      </span>
+    </button>
+  );
+}
+
+function PayeeList({
+  accounts,
+  beneficiary,
+  query,
+  onQuery,
+  onChoose,
+  labelledBy,
+}: {
+  accounts: Beneficiary[];
+  beneficiary: string;
+  query: string;
+  onQuery: (value: string) => void;
+  onChoose: (id: string) => void;
+  labelledBy: string;
+}) {
+  const shown = accounts.filter(item => item.id === beneficiary || matchesBeneficiary(item, query));
+  const others = shown.filter(item => item.id !== beneficiary).length;
+  return (
+    <>
+      {accounts.length > 4 && (
+        <div className="mt-2.5">
+          <SearchAccounts value={query} onChange={onQuery} />
+        </div>
+      )}
+      <div role="radiogroup" aria-labelledby={labelledBy} className="mt-2.5 grid grid-cols-1 gap-1.5">
+        {shown.map(item => (
+          <PayeeOption key={item.id} item={item} current={item.id === beneficiary} onChoose={() => onChoose(item.id)} />
+        ))}
+      </div>
+      {others === 0 && query.trim() && (
+        <p className="mt-2 text-sm text-ink-600" role="status">
+          No {beneficiary ? "other " : ""}saved account matches “{query.trim()}”.
+        </p>
+      )}
+    </>
+  );
+}
+
+// Cash Out: the customer's own verified account, then the amount.
+function CashOutFlow({
+  wallets,
+  beneficiaries,
+  initialAsset,
+}: {
+  wallets: WalletDetail[];
+  beneficiaries: Beneficiary[];
+  initialAsset?: string;
+}) {
+  const kind = "offramp" as const;
+  const route = useRoute(wallets, initialAsset);
+  const accounts = eligibleBeneficiaries(beneficiaries, kind);
+  const [beneficiary, setBeneficiary] = React.useState(accounts[0]?.id ?? "");
+  const [query, setQuery] = React.useState("");
+  const addHref = "/app/beneficiaries?next=/app/cash-out";
+  const available = route.wallet?.balance?.available ?? null;
+  const sides = payoutSides(kind, route.asset, route.network);
   const flow = useQuoteFlow({
     kind,
     sides,
-    initialSide: denomination,
     routeKey: `${route.asset}:${route.network?.network}:${beneficiary}`,
-    body: (side, amount) =>
-      route.network && beneficiary
-        ? {
-            [kind === "offramp" ? "source_asset" : "funding_asset"]: route.asset,
-            network: route.network.network,
-            beneficiary_id: beneficiary,
-            destination_currency: "NGN",
-            [side === "source" ? "source_amount" : "receive_amount"]: amount,
-          }
-        : null,
+    body: (side, amount) => (route.network && beneficiary ? payoutBody(kind, route.asset, route.network, beneficiary, side, amount) : null),
     check: (side, amount) => balanceCheck(side, amount, available),
   });
 
-  // A recipient used once is removed from the saved list only after the payment is accepted:
-  // the payment keeps its own record of the verified account.
-  async function forgetUnsaved() {
-    if (!once.has(beneficiary)) return;
-    await request(`/api/v1/beneficiaries/${beneficiary}`, { method: "DELETE" }).catch(() => undefined);
-  }
-
   if (flow.review) {
-    return (
-      <ReviewCard
-        kind={kind}
-        live={flow.live}
-        review={flow.review}
-        setReview={flow.setReview}
-        onEdit={() => flow.setReview(null)}
-        onAccepted={pay ? forgetUnsaved : undefined}
-      />
-    );
+    return <ReviewCard kind={kind} live={flow.live} review={flow.review} setReview={flow.setReview} onEdit={() => flow.setReview(null)} />;
   }
   const short = overBalance(flow.live.quote, available);
-  const shown = accounts.filter(item => item.id === beneficiary || matchesBeneficiary(item, query));
   const picker = (
     <>
       <AssetPicker label="Pay from" assets={route.assets} value={route.asset} onChange={route.chooseAsset} />
@@ -699,7 +760,7 @@ export function BankPayoutFlow({
       </FlowLayout>
     );
   }
-  if (!pay && accounts.length === 0) {
+  if (accounts.length === 0) {
     return (
       <FlowLayout picker={picker}>
         <Notice tone="info" title="Add your bank account first" live={false}>
@@ -712,131 +773,233 @@ export function BankPayoutFlow({
     );
   }
 
-  const newRecipient = (
-    <div className="rounded-panel bg-paper p-4 sm:p-5" data-testid="new-recipient">
-      <h3 className="text-sm font-semibold text-ink-800">New recipient</h3>
-      <p className="mt-1 text-sm leading-relaxed text-ink-500">We confirm the account name with the bank before you can pay.</p>
-      <div className="mt-4">
-        <AddAccount
-          openFirst={accounts.length > 0}
-          offerSave
-          onCancel={accounts.length ? () => setAdding(false) : undefined}
-          onSaved={(item, keep) => {
-            const known = saved.some(x => x.id === item.id);
-            setAdded(list => [item, ...list.filter(x => x.id !== item.id)]);
-            setOnce(current => {
-              const next = new Set(current);
-              if (keep || known) next.delete(item.id);
-              else next.add(item.id);
-              return next;
-            });
-            setBeneficiary(item.id);
-            setQuery("");
-            setAdding(false);
-          }}
-        />
-      </div>
-    </div>
-  );
-
   return (
     <FlowLayout picker={picker}>
       <div className="min-w-0">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 id="payee-title" className="text-sm font-semibold text-ink-700">
-            {kind === "offramp" ? "Your bank account" : "Pay to"}
-          </h2>
-          {pay && accounts.length > 0 && !adding && (
-            <Button type="button" size="sm" variant="soft" onClick={() => setAdding(true)}>
-              <Plus aria-hidden /> New recipient
-            </Button>
-          )}
-        </div>
-        {pay && (adding || accounts.length === 0) ? (
-          <div className="mt-2.5">{newRecipient}</div>
-        ) : (
-          <>
-            {accounts.length > 4 && (
-              <div className="mt-2.5">
-                <SearchAccounts value={query} onChange={setQuery} />
-              </div>
-            )}
-            <div role="radiogroup" aria-labelledby="payee-title" className="mt-2.5 grid grid-cols-1 gap-1.5">
-              {shown.map(item => {
-                const current = item.id === beneficiary;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={current}
-                    aria-label={`${beneficiaryLabel(item)}, ${item.account_name}`}
-                    onClick={() => setBeneficiary(item.id)}
-                    className={cn(
-                      "flex w-full min-w-0 items-center gap-3 rounded-panel px-3 py-2.5 text-left transition-colors",
-                      current ? "bg-brand-50" : "bg-paper hover:bg-paper-2",
-                    )}
-                    data-testid="payee"
-                  >
-                    <BankLogo code={item.bank_code} name={item.bank_name} className="size-9 shrink-0" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium text-ink-900">{item.account_name}</span>
-                      <span className="flex min-w-0 gap-1.5 text-sm text-ink-500">
-                        <span className="truncate">{once.has(item.id) ? "This payment only" : item.display_label?.trim() || item.bank_name}</span>
-                        <span className="shrink-0 tabular-nums">{item.account_number_masked.replace(/^\*+/, "••")}</span>
-                      </span>
-                    </span>
-                    <span className={cn("flex size-5 shrink-0 items-center justify-center", !current && "invisible")}>
-                      <Check aria-hidden className="size-4 text-brand-600" />
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            {shown.length <= 1 && query.trim() && (
-              <p className="mt-2 text-sm text-ink-600" role="status">
-                No other saved account matches “{query.trim()}”.
-              </p>
-            )}
-            {!pay && (
-              <Link href={addHref} className="mt-2 inline-flex w-fit items-center gap-1.5 text-sm font-medium text-brand-600 hover:underline">
-                <Plus aria-hidden className="size-4" /> Add another bank account
-              </Link>
-            )}
-          </>
-        )}
+        <h2 id="payee-title" className="text-sm font-semibold text-ink-700">
+          Your bank account
+        </h2>
+        <PayeeList accounts={accounts} beneficiary={beneficiary} query={query} onQuery={setQuery} onChoose={setBeneficiary} labelledBy="payee-title" />
+        <Link href={addHref} className="mt-2 inline-flex w-fit items-center gap-1.5 text-sm font-medium text-brand-600 hover:underline">
+          <Plus aria-hidden className="size-4" /> Add another bank account
+        </Link>
       </div>
-      {beneficiary && !(pay && adding) && (
+      {beneficiary && (
         <form onSubmit={flow.start} noValidate className="grid grid-cols-1 gap-5">
-          {pay && (
-            <div role="radiogroup" aria-label="Enter the amount in" className="grid grid-cols-2 gap-1 rounded-panel bg-paper-2 p-1">
-              {(["destination", "source"] as const).map(side => (
-                <button
-                  key={side}
-                  type="button"
-                  role="radio"
-                  aria-checked={denomination === side}
-                  onClick={() => setDenomination(side)}
-                  className={cn(
-                    "min-h-10 rounded-control text-sm font-semibold transition-colors",
-                    denomination === side ? "bg-surface text-ink-950 shadow-soft" : "text-ink-600 hover:text-ink-900",
-                  )}
-                >
-                  {side === "destination" ? "Naira (NGN)" : route.asset}
-                </button>
-              ))}
-            </div>
-          )}
           <LiveQuotePanel
             live={flow.live}
             sides={sides}
-            primary={denomination}
             hint={available ? `Available ${displayAmount(available) ?? "—"} ${route.asset}` : undefined}
           />
           {short && <Notice tone="error">This is more than your available balance, including costs.</Notice>}
           <ContinueButton live={flow.live} label="Review payment" blocked={short} />
         </form>
       )}
+    </FlowLayout>
+  );
+}
+
+type PayStep = "amount" | "recipient" | "quote";
+
+/**
+ * Pay Anyone: the amount first (naira by default), then a saved or new
+ * recipient whose name the bank confirms, and only then an executable quote.
+ * The amount is kept while the recipient is chosen or changed. A new
+ * recipient is kept for next time only when the customer asks; otherwise
+ * the server records it as verified for payment and never lists it as saved.
+ */
+function PayAnyoneFlow({
+  wallets,
+  beneficiaries,
+  initialAsset,
+}: {
+  wallets: WalletDetail[];
+  beneficiaries: Beneficiary[];
+  initialAsset?: string;
+}) {
+  const kind = "bank_payment" as const;
+  const route = useRoute(wallets, initialAsset);
+  // Accounts verified during this visit (saved or for this payment only).
+  const [added, setAdded] = React.useState<Beneficiary[]>([]);
+  const saved = eligibleBeneficiaries(beneficiaries, kind);
+  const accounts = [...added.filter(item => !saved.some(x => x.id === item.id)), ...saved];
+  const [step, setStep] = React.useState<PayStep>("amount");
+  const [beneficiary, setBeneficiary] = React.useState("");
+  const [query, setQuery] = React.useState("");
+  const [adding, setAdding] = React.useState(false);
+  const [denomination, setDenomination] = React.useState<QuoteSide>("destination");
+  const available = route.wallet?.balance?.available ?? null;
+  const sides = payoutSides(kind, route.asset, route.network);
+  const flow = useQuoteFlow({
+    kind,
+    sides,
+    initialSide: denomination,
+    routeKey: `${route.asset}:${route.network?.network}:${beneficiary}:${step}`,
+    // No quote is requested before the recipient is confirmed.
+    body: (side, amount) =>
+      step === "quote" && route.network && beneficiary ? payoutBody(kind, route.asset, route.network, beneficiary, side, amount) : null,
+    check: (side, amount) => balanceCheck(side, amount, available),
+  });
+  const chosen = accounts.find(item => item.id === beneficiary);
+
+  if (flow.review) {
+    return <ReviewCard kind={kind} live={flow.live} review={flow.review} setReview={flow.setReview} onEdit={() => flow.setReview(null)} />;
+  }
+  const picker = (
+    <>
+      <AssetPicker label="Pay from" assets={route.assets} value={route.asset} onChange={route.chooseAsset} />
+      <NetworkPicker networks={route.networks} value={route.network?.network} onChange={route.chooseNetwork} />
+    </>
+  );
+  if (!route.network) {
+    return (
+      <FlowLayout picker={picker}>
+        <Notice tone="info" title={`${route.asset} isn't ready yet`} live={false}>
+          Set up your {route.asset} wallet first. Payments are made from it.
+        </Notice>
+      </FlowLayout>
+    );
+  }
+
+  const side = flow.live.edited;
+  const entered = quotableAmount(flow.live.values[side], sides[side].decimals);
+  const amountProblem = flow.live.status === "error" && !flow.live.failure ? flow.live.problem : null;
+  const balanceHint = available ? `Available ${displayAmount(available) ?? "—"} ${route.asset}` : undefined;
+
+  function choose(id: string) {
+    setBeneficiary(id);
+    setQuery("");
+    setAdding(false);
+    setStep("quote");
+  }
+
+  if (step === "amount") {
+    return (
+      <FlowLayout picker={picker}>
+        <form
+          noValidate
+          className="grid grid-cols-1 gap-5"
+          onSubmit={event => {
+            event.preventDefault();
+            if (entered && !amountProblem) setStep(chosen ? "quote" : "recipient");
+          }}
+        >
+          <div role="radiogroup" aria-label="Enter the amount in" className="grid grid-cols-2 gap-1 rounded-panel bg-paper-2 p-1">
+            {(["destination", "source"] as const).map(option => (
+              <button
+                key={option}
+                type="button"
+                role="radio"
+                aria-checked={denomination === option}
+                onClick={() => {
+                  if (denomination === option) return;
+                  setDenomination(option);
+                  flow.live.edit(option, "");
+                }}
+                className={cn(
+                  "min-h-10 rounded-control text-sm font-semibold transition-colors",
+                  denomination === option ? "bg-surface text-ink-950 shadow-soft" : "text-ink-600 hover:text-ink-900",
+                )}
+              >
+                {option === "destination" ? "Naira (NGN)" : route.asset}
+              </button>
+            ))}
+          </div>
+          <AmountBox
+            label={sides[denomination].label}
+            side={denomination}
+            live={flow.live}
+            currency={sides[denomination].currency}
+            computing={false}
+            readOnlyHint={balanceHint}
+          />
+          {amountProblem && <Notice tone="error">{amountProblem}</Notice>}
+          <p className="text-sm leading-relaxed text-ink-500">You&apos;ll see the exact rate and costs after you choose who to pay.</p>
+          <Button type="submit" disabled={!entered || !!amountProblem} className="w-full">
+            Choose recipient <ChevronRight aria-hidden />
+          </Button>
+        </form>
+      </FlowLayout>
+    );
+  }
+
+  const amountSummary = (
+    <div className="flex min-w-0 items-center justify-between gap-3 rounded-panel bg-paper px-4 py-3">
+      <span className="min-w-0">
+        <span className="block text-xs font-medium text-ink-500">{sides[side].label}</span>
+        <Money value={flow.live.values[side]} currency={sides[side].currency} className="font-semibold text-ink-950" />
+      </span>
+      <Button type="button" size="sm" variant="ghost" onClick={() => setStep("amount")}>
+        Change
+      </Button>
+    </div>
+  );
+
+  if (step === "recipient") {
+    const newRecipient = (
+      <div className="rounded-panel bg-paper p-4 sm:p-5" data-testid="new-recipient">
+        <h3 className="text-sm font-semibold text-ink-800">New recipient</h3>
+        <p className="mt-1 text-sm leading-relaxed text-ink-500">We confirm the account name with the bank before you can pay.</p>
+        <div className="mt-4">
+          <AddAccount
+            openFirst={accounts.length > 0}
+            offerSave
+            onCancel={accounts.length ? () => setAdding(false) : undefined}
+            onSaved={item => {
+              setAdded(list => [item, ...list.filter(x => x.id !== item.id)]);
+              choose(item.id);
+            }}
+          />
+        </div>
+      </div>
+    );
+    return (
+      <FlowLayout picker={picker}>
+        {amountSummary}
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="payee-title" className="text-sm font-semibold text-ink-700">
+              Pay to
+            </h2>
+            {accounts.length > 0 && !adding && (
+              <Button type="button" size="sm" variant="soft" onClick={() => setAdding(true)}>
+                <Plus aria-hidden /> New recipient
+              </Button>
+            )}
+          </div>
+          {adding || accounts.length === 0 ? (
+            <div className="mt-2.5">{newRecipient}</div>
+          ) : (
+            <PayeeList accounts={accounts} beneficiary={beneficiary} query={query} onQuery={setQuery} onChoose={choose} labelledBy="payee-title" />
+          )}
+        </div>
+      </FlowLayout>
+    );
+  }
+
+  const short = overBalance(flow.live.quote, available);
+  return (
+    <FlowLayout picker={picker}>
+      {chosen && (
+        <div className="min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <h2 id="payee-title" className="text-sm font-semibold text-ink-700">
+              Pay to
+            </h2>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setStep("recipient")}>
+              Change
+            </Button>
+          </div>
+          <div role="radiogroup" aria-labelledby="payee-title" className="mt-2.5 grid grid-cols-1">
+            <PayeeOption item={chosen} current onChoose={() => setStep("recipient")} />
+          </div>
+        </div>
+      )}
+      <form onSubmit={flow.start} noValidate className="grid grid-cols-1 gap-5">
+        <LiveQuotePanel live={flow.live} sides={sides} primary={denomination} hint={balanceHint} />
+        {short && <Notice tone="error">This is more than your available balance, including costs.</Notice>}
+        <ContinueButton live={flow.live} label="Review payment" blocked={short} />
+      </form>
     </FlowLayout>
   );
 }

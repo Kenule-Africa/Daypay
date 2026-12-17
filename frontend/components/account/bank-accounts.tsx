@@ -258,11 +258,18 @@ export function AddAccount({
     const trimmed = label.trim();
     const result = await sendBlocking<Beneficiary>("/api/v1/beneficiaries", {
       method: "POST",
-      json: { type: "bank", lookup_id: account.lookup_id, holder_type: holder, ...(trimmed ? { display_label: trimmed } : {}) },
+      json: {
+        type: "bank",
+        lookup_id: account.lookup_id,
+        holder_type: holder,
+        ...(trimmed ? { display_label: trimmed } : {}),
+        // The server records the choice: an account not kept is never listed as saved.
+        ...(offerSave ? { save: keep } : {}),
+      },
     });
     setPending(false);
     if (!result.ok) return setError(failure(result));
-    onSaved(result.data, !offerSave || keep);
+    onSaved(result.data, result.data.saved !== false);
   }
 
   return (
